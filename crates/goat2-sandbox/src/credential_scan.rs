@@ -6,6 +6,7 @@
 //! (`macos_credential_names.rs`). Other systems list the folders, within limits. What was not read is hidden whole.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::credentials::{
@@ -23,7 +24,9 @@ const LISTS_USER_CONTENT: bool = !cfg!(target_os = "macos");
 /// More unread folders than this are hidden as the content folders they lie in.
 const MAX_UNREAD_FOLDERS: usize = 4096;
 
-/// How much of a tree is read. The deadline is looked at between entries.
+/// How much of a tree is read. The deadline is looked at between entries, so one call that a dead network drive does
+/// not answer still waits, as it does for every other path of a policy. A thread for it is no way out here: the
+/// launcher must have only one when it sets up the namespaces of Linux.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScanLimits {
     pub depth: usize,
@@ -47,6 +50,13 @@ const OTHER_LIMITS: ScanLimits = ScanLimits {
 
 fn mask(path: PathBuf, kind: CredentialMaskKind) -> CredentialMaskTarget {
     CredentialMaskTarget { path, kind }
+}
+
+/// Windows opens a folder under its name in any letter case, whatever case it was made with.
+fn is_content_folder(name: &str) -> bool {
+    USER_CONTENT_FOLDERS
+        .iter()
+        .any(|folder| *folder == name || (cfg!(windows) && folder.eq_ignore_ascii_case(name)))
 }
 
 fn has_sensitive_name(path: &Path) -> bool {
@@ -84,7 +94,7 @@ pub(crate) fn add_home_file_targets(
             && entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| USER_CONTENT_FOLDERS.contains(&name))
+                .is_some_and(is_content_folder)
             // Only a content folder itself is followed when it is a link.
             && (kind.is_dir() || (kind.is_symlink() && path.is_dir()))
         {
@@ -268,11 +278,14 @@ pub(crate) fn unlisted_content(home: &Path, path: &Path) -> Vec<PathBuf> {
     parts
 }
 
+/// Most looks that may be waiting at once. One that waits for a person cannot be ended, so without a limit every
+/// refused attempt would leave one more thread.
+const MAX_WAITING_LOOKS: usize = 4;
+
 /// Whether `folders`, which the caller was just asked to hand over, may hold a credential file. Anything but a
-/// complete look that found none counts as yes. A folder inside can still wait for a person's answer, so the look
-/// happens on a thread that is left behind when it does not come back.
+/// complete look that found none counts as yes.
 pub(crate) fn may_hold_credentials(folders: Vec<PathBuf>) -> bool {
-    let (sender, receiver) = std::sync::mpsc::channel();
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
     let look = move || {
         let mut found = Vec::new();
         scan_folders(
@@ -282,14 +295,42 @@ pub(crate) fn may_hold_credentials(folders: Vec<PathBuf>) -> bool {
             &OTHER_LIMITS,
             &mut found,
         );
-        // The caller may have stopped waiting.
-        let _ = sender.send(!found.is_empty());
+        !found.is_empty()
     };
+    let wait = GRANTED_LIMITS.time + OTHER_LIMITS.time;
+    answer_in_time(&WAITING, wait, look).unwrap_or(true)
+}
+
+/// What `look` answers, or nothing when it takes longer than `wait`. A folder inside can wait for a person's
+/// answer, so the look has a thread of its own, which is left behind then. `waiting` counts these threads.
+fn answer_in_time(
+    waiting: &'static AtomicUsize,
+    wait: Duration,
+    look: impl FnOnce() -> bool + Send + 'static,
+) -> Option<bool> {
+    struct Place(&'static AtomicUsize);
+    impl Drop for Place {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    let is_full = waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING_LOOKS;
+    let place = Place(waiting);
+    if is_full {
+        return None;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new()
         .name("credential-scan".into())
-        .spawn(look);
-    let wait = GRANTED_LIMITS.time + OTHER_LIMITS.time;
-    started.is_err() || receiver.recv_timeout(wait).unwrap_or(true)
+        .spawn(move || {
+            let answer = look();
+            drop(place);
+            // The caller may have stopped waiting.
+            let _ = sender.send(answer);
+        });
+    started.ok()?;
+    receiver.recv_timeout(wait).ok()
 }
 
 #[cfg(test)]

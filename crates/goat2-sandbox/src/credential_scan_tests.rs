@@ -238,3 +238,34 @@ fn other_systems_read_the_content_folders() {
     assert_eq!(targets, [mask(secret, CredentialMaskKind::File)]);
     assert!(unlisted_content(dir.path(), &dir.path().join("Documents")).is_empty());
 }
+
+#[test]
+fn looks_that_never_end_are_refused_and_limited() {
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    let mut open = Vec::new();
+    for _ in 0..MAX_WAITING_LOOKS {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let stuck = move || held.recv().is_err();
+        assert_eq!(answer_in_time(&WAITING, Duration::ZERO, stuck), None);
+        open.push(release);
+    }
+    let not_started = || panic!("one thread too many");
+    assert_eq!(answer_in_time(&WAITING, LIMITS.time, not_started), None);
+    assert_eq!(WAITING.load(Ordering::SeqCst), MAX_WAITING_LOOKS);
+
+    // Once they end there is room again.
+    drop(open);
+    let until = Instant::now() + LIMITS.time;
+    while WAITING.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    assert_eq!(answer_in_time(&WAITING, LIMITS.time, || false), Some(false));
+    assert_eq!(WAITING.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn letter_case_of_a_content_folder_counts_where_the_system_counts_it() {
+    assert!(is_content_folder("Documents"));
+    assert_eq!(is_content_folder("documents"), cfg!(windows));
+    assert!(!is_content_folder("Projects"));
+}

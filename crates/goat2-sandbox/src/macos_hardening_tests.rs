@@ -337,3 +337,12 @@ fn rules_for_long_workspace_names_stay_readable() {
         assert_caseless_deny(&profile, &name);
     }
 }
+
+/// Service accounts can have the root folder as their home.
+#[test]
+fn credential_names_are_denied_in_a_home_that_is_the_root_folder() {
+    let profile =
+        compile_seatbelt_profile_for_homes(&SandboxPolicy::default(), &["/".into()]).unwrap();
+    assert!(profile.contains("(regex #\"^/(([aA]"), "{profile}");
+    assert!(!profile.contains("^//"));
+}
