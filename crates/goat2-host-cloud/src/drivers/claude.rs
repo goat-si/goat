@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentModel,
-    CloudAgentProviderIdKnown, CloudAgentSpawnRequest,
+    CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentTimelineMode,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_claude::LaunchOptions;
@@ -259,6 +259,9 @@ impl CloudAgentDriver for ClaudeCloud {
             resource_samples: false,
             send: None,
             stop: Some(false),
+            // The program tells neither where a session is nor what was said in it.
+            timeline: Some(CloudAgentTimelineMode::ExternalOnly),
+            read_status: Some(false),
         })
     }
 

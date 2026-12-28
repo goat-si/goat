@@ -8,7 +8,8 @@ import { useTopSections } from "../../sidebar/topSections.ts";
 import { useThreadSidebarSearch } from "../../sidebar/ThreadSidebarHeader.tsx";
 import { useClient } from "../../host/HostProvider.tsx";
 import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
-import type { UiState } from "../../ui-state/uiState.ts";
+import { cloudCardText, cloudCode, createCloudPlacer, useCloudRows } from "../../cloud-agents/cloudSidebarCode.ts";
+import type { CloudSessionRef, UiState } from "../../ui-state/uiState.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { ThreadSidebarList } from "../../surfaces.threads.ts";
 
@@ -31,7 +32,7 @@ function listReadState(readPositions: UiState["readPositions"], firstSeenAnswers
 }
 
 /** The sidebar list with its own cards subscription (PERF-P0-05): a card change re-renders the list, not ThreadMode. */
-export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKeys, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; manualUnread: ReadonlySet<string>; showBotConversations: boolean; botFoldKeys: ReadonlySet<string> }) {
+export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, botFoldKeys, onOpenCloud, ...props }: Omit<ComponentProps<typeof ThreadSidebarList>, "cards"> & { ui: UiState; onOpenCloud: (ref: CloudSessionRef) => void; manualUnread: ReadonlySet<string>; showBotConversations: boolean; botFoldKeys: ReadonlySet<string> }) {
   // GOAT 1 quiet shells (quietCards.ts): a running thread's routine frame keeps the cards the sidebar has.
   const client = useClient();
   // This machine's node id: the bot lineage walk never takes another machine's launcher for a same-id thread here.
@@ -46,6 +47,13 @@ export function ThreadSidebarCards({ ui, manualUnread, showBotConversations, bot
   const { readPositions, firstSeenAnswers, hostReadState, threadId } = ui;
   const listCards = project(cards, listReadState(readPositions, firstSeenAnswers, hostReadState, threadId), manualUnread, showBotConversations, client.getSnapshot().state.cards, botFoldKeys, localNodeId);
   const [placeJobs] = useState(createJobPlacer);
-  const rows = placeJobs(listCards, useJobs(client), { openThreadId: threadId, searching: useThreadSidebarSearch().query.trim().length > 0, sections: useTopSections().sections, held: useLaunchPages(client.projectPages) });
-  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList cards={rows} {...props} {...jobsCode()?.jobCallbacks(client, props)} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
+  const searching = useThreadSidebarSearch().query.trim().length > 0;
+  const jobRows = placeJobs(listCards, useJobs(client), { openThreadId: threadId, searching, sections: useTopSections().sections, held: useLaunchPages(client.projectPages) });
+  const [placeCloud] = useState(createCloudPlacer);
+  const cloud = useCloudRows(client);
+  const rows = placeCloud(jobRows, cloud.rows, cloud.marks, cloudCardText(), searching);
+  const callbacks = { ...props, ...jobsCode()?.jobCallbacks(client, props) };
+  const code = cloudCode();
+  const all = code ? { ...callbacks, ...code.cloudCallbacks(callbacks, { open: onOpenCloud, putAway: code.putAway }), providers: code.withCloudProviders(props.providers) } : callbacks;
+  return <SidebarCardsFlushContext.Provider value={flush}><SidebarFoldedKeysContext.Provider value={setFolded}><ThreadSidebarList {...all} cards={rows} /></SidebarFoldedKeysContext.Provider></SidebarCardsFlushContext.Provider>;
 }

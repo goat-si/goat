@@ -8,6 +8,7 @@ import { useWebLocale, webT } from "./i18n/index";
 // centered in the full canvas; started threads consume ChatCanvas's lane insets to clear an inline card.
 import { ProjectId, type ThreadId } from "@goat2/contracts";
 import { useEffect, type ReactNode } from "react";
+import { useCloudDraft } from "./cloud-agents/cloudDraftStore.ts";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { NEW_THREAD_COMPOSER } from "./threads/mainComposer.ts";
 import { projectScriptActions } from "./projectScriptActions";
@@ -48,6 +49,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
   }, [hostClient]);
   const locale = useWebLocale();
   const draft = useNewThreadDraft();
+  const inCloud = useCloudDraft().target !== null;
   const project = newThreadProject(draft);
   const isProject = draft.machine === null && project.id !== GOAT2_SCRATCH_PROJECT_ID;
   const actions = projectScriptActions(hostClient, draft.hostProjects.find((p) => p.id === project.id), draft.hostProjects, draft.projectsUnavailable);
@@ -58,7 +60,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
     <V1Boundary data-new-thread-canvas="" data-goat-view-enter="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
       <ChatCanvas composerOverlayElement={null}>
         {children}
-        {!draft.machine && <ThreadDetailsPanel
+        {!draft.machine && !inCloud && <ThreadDetailsPanel
           anchor={newThreadDetailsAnchor}
           handle={NEW_THREAD_DETAILS_HANDLE}
           onPresentationChange={setNewThreadDetailsPresentation}

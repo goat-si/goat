@@ -74,7 +74,7 @@ export function providerState(e: ServerProviderEntry): ProviderState {
 /** "Codex", with the chosen or automatic account label; registry agents use their name. */
 export function titleParts(e: ServerProviderEntry): { name: string; account: string | null } {
   if (e.driver === "acpRegistry") return { name: e.displayName ?? e.acpAgentId ?? e.instanceId, account: null };
-  return { name: driverLabel(e.driver), account: e.displayName || e.accountName || null };
+  return { name: e.cloudName ?? driverLabel(e.driver), account: e.displayName || e.accountName || null };
 }
 export const title = (e: ServerProviderEntry) => { const t = titleParts(e); return t.account ? `${t.name} \u00b7 ${t.account}` : t.name; };
 

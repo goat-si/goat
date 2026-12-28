@@ -1,6 +1,7 @@
 // The display edge never changes launch provenance or a hidden task's owner. Keep this
 // check pure so the demo host uses the same walk as the picker and the pointer sensor.
 import { jobIdOfCard } from "../external-jobs/model.ts";
+import { cloudRefOfRow } from "../ui-state/rowPlace.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
 type Card = Pick<Goat2SidebarCard, "id" | "machine" | "archivedAt" | "parent" | "sideChatOf" | "launchedBy" | "organizedParentThreadId">;
@@ -27,7 +28,8 @@ export function detachThreadFrame(card: Pick<Card, "id" | "machine">) {
 }
 
 export function canNestThread(source: Card, target: Card, lookup: (id: string) => Card | undefined, localNodeId?: string | null): boolean {
-  // An external job is no thread: nothing nests under it, and it nests nowhere.
+  // An external job or a cloud session is no thread: nothing nests under it, and it nests nowhere.
+  if (cloudRefOfRow(source.id) || cloudRefOfRow(target.id)) return false;
   if (!isParentRow(source) || !isParentRow(target) || jobIdOfCard(source.id) !== null || jobIdOfCard(target.id) !== null) return false;
   const seen = new Set([source.id]);
   let at: Card | undefined = target;

@@ -10,6 +10,7 @@ use futures_util::future::join_all;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentLifecycle,
     CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
+    CloudAgentTimelineMode,
 };
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 use goat2_host_engines::providers::settings;
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 use super::codex::access::{Tools, default_branch_only, may_cost, only_linux};
 use super::codex::{follow, model_of, not_offered, not_reported};
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, Said, SessionUpdate,
 };
 use crate::cloud::repos::Repository;
 use crate::cloud::sessions::SessionRow;
@@ -75,6 +76,14 @@ impl Origin for Api {
     }
 }
 
+fn words(step: &Value) -> Option<String> {
+    let parts = step["content"].as_array()?;
+    let text: String = (parts.iter())
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// An answer about one interaction. Everything else in it is left out.
 #[derive(Debug, Deserialize)]
 struct Interaction {
@@ -88,12 +97,16 @@ struct Interaction {
 impl Interaction {
     /// The agent's last words.
     fn text(&self) -> Option<String> {
-        let last = (self.steps.iter().rev()).find(|step| step["type"] == "model_output")?;
-        let parts = last["content"].as_array()?;
-        let text: String = (parts.iter())
-            .filter_map(|part| part["text"].as_str())
-            .collect();
-        (!text.trim().is_empty()).then_some(text)
+        words((self.steps.iter().rev()).find(|step| step["type"] == "model_output")?)
+    }
+
+    /// Everything the agent said, and how many tools it used in between.
+    fn said(&self) -> Vec<Said> {
+        let said = |step: &Value| match step["type"].as_str()? {
+            "model_output" => words(step).map(Said::Agent),
+            kind => kind.ends_with("_call").then_some(Said::Steps(1)),
+        };
+        self.steps.iter().filter_map(said).collect()
     }
 }
 
@@ -152,6 +165,7 @@ const UNSURE_NOTE: &str = "It is not known whether the last message arrived. The
 fn lost_message(mut position: Position) -> SessionUpdate {
     position.unsure = true;
     SessionUpdate {
+        lifecycle: Some(CloudAgentLifecycle::Unconfirmed),
         stream_position: serde_json::to_string(&position).ok(),
         ..not_reported(UNSURE_NOTE)
     }
@@ -201,24 +215,29 @@ fn agent_config(model: Option<&str>) -> Value {
 /// The state of a session after an answer about its newest interaction.
 fn update(interaction: &Interaction, mut position: Position) -> SessionUpdate {
     use CloudAgentLifecycle as L;
-    let said = |text: &str| Some(text.to_owned());
+    let note = |text: &str| Some(text.to_owned());
+    let answer = interaction.text();
+    let heard = match interaction.status.as_deref() {
+        Some("requires_action" | "completed") => interaction.said(),
+        _ => Vec::new(),
+    };
     let (lifecycle, message) = match interaction.status.as_deref() {
         Some("in_progress" | "queued") => (L::Running, None),
         Some("requires_action") => (
             L::WaitingInput,
-            interaction
-                .text()
-                .or_else(|| said("The agent waits for an answer.")),
+            answer
+                .clone()
+                .or_else(|| note("The agent waits for an answer.")),
         ),
-        Some("completed") => (L::Sleeping, interaction.text()),
+        Some("completed") => (L::Sleeping, answer.clone()),
         Some("incomplete") => (
             L::Sleeping,
-            said("The agent stopped before it was done. Send a message to go on."),
+            note("The agent stopped before it was done. Send a message to go on."),
         ),
-        Some("cancelled") => (L::Sleeping, said("The turn was stopped.")),
+        Some("cancelled") => (L::Sleeping, note("The turn was stopped.")),
         Some("failed") => (
             L::Failed,
-            said("The agent's turn failed. A used-up quota of the key is one reason."),
+            note("The agent's turn failed. A used-up quota of the key is one reason."),
         ),
         Some("expired") => (L::Expired, None),
         _ => (L::Unknown("not_reported".into()), None),
@@ -228,7 +247,9 @@ fn update(interaction: &Interaction, mut position: Position) -> SessionUpdate {
     }
     SessionUpdate {
         lifecycle: Some(lifecycle),
+        is_note: message != answer,
         message,
+        said: heard,
         stream_position: serde_json::to_string(&position).ok(),
         ..SessionUpdate::default()
     }
@@ -460,6 +481,8 @@ impl CloudAgentDriver for AntigravityCloud {
             resource_samples: false,
             send: None,
             stop: None,
+            timeline: Some(CloudAgentTimelineMode::Summary),
+            read_status: None,
         })
     }
 

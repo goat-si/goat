@@ -55,7 +55,8 @@ import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../Stat
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { forkOperation, parseStandaloneComposerSlashCommand, shortcutActionToast, WorkspaceRestoreBanner } from "../../surfaces.ts";
-import { CloudPhraseSlot } from "../../cloud-agents/CloudSlots.tsx";
+import { CloudModelSlot } from "../../cloud-agents/CloudSlots.tsx";
+import { useCloudDraft } from "../../cloud-agents/cloudDraftStore.ts";
 import { sendToCloud } from "../../cloud-agents/composerCloudSend.ts";
 import { useWorktreeHandoffFeedback, WorktreeHandoffResult } from "../WorktreeHandoff";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
@@ -103,6 +104,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   pendingThread?: { readonly id: string; readonly machine: MachineRef | null };
 }) {
   const openingThread = card === null ? pendingThread ?? null : null;
+  const isNewThread = !card && !openingThread && sideChatOf === undefined;
+  // A cloud start runs on the provider's machine: what this machine's engine offers (its mode, its context) says nothing about it.
+  const cloudDraft = useCloudDraft();
+  const cloudStart = isNewThread && cloudDraft.target !== null;
   const isNewMainThread = !card && !openingThread && sideChatOf === undefined;
   // The draft's thread: the card's, or the opening thread's (the same raw id, so the draft carries over when it lands).
   const draftThreadId = card?.id ?? openingThread?.id ?? null;
@@ -717,7 +722,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     boardAvailable: onOpenBoard !== undefined && card !== null && !card.sideChatOf && !editing,
     interactionModeEnabled: planModeEnabled,
     onInteractionModeChange: changeInteractionMode,
-    suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
+    suspended: editing !== null || dock.active === "question" || dock.inputDisabled, modelCommandOnly: cloudStart,
     editorRef: inputRef,
     onOpenModelPicker: requestModelPicker,
     onClearSession: () => { void handleClearSession(); },
@@ -794,7 +799,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     threadId: draftThreadId ?? sideChatOf?.id ?? undefined,
     contextLabel: card?.title ?? undefined,
     disabled: dock.inputDisabled || editing !== null || fenced || Boolean(openingThread) || dock.active !== null,
-    hasAnyDraftOrAttachment,
+    // A live voice session runs on this machine, so a cloud start offers its Send only.
+    hasAnyDraftOrAttachment: hasAnyDraftOrAttachment || cloudStart,
     showStop,
   });
   const primaryActionButton = (
@@ -957,7 +963,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT(cloudStart ? "thread.cloudComposerPlaceholder" : "thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
             onChange={editing !== null ? setEditingDraft : changeDraft} onSubmit={submitFromComposer}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
@@ -965,16 +971,17 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
-          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><CloudPhraseSlot newThread={!card && !openingThread && sideChatOf === undefined}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
-            {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /></CloudPhraseSlot><ContextUsageRing key={viewId ?? "new"} provider={openingThread ? null : engineProvider} machine={card ? card.machine : newTarget.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></div>}
+          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><CloudModelSlot newThread={isNewThread} label={webT("thread.newThreadLabel", undefined, locale)} openRequestNonce={modelPickerNonce}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+            {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /><ContextUsageRing key={viewId ?? "new"} provider={openingThread ? null : engineProvider} machine={card ? card.machine : newTarget.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></CloudModelSlot></div>}
           voice={{ scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
-          runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}
-          interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
+          runtimeMode={cloudStart ? undefined : runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}
+          interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled && !cloudStart}
           onToggleInteractionMode={() => { if (!openingThread) changeInteractionMode(interactionMode === "plan" ? "default" : "plan"); }}
           dropTargetKey={draftKey !== null ? `thread:${draftKey}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
           editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
-          attachments={editing === null && dock.active !== "question" ? uploads : null}
+          // A cloud start takes text. Files that the draft has already stay in sight, so a person can take them out.
+          showAttach={!cloudStart} attachments={editing === null && dock.active !== "question" && !(cloudStart && uploads.items.length === 0) ? uploads : null}
           contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
           send={dock.primary ?? sendButton} />
       </div>

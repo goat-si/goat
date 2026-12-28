@@ -24,7 +24,7 @@ import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, panelBadge, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, navigationKey = "", sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
+export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, panelBadge, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, navigationKey = "", sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; /** null: what is open has no terminal. */ bottom: El | null; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
   /** Hover and focus hints of the terminal drawer and right panel toggles, shown with the app tooltip (HintTooltip). */
   bottomHint?: string;
   panelHint?: string;
@@ -86,11 +86,11 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                 {stamp}
                 {sideChat}
                 {threadPanel}
-                <HintTooltip label={bottomHint} describe>
+                {bottom ? <HintTooltip label={bottomHint} describe>
                 <div {...bottom} className="goat2-chrome-btn">
                   <PanelBottomIcon size={16} />
                 </div>
-                </HintTooltip>
+                </HintTooltip> : null}
                 {!panelInline && <HintTooltip label={panelHint}><div {...panel} className="goat2-chrome-btn">
                   <PanelRightIcon size={16} />
                   {panelBadge}

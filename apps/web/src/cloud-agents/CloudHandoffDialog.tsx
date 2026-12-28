@@ -13,7 +13,7 @@ import { HandoffFiles } from "./HandoffFiles.tsx";
 import { SwitchBack, type HandedOver } from "./SwitchBack.tsx";
 import { isAnotherStart } from "./cloudAgentClient.ts";
 import { askGate } from "./cloudCheck.ts";
-import { handoffStarted, openCloudDialog, type HandoffRequest } from "./cloudDialogs.ts";
+import { closeCloudHandoff, handoffStarted, type HandoffRequest } from "./cloudHandoffState.ts";
 import { handoffBlock, handoffBranch, handoffId, HandoffChangedError, HandoffMissedError, HandoffRemoteError, pushAgain, pushHandoff, readHandoffPreview, resumeAfter, safeSelection, type HandoffResume } from "./cloudHandoff.ts";
 import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
 import { useCloudRead } from "./cloudReads.ts";
@@ -23,7 +23,9 @@ import { choiceGone, currentChoices, limitLost, type CloudChoices } from "./clou
 import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, sameCloudTarget, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
 import { oneAtATime } from "./oneAtATime.ts";
-import { choiceGoneMessage, limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
+import { choiceGoneMessage, limitMessage, promptBlock, startAndKeep, startRequest } from "./startCloudAgent.ts";
+import type { CloudSessionRef } from "../ui-state/uiState.ts";
+import { openCloudSession } from "./openCloudSession.ts";
 import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import "../i18n/groups/cloudAgents.ts";
 
@@ -76,6 +78,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const [unverified, setUnverified] = useState(false);
   const [asks, setAsks] = useState(0);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
+  const [session, setSession] = useState<CloudSessionRef | null>(null);
   const targetKey = target ? cloudTargetKey(target) : null;
 
   // The folder, once when the dialog opens and again on Try again. Nothing is written.
@@ -111,7 +114,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
     : [offered?.models.find((entry) => entry.id === made.model)?.label ?? made.model, made.effort].filter(Boolean).join(" · ");
   const overLimit = target !== null && limitLost(made, offered);
   const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
-  const close = () => { if (!busy && !switching) openCloudDialog(null); };
+  const close = () => { if (!busy && !switching) closeCloudHandoff(); };
 
   /** Stops before a step for a model or an effort that is gone, and shows what is left. Trying again is a choice then. */
   const stopForGoneChoice = (): boolean => {
@@ -133,13 +136,14 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
       return setTrouble({ message: t("cloudAgents.openStart.title") + " " + t("cloudAgents.openStart.help"), offer: "another" });
     }
     setStep("starting");
-    const answer = await startAndShow(client, input);
+    const answer = await startAndKeep(client, input);
     if (!answer.ok) {
       setStep("idle");
       return setTrouble({ message: answer.outcome === "refused" ? answer.message : t("cloudAgents.start.unknown"), offer: "retry" });
     }
     handoffStarted(request, request.thread ? { thread: request.thread, session: answer.value.id, machine: target.machine, provider: target.providerId, at: answer.value.createdAt } : null);
     setPrompt(undefined);
+    setSession({ id: answer.value.id, machine: target.machine });
     setStep("done");
   };
 
@@ -215,7 +219,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const choices = accounts.flatMap(accountRows).filter((row) => canPickAccount(row.standing));
   // Without the push, going back ends this handoff: its branch exists already. The task text stays in the composer.
   const back = home !== null && at !== null && !busy
-    ? <SwitchBack from={home} branch={at} paths={handed.paths} kept={handed.kept} disabled={busy} checkout={switchBack} onDone={() => { if (pushed) setAt(null); else openCloudDialog(null); }} /> : null;
+    ? <SwitchBack from={home} branch={at} paths={handed.paths} kept={handed.kept} disabled={busy} checkout={switchBack} onDone={() => { if (pushed) setAt(null); else closeCloudHandoff(); }} /> : null;
 
   if (step === "done") {
     return (
@@ -226,7 +230,10 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
             <DialogDescription>{t(at !== null ? "cloudAgents.handoff.doneMoved" : "cloudAgents.handoff.done", { branch })}</DialogDescription>
           </DialogHeader>
           {back ? <DialogPanel>{back}</DialogPanel> : null}
-          <DialogFooter><Button data-slot="dialog-action" onClick={close}>{t("cloudAgents.handoff.close")}</Button></DialogFooter>
+          <DialogFooter>
+            <Button variant="outline" onClick={close}>{t("cloudAgents.handoff.close")}</Button>
+            {session ? <Button data-slot="dialog-action" data-cloud-open-session="" onClick={() => { close(); openCloudSession(session); }}>{t("cloudAgents.session.open")}</Button> : null}
+          </DialogFooter>
         </DialogPopup>
       </Dialog>
     );
