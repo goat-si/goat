@@ -2385,6 +2385,9 @@
   "src/worktreeInventory.test.ts",
   "src/worktreeInventory.ts",
   "src/components/pullRequest/pullRequestDiffPathMatches.ts",
-  "src/components/pullRequest/pullRequestDiffPathMatches.test.ts"
+  "src/components/pullRequest/pullRequestDiffPathMatches.test.ts",
+  "src/project-servers/ProjectServerLogs.tsx",
+  "src/project-servers/ProjectServersCard.tsx",
+  "src/project-servers/ThreadServersRow.tsx"
  ]
 }
