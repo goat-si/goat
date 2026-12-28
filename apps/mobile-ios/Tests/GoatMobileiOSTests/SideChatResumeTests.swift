@@ -33,6 +33,7 @@ final class SideChatResumeTests: XCTestCase {
 
     private func connect(answering ids: [String] = [], capabilities: [String] = Host.newHost) async throws -> Host {
         let host = try await Host.connect(capabilities: capabilities)
+        await host.emit(Self.caughtUp)
         let answers = Answers(ids)
         host.fake.rpcResponder = { method, _ in
             guard method == "create_side_chat" else { return (true, "{}", nil) }
@@ -64,13 +65,18 @@ final class SideChatResumeTests: XCTestCase {
     }
 
     /// Runs the call while the host refuses the read of the thread's group.
-    private func refused<T: Sendable>(_ host: Host, _ message: String, _ call: @escaping @MainActor () async throws -> T) async throws -> T {
+    private func refused<T: Sendable>(
+        _ host: Host, _ message: String, code: String = "bad_frame", _ call: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
         let before = reads(host)
         let result = Task { try await call() }
         let request = try await host.sheetRequest(after: before)
-        await host.emit(["type": "error", "subId": try XCTUnwrap(request["subId"]), "code": "bad_frame", "message": message])
+        await host.emit(["type": "error", "subId": try XCTUnwrap(request["subId"]), "code": code, "message": message])
         return try await result.value
     }
+
+    /// The end of the first answer of a connection.
+    private static let caughtUp: [String: Any] = ["type": "cards_caught_up", "subId": "cards", "cursor": ["epoch": "e", "cardSeq": 1] as [String: Any]]
 
     private func starts(_ host: Host) -> Int { host.fake.recordedRPCs.filter { $0.method == "create_side_chat" }.count }
 
@@ -131,15 +137,49 @@ final class SideChatResumeTests: XCTestCase {
         await host.goAway()
         let next = await host.connectAgain()
         await next.sayHello(Host.newHost)
-        // What the first answer leaves out goes from the phone.
-        await next.emit(["type": "card_removed", "threadId": "talk"])
+        await next.emit(["type": "cards_changed", "subId": "cards", "cards": [Host.card("main-f")]])
+        await next.emit(Self.caughtUp)
+        XCTAssertFalse(host.client.frames.liveThreads().contains { $0.id == first.id }, "the first answer leaves it out")
         let again = try await reading(next, "main-f", pages: [[talk]]) { try await host.client.openSideChat(threadID: id) }
         XCTAssertEqual(again.id, first.id)
         XCTAssertEqual(starts(host), 0)
 
-        await next.emit(["type": "card_removed", "threadId": "talk"])
-        let afterItWasArchived = try await refused(next, "there is no such group") { try await host.client.openSideChat(threadID: id) }
+        await host.goAway()
+        let last = await next.connectAgain()
+        await last.sayHello(Host.newHost)
+        // It was archived meanwhile. The first answer is not complete, so the phone still has its card.
+        let afterItWasArchived = try await refused(last, "there is no such group") { try await host.client.openSideChat(threadID: id) }
         XCTAssertEqual(afterItWasArchived.id, Host.scoped("fresh"))
+    }
+
+    func testALinkedMachineThatIsTooOldToBeAskedStillOpensItsSideChats() async throws {
+        let host = try await connect(answering: ["r1", "r2"])
+        let id = HostScopedThreadID.format(environmentID: "node-old", threadID: "main-h")
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-h", node: "node-old")]])
+        func open() async throws -> String {
+            let thread = try await refused(host, "Old Mac runs an older GOAT 2; update it to open its groups", code: "remote_outdated") {
+                try await host.client.openSideChat(threadID: id)
+            }
+            return try host.client.resolveReadPageTarget(threadID: thread.id, machineID: nil).wireThreadID
+        }
+        let first = try await open()
+        XCTAssertEqual(first, "r1")
+        let again = try await open()
+        XCTAssertEqual(again, "r1", "without its card nothing says that it is gone")
+        XCTAssertEqual(starts(host), 1)
+    }
+
+    func testACardThatCameAfterThePageWasMadeStays() async throws {
+        let host = try await connect()
+        let id = Host.scoped("main-i")
+        var old = sideChat("talk", of: "main-i", created: "2026-12-28T09:00:00Z", answer: "Old"), new = old
+        old["appliedSeq"] = 3
+        new["appliedSeq"] = 9
+        new["latestAnswerExcerpt"] = "New"
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-i"), new]])
+        let found = try await reading(host, "main-i", pages: [[old]]) { try await host.client.openSideChat(threadID: id) }
+        XCTAssertEqual(found.id, Host.scoped("talk"))
+        XCTAssertEqual(host.client.frames.liveThreads().first { $0.id == found.id }?.previewText, "New")
     }
 
     func testWithoutAnAnswerNothingIsStarted() async throws {

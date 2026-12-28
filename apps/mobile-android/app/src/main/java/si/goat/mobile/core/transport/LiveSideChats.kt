@@ -31,19 +31,28 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         val scoped = runtime.resolveScopedThreadId(threadKey)
         val main = if (scoped.environmentId.isBlank()) HostScopedThreadId(runtime.activeEnvironmentId.orEmpty(), scoped.threadId) else scoped
         val last = lastOpened[main.compositeId]
-        val sides = held(main)
-        last?.let { sides[it.id] }?.takeIf { !it.card.isArchived }?.let { return CoreValueResult.Success(it.key) }
         val (host, machine) = runtime.resolveTransportAndMachine(main.environmentId)
-        if (host == null || !runtime.attachedSockets.containsKey(host)) return CoreValueResult.Failure(LiveLaunchedThreads.NOT_CONNECTED, isUnavailable = true)
+        val isConnected = host != null && runtime.attachedSockets.containsKey(host)
+        // Until the first answer of a connection is complete, a card on the phone can be of a side chat that was archived meanwhile.
+        val isCatchingUp = isConnected && runtime.firstCards.isCatchingUp(host)
+        val sides = if (isCatchingUp) HashMap() else held(main)
+        last?.let { sides[it.id] }?.takeIf { !it.card.isArchived }?.let { return CoreValueResult.Success(it.key) }
+        if (!isConnected) return CoreValueResult.Failure(LiveLaunchedThreads.NOT_CONNECTED, isUnavailable = true)
         val sendsOnlyActive = runtime.firstCards.sendsOnlyActive(host)
-        if (!runtime.firstCards.hasHello(host) || !(sendsOnlyActive || runtime.workspaceFlow.value.hostAnswers[host] == true)) {
-            return CoreValueResult.Failure(LiveLaunchedThreads.NOT_LOADED, isUnavailable = true)
-        }
+        val hasWholeList = !isCatchingUp && runtime.workspaceFlow.value.hostAnswers[host] == true
+        val tooEarly = CoreValueResult.Failure(LiveLaunchedThreads.NOT_LOADED, isUnavailable = true)
+        if (!runtime.firstCards.hasHello(host) || !(sendsOnlyActive || hasWholeList)) return tooEarly
+        var hadCard = last != null && runtime.clockMs() - last.openedAtMs >= CARD_WAIT_MS
         if (sendsOnlyActive) when (val read = read(main, host, machine?.optString("nodeId")?.ifBlank { null })) {
-            is CoreValueResult.Failure -> return read
-            is CoreValueResult.Success -> sides += read.value
+            is CoreValueResult.Success -> { sides += read.value; hadCard = true }
+            is CoreValueResult.Failure -> {
+                // The machine of the thread is linked and too old to be asked. The cards are all there is, and they lack the idle side
+                // chats. So a missing one says nothing about the last one.
+                if (read.errorCode != REMOTE_OUTDATED) return read
+                if (isCatchingUp) return tooEarly
+                hadCard = false
+            }
         }
-        val hadCard = last != null && (sendsOnlyActive || runtime.clockMs() - last.openedAtMs >= CARD_WAIT_MS)
         val id = DirectSideChatsUniFfi.resume(
             main.threadId, main.environmentId, sides.values.map { it.card }, last?.let { RustLastSideChat(it.id, hadCard) },
         ) ?: return CoreValueResult.Success(null)
@@ -73,13 +82,17 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
                 is CoreValueResult.Success -> page.value
             }
             val cards = answer.cards.filter { !it.isNull("sideChatOf") }
+            val fresh = ArrayList<JSONObject>()
             for (card in cards) {
                 val thread = runtime.readSheetCard(host, card) ?: continue
                 thread.metadata?.takeIf { isSideOf(it, main) }?.let { add(thread.thread, it, main, found) }
+                // A live card that came after the page was made is newer.
+                val isOld = thread.thread.id in runtime.frames.threadsListMetadata.value && thread.sequence < runtime.latestSeqForThread(thread.thread.id)
+                if (!isOld) fresh += card
             }
             val socketId = runtime.attachedSockets[host]?.socketId
-            if (cards.isNotEmpty() && socketId != null) {
-                runtime.frames.handleInboundFrame(host, socketId, JSONObject().put("type", "cards_changed").put("cards", JSONArray(cards)).toString())
+            if (fresh.isNotEmpty() && socketId != null) {
+                runtime.frames.handleInboundFrame(host, socketId, JSONObject().put("type", "cards_changed").put("cards", JSONArray(fresh)).toString())
             }
             val next = answer.before
             val goesOn = next != null && next != before
@@ -107,5 +120,6 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
     private companion object {
         /** A card that is not here by then is not on the way any more. */
         const val CARD_WAIT_MS = 30_000L
+        const val REMOTE_OUTDATED = "remote_outdated"
     }
 }

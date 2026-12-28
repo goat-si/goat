@@ -175,6 +175,9 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         return true
     }
 
+    /** Whether the list of this computer has not come yet on this connection. */
+    fun isCatchingUp(environmentId: String): Boolean = synchronized(unanswered) { environmentId in unanswered }
+
     /** Nobody waits for the list of this computer any more. [isHeard]: because it is on the screen. */
     private fun noteAnswer(environmentId: String, isHeard: Boolean = false) = publishUnanswered {
         val isNew = isHeard && heard.add(environmentId)

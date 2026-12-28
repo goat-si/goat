@@ -33,14 +33,26 @@ extension LiveGoatCoreClient {
         let parent = target.cacheScopedID, host = target.transportEnvironmentID
         let machine = HostScopedThreadID.environmentID(from: parent) ?? target.logicalEnvironmentID
         let last = lastSideChats.last(of: parent)
-        var threads = heldSideChats(of: target.wireThreadID, on: machine)
+        let socketID = lock.withLock { socketIDByEnv[host] } ?? ""
+        // Until the first answer of a connection is complete, a card on the phone can be of a side chat that was archived meanwhile.
+        let isCatchingUp = !socketID.isEmpty && self.isCatchingUp(environmentID: host)
+        var threads = isCatchingUp ? [:] : heldSideChats(of: target.wireThreadID, on: machine)
         if let last, let card = threads[Self.ownID(last.thread.id)], !card.isArchived { return card }
-        guard let socketID = lock.withLock({ socketIDByEnv[host] }), !socketID.isEmpty else { throw GoatCoreError.environmentOffline(environmentID: host) }
+        guard !socketID.isEmpty else { throw GoatCoreError.environmentOffline(environmentID: host) }
         let sendsOnlyActive = frames.fleetPages.supportsZeroIdle(for: host)
-        guard frames.fleetPages.hasHello(from: socketID, environmentID: host), sendsOnlyActive || !isCatchingUp(environmentID: host) else {
-            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The host didn't answer. Try again in a moment."))
+        let tooEarly = GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The host didn't answer. Try again in a moment."))
+        guard frames.fleetPages.hasHello(from: socketID, environmentID: host), sendsOnlyActive || !isCatchingUp else { throw tooEarly }
+        var hadCard = last?.awaitsCard == false
+        if sendsOnlyActive {
+            if let read = try await readSideChats(of: target) {
+                threads.merge(read) { $1 }
+                hadCard = true
+            } else {
+                // The cards are all there is, and they lack the idle side chats. So a missing one says nothing about the last one.
+                guard !isCatchingUp else { throw tooEarly }
+                hadCard = false
+            }
         }
-        if sendsOnlyActive { threads.merge(try await readSideChats(of: target)) { $1 } }
         let id = resumeSideChat(
             parentId: target.wireThreadID, machine: machine,
             cards: threads.map { id, thread in
@@ -49,7 +61,7 @@ extension LiveGoatCoreClient {
                     createdMs: thread.createdAt.map { Int64($0.timeIntervalSince1970 * 1000) }
                 )
             },
-            last: last.map { FfiLastSideChat(id: Self.ownID($0.thread.id), hadCard: sendsOnlyActive || !$0.awaitsCard) }
+            last: last.map { FfiLastSideChat(id: Self.ownID($0.thread.id), hadCard: hadCard) }
         )
         guard let id, let found = threads[id] ?? last?.thread else { return nil }
         lastSideChats.opened(found, of: parent)
@@ -65,8 +77,9 @@ extension LiveGoatCoreClient {
     }
 
     /// Reads the threads under the main thread on its machine. A host that sends only active cards first leaves idle side chats
-    /// out. Their cards join the thread cards, so the side chat has its header, and the host keeps them up to date.
-    private func readSideChats(of target: ReadPageTarget) async throws -> [String: ThreadSummary] {
+    /// out. Their cards join the thread cards, so the side chat has its header, and the host keeps them up to date. Nil when the
+    /// machine of the thread is linked and too old to be asked.
+    private func readSideChats(of target: ReadPageTarget) async throws -> [String: ThreadSummary]? {
         var found: [String: ThreadSummary] = [:], cursor: String?
         repeat {
             let cards = ReadCards()
@@ -81,11 +94,16 @@ extension LiveGoatCoreClient {
                 )
             } catch GoatCoreError.rpcFailure(let message) where isEmptySideChatPage(errorMessage: message) {
                 return found
+            } catch let refusal as LiveStructuredRPCError where refusal.reason == LiveGroupsAndJobsStore.outdatedMachine {
+                return nil
             }
             for item in page.threads where item.thread.sideChatOfThreadID.map(Self.ownID) == target.wireThreadID { found[Self.ownID(item.id)] = item.thread }
-            if !cards.all.isEmpty {
+            // A live card that came after the page was made is newer.
+            let old = Set(page.threads.filter { $0.sequence < heldReadTarget(scopedID: $0.id)?.sequence ?? 0 }.map { Self.ownID($0.id) })
+            let fresh = cards.all.filter { card in (card["id"] as? String).map { !old.contains($0) } ?? false }
+            if !fresh.isEmpty {
                 frames.handleInboundFrame(
-                    environmentID: target.transportEnvironmentID, rawJSON: "", preParsedRoot: ["type": "cards_changed", "cards": cards.all],
+                    environmentID: target.transportEnvironmentID, rawJSON: "", preParsedRoot: ["type": "cards_changed", "cards": fresh],
                     machineNameLookup: machineDisplayName(for:)
                 )
             }

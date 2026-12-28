@@ -146,6 +146,43 @@ class SideChatResumeTest {
     }
 
     @Test
+    fun aTapBeforeTheFirstAnswerDoesNotTrustAnOldCard() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        phone.host.disconnect()
+        phone.host.cards.getValue(null).getValue("talk").put("archivedAt", "2026-12-28T10:00:00Z")
+        phone.host.reconnect()
+        assertTrue("its card is still here", "$ENV::talk" in phone.shown)
+        assertEquals("$ENV::new-1", phone.open())
+    }
+
+    @Test
+    fun aLinkedMachineThatIsTooOldToBeAskedStillOpensItsSideChats() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main", node = REMOTE) { put("status", "running") }
+        phone.host.outdated += REMOTE
+        phone.host.answer()
+        assertEquals("$REMOTE::new-1", phone.open("$REMOTE::main"))
+        assertEquals("without its card nothing says that it is gone", "$REMOTE::new-1", phone.open("$REMOTE::main"))
+        assertEquals(1, phone.starts.size)
+    }
+
+    @Test
+    fun aCardThatCameAfterThePageWasMadeStays() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Old")
+        phone.host.answer()
+        phone.host.change("talk") { put("latestAnswerExcerpt", "New") }
+        phone.host.cards.getValue(null).getValue("talk").put("latestAnswerExcerpt", "Old").put("appliedSeq", 1)
+        assertEquals("$ENV::talk", phone.open())
+        assertEquals("New", phone.host.computer.client.workspace.value.threads.first { it.id == "$ENV::talk" }.lastMessagePreview)
+    }
+
+    @Test
     fun withoutAnAnswerNothingIsStarted() = runTest {
         val phone = Phone(this)
         phone.host.thread("main")

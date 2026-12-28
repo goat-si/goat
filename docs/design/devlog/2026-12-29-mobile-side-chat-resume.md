@@ -25,6 +25,10 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 - "there is no such group" means that the thread has no side chat. Any other refusal, a timeout or a lost connection shows the
   error and starts nothing. The host has no code for the missing group, so `zero_idle_tests.rs` holds the message.
 - An older host sends every side chat with its first answer. Until that answer is complete the app starts nothing.
+- (review) A linked machine without `group_rollups/1` cannot be asked: the hub answers `remote_outdated`. The app then goes by the
+  side chat opened last and the cards it has, as before this change.
+- (review) Until the first answer of a connection is complete, cards already on the phone do not count. A side chat that was archived
+  while the phone was away does not open again. A card in the group page does not replace a newer one.
 - Android's Inbox had its own lookup, which took the newest side chat even when it was empty. It uses the shared rule now, and the
   old lookup is deleted.
 
@@ -50,3 +54,6 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 
 - A side chat the person moved under another thread is not in the group of its main thread. If it is idle, the phone does not find
   it after a restart and starts a new one.
+- The same happens after a restart with an idle side chat on a linked machine without `group_rollups/1`, until it is updated.
+- The read has no filter for side chats, so it goes through every thread under the main thread, 100 at a time. With thousands of
+  them the tap waits.

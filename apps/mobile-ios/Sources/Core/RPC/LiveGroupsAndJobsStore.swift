@@ -37,6 +37,9 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     private struct Coordinator { var counts = LaunchedGroupCounts(), groups: [CountedGroup] = [] }
 
+    /// The code of a refusal for a linked machine that runs an older GOAT 2. Only an update there helps.
+    static let outdatedMachine = "remote_outdated"
+
     private struct PageWait {
         let environmentID: String
         let parse: @Sendable ([String: Any]) -> LaunchedThread?
@@ -308,7 +311,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
             )))
         case "error":
             let message = LiveHostCatalogStore.nonEmpty(root["message"]) ?? GoatL10n.sourceText("The computer could not list these threads.")
-            failPage(subID: subID, GoatCoreError.rpcFailure(message: message))
+            let isOutdated = root["code"] as? String == Self.outdatedMachine
+            failPage(subID: subID, isOutdated ? LiveStructuredRPCError(reason: Self.outdatedMachine, message: message) : GoatCoreError.rpcFailure(message: message))
         default: break
         }
         return true
