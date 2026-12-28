@@ -39,15 +39,13 @@ pub(super) async fn start(
     let mut params = Map::new();
     let (method, refused) = match command {
         CodexGoalCommand::Show => {
-            return answered(inner, settings, inner.read_goal().await.map(drop));
+            return control(inner, settings, None).await;
         }
         CodexGoalCommand::Pause => {
-            let done = inner.goal_control(GoalControlAction::Pause).await;
-            return answered(inner, settings, done.map(drop));
+            return control(inner, settings, Some(GoalControlAction::Pause)).await;
         }
         CodexGoalCommand::Clear => {
-            let done = inner.goal_control(GoalControlAction::Clear).await;
-            return answered(inner, settings, done.map(drop));
+            return control(inner, settings, Some(GoalControlAction::Clear)).await;
         }
         CodexGoalCommand::Resume => ("goal/resume", "Muse has no paused goal to resume"),
         CodexGoalCommand::Set(objective) => {
@@ -101,13 +99,15 @@ pub(super) async fn start(
     turn.admitted = true;
     if let Some(native) = &native {
         turn.native.clone_from(native);
+        // A wake turn it took over is stopped as the turn itself, not once more as a joined one.
+        turn.joined.remove(native);
     }
     if !stopped {
         inner.turn_started(settings.run_id.clone(), &id);
     }
     if native.is_none() {
         // The goal is kept and no turn works on it. One that starts later is offered as background work.
-        inner.end_idle_turn(&mut state);
+        inner.end_idle_turn(&mut state, stopped);
         return TurnStartResult::Accepted { turn_id: id };
     }
     drain(inner, &mut state, &id);
@@ -122,12 +122,25 @@ fn is_remote(error: &MspError, expected: &str) -> bool {
     matches!(error, MspError::Remote { kind, .. } if kind == expected)
 }
 
-/// A command that starts no work: its run ends with the answer.
-fn answered(
+/// A command that starts no work: its run ends with the answer. No action reads the goal. A stop ends the
+/// wait, as a change that Muse already has cannot be taken back.
+async fn control(
     inner: &Arc<Inner>,
     settings: &TurnSettings,
-    done: Result<(), EngineError>,
+    action: Option<GoalControlAction>,
 ) -> TurnStartResult {
+    let cancel = start_cancel(inner);
+    let answer = async {
+        match action {
+            Some(action) => inner.goal_control(action).await.map(drop),
+            None => inner.read_goal().await.map(drop),
+        }
+    };
+    let done = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return declined(STOPPED_EARLY),
+        done = answer => done,
+    };
     if let Err(error) = done {
         return declined(&match error {
             EngineError::Unavailable(reason)
@@ -142,23 +155,23 @@ fn answered(
     }
     let id = mint_command_id();
     inner.turn_started(settings.run_id.clone(), &id);
-    inner.finish_idle(&id);
+    inner.finish_idle(&id, "done");
     TurnStartResult::Accepted { turn_id: id }
 }
 
 impl Inner {
-    fn finish_idle(&self, turn_id: &str) {
-        let outcome = json!({ "type": "done" });
+    fn finish_idle(&self, turn_id: &str, outcome: &str) {
+        let outcome = json!({ "type": outcome });
         self.emit(json!({ "type": "turn_finished", "turnId": turn_id, "outcome": outcome }));
     }
 
     /// Ends the turn before any work ran in it. What arrived meanwhile is handled as if there were none.
-    fn end_idle_turn(self: &Arc<Self>, state: &mut State) {
+    fn end_idle_turn(self: &Arc<Self>, state: &mut State, stopped: bool) {
         let Some(turn) = state.active.take() else {
             return;
         };
         turn.finish();
-        self.finish_idle(&turn.id);
+        self.finish_idle(&turn.id, if stopped { "interrupted" } else { "done" });
         for (method, params) in turn.queue {
             self.replay(state, &method, params);
         }

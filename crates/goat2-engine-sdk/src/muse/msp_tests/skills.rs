@@ -123,7 +123,9 @@ async fn a_folders_skills_follow_the_hosts_trust_in_it() {
         assert!(names(&skills).contains(&"mine"));
         let [(args, cwd)] = runs(&fixture).try_into().unwrap();
         assert_eq!(args.iter().any(|arg| arg == "--trust-workspace"), trusted);
-        assert_eq!(cwd == folder, trusted, "{cwd:?}");
+        // Not in the host's own folder either: that can be an untrusted one.
+        let neutral = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert_eq!(cwd, if trusted { folder } else { neutral });
     }
 }
 
@@ -250,4 +252,45 @@ async fn a_muse_without_a_skill_list_keeps_its_session() {
     assert!(!events.iter().any(catalog));
     assert!(!handle.session.is_exited());
     handle.session.shutdown().await;
+}
+#[tokio::test]
+async fn project_skills_need_trust_in_every_folder_of_the_thread() {
+    let fixture = Fixture::new(json!({
+        "results": { "skill/list": session_rows() },
+        "after": { "turn/start": [[changed("skill/changed", "$sessionId")]] },
+    }));
+    let first = fixture.root.clone();
+    let only_first = WorkspaceTrust::new(move |path: &Path| path == first);
+    let mut spec = fixture.spec(RuntimeMode::FullAccess);
+    spec.engine.additional_workspace_roots = Some(vec!["/somewhere/else".into()]);
+    let factory = MuseFactory::new().with_workspace_trust(only_first);
+    let mut handle = factory.start(spec).await.unwrap();
+    start_turn(&handle, "hello", RuntimeMode::FullAccess).await;
+    let events = until(&mut handle, catalog).await;
+    let Some(EngineEvent::ProviderCatalog { skills, .. }) = events.last() else {
+        unreachable!()
+    };
+    assert_eq!(names(skills), ["fix", "acme:ship"]);
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_probe_shows_no_secret_and_no_private_home() {
+    let home = "/data/provider-homes/muse-2";
+    let mut scenario = listing();
+    scenario["skills"]["skills"] = json!([
+        { "id": "a", "name": "a", "scope": "user", "description": format!("uses {SECRET} in {home}"),
+          "path": format!("{home}/muse/skills/a/SKILL.md") },
+        { "id": SECRET, "scope": "user" },
+    ]);
+    let fixture = Fixture::new(scenario);
+    let mut target = fixture.target();
+    let env = &mut target.launch.as_mut().unwrap().env;
+    env.insert("XDG_CONFIG_HOME".into(), home.into());
+    let probe = MuseFactory::new().probe_instance(&target).await.unwrap();
+    let skills = probe.skills.unwrap();
+    assert_eq!(names(&skills), ["a"]);
+    assert_eq!(skills[0].path, "muse:skill:a");
+    let shown = format!("{skills:?}");
+    assert!(!shown.contains(SECRET) && !shown.contains(home), "{shown}");
 }

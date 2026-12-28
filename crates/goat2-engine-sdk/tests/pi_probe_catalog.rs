@@ -79,3 +79,22 @@ async fn a_failed_command_read_says_nothing_about_skills_and_keeps_compact() {
         assert_eq!(commands[0].name, "compact", "{id}");
     }
 }
+#[tokio::test]
+async fn an_answer_without_a_command_list_says_nothing_about_skills() {
+    for (profile, id) in PROFILES {
+        for answer in ["{}", r#"{"commands":"none"}"#] {
+            let target = target(id, "FAKE_PI_COMMANDS", answer.into());
+            let probe = PiFactory::new(profile)
+                .probe_instance(&target)
+                .await
+                .unwrap();
+            assert_eq!(probe.skills, None, "{id} {answer}");
+        }
+        let target = target(id, "FAKE_PI_COMMANDS", r#"{"commands":[]}"#.into());
+        let probe = PiFactory::new(profile)
+            .probe_instance(&target)
+            .await
+            .unwrap();
+        assert_eq!(probe.skills, Some(vec![]), "{id}");
+    }
+}

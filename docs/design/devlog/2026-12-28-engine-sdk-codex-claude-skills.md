@@ -25,10 +25,12 @@ Adapter crates only: `goat2-engine-sdk`, `goat2-engine-codex` and `goat2-engine-
   Muse's project skills. The session folder's own `.claude/skills` stays listed then, as before, and goes once the host
   calls the workspace untrusted. Each crate has its own small type, since a shared one would change `goat2-engine-api`.
 - **Claude** reads `.claude/skills` of up to eight parents, to the repository root and never the home folder or above it.
-  Outside a repository there is no walk: a parent can belong to somebody else. An untrusted project also loses its
+  Outside a repository there is no walk: a parent can belong to somebody else. A linked folder has the parents of the real
+  one, where Claude runs. An untrusted project also loses its
   settings files and the plugins installed for it.
-- **Muse** never runs in an untrusted folder for this, never gets `--trust-workspace` there, and rows of a project or of a
+- **Muse** runs in the temporary folder instead of an untrusted one for this, without `--trust-workspace`, and rows of a project or of a
   scope this build does not know are left out. A list that cannot be read says nothing: the host keeps what it shows.
+  A session with several folders shows project skills only when all of them are trusted, since a row does not name its folder.
 - **`/goal` on Muse** goes out as `goal/set`, `goal/resume`, `goal/pause` or `goal/clear`, so the command it advertises works.
 - **Codex**: "never pick this skill by itself" becomes `userInvocationOnly`. `userInvocable: false` would hide it from the
   person. Plugin names come from local marketplaces only, within 3 seconds, and else from the plugin id.
@@ -46,6 +48,11 @@ Linux x64.
 - Failed before, pass after: the tests of `tests/pi_probe_catalog.rs`, `muse/msp_tests/skills.rs`, the three `/goal` tests of
   `muse/msp_tests/goals.rs`, `tests/plugin_skills.rs` (all but its schema check) and five of `tests/skill_ancestors.rs`. The
   other three there pin limits that already held.
+- Real Codex CLI 0.180.0 in an empty home: the workspace probe gave each skill its harness and the plugin's skill its plugin.
+- Independent review (`gpt-6.1-terra`, xhigh), round 1 on `b8e37d7766`: 0 P0, 7 P1, 1 P2. Each got a test that failed first, then
+  the fix: the folder Muse runs in, trust in every folder of a session, secrets and private homes in Muse's list, settings of an
+  untrusted repository root, a taken-over wake turn stopped twice, a stop during a goal command, a Pi answer without a list, and
+  the parents of a linked folder.
 - NOT RUN: a real Muse, Pi, OmO, MHC or Claude Code, macOS, Windows, CI.
 
 ## Open Gaps

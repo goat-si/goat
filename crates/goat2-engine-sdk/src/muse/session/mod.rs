@@ -51,6 +51,7 @@ use scrub::Scrubber;
 use state::State;
 use stream::DeltaStage;
 
+pub(in crate::muse) use start::environment_secrets;
 pub(crate) use start::start_session;
 
 /// index.ts `command`: every session command is bounded at 30 s.

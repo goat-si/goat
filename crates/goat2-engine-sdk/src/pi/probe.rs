@@ -465,9 +465,11 @@ pub(super) async fn probe(
     probe.auth.uses_stored_gemini_key = uses_stored_gemini_key(&inventory).then_some(true);
     let catalog = parse_commands(commands.as_ref());
     probe.slash_commands = Some(catalog.slash_commands.clone());
-    // A failed read is not an empty list: the host keeps the skills it shows.
+    // An answer without a list is not an empty one: the host keeps the skills it shows.
     probe.skills = commands
-        .is_some()
+        .as_ref()
+        .and_then(|data| data.get("commands"))
+        .is_some_and(Value::is_array)
         .then(|| provider_skills(profile, &catalog.skills));
     Ok((probe, ProbeCatalogUpdate::Listed(catalog), program))
 }

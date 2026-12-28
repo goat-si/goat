@@ -51,8 +51,8 @@ pub(super) async fn is_trusted(trust: Option<&WorkspaceTrust>, folder: &Path) ->
     )
 }
 
-/// The skills Muse finds in `folder`. In an untrusted one Muse never runs, and only the person's skills
-/// are listed. None: they could not be read.
+/// The skills Muse finds in `folder`. For an untrusted one Muse runs elsewhere, and only the person's
+/// skills are listed. None: they could not be read.
 pub(super) async fn discover_in(
     launch: &MuseLaunch,
     folder: &Path,
@@ -68,7 +68,10 @@ pub(super) async fn discover(
     trusted_folder: Option<PathBuf>,
 ) -> Option<Vec<ServerProviderSkill>> {
     let trusted = trusted_folder.is_some();
-    let mut launch = launch.clone().with_cwd(trusted_folder);
+    let hidden = Hidden::of(launch);
+    // The host's own folder can be an untrusted project too, so without a trusted one Muse runs in none.
+    let folder = trusted_folder.unwrap_or_else(std::env::temp_dir);
+    let mut launch = launch.clone().with_cwd(Some(folder));
     // The person's launch arguments may name it too: only the host's policy decides here.
     launch
         .args
@@ -86,13 +89,68 @@ pub(super) async fn discover(
         match run(&command, left, MAX_OUTPUT).await {
             Ok(done) if done.succeeded => {
                 let answer: Value = serde_json::from_slice(&done.stdout).ok()?;
-                return from_cli(&answer, trusted);
+                return from_cli(&answer, trusted).map(|skills| hidden.keep_out_of(skills));
             }
             Err(RunError::TimedOut) => return None,
             Ok(_) | Err(RunError::NotFound | RunError::Spawn) => {}
         }
     }
     None
+}
+
+/// What the probe never shows: the launch's secrets, and the folders of an instance with a home of its own.
+struct Hidden {
+    secrets: Vec<String>,
+    homes: Vec<String>,
+}
+
+impl Hidden {
+    fn of(launch: &MuseLaunch) -> Self {
+        let is_home = |key: &str| {
+            ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+        };
+        let mut homes = Vec::new();
+        for (_, home) in launch.env.iter().filter(|(key, _)| is_home(key)) {
+            let real = std::fs::canonicalize(home).ok();
+            homes.extend(real.map(|real| real.to_string_lossy().into_owned()));
+            homes.push(home.clone());
+        }
+        homes.retain(|home| home.trim().len() > 1);
+        Self {
+            secrets: super::session::environment_secrets(launch),
+            homes,
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = &String> {
+        self.secrets.iter().chain(&self.homes)
+    }
+
+    fn keep_out_of(&self, mut skills: Vec<ServerProviderSkill>) -> Vec<ServerProviderSkill> {
+        let shows = |text: &str| self.values().any(|value| text.contains(value.as_str()));
+        skills.retain(|skill| !shows(&skill.name));
+        for skill in &mut skills {
+            if shows(&skill.path) {
+                skill.path = unnamed_path(&skill.name);
+            }
+            for text in [&mut skill.description, &mut skill.display_name]
+                .into_iter()
+                .flatten()
+            {
+                for value in self.values() {
+                    *text = text.replace(value.as_str(), "[redacted]");
+                }
+            }
+        }
+        skills
+    }
+}
+
+/// Stands for a file that Muse does not name or that is not shown.
+fn unnamed_path(name: &str) -> String {
+    format!("muse:skill:{name}")
 }
 
 fn text(row: &Value, key: &str) -> Option<String> {
@@ -122,7 +180,7 @@ fn collect(
 fn skill(name: String, shown: Option<String>, plugin: Option<String>) -> ServerProviderSkill {
     ServerProviderSkill {
         display_name: shown.filter(|shown| *shown != name),
-        path: format!("muse:skill:{name}"),
+        path: unnamed_path(&name),
         name,
         enabled: true,
         source: Some(SkillSource::Agents),

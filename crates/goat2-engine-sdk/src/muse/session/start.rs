@@ -118,7 +118,7 @@ fn secret_name(key: &str) -> bool {
 
 /// The engine helper's redactor also held every secret-named variable of its environment and of the
 /// instance's launch env (redact.ts `collectOrderedSecrets`); the native driver keeps that coverage.
-fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
+pub(in crate::muse) fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
     std::env::vars()
         .chain(launch.env.iter().cloned())
         .filter(|(key, value)| {

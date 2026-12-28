@@ -193,6 +193,7 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
         paths.push((cwd.join(".claude/settings.local.json"), false, false));
         if let Some(root) = repo_root(cwd)
             && root != *cwd
+            && !o.distrusts(&root)
         {
             paths.push((root.join(".claude/settings.local.json"), false, false));
         }

@@ -11,10 +11,14 @@ const MAX_LEVELS: usize = 8;
 /// parent can belong to somebody else, and none without the host's word that each one is trusted. The
 /// home folder and everything above it are left out: its skills are the person's, not a project's.
 pub(super) fn folders(o: &DiscoveryOptions, cwd: &Path) -> Vec<PathBuf> {
-    let (Some(trust), Some(root)) = (&o.workspace_trust, repo_root(cwd)) else {
+    // Claude runs in the real folder, so a linked one has the parents of what it links to.
+    let cwd = fs::canonicalize(cwd).map_or_else(
+        |_| lexical(cwd),
+        |real| goat2_engine_api::verbatim::plain_path(&real).into_owned(),
+    );
+    let (Some(trust), Some(root)) = (&o.workspace_trust, repo_root(&cwd)) else {
         return Vec::new();
     };
-    let cwd = lexical(cwd);
     if cwd == root {
         return Vec::new();
     }

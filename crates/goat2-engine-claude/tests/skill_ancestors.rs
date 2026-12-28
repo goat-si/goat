@@ -205,3 +205,35 @@ fn a_plugin_enabled_for_an_untrusted_project_is_left_out() {
     let distrust = Some(WorkspaceTrust::new(|_| false));
     assert_eq!(names(&f.options("home", "repo", distrust)), []);
 }
+#[test]
+fn settings_of_an_untrusted_repository_root_are_not_read() {
+    let f = Fixture::new();
+    f.repository("repo");
+    f.skill("repo/app", "own");
+    fs::create_dir_all(f.0.join("repo/.claude")).unwrap();
+    fs::write(
+        f.0.join("repo/.claude/settings.local.json"),
+        r#"{"skillOverrides":{"own":"off"}}"#,
+    )
+    .unwrap();
+    let root = f.0.join("repo");
+    let trust = WorkspaceTrust::new(move |path: &Path| path != root);
+    let skills = discover(&f.options("home", "repo/app", Some(trust)));
+    assert!(skills[0].enabled, "{skills:?}");
+    assert!(!discover(&f.options("home", "repo/app", trusted()))[0].enabled);
+}
+
+/// Claude runs in the real folder, so its parents are the ones Claude walks.
+#[cfg(unix)]
+#[test]
+fn a_linked_session_folder_walks_the_parents_of_the_real_one() {
+    let f = Fixture::new();
+    f.repository("real");
+    f.skill("real", "real-root");
+    f.repository("other");
+    f.skill("other", "other-root");
+    fs::create_dir_all(f.0.join("real/app")).unwrap();
+    std::os::unix::fs::symlink(f.0.join("real/app"), f.0.join("other/link")).unwrap();
+    let options = f.options("home", "other/link", trusted());
+    assert_eq!(found(&options), pairs(&[("real-root", "real")]));
+}

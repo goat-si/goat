@@ -60,8 +60,12 @@ impl Inner {
 
     /// None when Muse cannot say: the catalog the host shows stays.
     async fn read_skills(&self) -> Option<Vec<ServerProviderSkill>> {
-        let folder = Path::new(self.config.workspace_roots.first()?);
-        let trusted = skills::is_trusted(self.config.workspace_trust.as_ref(), folder).await;
+        // A row does not say which folder it is from, so one untrusted folder leaves all of them out.
+        let mut trusted = true;
+        for folder in &self.config.workspace_roots {
+            let trust = self.config.workspace_trust.as_ref();
+            trusted = trusted && skills::is_trusted(trust, Path::new(folder)).await;
+        }
         let params = json!({ "sessionId": self.engine_ref });
         let answer = self
             .client

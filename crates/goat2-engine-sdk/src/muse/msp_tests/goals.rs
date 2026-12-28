@@ -339,3 +339,73 @@ async fn a_refused_goal_is_declined_and_the_next_prompt_runs() {
         handle.session.shutdown().await;
     }
 }
+async fn sent(fixture: &Fixture, method: &str) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while fixture.frames(method).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{method} was not sent"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_goal_taken_over_by_running_work_is_stopped_once() {
+    let wake = frame("turn/started", json!({ "turnId": "wake" }));
+    let fixture = Fixture::new(json!({
+        "results": { "goal/set": { "status": "accepted", "turnId": "wake" } },
+        "after": { "turn/start": [[completed(), wake]] },
+    }));
+    let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+    start_turn(&handle, "hello", RuntimeMode::FullAccess).await;
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let turn = start_turn(&handle, "/goal ship it", RuntimeMode::FullAccess).await;
+    handle.session.interrupt(&turn).await.unwrap();
+    let events = until(&mut handle, finished).await;
+    let outcome = TurnOutcome::Interrupted;
+    let expected = EngineEvent::TurnFinished {
+        turn_id: turn,
+        outcome,
+    };
+    assert_eq!(events.last(), Some(&expected));
+    let stops = fixture.frames("turn/interrupt");
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert_eq!(stops[0]["turnId"], "wake");
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_while_muse_answers_a_goal_command_ends_the_run_as_stopped() {
+    let settings = settings(RuntimeMode::FullAccess);
+    for (text, method) in [("/goal pause", "goal/pause"), ("/goal ship it", "goal/set")] {
+        let fixture = Fixture::new(json!({
+            "delayMs": { method: 1500 },
+            "after": { "goal/pause": [[changed(goal("paused"))]] },
+            "results": { "goal/set": { "status": "accepted" } },
+        }));
+        let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+        let stop = async {
+            sent(&fixture, method).await;
+            handle.session.interrupt("").await.unwrap();
+        };
+        let (started, ()) = tokio::join!(handle.session.start_turn(input(text), &settings), stop);
+        match started {
+            TurnStartResult::Declined { reason } => {
+                assert_eq!(reason, "Muse turn was stopped before it started", "{text}");
+            }
+            TurnStartResult::Accepted { turn_id } => {
+                let events = until(&mut handle, finished).await;
+                let outcome = TurnOutcome::Interrupted;
+                let expected = EngineEvent::TurnFinished { turn_id, outcome };
+                assert_eq!(events.last(), Some(&expected), "{text}");
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+        assert!(!handle.session.has_pending_background_work(), "{text}");
+        handle.session.shutdown().await;
+    }
+}
