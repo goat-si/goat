@@ -2,6 +2,7 @@
 import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { AsideDiagnosticsPanel } from "./AsideDiagnosticsPanel.tsx";
 import { Button, ErrorLine, FAINT, Row, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
@@ -166,6 +167,13 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
           </Row>
         );
       })}
+
+      <AsideDiagnosticsPanel
+        instanceId={instanceId}
+        config={config}
+        busy={busy}
+        patch={patch}
+      />
     </>
   );
 }

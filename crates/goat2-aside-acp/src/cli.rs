@@ -18,6 +18,10 @@ use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
     SessionSelection,
 };
+pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
+use crate::cli_discovery::{
+    parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
+};
 pub use crate::cli_stderr::StderrLineParser;
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
@@ -29,6 +33,9 @@ const USAGE_TIMEOUT_SECS: u64 = 19;
 
 /// Longest wait for `aside skills list`.
 const SKILLS_TIMEOUT_SECS: u64 = 5;
+
+/// Longest wait for read-only discovery commands (`account list`, `host list`, `host profiles`).
+const DISCOVERY_TIMEOUT_SECS: u64 = 6;
 
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
@@ -62,6 +69,8 @@ pub struct CliTurnResult {
 }
 
 fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Command, AsideError> {
+    goat2_engine_api::vault_fence::refuse_unasked()
+        .map_err(|e| AsideError::internal(e.to_string()))?;
     let mut cmd = Command::new(&cfg.aside_bin);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
@@ -197,6 +206,24 @@ pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<()
     run_short_command(cfg, &args, 10).await.map(|_| ())
 }
 
+fn push_checked_account_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Result<(), AsideError> {
+    if let Some(account) = cfg.account_selector() {
+        let safe = validate_cli_selector("account", account)?;
+        args.push("--account".to_owned());
+        args.push(safe.to_owned());
+    }
+    Ok(())
+}
+
+fn push_checked_host_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Result<(), AsideError> {
+    if let Some(host) = cfg.host.as_deref() {
+        let safe = validate_cli_selector("host", host)?;
+        args.push("--host".to_owned());
+        args.push(safe.to_owned());
+    }
+    Ok(())
+}
+
 /// `aside skills list --json`, the skills Aside itself reports.
 pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideError> {
     let mut args = ["skills", "list", "--json"].map(str::to_owned).to_vec();
@@ -207,6 +234,35 @@ pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideErro
     let output = finish_short_command(cfg, cmd, SKILLS_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
+}
+
+async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
+    let mut cmd = build_aside_command(cfg, None)?;
+    cmd.args(args).kill_on_drop(true);
+    let output = finish_short_command(cfg, cmd, DISCOVERY_TIMEOUT_SECS).await?;
+    serde_json::from_str(output.trim())
+        .map_err(|_| AsideError::internal("aside CLI discovery did not answer with JSON"))
+}
+
+/// Bounded read-only `aside account list --json`, returning strictly non-secret selectors/labels.
+pub async fn list_accounts(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredAccount>, AsideError> {
+    let args = ["account", "list", "--json"].map(str::to_owned);
+    Ok(parse_accounts_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// Bounded read-only `aside host list --json`, returning strictly non-secret host IDs/labels.
+pub async fn list_hosts(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredHost>, AsideError> {
+    let mut args = ["host", "list", "--json"].map(str::to_owned).to_vec();
+    push_checked_account_flag(cfg, &mut args)?;
+    Ok(parse_hosts_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// Bounded read-only `aside host profiles --json`, returning strictly non-secret profile IDs/labels.
+pub async fn list_profiles(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredProfile>, AsideError> {
+    let mut args = ["host", "profiles", "--json"].map(str::to_owned).to_vec();
+    push_checked_account_flag(cfg, &mut args)?;
+    push_checked_host_flag(cfg, &mut args)?;
+    Ok(parse_profiles_json(&run_discovery_json(cfg, &args).await?))
 }
 
 async fn run_short_command(

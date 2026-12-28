@@ -20,6 +20,7 @@ layer = 6
 test-support = []
 
 [dependencies]
+goat2-aside-acp.workspace = true
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
