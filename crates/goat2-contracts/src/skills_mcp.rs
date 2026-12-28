@@ -510,7 +510,7 @@ impl SkillSource {
 
 /// One discovered skill across workspace, host-managed `<dataDir>/skills`, user-global skill
 /// roots, or named built-in skills (v1 `ServerProviderSkill` shape, backward-compatible).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSkillEntry {
     /// Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for
@@ -605,6 +605,16 @@ pub struct GlobalSkillEntry {
     #[ts(optional)]
     #[schemars(with = "Vec<SkillSource>")]
     pub also_in: Option<Vec<SkillSource>>,
+    /// Canonical harness identifier (e.g. `"codex"`, `"grok"`). A harness without its own
+    /// `SkillSource` sends `source: "agents"` plus this, so older readers still decode the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness_id: Option<String>,
+    /// Other harness identifiers whose skill collapsed onto the same `realpath` or identical
+    /// `(slug, content_hash)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub also_in_harnesses: Option<Vec<String>>,
 }
 
 /// Result of `rescan_global_skills` and `remove_global_skill`.

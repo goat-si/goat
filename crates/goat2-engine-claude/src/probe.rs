@@ -283,6 +283,7 @@ async fn discover_skills(
                     short_description: None,
                     user_invocation_only: skill.user_invocation_only.then_some(true),
                     user_invocable: (!skill.user_invocable).then_some(false),
+                    ..Default::default()
                 })
             })
             .collect()

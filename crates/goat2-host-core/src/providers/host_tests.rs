@@ -30,14 +30,9 @@ mod workspace_inventory_tests {
     fn skill(name: &str) -> ServerProviderSkill {
         ServerProviderSkill {
             name: name.into(),
-            description: None,
             path: format!("/{name}"),
-            scope: None,
             enabled: true,
-            display_name: None,
-            short_description: None,
-            user_invocation_only: None,
-            user_invocable: None,
+            ..Default::default()
         }
     }
     fn result(

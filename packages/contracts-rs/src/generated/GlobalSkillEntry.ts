@@ -58,4 +58,14 @@ pluginName?: string,
  * Other harness `SkillSource`s that pointed to the exact same canonical `realpath` (symlink)
  * or identical `(slug, content_hash)` when collapsed.
  */
-alsoIn?: Array<SkillSource>, };
+alsoIn?: Array<SkillSource>,
+/**
+ * Canonical harness identifier (e.g. `"codex"`, `"grok"`). A harness without its own
+ * `SkillSource` sends `source: "agents"` plus this, so older readers still decode the entry.
+ */
+harnessId?: string,
+/**
+ * Other harness identifiers whose skill collapsed onto the same `realpath` or identical
+ * `(slug, content_hash)`.
+ */
+alsoInHarnesses?: Array<string>, };
