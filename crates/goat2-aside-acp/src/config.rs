@@ -31,6 +31,8 @@ pub struct AsideAcpConfig {
     pub state_dir: PathBuf,
     /// Optional path to user-managed `models.toml` for custom providers/models in CLI mode.
     pub models_config_path: PathBuf,
+    /// Aside Desktop's data folder (`ASIDE_HOME`, default `~/.aside`), read for local models only.
+    pub aside_home: Option<PathBuf>,
 }
 
 impl fmt::Debug for AsideAcpConfig {
@@ -45,6 +47,7 @@ impl fmt::Debug for AsideAcpConfig {
             .field("caller_agent", &self.caller_agent)
             .field("state_dir", &self.state_dir)
             .field("models_config_path", &self.models_config_path)
+            .field("aside_home", &self.aside_home)
             .finish()
     }
 }
@@ -122,6 +125,9 @@ impl AsideAcpConfig {
         let models_config_path = env_non_empty("ASIDE_ACP_MODELS_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|| default_models_config_path(home.as_deref()));
+        let aside_home = env_non_empty("ASIDE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_deref().map(|dir| dir.join(".aside")));
 
         Self {
             aside_bin,
@@ -133,6 +139,7 @@ impl AsideAcpConfig {
             caller_agent,
             state_dir,
             models_config_path,
+            aside_home,
         }
     }
 
@@ -159,6 +166,13 @@ impl AsideAcpConfig {
         self.account
             .as_deref()
             .filter(|_| self.active_token().is_none())
+    }
+
+    /// Whether the CLI drives the Aside of this machine.
+    pub(crate) fn on_this_machine(&self) -> bool {
+        self.host
+            .as_deref()
+            .is_none_or(|host| host.trim().eq_ignore_ascii_case("local"))
     }
 
     /// Stable lock key identifying the account/profile pair for concurrency serialization.
@@ -276,6 +290,7 @@ mod tests {
             caller_agent: "other".to_owned(),
             state_dir: PathBuf::from("/tmp/state"),
             models_config_path: PathBuf::from("/tmp/models.toml"),
+            aside_home: None,
         };
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("secret-token-should-not-appear"));

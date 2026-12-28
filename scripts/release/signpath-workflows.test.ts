@@ -742,7 +742,9 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       NodeChild.spawnSync("bash", ["-c", stepScript(step)], { cwd, env: { PATH, ...env }, encoding: "utf8" });
     // The step runs scripts/release/build-pen-rust.sh from the checkout root.
     NodeFS.mkdirSync(NodePath.join(dir, "scripts", "release"), { recursive: true });
-    NodeFS.copyFileSync(new URL("./build-pen-rust.sh", import.meta.url), NodePath.join(dir, "scripts", "release", "build-pen-rust.sh"));
+    for (const script of ["build-pen-rust.sh", "unwind-flags.sh"]) {
+      NodeFS.copyFileSync(new URL("./" + script, import.meta.url), NodePath.join(dir, "scripts", "release", script));
+    }
     NodeFS.mkdirSync(NodePath.join(dir, "crates", "goat2-pen-cli"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dir, "crates", "goat2-pen-cli", "Cargo.toml"), "");
 

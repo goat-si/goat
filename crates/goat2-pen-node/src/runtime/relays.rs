@@ -17,6 +17,9 @@ pub const SOURCE_LEARNED: &str = "learned";
 /// A relay of this build relay recovery fell back to (`relaySourceFallback`).
 pub const SOURCE_FALLBACK: &str = "fallback";
 
+/// The uplink state of a standby relay while no uplink to it runs.
+pub const UPLINK_STANDBY: &str = "standby";
+
 /// Halt reasons the node itself sets.
 pub mod halt {
     /// The zero-relay gate is closed: signed out and nobody meant to reach this node.
@@ -37,7 +40,7 @@ pub struct Slot {
     pub url: String,
     /// "" for a configured relay, else [`SOURCE_LEARNED`] or [`SOURCE_FALLBACK`].
     pub source: String,
-    /// connecting, up or replaced.
+    /// connecting, up, replaced, parked or [`UPLINK_STANDBY`].
     pub uplink: String,
     /// Last round trip in ms (0: none measured) and when, Unix ms.
     pub rtt_ms: i64,

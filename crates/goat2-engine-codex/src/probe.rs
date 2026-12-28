@@ -102,6 +102,7 @@ pub(crate) fn parse_skills_list(
                     .or_else(|| optional(interface.and_then(|v| v.get("shortDescription")))),
                 user_invocation_only: None,
                 user_invocable: None,
+                ..Default::default()
             });
         }
     }

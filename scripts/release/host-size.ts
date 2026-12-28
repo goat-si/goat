@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // The size ratchet of the shipped host binaries (docs/RELEASE.md "Host binary size"). host-size-budget.json holds a
-// ceiling in bytes per release target for goat2-host and goat2. Node built-ins only.
+// ceiling in bytes per release target for goat2-host and goat2. A name that ends in -eh-frame is the size of that
+// binary's __eh_frame section, which grows back when a macOS build loses its unwind flags (unwind-flags.sh). A name that
+// ends in -fat is the ceiling of that binary when it was built with fat LTO. The plain name is then for the thin build,
+// which a Nightly announces when memory is short (build-mac-host.sh). <dir>/<binary>.form says which one was built. Node
+// built-ins only.
 //
-//   node scripts/release/host-size.ts check --target <target> --bin-dir <dir> [--report-only | --tighten]
+//   node scripts/release/host-size.ts check --target <target> --bin-dir <dir> [--form fat|thin] [--report-only | --tighten]
 //       the binaries in <dir> against their ceilings. --report-only warns and passes. --tighten lowers each ceiling to
-//       the size plus 3% and never raises one.
+//       the size plus 3% and never raises one. --form names the form for a folder without a .form file, such as an
+//       unpacked server archive.
 //   node scripts/release/host-size.ts diff --base <git-ref> [--head <git-ref>]
 //       fails on a raised or removed ceiling without a "Host-Size-Raise: <target>/<binary>: <reason>" line in a commit
 //       message of <base>..<head> or in the pull request description (HOST_SIZE_PR_BODY).
@@ -18,6 +23,8 @@ export type Sizes = Record<string, number>;
 
 const BUDGET = "scripts/release/host-size-budget.json";
 const HEADROOM = 1.03;
+const EH_FRAME = "-eh-frame";
+const FAT = "-fat";
 const bytes = (size: number) => size.toLocaleString("en-US");
 
 export function parseBudget(text: string): SizeBudget {
@@ -59,6 +66,25 @@ export function tightenSizes(budget: SizeBudget, target: string, sizes: Sizes): 
   return { ...budget, [target]: Object.fromEntries(lowered) };
 }
 
+/** The budget with one ceiling per binary: the -fat one for a binary built with fat LTO, else the plain one. */
+export function budgetForForms(budget: SizeBudget, target: string, isFat: (binary: string) => boolean): SizeBudget {
+  const ceilings = ceilingsOf(budget, target);
+  const kept = Object.entries(ceilings).filter(([name]) =>
+    name.endsWith(FAT) ? isFat(name.slice(0, -FAT.length)) : ceilings[name + FAT] === undefined || !isFat(name));
+  return { ...budget, [target]: Object.fromEntries(kept) };
+}
+
+/** What build-mac-host.sh wrote beside the binary, or null without the file. It must describe this very binary. */
+export function builtForm(binDir: string, binary: string): "fat" | "thin-fallback" | null {
+  const path = NodePath.join(binDir, binary);
+  if (!NodeFS.existsSync(path + ".form")) return null;
+  const [, form, size] = /^(fat|thin-fallback) (\d+)\n$/.exec(NodeFS.readFileSync(path + ".form", "utf8")) ?? [];
+  if (form === undefined) throw new Error(path + ".form is not readable");
+  const actual = NodeFS.statSync(path, { throwIfNoEntry: false })?.size;
+  if (actual !== Number(size)) throw new Error(path + ".form describes a binary of " + size + " bytes, and this one has " + actual);
+  return form as "fat" | "thin-fallback";
+}
+
 export function sizeWaivers(texts: readonly string[]): Set<string> {
   return new Set(texts.flatMap((text) =>
     [...text.matchAll(/^[ \t]*Host-Size-Raise:[ \t]*([a-z0-9-]+\/[a-z0-9-]+)[ \t]*:[ \t]*\S.*$/gm)].map((match) => match[1] as string)));
@@ -73,6 +99,31 @@ export function ratchetSizes(base: SizeBudget | null, head: SizeBudget, waived: 
       if (waived.has(name) || (after !== undefined && after <= before)) return [];
       return [after === undefined ? name + ": ceiling removed" : name + ": ceiling raised from " + bytes(before) + " to " + bytes(after)];
     }));
+}
+
+/** Bytes of __TEXT,__eh_frame in a thin 64-bit Mach-O file, 0 when it has none. */
+export function machoEhFrameSize(path: string): number {
+  const fd = NodeFS.openSync(path, "r");
+  try {
+    const read = (length: number, position: number): Buffer => {
+      const buffer = Buffer.alloc(length);
+      if (NodeFS.readSync(fd, buffer, 0, length, position) !== length) throw new Error(path + " is cut short");
+      return buffer;
+    };
+    const header = read(32, 0);
+    if (header.readUInt32LE(0) !== 0xfeedfacf) throw new Error(path + " is not a thin 64-bit Mach-O file");
+    const commands = read(header.readUInt32LE(20), 32);
+    const name = (at: number) => commands.toString("latin1", at, at + 16).replace(/\0+$/, "");
+    for (let at = 0, left = header.readUInt32LE(16); left > 0; left--, at += commands.readUInt32LE(at + 4)) {
+      if (commands.readUInt32LE(at) !== 0x19) continue; // LC_SEGMENT_64
+      for (let section = at + 72, more = commands.readUInt32LE(at + 64); more > 0; more--, section += 80) {
+        if (name(section) === "__eh_frame" && name(section + 16) === "__TEXT") return Number(commands.readBigUInt64LE(section + 40));
+      }
+    }
+    return 0;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
 }
 
 function options(args: readonly string[], values: readonly string[], flags: readonly string[]): Map<string, string> {
@@ -90,18 +141,39 @@ function options(args: readonly string[], values: readonly string[], flags: read
 }
 
 function check(args: readonly string[]): number {
-  const given = options(args, ["--target", "--bin-dir"], ["--report-only", "--tighten"]);
+  const given = options(args, ["--target", "--bin-dir", "--form"], ["--report-only", "--tighten"]);
   const target = given.get("--target");
   const binDir = given.get("--bin-dir");
   if (target === undefined || binDir === undefined) throw new Error("check needs --target and --bin-dir");
   const path = NodePath.join(import.meta.dirname, "host-size-budget.json");
   const budget = parseBudget(NodeFS.readFileSync(path, "utf8"));
+  const named = given.get("--form");
+  if (named !== undefined && named !== "fat" && named !== "thin") throw new Error("--form must be fat or thin");
+  const forms = new Map<string, "fat" | "thin" | "thin-fallback">();
+  for (const name of Object.keys(ceilingsOf(budget, target)).filter((name) => name.endsWith(FAT))) {
+    const binary = name.slice(0, -FAT.length);
+    const form = builtForm(binDir, binary) ?? named;
+    // Without this, --tighten on the archive of a fat build would lower the ceiling the thin fallback needs.
+    if (form === undefined && given.has("--tighten")) throw new Error("--tighten needs --form fat or --form thin: nothing in " + binDir + " says how " + binary + " was built");
+    forms.set(binary, form ?? "thin");
+  }
+  const checked = budgetForForms(budget, target, (binary) => forms.get(binary) === "fat");
   const sizes: Sizes = {};
-  for (const binary of Object.keys(ceilingsOf(budget, target))) {
-    const stat = [binary, binary + ".exe"].map((name) => NodeFS.statSync(NodePath.join(binDir, name), { throwIfNoEntry: false })).find((found) => found?.isFile());
+  for (const binary of Object.keys(ceilingsOf(checked, target))) {
+    if (binary.endsWith(EH_FRAME)) {
+      const path = NodePath.join(binDir, binary.slice(0, -EH_FRAME.length));
+      if (NodeFS.existsSync(path)) sizes[binary] = machoEhFrameSize(path);
+      continue;
+    }
+    const file = binary.endsWith(FAT) ? binary.slice(0, -FAT.length) : binary;
+    const stat = [file, file + ".exe"].map((name) => NodeFS.statSync(NodePath.join(binDir, name), { throwIfNoEntry: false })).find((found) => found?.isFile());
     if (stat) sizes[binary] = stat.size;
   }
-  const { problems, lines } = checkSizes(budget, target, sizes);
+  const { problems, lines } = checkSizes(checked, target, sizes);
+  for (const [binary, form] of forms) {
+    const words = { fat: "fat LTO", thin: "thin LTO", "thin-fallback": "thin LTO, the announced fallback of a build without enough memory" }[form];
+    lines.unshift(target + "/" + binary + " was built with " + words);
+  }
   for (const line of lines) console.log(line);
   if (process.env["GITHUB_STEP_SUMMARY"]) NodeFS.appendFileSync(process.env["GITHUB_STEP_SUMMARY"], lines.map((line) => "- " + line + "\n").join(""));
   const reportOnly = given.has("--report-only");

@@ -26,6 +26,7 @@ fn make_entry(
         aliases: None,
         plugin_name: None,
         also_in: None,
+        ..Default::default()
     }
 }
 

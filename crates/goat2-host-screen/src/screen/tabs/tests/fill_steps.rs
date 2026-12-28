@@ -175,7 +175,12 @@ async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
     assert_eq!(out[0]["delivery"], "partial", "{out}");
     assert_eq!(out[0]["passwordRemaining"], true, "{out}");
     assert!(out[0]["nextStep"].is_string(), "{out}");
-    assert_eq!(out[1], json!({"filled": true, "delivery": "complete"}));
+    assert_eq!(out[1]["filled"], true, "{out}");
+    assert_eq!(out[1]["delivery"], "complete", "{out}");
+    assert_eq!(
+        out[1]["submission_diagnostics"]["schema_version"], 1,
+        "{out}"
+    );
     assert_eq!(out[2]["code"], "credential_unavailable", "{out}");
     let fills = fills.lock().unwrap();
     assert_eq!(fills.len(), 2);
@@ -424,9 +429,10 @@ mod on_a_real_browser {
         assert_eq!(out[0]["passwordRemaining"], true, "{out}");
         // The email page has no password field yet: nothing was typed, and the login still works.
         assert_eq!(out[1]["code"], "field_mismatch", "{out}");
+        assert_eq!(out[2]["filled"], true, "{out}");
+        assert_eq!(out[2]["delivery"], "complete", "{out}");
         assert_eq!(
-            out[2],
-            json!({"filled": true, "delivery": "complete"}),
+            out[2]["submission_diagnostics"]["schema_version"], 1,
             "{out}"
         );
         assert_eq!(out[3]["code"], "redaction_refused", "{out}");

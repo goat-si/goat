@@ -453,3 +453,21 @@ async fn a_message_is_not_sent_after_a_stop() {
     assert_eq!(asked.len(), 2, "{asked:?}");
     assert!(asked[1].contains("/v1_first/cancel"));
 }
+
+/// The table "Model selection" of the agent's documentation. Its section "Limitations" says that thinking_level is answered with an
+/// error, so no effort is offered, and one that is asked for refuses the start.
+#[test]
+fn the_documented_models_are_offered_without_an_effort() {
+    let models = AntigravityCloud.capabilities().unwrap().models;
+    let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+    let documented = [
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+    ];
+    assert_eq!(ids, documented);
+    assert!(models.iter().all(|model| model.efforts.is_empty()));
+}

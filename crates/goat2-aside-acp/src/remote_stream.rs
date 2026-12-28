@@ -2,113 +2,166 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::cli::tool_kind_for_name;
 use crate::errors::{AsideError, sanitize_error_text};
+use crate::prompt::remote_content;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
+use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
+
+/// Largest frame and message read. A tool result with images is one frame.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Longest wait for a stop request to be written before the interrupt call, which does the same, and
+/// for the last frames of a socket that takes no more.
+const WRITE_WAIT: Duration = Duration::from_secs(1);
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
     /// and non-blocking interactive suspension handling so `session/cancel` is observed immediately.
     pub async fn run_streaming_turn(
         &self,
+        mut req: RemoteTurnRequest<'_>,
+    ) -> Result<(String, String), AsideError> {
+        if *req.cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
+        let ws_url = self.bayside_ws_url(req.host_id, req.aside_session_id)?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        let (ws_stream, _) = tokio::select! {
+            _ = wait_cancel(&mut req.cancel_rx) => {
+                return Ok((String::new(), "cancelled".to_owned()));
+            }
+            res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
+                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
+            }
+        };
+        if *req.cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
+        let (sink, stream) = ws_stream.split();
+        self.follow_turn(req, sink, stream).await
+    }
+
+    /// Submits the message over an open connection and follows the turn to its end.
+    async fn follow_turn(
+        &self,
         req: RemoteTurnRequest<'_>,
+        mut sink: impl Sink<Message, Error = WsError> + Unpin + Send + 'static,
+        mut stream: impl Stream<Item = Result<Message, WsError>> + Unpin,
     ) -> Result<(String, String), AsideError> {
         let RemoteTurnRequest {
             host_id,
             acp_session_id,
             aside_session_id,
             prompt,
+            images,
             mut cancel_rx,
             updates_tx,
             suspensions_tx,
         } = req;
-        if *cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
-        }
-        let ws_url = self.bayside_ws_url(host_id, aside_session_id)?;
-        let (ws_stream, _) = tokio::select! {
-            _ = wait_cancel(&mut cancel_rx) => {
-                return Ok((String::new(), "cancelled".to_owned()));
+        // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
+        // ends the task when this turn is over.
+        let (outgoing, mut to_send) = mpsc::unbounded_channel::<Value>();
+        let mut writer = tokio::task::JoinSet::new();
+        writer.spawn(async move {
+            while let Some(frame) = to_send.recv().await {
+                sink.send(Message::Text(frame.to_string().into())).await?;
             }
-            res = tokio_tungstenite::connect_async(&ws_url) => {
-                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
-            }
-        };
-        if *cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
-        }
-        let (mut sink, mut stream) = ws_stream.split();
-
-        let send_json = |val: Value| Message::Text(val.to_string().into());
-        sink.send(send_json(json!({ "op": "open" })))
-            .await
-            .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+            Ok::<_, WsError>(())
+        });
+        let mut unwritable: Option<(Instant, String)> = None;
+        let _ = outgoing.send(json!({ "op": "open" }));
 
         let submit_id = uuid::Uuid::new_v4().to_string();
         let ts = crate::state::now_epoch_ms();
-        sink.send(send_json(json!({
+        let _ = outgoing.send(json!({
             "op": "submit",
             "requestId": submit_id,
             "mode": "prompt",
             "message": {
                 "role": "user",
-                "content": [{ "type": "text", "text": prompt }],
+                "content": remote_content(prompt, images),
                 "timestamp": ts
             }
-        })))
-        .await
-        .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+        }));
 
         let mut assistant_text = String::new();
         let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
         let active_suspension_key = Arc::new(tokio::sync::Mutex::new(None::<String>));
         let mut suspension_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let mut media = TurnMedia::new(updates_tx.clone(), MEDIA_WAIT);
+        // How the turn ended, while images of it are still on their way.
+        let mut ended: Option<Result<String, AsideError>> = None;
 
         loop {
+            if media.is_idle()
+                && let Some(end) = ended.take()
+            {
+                return end.map(|stop_reason| (assistant_text, stop_reason));
+            }
             tokio::select! {
+                _ = media.overdue() => media.give_up_overdue(),
+                Some(written) = writer.join_next() => {
+                    if let Ok(Err(e)) = written {
+                        // What the peer sent before may still be read, its reason for closing too.
+                        let error = sanitize_error_text(&e.to_string());
+                        unwritable = Some((Instant::now() + WRITE_WAIT, error));
+                    }
+                }
+                Some(err) = write_error(&unwritable) => {
+                    for task in suspension_tasks.drain(..) {
+                        task.abort();
+                    }
+                    media.flush();
+                    ended.get_or_insert(Err(err));
+                }
                 _ = wait_cancel(&mut cancel_rx) => {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
                     }
-                    let _ = sink.send(send_json(json!({
+                    media.flush();
+                    if ended.is_some() {
+                        continue;
+                    }
+                    let _ = outgoing.send(json!({
                         "op": "stop",
                         "requestId": uuid::Uuid::new_v4().to_string()
-                    }))).await;
+                    }));
+                    drop(outgoing);
+                    let _ = tokio::time::timeout(WRITE_WAIT, writer.join_next()).await;
+                    // A message still on its way must not reach Aside after the interrupt.
+                    writer.shutdown().await;
                     self.interrupt_session(host_id, aside_session_id).await?;
                     return Ok((assistant_text, "cancelled".to_owned()));
                 }
                 next_msg = stream.next() => {
-                    let Some(frame_res) = next_msg else {
-                        for task in suspension_tasks.drain(..) {
-                            task.abort();
-                        }
-                        return Err(AsideError::offline(
-                            "Aside Remote Control stream closed before turn completed",
-                        ));
-                    };
-                    let msg = frame_res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
-                    let Message::Text(raw_text) = msg else {
-                        if matches!(msg, Message::Close(_)) {
+                    let frame = match read_frame(next_msg) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(err) => {
                             for task in suspension_tasks.drain(..) {
                                 task.abort();
                             }
-                            return Err(AsideError::offline(
-                                "Aside Remote Control socket closed before turn completed",
-                            ));
+                            media.flush();
+                            ended.get_or_insert(Err(err));
+                            continue;
                         }
-                        continue;
-                    };
-                    let Ok(frame) = serde_json::from_str::<Value>(&raw_text) else {
-                        continue;
                     };
                     let frame_type = frame.get("t").and_then(Value::as_str).unwrap_or_default();
                     match frame_type {
+                        "media" => media.reply(&frame),
+                        // What follows the end belongs to another turn.
+                        _ if ended.is_some() => {}
                         "ack" => {
                             if frame.get("requestId").and_then(Value::as_str) == Some(submit_id.as_str())
                                 && let Some(err) = frame.get("error").and_then(Value::as_str)
@@ -124,7 +177,15 @@ impl RemoteControlClient {
                                 let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default();
                                 match kind {
                                     "message" => {
-                                        handle_committed_message(ev, &mut assistant_text, &updates_tx);
+                                        let names = handle_committed_message(
+                                            ev,
+                                            &mut assistant_text,
+                                            &updates_tx,
+                                            &mut media,
+                                        );
+                                        for name in names {
+                                            let _ = outgoing.send(json!({ "op": "media", "ref": name }));
+                                        }
                                     }
                                     "park" => {
                                         suspension_tasks.push(self.spawn_suspension_handler(
@@ -149,14 +210,12 @@ impl RemoteControlClient {
                                                 .get("reason")
                                                 .and_then(Value::as_str)
                                                 .unwrap_or("Aside turn failed");
-                                            return Err(AsideError::classify(reason));
-                                        }
-                                        let stop_reason = if status == "stopped" {
-                                            "cancelled"
+                                            ended = Some(Err(AsideError::classify(reason)));
+                                        } else if status == "stopped" {
+                                            ended = Some(Ok("cancelled".to_owned()));
                                         } else {
-                                            "end_turn"
-                                        };
-                                        return Ok((assistant_text, stop_reason.to_owned()));
+                                            ended = Some(Ok("end_turn".to_owned()));
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -436,60 +495,76 @@ fn handle_draft_frame(
     } else if let Some(key) = frame.get("key").and_then(Value::as_str)
         && let Some(tool_id) = key.strip_prefix("call:")
         && let Some(val) = frame.get("value")
+        && let Some(update) = running_update(tool_id, &extract_tool_content_text(val), val)
     {
-        let text = extract_tool_content_text(val);
-        if !text.is_empty() {
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_id,
-                "status": "in_progress",
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": text }
-                }]
-            }));
-        }
+        let _ = updates_tx.send(update);
     }
 }
 
+/// Reports a finished message, and returns the names of the images to ask for.
 fn handle_committed_message(
     ev: &Value,
     assistant_text: &mut String,
     updates_tx: &mpsc::UnboundedSender<Value>,
-) {
+    media: &mut TurnMedia,
+) -> Vec<String> {
     let Some(msg) = ev.get("message") else {
-        return;
+        return Vec::new();
     };
     let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
-    if role == "toolResult" {
-        if let Some(id) = msg.get("toolCallId").and_then(Value::as_str) {
+    match role {
+        "toolResult" => {
+            let Some(id) = msg.get("toolCallId").and_then(Value::as_str) else {
+                return Vec::new();
+            };
             let is_err = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            let text = extract_tool_content_text(msg);
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "status": if is_err { "failed" } else { "completed" },
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": text }
-                }]
-            }));
+            media.tool_result(id, is_err, extract_tool_content_text(msg), msg)
         }
-    } else if role == "assistant"
-        && assistant_text.is_empty()
-        && let Some(blocks) = msg.get("content").and_then(Value::as_array)
-    {
-        for block in blocks {
-            if block.get("type").and_then(Value::as_str) == Some("text")
-                && let Some(t) = block.get("text").and_then(Value::as_str)
-            {
-                assistant_text.push_str(t);
-                let _ = updates_tx.send(json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": t }
-                }));
+        "assistant" => {
+            let blocks = msg.get("content").and_then(Value::as_array);
+            // Drafts already carried the text, unless there were none.
+            if assistant_text.is_empty() {
+                for block in blocks.into_iter().flatten() {
+                    if block.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(t) = block.get("text").and_then(Value::as_str)
+                    {
+                        assistant_text.push_str(t);
+                        let _ = updates_tx.send(json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": t }
+                        }));
+                    }
+                }
             }
+            media.assistant_message(msg)
         }
+        _ => Vec::new(),
+    }
+}
+
+/// The error of a failed write, once the time to read what is left is over. Never without one.
+async fn write_error(unwritable: &Option<(Instant, String)>) -> Option<AsideError> {
+    match unwritable {
+        Some((at, error)) => {
+            tokio::time::sleep_until(*at).await;
+            Some(AsideError::offline(error.clone()))
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The JSON of a text frame, None for any other, and an error when the stream is over.
+fn read_frame(next: Option<Result<Message, WsError>>) -> Result<Option<Value>, AsideError> {
+    match next {
+        None => Err(AsideError::offline(
+            "Aside Remote Control stream closed before turn completed",
+        )),
+        Some(Err(e)) => Err(AsideError::offline(sanitize_error_text(&e.to_string()))),
+        Some(Ok(Message::Close(_))) => Err(AsideError::offline(
+            "Aside Remote Control socket closed before turn completed",
+        )),
+        Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(&text).ok()),
+        Some(Ok(_)) => Ok(None),
     }
 }
 
@@ -523,4 +598,87 @@ async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
         }
     }
     std::future::pending::<()>().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
+
+    fn client(api_url: String) -> RemoteControlClient {
+        RemoteControlClient::from_config(&AsideAcpConfig {
+            aside_bin: "aside".into(),
+            api_token: Some("test-rc-token".to_owned()),
+            api_url,
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: "unused".into(),
+            models_config_path: "unused".into(),
+            aside_home: None,
+        })
+        .expect("client")
+    }
+
+    fn request(cancel_rx: watch::Receiver<bool>) -> RemoteTurnRequest<'static> {
+        RemoteTurnRequest {
+            host_id: "host",
+            acp_session_id: "acp",
+            aside_session_id: "ses",
+            prompt: "go",
+            images: &[],
+            cancel_rx,
+            updates_tx: mpsc::unbounded_channel().0,
+            suspensions_tx: mpsc::unbounded_channel().0,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_that_cannot_be_written_fails_the_turn() {
+        let sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), _>(WsError::AlreadyClosed)
+        }));
+        let (_cancel, cancel_rx) = watch::channel(false);
+        let client = client(DEFAULT_ASIDE_API_URL.to_owned());
+        let turn = client.follow_turn(request(cancel_rx), sink, futures_util::stream::pending());
+        let end = tokio::time::timeout(Duration::from_secs(60), turn).await;
+        assert!(end.expect("the turn ends").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_message_still_being_written_is_given_up_before_the_interrupt() {
+        struct Held(Arc<AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let given_up = Arc::new(AtomicBool::new(false));
+        let held = Held(Arc::clone(&given_up));
+        let sink = Box::pin(futures_util::sink::unfold(held, |held, _: Message| async {
+            std::future::pending::<()>().await;
+            Ok::<_, WsError>(held)
+        }));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || {
+            let _ = seen_tx.send(given_up.load(Ordering::SeqCst));
+            async { axum::Json(json!({ "result": {} })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let (cancel, cancel_rx) = watch::channel(false);
+        cancel.send(true).expect("cancel");
+        let end = client(url)
+            .follow_turn(request(cancel_rx), sink, futures_util::stream::pending())
+            .await;
+        assert_eq!(end.expect("cancelled").1, "cancelled");
+        assert_eq!(seen.recv().await, Some(true));
+        server.abort();
+    }
 }

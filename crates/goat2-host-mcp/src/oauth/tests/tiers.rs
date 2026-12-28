@@ -30,8 +30,8 @@ impl AutoReviewClassifier for CountingClassifier {
 pub(super) struct Rig {
     pub(super) e: Env,
     pub(super) svc: std::sync::Arc<ConnectorService>,
-    url: String,
-    token: String,
+    pub(super) url: String,
+    pub(super) token: String,
     client: reqwest::Client,
 }
 
@@ -112,7 +112,7 @@ fn upstream_calls(r: &Rig) -> usize {
     r.e.fake.upstream_auth_seen.lock().unwrap().len()
 }
 
-fn approve(r: &Rig, answer: &Value, scope: ApprovalDecisionScope) {
+pub(super) fn approve(r: &Rig, answer: &Value, scope: ApprovalDecisionScope) {
     let id = answer["approvalId"].as_str().expect("approvalId");
     let hash = answer["approvalHash"].as_str().expect("approvalHash");
     r.svc
@@ -378,7 +378,7 @@ async fn an_escalated_external_send_goes_through_once_a_person_approves_it() {
     assert_eq!(status, 200, "{body}");
 }
 
-struct BotScope;
+pub(super) struct BotScope;
 
 impl McpOAuthScope for BotScope {
     fn allows(&self, _thread_id: &str, _server: &str) -> bool {

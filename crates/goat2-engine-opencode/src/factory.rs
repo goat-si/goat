@@ -857,6 +857,7 @@ impl EngineFactory for OpencodeFactory {
             short_description: skill.short_description,
             user_invocation_only: skill.user_invocation_only,
             user_invocable: skill.user_invocable,
+            ..Default::default()
         });
         Ok(WorkspaceProbeResult {
             slash_commands: Some(catalog.slash_commands),

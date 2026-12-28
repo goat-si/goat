@@ -6,6 +6,7 @@
 //! for another PKCE challenge, so exchanging it with this login's verifier fails at the
 //! authorization server (OAuth 2.1 section 7.5.3).
 
+use goat2_acp_mcp_bridge::endpoint_url::canonical_http_url;
 use goat2_contracts::{
     McpOAuthClientKind, McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse,
 };
@@ -14,7 +15,6 @@ use goat2_host_secrets::SecretStore;
 use goat2_host_secrets::mcp_oauth_store::{
     McpOAuthRecord, PendingMcpRevocation, TokenEndpointAuth,
 };
-use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +22,7 @@ use super::discovery::{self, Discovered};
 use super::fetch::{self, Body, FetchError, Fetched};
 use super::net_guard::{EndpointPolicy, GuardRefusal};
 use super::refresh::TokenFailure;
+use super::server_headers::ServerHeaders;
 use super::{McpOAuthBroker, RecordExt, UnsavedRevocation, now_ms, random_token};
 
 /// Reports a sign-in state change when dropped, so every way out of the step that changed the
@@ -181,6 +182,15 @@ pub(super) fn parse_token_response(resp: &Fetched) -> Option<TokenSet> {
     })
 }
 
+/// Whether the server says that it does not know the client (RFC 6749 section 5.2). It looks at nothing else of the
+/// request then: a code or refresh token in it is not used up.
+pub(super) fn client_unknown(resp: &Fetched) -> bool {
+    matches!(resp.status, 400 | 401)
+        && resp
+            .json()
+            .is_some_and(|body| body["error"] == "invalid_client")
+}
+
 impl McpOAuthBroker {
     pub(crate) fn pending_for(&self, server: &str) -> bool {
         let now = now_ms();
@@ -258,6 +268,7 @@ impl McpOAuthBroker {
         d: &Discovered,
         redirect_uri: &str,
         scopes: &[String],
+        configured: &ServerHeaders,
     ) -> Result<(String, Option<String>, TokenEndpointAuth), McpOAuthErrorCode> {
         let Some(endpoint) = &d.registration_endpoint else {
             return Err(McpOAuthErrorCode::RegistrationUnavailable);
@@ -280,7 +291,7 @@ impl McpOAuthBroker {
             endpoint,
             Body::Json(&body),
             None,
-            HeaderMap::new(),
+            configured,
             fetch::MAX_DCR_RESPONSE_BYTES,
         )
         .await
@@ -314,6 +325,62 @@ impl McpOAuthBroker {
             (Some(_), _) => TokenEndpointAuth::ClientSecretBasic,
         };
         Ok((client_id, secret, auth))
+    }
+
+    /// Registers GOAT again for a sign-in whose client the server forgot, and puts the new client into rec. Only at
+    /// the issuer and token endpoint of that sign-in. False when there is no new client.
+    pub(super) async fn register_again(&self, rec: &mut McpOAuthRecord) -> bool {
+        // Dropped before ([Self::forget_registration]): only a sign-in has an address to register.
+        if rec.redirect_uri.is_empty() {
+            return false;
+        }
+        let Ok(d) = self
+            .discover_sign_in_fresh(&rec.server, &rec.server_url, None)
+            .await
+        else {
+            return false;
+        };
+        if d.issuer != rec.issuer || d.token_endpoint != rec.token_endpoint {
+            return false;
+        }
+        let configured = self.server_headers(&rec.server);
+        let registered = self
+            .register_client(&d, &rec.redirect_uri, &rec.scopes, &configured)
+            .await;
+        let Ok((client_id, client_secret, auth)) = registered else {
+            return false;
+        };
+        rec.client_id = client_id;
+        rec.client_secret = client_secret;
+        rec.token_endpoint_auth = auth;
+        // At once: a next try after a network error must not register one more.
+        if self.store.save(rec).is_err() {
+            tracing::warn!(server = %rec.server, "a new MCP OAuth client registration could not be stored");
+        }
+        tracing::info!(server = %rec.server, "the authorization server forgot GOAT's client; registered again");
+        true
+    }
+
+    /// Makes the next sign-in register a client of its own instead of the one in rec.
+    pub(super) fn forget_registration(rec: &mut McpOAuthRecord) {
+        // A registration holds for one redirect address only, and no sign-in has this one.
+        rec.redirect_uri.clear();
+    }
+
+    /// [Self::forget_registration] in the stored record, when it still has this client.
+    async fn forget_stored_registration(&self, storage_key: &str, client_id: &str) {
+        let Ok(_flight) = self.lock_record(storage_key).await else {
+            return;
+        };
+        if let Ok(Some(mut rec)) = self.store.load(storage_key)
+            && rec.client_id == client_id
+            && rec.client_kind == McpOAuthClientKind::Dynamic
+        {
+            Self::forget_registration(&mut rec);
+            if self.store.save(&rec).is_err() {
+                tracing::warn!(server = %rec.server, "could not drop an MCP OAuth client the server forgot");
+            }
+        }
     }
 
     /// The exact scopes the catalog fixes for this app, when it does. A server added by hand is known
@@ -386,6 +453,10 @@ impl McpOAuthBroker {
         let server_url = self
             .enabled_http_url(&req.server)
             .ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        if let Err(refused) = canonical_http_url(&server_url) {
+            tracing::warn!(server = %req.server, reason = refused.message(), "MCP OAuth sign-in refused");
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
         if self.uses_static_header(&req.server) {
             tracing::info!(server = %req.server, "MCP OAuth sign-in refused: the server has its own Authorization header");
             return Err(McpOAuthErrorCode::InvalidRequest);
@@ -519,8 +590,10 @@ impl McpOAuthBroker {
                     )
                 }
                 (None, _) => {
-                    let (id, secret, auth) =
-                        self.register_client(&d, redirect_uri, &scopes).await?;
+                    let configured = self.server_headers(&req.server);
+                    let (id, secret, auth) = self
+                        .register_client(&d, redirect_uri, &scopes, &configured)
+                        .await?;
                     (id, secret, auth, McpOAuthClientKind::Dynamic)
                 }
             };
@@ -642,15 +715,48 @@ impl McpOAuthBroker {
         result
     }
 
+    /// Sends the code to the token endpoint.
+    async fn exchange_code(
+        &self,
+        p: &PendingLogin,
+        code: &str,
+        configured: &ServerHeaders,
+    ) -> Result<Fetched, McpOAuthErrorCode> {
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", p.redirect_uri.as_str()),
+            ("code_verifier", p.verifier.as_str()),
+            ("resource", p.discovered.resource.as_str()),
+        ];
+        super::entra::drop_resource(&mut form, &p.discovered.issuer);
+        let basic = Self::client_auth(&p.client_id, p.client_secret.as_deref(), p.auth, &mut form);
+        fetch::send(
+            &self.guard,
+            p.discovered.policy,
+            reqwest::Method::POST,
+            &p.discovered.token_endpoint,
+            Body::Form(&form),
+            basic,
+            configured,
+        )
+        .await
+        .map_err(|_| McpOAuthErrorCode::TokenExchange)
+    }
+
     async fn finish_login(
         &self,
-        p: PendingLogin,
+        mut p: PendingLogin,
         cb: McpOAuthCallback,
     ) -> Result<String, McpOAuthErrorCode> {
         if self.enabled_http_url(&p.server).is_none() || self.uses_static_header(&p.server) {
             return Err(McpOAuthErrorCode::InvalidState);
         }
-        if cb.error.is_some() {
+        if let Some(error) = cb.error.as_deref() {
+            if matches!(error, "invalid_client" | "unauthorized_client") {
+                self.forget_stored_registration(&p.storage_key, &p.client_id)
+                    .await;
+            }
             return Err(McpOAuthErrorCode::AccessDenied);
         }
         match cb.iss.as_deref() {
@@ -668,26 +774,19 @@ impl McpOAuthBroker {
             .as_deref()
             .filter(|c| !c.is_empty())
             .ok_or(McpOAuthErrorCode::InvalidState)?;
-        let mut form = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", p.redirect_uri.as_str()),
-            ("code_verifier", p.verifier.as_str()),
-            ("resource", p.discovered.resource.as_str()),
-        ];
-        super::entra::drop_resource(&mut form, &p.discovered.issuer);
-        let basic = Self::client_auth(&p.client_id, p.client_secret.as_deref(), p.auth, &mut form);
-        let resp = fetch::send(
-            &self.guard,
-            p.discovered.policy,
-            reqwest::Method::POST,
-            &p.discovered.token_endpoint,
-            Body::Form(&form),
-            basic,
-            HeaderMap::new(),
-        )
-        .await
-        .map_err(|_| McpOAuthErrorCode::TokenExchange)?;
+        let configured = self.server_headers(&p.server);
+        let mut resp = self.exchange_code(&p, code, &configured).await?;
+        if p.client_kind == McpOAuthClientKind::Dynamic && client_unknown(&resp) {
+            // The server forgot the client since the sign-in began. Once: some servers take the code from a new one,
+            // and where they do not, the next sign-in does not start with the old client again.
+            self.forget_stored_registration(&p.storage_key, &p.client_id)
+                .await;
+            (p.client_id, p.client_secret, p.auth) = self
+                .register_client(&p.discovered, &p.redirect_uri, &p.scopes, &configured)
+                .await?;
+            tracing::info!(server = %p.server, "the authorization server forgot GOAT's client; registered again");
+            resp = self.exchange_code(&p, code, &configured).await?;
+        }
         let tokens = parse_token_response(&resp).ok_or(McpOAuthErrorCode::TokenExchange)?;
         // The person's own label for the slot wins over what the server calls the account.
         let identity = tokens.identity;
@@ -1226,7 +1325,7 @@ impl McpOAuthBroker {
             &pending.revocation_endpoint,
             Body::Form(&form),
             basic,
-            HeaderMap::new(),
+            &self.server_headers(&pending.server),
         )
         .await
         {

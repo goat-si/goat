@@ -183,6 +183,7 @@ impl GlobalSkills {
                 aliases: None,
                 plugin_name: None,
                 also_in: None,
+                ..Default::default()
             });
         }
 
@@ -352,6 +353,7 @@ impl GlobalSkills {
                     aliases: (!candidate_aliases.is_empty()).then_some(candidate_aliases),
                     plugin_name: plugin_name.clone(),
                     also_in: None,
+                    ..Default::default()
                 });
             }
         }
@@ -378,6 +380,7 @@ impl GlobalSkills {
                     aliases: None,
                     plugin_name: None,
                     also_in: None,
+                    ..Default::default()
                 });
             }
             for &(slug, display_name, description) in builtin::EXTRA_NAMED_BUILT_IN_SKILLS {
@@ -400,6 +403,7 @@ impl GlobalSkills {
                     aliases: None,
                     plugin_name: None,
                     also_in: None,
+                    ..Default::default()
                 });
             }
         }

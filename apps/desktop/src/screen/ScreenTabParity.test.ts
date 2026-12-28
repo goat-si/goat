@@ -350,7 +350,9 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
     60_000,
     () => 0,
   );
-  assert.deepEqual(badOrigin, { kind: "refused", reason: "origin_mismatch" });
+  assert.equal(badOrigin.kind, "refused");
+  assert.equal("reason" in badOrigin && badOrigin.reason, "origin_mismatch");
+  assert.equal(badOrigin.submission_diagnostics?.terminal_rejection, "request_origin");
   assert.equal(filledSecrets.length, 0);
 
   // Valid focused-element fill_secret (no target -> backendNodeId undefined, kind: "one_time_code")
@@ -383,7 +385,9 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
     60_000,
     () => 0,
   );
-  assert.deepEqual(reused, { kind: "refused", reason: "request_id_reused" });
+  assert.equal(reused.kind, "refused");
+  assert.equal("reason" in reused && reused.reason, "request_id_reused");
+  assert.equal(reused.submission_diagnostics?.schema_version, 1);
 
   // fill_login & fill_card
   const loginRes = await serveRequest(

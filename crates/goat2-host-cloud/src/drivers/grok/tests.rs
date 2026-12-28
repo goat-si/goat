@@ -36,6 +36,12 @@ struct World {
     /// Answers of streams, each with the status of a refusal or its parts.
     streams: VecDeque<Result<Vec<&'static str>, u16>>,
     stream_from: Vec<Option<String>>,
+    /// The list of models cannot be read.
+    models_fail: bool,
+    /// The list of models is never answered, whatever time limit the request has.
+    models_hang: bool,
+    /// How long the list of repositories takes.
+    repositories_take: Duration,
 }
 
 impl World {
@@ -102,6 +108,14 @@ impl Api for Grok {
         body: Option<Value>,
         _: Duration,
     ) -> Result<Value, Failure> {
+        if path == "/repositories" {
+            let takes = self.world().repositories_take;
+            // discipline-allow: test-fixed-sleep paused test clock, no real wait
+            tokio::time::sleep(takes).await;
+        }
+        if path == "/models" && self.world().models_hang {
+            std::future::pending::<()>().await;
+        }
         let mut world = self.world();
         world.log.push((path.to_owned(), body.clone()));
         let parts: Vec<&str> = path.trim_start_matches('/').split(['/', '?']).collect();
@@ -162,8 +176,10 @@ impl Api for Grok {
                     .collect();
                 Ok(json!({ "items": items }))
             }
+            (["models"], None) if world.models_fail => Err(said(500)),
             (["models"], None) => Ok(
-                json!({ "items": [{ "id": "thinker", "aliases": ["think"], "parameters": [
+                json!({ "items": [{ "id": "composer-2.5", "displayName": "Composer 2.5" },
+                { "id": "thinker", "displayName": "Thinker", "aliases": ["think"], "parameters": [
                 { "id": "fast", "values": [{ "value": "true" }] },
                 { "id": "reasoning_effort", "values": [{ "value": "low" }, { "value": "high" }] }] }] }),
             ),
@@ -623,4 +639,89 @@ async fn an_account_without_a_key_or_a_sign_in_sends_nothing() {
     assert_eq!(refused.reason, "credential_missing");
     assert!(refused.message.contains(KEY) && refused.message.contains("Sign it in"));
     assert!(lab.grok.world().log.is_empty());
+}
+
+impl Lab {
+    /// The models the account offers itself, with the effort levels of each. None: the ones of the provider's entry.
+    async fn own_models(&self) -> Option<Vec<(String, Option<String>, Vec<String>)>> {
+        let answer = self.run(json!({ "kind": "overview" })).await.unwrap();
+        let CloudAgentResult::Overview { mut providers } = answer else {
+            panic!("not an overview: {answer:?}")
+        };
+        let own = providers.remove(0).accounts.remove(0).capabilities?;
+        let shown = own.models.into_iter().map(|m| (m.id, m.label, m.efforts));
+        Some(shown.collect())
+    }
+    async fn check(&self) -> CloudAgentResult {
+        let ask = json!({ "kind": "preflight", "input": { "providerId": "grokCloud", "repos": app(None) } });
+        self.run(ask).await.unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_with_a_key_offers_the_models_and_efforts_the_api_named() {
+    let lab = lab(World::default());
+    assert_eq!(lab.own_models().await, None);
+    assert!(
+        lab.grok.world().log.is_empty(),
+        "an overview asks no provider"
+    );
+    lab.check().await;
+    let own = lab.own_models().await.unwrap();
+    let named = |id: &str, label: &str, efforts: &[&str]| {
+        let efforts = efforts.iter().map(|effort| (*effort).to_owned()).collect();
+        (id.to_owned(), Some(label.to_owned()), efforts)
+    };
+    let expected = [
+        named("composer-2.5", "Composer 2.5", &[]),
+        named("thinker", "Thinker", &["low", "high"]),
+    ];
+    assert_eq!(own, expected);
+    // Every offered pair is one a start takes.
+    let (model, effort) = (&own[1].0, &own[1].2[1]);
+    lab.spawn(json!({ "model": model, "effort": effort }))
+        .await
+        .unwrap();
+    let params = json!([{ "id": "reasoning_effort", "value": "high" }]);
+    assert_eq!(
+        lab.created()["model"],
+        json!({ "id": "thinker", "params": params })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_of_models_that_fails_leaves_the_repository_check_alone() {
+    for models_hang in [false, true] {
+        let lab = lab(World {
+            models_fail: !models_hang,
+            models_hang,
+            repositories: vec!["https://github.com/acme/app"],
+            ..World::default()
+        });
+        let began = tokio::time::Instant::now();
+        let CloudAgentResult::Preflight { preflight } = lab.check().await else {
+            panic!("not a preflight")
+        };
+        let took = began.elapsed();
+        let access = &preflight.repo_results[0].access;
+        assert_eq!(*access, goat2_contracts::CloudAgentRepoAccess::Accessible);
+        assert!(took <= Duration::from_secs(1), "{took:?}");
+        assert_eq!(lab.own_models().await, None);
+    }
+}
+
+/// The request ends 20 seconds after it began. What the provider said just before that still counts.
+#[tokio::test(start_paused = true)]
+async fn repositories_that_come_late_are_not_lost_to_the_list_of_models() {
+    let lab = lab(World {
+        models_hang: true,
+        repositories_take: Duration::from_millis(19_900),
+        repositories: vec!["https://github.com/acme/app"],
+        ..World::default()
+    });
+    let CloudAgentResult::Preflight { preflight } = lab.check().await else {
+        panic!("not a preflight")
+    };
+    let access = &preflight.repo_results[0].access;
+    assert_eq!(*access, goat2_contracts::CloudAgentRepoAccess::Accessible);
 }

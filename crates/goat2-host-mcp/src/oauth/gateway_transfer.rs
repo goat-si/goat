@@ -326,8 +326,13 @@ impl WorkspaceStream {
 
     /// The server's side broke off, so the cards it opened stay.
     fn broken(mut self, why: &'static str) -> Option<StreamPart> {
-        self.filter.detach();
-        Some((Err(std::io::Error::other(why)), None))
+        let last = self.filter.broken();
+        let part = if last.is_empty() {
+            Err(std::io::Error::other(why))
+        } else {
+            Ok(redact(&last).into())
+        };
+        Some((part, None))
     }
 }
 

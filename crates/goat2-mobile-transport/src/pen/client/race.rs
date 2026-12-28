@@ -1,23 +1,24 @@
 //! One path race across direct candidates and relays (`PathRace` head starts, relay legs over tunnels,
 //! and the relay-only retry after a direct confirm failure).
 
+use crate::pen::dial_policy::DialMemory;
 use crate::pen::identity::PenIdentity;
 use crate::pen::noise::NoiseSession;
 use crate::pen::pathrace::is_tailscale_ip;
 use crate::pen::pathrace::{
-    CandidateKind, RaceCandidate, RelayWinnerCache, direct_head_start, fallback_head_start,
-    is_node_refusal_code, primary_head_start,
+    CandidateKind, RaceCandidate, RelayWinnerCache, direct_head_start, is_node_refusal_code,
 };
 use crate::pen::wire::{DIAL_RACE_TIMEOUT, close_code};
 use crate::svc::Cancel;
 use crate::svc::tunnel_v2::{Tunnels, WriteGate};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+use super::turns::{Turn, Turns};
 use super::{
     HandshakeParams, OuterLink, PenClientError, PenDialOptions, WinningPathKind, dial_direct_ws,
     dial_outer_ws, relay_conn_error, relay_connector, run_initiator_handshake,
@@ -78,6 +79,8 @@ pub(super) struct RelayLegs {
     pub(super) control: bool,
     /// The network path generation the dial started under.
     pub(super) generation: u64,
+    /// What the dial knows about its relays from earlier ones.
+    pub(super) memory: Arc<DialMemory>,
 }
 
 /// One relay leg over `tunnels`: a tunnel session or a socket of its own, as the race's link.
@@ -120,28 +123,13 @@ pub(super) async fn run_race_once(
         .iter()
         .filter(|c| c.kind == CandidateKind::Direct)
         .count();
-    let relay_count = candidates
-        .iter()
-        .filter(|c| {
-            matches!(
-                c.kind,
-                CandidateKind::PrimaryRelay | CandidateKind::SecondaryRelay
-            )
-        })
-        .count();
     let head_start = if has_direct && !winners.relay_won_last(&opts.node_id) {
         direct_head_start()
     } else {
         Duration::ZERO
     };
 
-    let decided = Arc::new(AtomicBool::new(false));
-    let decided_notify = Arc::new(Notify::new());
-    let direct_failed_count = Arc::new(AtomicUsize::new(0));
-    let direct_all_failed = Arc::new(Notify::new());
-    let primary_failed = Arc::new(Notify::new());
-    let relays_failed_count = Arc::new(AtomicUsize::new(0));
-    let relays_all_failed = Arc::new(Notify::new());
+    let turns = Arc::new(Turns::new(&candidates, head_start));
 
     enum RaceMsg {
         Winner {
@@ -172,13 +160,8 @@ pub(super) async fn run_race_once(
         let opts_c = opts.clone();
         let hs = hs.clone();
         let id_bytes = (*identity.sign_seed(), *identity.noise_priv());
-        let decided_c = Arc::clone(&decided);
-        let decided_n = Arc::clone(&decided_notify);
-        let df_cnt = Arc::clone(&direct_failed_count);
-        let df_n = Arc::clone(&direct_all_failed);
-        let pf_n = Arc::clone(&primary_failed);
-        let rf_cnt = Arc::clone(&relays_failed_count);
-        let rf_n = Arc::clone(&relays_all_failed);
+        let turns = Arc::clone(&turns);
+        let memory = Arc::clone(&legs.memory);
         let tunnels = legs.tunnels.clone();
         let base = legs.base.get(&cand.url).cloned();
         let control = legs.control;
@@ -189,76 +172,41 @@ pub(super) async fn run_race_once(
         candidates_in_flight.spawn(async move {
             let _relay_leg = relay_leg;
             let is_direct = cand.kind == CandidateKind::Direct;
-            // Stagger start according to PathRace head starts.
-            match cand.kind {
-                CandidateKind::Direct => {}
-                CandidateKind::PrimaryRelay => {
-                    if !head_start.is_zero() {
-                        tokio::select! {
-                            _ = tokio::time::sleep(head_start) => {}
-                            _ = df_n.notified() => {}
-                            _ = decided_n.notified() => {}
-                        }
-                    }
-                }
-                CandidateKind::SecondaryRelay => {
-                    if !head_start.is_zero() {
-                        tokio::select! {
-                            _ = tokio::time::sleep(head_start) => {}
-                            _ = df_n.notified() => {}
-                            _ = decided_n.notified() => {}
-                        }
-                    }
-                    if !decided_c.load(Ordering::Acquire) {
-                        tokio::select! {
-                            _ = tokio::time::sleep(primary_head_start()) => {}
-                            _ = pf_n.notified() => {}
-                            _ = decided_n.notified() => {}
-                        }
-                    }
-                }
-                CandidateKind::Fallback => {
-                    let wait = head_start + fallback_head_start();
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = rf_n.notified() => {}
-                        _ = decided_n.notified() => {}
-                    }
-                }
-            }
-
-            if decided_c.load(Ordering::Acquire) {
+            let mark_failed = |code: u16| turns.failed(&cand, code);
+            // The relay just said, twice in a row, that the machine is off: it failed again without a dial.
+            let turn = if !is_direct && memory.is_offline(&cand.url) {
+                mark_failed(close_code::OFFLINE);
+                Turn::CoolingDown
+            } else {
+                turns.turn(&cand, &memory.standby).await
+            };
+            let not_dialed = match turn {
+                Turn::Dial => None,
+                Turn::CoolingDown => Some(PenClientError::Offline),
+                Turn::Over => Some(PenClientError::Canceled),
+            };
+            if let Some(err) = not_dialed {
                 let _ = tx
                     .send(RaceMsg::Failed {
                         is_direct,
                         handshake: false,
-                        err: PenClientError::Canceled,
+                        err,
                     })
                     .await;
                 return;
             }
-
-            let mark_failed = |kind: CandidateKind| match kind {
-                CandidateKind::Direct => {
-                    if df_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= direct_count {
-                        df_n.notify_waiters();
-                    }
+            // How a leg that did not reach the machine ended.
+            let ended = |code: u16| {
+                if !is_direct && !turns.is_decided() {
+                    memory.relay_ended(&cand.url, cand.role, code);
                 }
-                CandidateKind::PrimaryRelay => {
-                    pf_n.notify_waiters();
-                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
-                        rf_n.notify_waiters();
-                    }
-                }
-                CandidateKind::SecondaryRelay => {
-                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
-                        rf_n.notify_waiters();
-                    }
-                }
-                CandidateKind::Fallback => {}
             };
 
             let connect = async {
+                #[cfg(test)]
+                if let Some(connect) = memory.connect() {
+                    return connect(cand.url.clone()).await;
+                }
                 match (&tunnels, base.as_deref()) {
                     (Some(t), Some(base)) if !is_direct => {
                         dial_relay_leg(t, base, &opts_c.node_id, control).await
@@ -274,7 +222,9 @@ pub(super) async fn run_race_once(
             let mut link = match tokio::time::timeout(DIAL_RACE_TIMEOUT, connect).await {
                 Ok(Ok(l)) => l,
                 Ok(Err(e)) => {
-                    mark_failed(cand.kind);
+                    let code = e.close_code().unwrap_or(0);
+                    ended(code);
+                    mark_failed(code);
                     let _ = tx
                         .send(RaceMsg::Failed {
                             is_direct,
@@ -285,7 +235,8 @@ pub(super) async fn run_race_once(
                     return;
                 }
                 Err(_) => {
-                    mark_failed(cand.kind);
+                    ended(0);
+                    mark_failed(0);
                     let _ = tx
                         .send(RaceMsg::Failed {
                             is_direct,
@@ -298,7 +249,7 @@ pub(super) async fn run_race_once(
             };
 
             link.dial_gate = Some(Arc::clone(&dial_gate));
-            if decided_c.load(Ordering::Acquire) {
+            if turns.is_decided() {
                 link.close(close_code::NORMAL).await;
                 let _ = tx
                     .send(RaceMsg::Failed {
@@ -327,8 +278,7 @@ pub(super) async fn run_race_once(
 
             match run_initiator_handshake(link, &opts_c, &local_id, &hs).await {
                 Ok((link, pending)) => {
-                    if !decided_c.swap(true, Ordering::AcqRel) {
-                        decided_n.notify_waiters();
+                    if turns.decide() {
                         let _ = tx
                             .send(RaceMsg::Winner {
                                 is_direct,
@@ -350,7 +300,8 @@ pub(super) async fn run_race_once(
                     }
                 }
                 Err((link, err, is_bad_msg2)) => {
-                    link.close(close_code::NORMAL).await;
+                    let code = err.close_code().unwrap_or(0);
+                    ended(code);
                     let is_explained = matches!(
                         &err,
                         PenClientError::Refused {
@@ -362,9 +313,14 @@ pub(super) async fn run_race_once(
                         && err
                             .close_code()
                             .is_some_and(|c| is_node_refusal_code(c, is_bad_msg2));
-                    if is_explained || is_relay_node_refusal {
-                        if !decided_c.swap(true, Ordering::AcqRel) {
-                            decided_n.notify_waiters();
+                    let is_refusal = is_explained || is_relay_node_refusal;
+                    if !is_refusal {
+                        // Before the close, which may take a moment: other legs wait for it.
+                        mark_failed(code);
+                    }
+                    link.close(close_code::NORMAL).await;
+                    if is_refusal {
+                        if turns.decide() {
                             let _ = tx.send(RaceMsg::Refusal(err)).await;
                         } else {
                             let _ = tx
@@ -376,7 +332,6 @@ pub(super) async fn run_race_once(
                                 .await;
                         }
                     } else {
-                        mark_failed(cand.kind);
                         let _ = tx
                             .send(RaceMsg::Failed {
                                 is_direct,
@@ -400,8 +355,7 @@ pub(super) async fn run_race_once(
 
     while seen < total {
         if canceled_flag.load(Ordering::Acquire) {
-            decided.store(true, Ordering::Release);
-            decided_notify.notify_waiters();
+            turns.decide();
             return Err(RaceInternalError::Client(PenClientError::Canceled));
         }
         let Some(msg) = res_rx.recv().await else {
@@ -447,6 +401,7 @@ pub(super) async fn run_race_once(
                     return Err(RaceInternalError::Client(PenClientError::Canceled));
                 }
                 link.raise_queue_cap();
+                legs.memory.reached();
                 // A race that ended after a network path change says nothing about the new path (Go records no path
                 // from the previous network, `pathrace.go:497-505`).
                 if has_direct {

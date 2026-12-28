@@ -16141,6 +16141,16 @@
           },
           "type": "array"
         },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers whose skill collapsed onto the same `realpath` or identical\n`(slug, content_hash)`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "contentHash": {
           "description": "Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes\n(bounded to `MAX_FILE`).",
           "type": "string"
@@ -16160,6 +16170,13 @@
         "enabled": {
           "description": "`true` unless disabled in `HostSettings.disabled_global_skills` (or\n`disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.",
           "type": "boolean"
+        },
+        "harnessId": {
+          "description": "Canonical harness identifier (e.g. `\"codex\"`, `\"grok\"`). A harness without its own\n`SkillSource` sends `source: \"agents\"` plus this, so older readers still decode the entry.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for\nworkspace / user-global / built-in skills).",
@@ -37411,6 +37428,36 @@
     "ServerProviderSkill": {
       "description": "v1 provider skill metadata.",
       "properties": {
+        "aliases": {
+          "description": "Additional searchable identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoIn": {
+          "description": "Other sources that provided the same skill.",
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers that provided the same skill.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "description": {
           "type": [
             "string",
@@ -37426,11 +37473,25 @@
         "enabled": {
           "type": "boolean"
         },
+        "harnessId": {
+          "description": "Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
         "path": {
           "type": "string"
+        },
+        "pluginName": {
+          "description": "Name of the plugin that ships the skill.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "type": [
@@ -37443,6 +37504,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin root category, as in `GlobalSkillEntry.source`."
         },
         "userInvocable": {
           "type": [

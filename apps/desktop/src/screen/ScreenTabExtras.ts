@@ -6,6 +6,7 @@ import type { Observation } from "../preview/automation/Observation.ts";
 import { zoomedViewport } from "../preview/screencastCrop.ts";
 import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
 import { PDF_TEXT_LIMITS } from "./PdfText.ts";
+import { runCredentialFillWithDiagnostics } from "./ScreenTabAuthFill.ts";
 
 /** tab.read() of a PDF tab asks for the whole extracted text, then pages it like any page text. */
 const PDF_READ_MAX_CHARS = PDF_TEXT_LIMITS.maxTextChars;
@@ -14,11 +15,9 @@ import {
   captureActionSnapshot,
   classifyBrowserActionOutcome,
   isRefusal,
-  parseTarget,
   receiptToOutcome,
   recordScreenshotScale,
   refused,
-  resolveTargetNode,
   type ScreenTabOutcome,
 } from "./ScreenTabVerify.ts";
 
@@ -592,19 +591,6 @@ export async function serveFetchOp(input: ExtraOpInput): Promise<ScreenTabOutcom
   return Buffer.byteLength(JSON.stringify(fetched), "utf8") <= maxReplyBytes ? { kind: "ok", value: fetched } : refused("unavailable");
 }
 
-async function resolveOptionalFillNode(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  rawTarget: unknown,
-): Promise<{ readonly backendNodeId?: number; readonly frameId?: string } | ScreenTabOutcome> {
-  if (rawTarget === undefined) return {};
-  const target = parseTarget(rawTarget);
-  if (!target || target.kind === "point") return refused("params_not_allowed");
-  const resolved = await resolveTargetNode(port, tabRef, target);
-  if ("kind" in resolved) return resolved;
-  return { backendNodeId: resolved.backendNodeId, ...(resolved.frameId !== undefined ? { frameId: resolved.frameId } : {}) };
-}
-
 const snapshotTarget = (node: { readonly backendNodeId?: number; readonly frameId?: string }) => ({
   ...(node.backendNodeId !== undefined ? { targetBackendNodeId: node.backendNodeId } : {}),
   ...(node.frameId !== undefined ? { targetFrameId: node.frameId } : {}),
@@ -624,35 +610,44 @@ export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabO
   ) {
     return refused("params_not_allowed");
   }
-  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
-  if ("kind" in node) return node;
-  const before = await captureActionSnapshot(port, tabRef, {
-    ...snapshotTarget(node),
-    deadline,
-    now,
-  });
-  const receipt = await port.fillSecret(
+  return runCredentialFillWithDiagnostics({
+    port,
     id,
     tabRef,
-    {
-      origin,
-      ...node,
-      ...(fillKind !== undefined ? { kind: fillKind } : {}),
-      deadlineAt: deadline,
-    },
-    value,
-  );
-  const base = receiptToOutcome(receipt);
-  if (base.kind !== "ok") return base;
-  const after = before
-    ? await captureActionSnapshot(port, tabRef, {
+    origin,
+    request,
+    deadline,
+    now,
+    executeFill: async (node) => {
+      const before = await captureActionSnapshot(port, tabRef, {
         ...snapshotTarget(node),
         deadline,
         now,
-      })
-    : null;
-  const verification = classifyBrowserActionOutcome("fill_secret", before, after);
-  return attachVerification({ ...base, value: { filled: true, delivery: "complete" } }, verification);
+      });
+      const receipt = await port.fillSecret(
+        id,
+        tabRef,
+        {
+          origin,
+          ...node,
+          ...(fillKind !== undefined ? { kind: fillKind } : {}),
+          deadlineAt: deadline,
+        },
+        value,
+      );
+      const base = receiptToOutcome(receipt);
+      if (base.kind !== "ok") return base;
+      const after = before
+        ? await captureActionSnapshot(port, tabRef, {
+            ...snapshotTarget(node),
+            deadline,
+            now,
+          })
+        : null;
+      const verification = classifyBrowserActionOutcome("fill_secret", before, after);
+      return attachVerification({ ...base, value: { filled: true, delivery: "complete" } }, verification);
+    },
+  });
 }
 
 const optNonEmptyString = (raw: unknown): string | undefined | null => {
@@ -679,43 +674,54 @@ export async function serveFillLoginOp(input: ExtraOpInput): Promise<ScreenTabOu
   ) {
     return refused("params_not_allowed");
   }
-  if (typeof port.fillLogin !== "function") return refused("unavailable");
-  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
-  if ("kind" in node) return node;
-  const before = await captureActionSnapshot(port, tabRef, {
-    ...snapshotTarget(node),
-    deadline,
-    now,
-  });
-  const res = await port.fillLogin(
+  const fillLogin = port.fillLogin;
+  if (typeof fillLogin !== "function") return refused("unavailable");
+  return runCredentialFillWithDiagnostics({
+    port,
     id,
     tabRef,
-    { origin, ...node, deadlineAt: deadline },
-    { ...(username !== undefined ? { username } : {}), ...(password !== undefined ? { password } : {}) },
-  );
-  const base = receiptToOutcome(res.receipt);
-  if (base.kind !== "ok") return base;
-  const delivery = res.delivery ?? "none";
-  const filledFields = res.filledFields;
-  const after = before
-    ? await captureActionSnapshot(port, tabRef, {
+    origin,
+    request,
+    deadline,
+    now,
+    executeFill: async (node) => {
+      const before = await captureActionSnapshot(port, tabRef, {
         ...snapshotTarget(node),
         deadline,
         now,
-      })
-    : null;
-  const verification = classifyBrowserActionOutcome("fill_login", before, after);
-  return attachVerification(
-    {
-      ...base,
-      value: {
-        filled: delivery !== "none",
-        delivery,
-        ...(filledFields !== undefined ? { filledFields } : {}),
-      },
+      });
+      const res = await fillLogin.call(
+        port,
+        id,
+        tabRef,
+        { origin, ...node, deadlineAt: deadline },
+        { ...(username !== undefined ? { username } : {}), ...(password !== undefined ? { password } : {}) },
+      );
+      const base = receiptToOutcome(res.receipt);
+      if (base.kind !== "ok") return base;
+      const delivery = res.delivery ?? "none";
+      const filledFields = res.filledFields;
+      const after = before
+        ? await captureActionSnapshot(port, tabRef, {
+            ...snapshotTarget(node),
+            deadline,
+            now,
+          })
+        : null;
+      const verification = classifyBrowserActionOutcome("fill_login", before, after);
+      return attachVerification(
+        {
+          ...base,
+          value: {
+            filled: delivery !== "none",
+            delivery,
+            ...(filledFields !== undefined ? { filledFields } : {}),
+          },
+        },
+        verification,
+      );
     },
-    verification,
-  );
+  });
 }
 
 export async function serveFillCardOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
@@ -746,47 +752,58 @@ export async function serveFillCardOp(input: ExtraOpInput): Promise<ScreenTabOut
   ) {
     return refused("params_not_allowed");
   }
-  if (typeof port.fillCard !== "function") return refused("unavailable");
-  const node = await resolveOptionalFillNode(port, tabRef, request["target"]);
-  if ("kind" in node) return node;
-  const before = await captureActionSnapshot(port, tabRef, {
-    ...snapshotTarget(node),
-    deadline,
-    now,
-  });
-  const res = await port.fillCard(
+  const fillCard = port.fillCard;
+  if (typeof fillCard !== "function") return refused("unavailable");
+  return runCredentialFillWithDiagnostics({
+    port,
     id,
     tabRef,
-    { origin, ...node, deadlineAt: deadline },
-    {
-      ...(number !== undefined ? { number } : {}),
-      ...(expMonth !== undefined ? { expMonth } : {}),
-      ...(expYear !== undefined ? { expYear } : {}),
-      ...(cvc !== undefined ? { cvc } : {}),
-      ...(name !== undefined ? { name } : {}),
-    },
-  );
-  const base = receiptToOutcome(res.receipt);
-  if (base.kind !== "ok") return base;
-  const delivery = res.delivery ?? "none";
-  const filledFields = res.filledFields;
-  const after = before
-    ? await captureActionSnapshot(port, tabRef, {
+    origin,
+    request,
+    deadline,
+    now,
+    executeFill: async (node) => {
+      const before = await captureActionSnapshot(port, tabRef, {
         ...snapshotTarget(node),
         deadline,
         now,
-      })
-    : null;
-  const verification = classifyBrowserActionOutcome("fill_card", before, after);
-  return attachVerification(
-    {
-      ...base,
-      value: {
-        filled: delivery !== "none",
-        delivery,
-        ...(filledFields !== undefined ? { filledFields } : {}),
-      },
+      });
+      const res = await fillCard.call(
+        port,
+        id,
+        tabRef,
+        { origin, ...node, deadlineAt: deadline },
+        {
+          ...(number !== undefined ? { number } : {}),
+          ...(expMonth !== undefined ? { expMonth } : {}),
+          ...(expYear !== undefined ? { expYear } : {}),
+          ...(cvc !== undefined ? { cvc } : {}),
+          ...(name !== undefined ? { name } : {}),
+        },
+      );
+      const base = receiptToOutcome(res.receipt);
+      if (base.kind !== "ok") return base;
+      const delivery = res.delivery ?? "none";
+      const filledFields = res.filledFields;
+      const after = before
+        ? await captureActionSnapshot(port, tabRef, {
+            ...snapshotTarget(node),
+            deadline,
+            now,
+          })
+        : null;
+      const verification = classifyBrowserActionOutcome("fill_card", before, after);
+      return attachVerification(
+        {
+          ...base,
+          value: {
+            filled: delivery !== "none",
+            delivery,
+            ...(filledFields !== undefined ? { filledFields } : {}),
+          },
+        },
+        verification,
+      );
     },
-    verification,
-  );
+  });
 }

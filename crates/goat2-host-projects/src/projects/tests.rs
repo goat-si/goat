@@ -1838,3 +1838,48 @@ async fn inherited_env_child() {
     );
     println!("BOTH SCRIPTS CHECKED");
 }
+
+#[cfg(unix)]
+#[test]
+fn sensitive_registration_rejects_symlink_aliases_and_home() {
+    let e = env();
+    let projects = e.open();
+    let alias = e.repos.join("alias");
+    std::os::unix::fs::symlink("/usr", &alias).unwrap();
+    for path in [&alias, &e.repos, Path::new("/"), Path::new("/etc")] {
+        assert!(projects.create(create("unsafe", path)).is_err(), "{path:?}");
+        assert!(projects.list(false).is_empty());
+    }
+}
+
+#[test]
+fn host_policy_acknowledges_only_the_named_root() {
+    let e = env();
+    std::fs::create_dir(&e.data).unwrap();
+    std::fs::write(
+        e.data.join("workspace-policy.json"),
+        json!([{"root":e.repos,"acknowledge_sensitive_root":true,"untrusted_project":true}])
+            .to_string(),
+    )
+    .unwrap();
+    let projects = e.open();
+    assert!(projects.create(create("home", &e.repos)).is_ok());
+    assert!(goat2_host_kit::workspace_policy::for_path(&e.repo("nested")).untrusted_project);
+}
+
+#[test]
+fn absent_policy_root_preserves_distrust_without_granting_access() {
+    let e = env();
+    let missing = e.repos.join("offline");
+    std::fs::create_dir(&e.data).unwrap();
+    std::fs::write(
+        e.data.join("workspace-policy.json"),
+        json!([{"root":missing,"untrusted_project":true,"acknowledge_sensitive_root":true}])
+            .to_string(),
+    )
+    .unwrap();
+    let projects = e.open();
+    assert!(projects.list(false).is_empty());
+    let child = e.repo("offline/child");
+    assert!(goat2_host_kit::workspace_policy::for_path(&child).untrusted_project);
+}

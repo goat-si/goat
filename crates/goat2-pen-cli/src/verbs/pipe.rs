@@ -30,6 +30,7 @@ use goat2_pen_node::services::opener::{
     OpenRequest, SessionOpener, Target, direct_urls, on_path, open_error, open_service_error,
     path_line,
 };
+use goat2_pen_node::standby::StandbyPolicy;
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::mesh::view::{Member, View};
 use goat2_pen_proto::tokens::service::valid_service_name;
@@ -60,6 +61,8 @@ pub(super) struct Peer {
     pub channel: Channel,
     pub relays: Vec<String>,
     pub view: View,
+    /// The home's relay roles and standby backoff, shared with its daemon through their files.
+    pub standby: StandbyPolicy,
 }
 
 /// `loadPeer`: identity, relays (`<PREFIX>RELAYS` replaces the configured ones) and the local view.
@@ -86,6 +89,14 @@ pub(super) fn load_peer(home: &Home, ch: Channel) -> Result<Peer, String> {
         channel: ch,
         relays,
         view,
+        standby: home_standby(home),
+    })
+}
+
+/// The relay roles and the standby backoff of `home`, for a command that dials by itself.
+pub(super) fn home_standby(home: &Home) -> StandbyPolicy {
+    StandbyPolicy::open(home, Arc::new(std::time::SystemTime::now), &|m| {
+        eprintln!("pen: {m}");
     })
 }
 
@@ -100,6 +111,7 @@ pub(super) fn session_opener(peer: &Peer, require_pq: bool) -> Option<Arc<dyn Se
         tag(peer.channel),
         Arc::clone(&peer.id),
         mode,
+        peer.standby.clone(),
     ))
 }
 

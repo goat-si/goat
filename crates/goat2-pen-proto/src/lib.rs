@@ -26,6 +26,7 @@ pub mod machine_check;
 pub mod mesh;
 pub mod node_identity;
 pub mod pq;
+pub mod relay_roles;
 pub mod renewal;
 pub mod responder;
 pub mod secret_seal;

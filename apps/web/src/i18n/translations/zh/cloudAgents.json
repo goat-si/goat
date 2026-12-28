@@ -97,6 +97,7 @@
   "cloudAgents.openStart.another": "再启动一个",
   "cloudAgents.openStart.help": "它可能正在运行并产生费用。请先查看云端列表或提供商页面。",
   "cloudAgents.openStart.title": "之前一次启动的结果未知。",
+  "cloudAgents.option.choiceGone": "{provider} 不再为此账户提供你选择的模型或推理强度，因此未启动任何任务。请重新选择，或按当前设置发送。",
   "cloudAgents.option.default": "默认",
   "cloudAgents.option.defaultModel": "{provider} 的默认模型",
   "cloudAgents.option.disk": "{gb} GB 磁盘",

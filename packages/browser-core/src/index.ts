@@ -4,6 +4,7 @@ export {
   maskPasswordBullets,
   redactAxTreePasswords,
 } from "./passwordAxMask.ts";
+export * from "./shared/authDiagnostics.ts";
 export * from "./shared/browserPolicy.ts";
 export * from "./shared/cdpPayloadScrub.ts";
 export * from "./shared/clickTargetProbe.ts";

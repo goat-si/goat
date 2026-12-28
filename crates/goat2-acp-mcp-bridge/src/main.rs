@@ -1,5 +1,5 @@
 use goat2_acp_mcp_bridge::{
-    MAX_CALL_INPUT_BYTES, ready::ToolsReady, run_acp_mcp_call, run_stdio_bridge_reporting,
+    MAX_CALL_INPUT_BYTES, health, ready::ToolsReady, run_acp_mcp_call, run_stdio_bridge_reporting,
     sanitize_error_message,
 };
 use serde_json::{Value, json};
@@ -8,10 +8,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const HELP: &str = "\
 Usage: goat2-acp-mcp-bridge
        goat2-acp-mcp-bridge acp-mcp-call <path> [json_args|-]
+       goat2-acp-mcp-bridge mcp-check
        goat2-acp-mcp-bridge lazy-stdio [--idle-secs N] [--cache PATH] -- PROGRAM [ARGS...]
 
 Bridges an ACP agent's MCP stdio to GOAT 2's ACP MCP endpoint. Both forms need
 GOAT_ACP_MCP_ENDPOINT and GOAT_ACP_MCP_AUTHORIZATION, which goat2-host sets.
+
+mcp-check asks the MCP server at GOAT_ACP_MCP_ENDPOINT, in at most 2 s, whether it
+answers, which protocol version it speaks and whether GOAT_ACP_MCP_AUTHORIZATION
+(optional) is good. It prints one JSON line and exits 0 when the server is ready, else 1.
 
 lazy-stdio runs a stdio MCP server only while a session uses it: it starts the
 server on the first call and stops it after the idle window (default 120 s).
@@ -91,6 +96,18 @@ async fn main() {
             return;
         }
         _ => {}
+    }
+    if args.first().map(String::as_str) == Some("mcp-check") {
+        let set = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let Some(endpoint) = set("GOAT_ACP_MCP_ENDPOINT").filter(|_| args.len() == 1) else {
+            eprintln!("Usage: goat2-acp-mcp-bridge mcp-check, with GOAT_ACP_MCP_ENDPOINT set.");
+            std::process::exit(2);
+        };
+        let authorization = set("GOAT_ACP_MCP_AUTHORIZATION");
+        let found =
+            health::check(&endpoint, authorization.as_deref(), health::MAX_CHECK_TIME).await;
+        println!("{}", found.to_json());
+        std::process::exit(i32::from(!found.is_ready()));
     }
     if args.first().map(String::as_str) == Some("acp-mcp-call") {
         let (Ok(endpoint), Ok(authorization)) = (
