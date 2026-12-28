@@ -162,9 +162,10 @@ impl WebhookIngress {
             let reply = tokio::time::timeout(self.store_deadline(), stored).await;
             let done = match reply {
                 Ok(Ok(HubReply { ack, .. })) if is_settled(ack) => OfflineBuffer::settled,
-                Ok(Ok(HubReply { reason, .. })) if reason == Some(AckReason::MayHaveRun) => {
-                    OfflineBuffer::may_have_run
-                }
+                Ok(Ok(HubReply {
+                    reason: Some(AckReason::MayHaveRun),
+                    ..
+                })) => OfflineBuffer::may_have_run,
                 _ => return Turn::Refused,
             };
             let (me, of) = (Arc::clone(self), token.to_owned());

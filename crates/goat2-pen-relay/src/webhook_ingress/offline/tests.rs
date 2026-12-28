@@ -1014,7 +1014,16 @@ async fn a_sender_that_hangs_up_leaves_the_order_as_it_is() {
     relay.register(&keeping(&token('A'), DAY_SECS));
     let hash = super::super::registry::token_hash(&token('A'));
     let offline = Arc::clone(relay.table().offline());
-    let disk = lock(&offline.files);
+    // The disk is busy until the end of this channel is dropped.
+    let (disk, freed) = std::sync::mpsc::channel::<()>();
+    let (taken, busy) = std::sync::mpsc::channel();
+    let holder = Arc::clone(&offline);
+    std::thread::spawn(move || {
+        let _files = lock(&holder.files);
+        taken.send(()).unwrap();
+        let _ = freed.recv();
+    });
+    busy.recv().unwrap();
     let mut posts = Vec::new();
     for (n, body) in ["first", "second", "third"].into_iter().enumerate() {
         let sender = Arc::clone(&relay);
