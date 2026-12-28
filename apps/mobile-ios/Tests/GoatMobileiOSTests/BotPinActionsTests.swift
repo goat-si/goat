@@ -204,7 +204,10 @@ final class BotPinActionsTests: XCTestCase {
         for bot in bots[1...5] { workspace.botsTabModel.setPinned(true, bot: chatBot(bot), in: workspace) }
         _ = screen.settled()
         XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin (6/6)"], ["Pin (6/6)"]])
-        XCTAssertFalse(screen.customActions("Open Bot 6").contains("Pin"))
+        XCTAssertEqual(screen.customActions("Open Bot 6"), ["Hide bot"])
+        let model = workspace.botsTabModel, pinned = model.sections(for: bots).pinned.map(\.id)
+        model.setPinned(true, bot: chatBot(bots[7]), in: workspace)
+        XCTAssertEqual(model.sections(for: bots).pinned.map(\.id), pinned, "The core refuses a seventh pin")
     }
 
     func testTheSwipeCountsEveryPinnedBotDuringASearch() async {
