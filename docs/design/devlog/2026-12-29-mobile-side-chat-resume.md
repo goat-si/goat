@@ -1,6 +1,7 @@
 # Mobile side chat: go back to the one that is open
 
-Status: the fix is on the lane branch and in review. Base `8d6554eaa5`. The row and the list of side chats wait for the owner.
+Status: the fix is on the lane branch, reviewed with no P0 or P1 open, and not pushed. It has `goat2` at `0cfe3c90dc` merged in.
+The row and the list of side chats wait for the owner.
 
 ## Problem
 
@@ -36,19 +37,23 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 
 | Check | Result |
 |---|---|
-| `cargo test -p goat2-client-core --test side_chats_golden` (15 shared vectors, the page request) | pass |
+| `cargo test -p goat2-client-core` (1,090, with the 15 shared side chat vectors) | pass |
 | `cargo test -p goat2-host-ws zero_idle` (10) | pass |
 | `cargo clippy -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings`, `cargo fmt --check` | pass |
-| iOS `swift test --filter 'SideChat|LaunchedConnections|LaunchedGroups'` (68) | pass |
-| Android `testPreviewDebugUnitTest`, side chat, Inbox, group page and thread list classes (370) | pass, except the flaky test below |
+| `pnpm check:parity` | 0 findings |
+| iOS `swift test --skip Build26NewTaskListInboxTests` (7,670 XCTest with 106 skipped, 926 Swift Testing) | pass |
+| Android `testPreviewDebugUnitTest` without filters (7,063 with the Compose task) | pass |
 | Android `compilePreviewDebugKotlin` against freshly generated Rust bindings | pass |
+| `GOAT2DevCutover` with the real Rust library on `GOAT Dev iPhone`, paired to an isolated seeded host | see below |
 
-- `InboxCardInteractionTest.groupedActionsAndSplitEntryFollowTheCurrentQueue` fails now and then when `Beta21Inbox*` runs before
-  it. It did so in 3 of 6 runs on the base `8d6554eaa5` too.
-- `NOT RUN:` iOS Simulator and Android emulator. The shared simulator is in use by a battery measurement.
+- On the simulator: main thread, Open side chat, back, Open side chat showed the same conversation, and the host had one side chat.
+  After the app was killed and a newer empty side chat was made on the host, a cold start went back to the conversation. No side chat
+  was added. The question was sent from the host, because Phone Use could not type into the composer (`unknown_outcome`, twice).
+- With `--tests` the Android Compose classes share one JVM and disturb each other. A wide filtered run failed 103 tests that pass
+  without filters. `InboxCardInteractionTest` failed that way in 3 of 6 runs on the base `8d6554eaa5` too.
+- `NOT RUN:` the Android emulator, a linked machine on real hosts, and a real older host.
 - `NOT RUN:` an Android app with the Rust library in it. This machine has no NDK.
-- `NOT RUN:` the whole iOS suite to its end. `Build26NewTaskListInboxTests.testALinkInADecisionOpensItsThread` hung in a window
-  click.
+- `NOT RUN:` `Build26NewTaskListInboxTests`. `testALinkInADecisionOpensItsThread` hung in a window click.
 
 ## Open gap
 
