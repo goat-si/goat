@@ -40,7 +40,8 @@ interface UiNode {
     /** The app marked this view as sensitive data (Android 14 and later). */
     val isDataSensitive: Boolean
 
-    fun children(): List<UiNode>
+    /** Asks the app for each child, so [deadline] is checked before each one. */
+    fun children(deadline: PassDeadline): List<UiNode>
 
     /** The element as it is now, or null when it is gone. */
     fun refreshed(): UiNode?

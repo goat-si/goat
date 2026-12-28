@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use goat2_phone::{DenylistPolicyGuard, PhoneGuardToggles};
+use goat2_phone::{DenylistPolicyGuard, DisconnectCause, PhoneGuardToggles};
 use sha2::{Digest, Sha256};
 
 use super::android_bridge_client::{
-    AndroidBridgeClient, BridgeError, FenceLevel, FenceMark, FrameSink, FrameStream,
+    AndroidBridgeClient, BridgeError, ControlPass, FenceLevel, FenceMark, FrameSink, FrameStream,
 };
 use super::android_bridge_protocol::{
     ANDROID_BRIDGE_PROTOCOL, BridgeCommand, BridgeEvent, BridgeEventKind, BridgeNode,
@@ -33,8 +33,9 @@ const CONTROL_DEADLINE: Duration = Duration::from_secs(5);
 /// How far an element may have moved between two observations and still be the same one, in pixels.
 const SAME_PLACE_PX: f64 = 2.0;
 
-/// Longest swipe the phone accepts.
+/// Longest swipe the phone accepts, and the longest hold before one.
 const MAX_SWIPE_MS: u64 = 3_000;
+const MAX_HOLD_MS: u64 = 3_000;
 
 /// Keys an agent may press. None of them types a character.
 const KEYS: &[(&str, &str)] = &[
@@ -152,8 +153,18 @@ impl AndroidBridgeSession {
         }
     }
 
-    pub fn close(&self) {
-        self.client.close();
+    pub fn close(&self, cause: DisconnectCause) {
+        self.client.close(cause);
+    }
+
+    /// The reason this host is about to end the connection for. It counts over what the phone makes of it.
+    pub fn will_end(&self, cause: DisconnectCause) {
+        self.client.will_end(cause);
+    }
+
+    /// Why the connection ended. None while it stands.
+    pub fn cause(&self) -> Option<DisconnectCause> {
+        self.client.cause()
     }
 
     pub fn level(&self) -> FenceLevel {
@@ -183,6 +194,10 @@ impl AndroidBridgeSession {
     pub async fn health(&self) -> Result<HealthResult, BridgeError> {
         let health = self.client.health(CONTROL_DEADLINE).await?;
         if health.protocol != ANDROID_BRIDGE_PROTOCOL {
+            return Err(BridgeError::refused("protocol_mismatch"));
+        }
+        // Without it the phone cannot tell an input from before a pause, so it may not be controlled.
+        if health.pause_epoch.is_none() {
             return Err(BridgeError::refused("protocol_mismatch"));
         }
         Ok(health)
@@ -290,9 +305,9 @@ impl AndroidBridgeSession {
     async fn fresh_screen(
         &self,
         snapshot: Option<&str>,
-        epoch: u64,
+        pass: ControlPass,
     ) -> Result<(ObserveResult, ObserveResult), BridgeError> {
-        self.client.check_control(epoch)?;
+        self.client.check_control(pass)?;
         let seen = locked(&self.seen)
             .clone()
             .ok_or_else(|| BridgeError::refused("no_active_snapshot"))?;
@@ -324,28 +339,30 @@ impl AndroidBridgeSession {
         }
     }
 
-    async fn act(&self, command: BridgeCommand, epoch: u64) -> Result<(), BridgeError> {
+    async fn act(&self, command: BridgeCommand, pass: ControlPass) -> Result<(), BridgeError> {
         self.client
-            .call_raw(command, Some(epoch), INPUT_DEADLINE)
+            .call_raw(command, Some(pass), INPUT_DEADLINE)
             .await
             .map(|_| ())
     }
 
     pub async fn tap_ref(&self, target: &ScreenRef<'_>, epoch: u64) -> Result<(), BridgeError> {
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        let (seen, now) = self.fresh_screen(Some(target.snapshot_id), epoch).await?;
+        let (seen, now) = self.fresh_screen(Some(target.snapshot_id), pass).await?;
         let bounds = Self::same_node(&seen, &now, target.ref_id)?.bounds;
         let (x, y) = (
             bounds.x + bounds.width / 2.0,
             bounds.y + bounds.height / 2.0,
         );
-        self.send_tap(&now, x, y, epoch).await
+        self.send_tap(&now, x, y, pass).await
     }
 
     pub async fn tap_point(&self, x: f64, y: f64, epoch: u64) -> Result<(), BridgeError> {
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        let (_, now) = self.fresh_screen(None, epoch).await?;
-        self.send_tap(&now, x, y, epoch).await
+        let (_, now) = self.fresh_screen(None, pass).await?;
+        self.send_tap(&now, x, y, pass).await
     }
 
     async fn send_tap(
@@ -353,7 +370,7 @@ impl AndroidBridgeSession {
         now: &ObserveResult,
         x: f64,
         y: f64,
-        epoch: u64,
+        pass: ControlPass,
     ) -> Result<(), BridgeError> {
         Self::check_path(now, (x, y), (x, y))?;
         self.act(
@@ -362,7 +379,7 @@ impl AndroidBridgeSession {
                 y,
                 snapshot_id: Some(now.snapshot_id.clone()),
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -388,31 +405,36 @@ impl AndroidBridgeSession {
 
     /// The checks of a tap or swipe that starts at this point, without sending anything.
     pub async fn check_point(&self, x: f64, y: f64, epoch: u64) -> Result<(), BridgeError> {
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        let (_, now) = self.fresh_screen(None, epoch).await?;
+        let (_, now) = self.fresh_screen(None, pass).await?;
         Self::check_path(&now, (x, y), (x, y))
     }
 
+    /// The finger stays at `from` for `hold` first, and then moves to `to` in `duration`.
     pub async fn swipe(
         &self,
         from: (f64, f64),
         to: (f64, f64),
+        hold: Duration,
         duration: Duration,
         epoch: u64,
     ) -> Result<(), BridgeError> {
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        let (_, now) = self.fresh_screen(None, epoch).await?;
+        let (_, now) = self.fresh_screen(None, pass).await?;
         Self::check_path(&now, from, to)?;
-        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        let ms = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         self.act(
             BridgeCommand::Swipe {
                 x1: from.0,
                 y1: from.1,
                 x2: to.0,
                 y2: to.1,
-                duration_ms: ms.clamp(50, MAX_SWIPE_MS),
+                duration_ms: ms(duration).clamp(50, MAX_SWIPE_MS),
+                hold_ms: (!hold.is_zero()).then(|| ms(hold).min(MAX_HOLD_MS)),
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -426,9 +448,10 @@ impl AndroidBridgeSession {
         epoch: u64,
     ) -> Result<(), BridgeError> {
         check_text(&text)?;
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
         let (seen, now) = self
-            .fresh_screen(target.map(|t| t.snapshot_id), epoch)
+            .fresh_screen(target.map(|t| t.snapshot_id), pass)
             .await?;
         let field = match target {
             Some(target) => Self::same_node(&seen, &now, target.ref_id)?,
@@ -440,7 +463,7 @@ impl AndroidBridgeSession {
         if !field.editable {
             return Err(BridgeError::refused("no_focused_field"));
         }
-        self.send_text(&now, field, text, false, epoch).await
+        self.send_text(&now, field, text, false, pass).await
     }
 
     /// Types a vault secret, only into a password field: `ref_id`, or the only one on the screen.
@@ -451,9 +474,10 @@ impl AndroidBridgeSession {
         epoch: u64,
     ) -> Result<(), BridgeError> {
         check_text(&secret)?;
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
         let (seen, now) = self
-            .fresh_screen(target.map(|t| t.snapshot_id), epoch)
+            .fresh_screen(target.map(|t| t.snapshot_id), pass)
             .await?;
         let field = match target {
             Some(target) => Self::same_node(&seen, &now, target.ref_id)?,
@@ -469,7 +493,7 @@ impl AndroidBridgeSession {
         if !field.password_field {
             return Err(BridgeError::refused("secret_destination_refused"));
         }
-        self.send_text(&now, field, secret, true, epoch).await
+        self.send_text(&now, field, secret, true, pass).await
     }
 
     async fn send_text(
@@ -478,7 +502,7 @@ impl AndroidBridgeSession {
         target: &BridgeNode,
         text: BridgeText,
         vault_secret: bool,
-        epoch: u64,
+        pass: ControlPass,
     ) -> Result<(), BridgeError> {
         self.act(
             BridgeCommand::Type {
@@ -487,7 +511,7 @@ impl AndroidBridgeSession {
                 snapshot_id: Some(now.snapshot_id.clone()),
                 ref_id: Some(target.ref_id.clone()),
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -499,8 +523,9 @@ impl AndroidBridgeSession {
             .find(|(name, _)| *name == wanted)
             .map(|(_, key)| *key)
             .ok_or_else(|| BridgeError::refused("unsupported_key"))?;
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        self.client.check_control(epoch)?;
+        self.client.check_control(pass)?;
         let now = self.read_screen().await?;
         if key == "home" {
             Self::check_unlocked(&now)?;
@@ -511,7 +536,7 @@ impl AndroidBridgeSession {
             BridgeCommand::Press {
                 key: key.to_owned(),
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -520,15 +545,16 @@ impl AndroidBridgeSession {
         if self.is_protected(Some(package)) {
             return Err(BridgeError::refused("hard_denied_app"));
         }
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        self.client.check_control(epoch)?;
+        self.client.check_control(pass)?;
         Self::check_unlocked(&self.read_screen().await?)?;
         self.act(
             BridgeCommand::OpenApp {
                 package_name: package.to_owned(),
                 url: None,
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -554,8 +580,9 @@ impl AndroidBridgeSession {
     /// Opens a web address in the app the phone names for it, and in no other: the app is asked for
     /// and judged right here, and the phone gets its name with the address.
     pub async fn open_url(&self, url: &str, epoch: u64) -> Result<(), BridgeError> {
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        self.client.check_control(epoch)?;
+        self.client.check_control(pass)?;
         let handler = self.resolve_url(url).await?;
         if self.is_protected(Some(&handler)) {
             return Err(BridgeError::refused("hard_denied_app"));
@@ -566,7 +593,7 @@ impl AndroidBridgeSession {
                 package_name: handler,
                 url: Some(url.to_owned()),
             },
-            epoch,
+            pass,
         )
         .await
     }
@@ -639,8 +666,9 @@ impl AndroidBridgeSession {
         if !id_ok {
             return Err(BridgeError::refused("invalid_params"));
         }
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
-        self.client.check_control(epoch)?;
+        self.client.check_control(pass)?;
         let content = reply_content(&reply);
         match self
             .replies
@@ -677,7 +705,7 @@ impl AndroidBridgeSession {
                     text: reply.text,
                     operation_id: reply.operation_id,
                 },
-                Some(epoch),
+                Some(pass),
                 INPUT_DEADLINE,
             )
             .await;
@@ -728,3 +756,7 @@ fn focused_field(now: &ObserveResult) -> Result<&BridgeNode, BridgeError> {
         (None, _) => Err(BridgeError::refused("no_focused_field")),
     }
 }
+
+#[cfg(test)]
+#[path = "android_bridge_session_tests.rs"]
+mod tests;

@@ -334,6 +334,7 @@ impl Sink for RecordingSink {
             status,
         });
     }
+    fn goal_updated(&self, _goal: Option<goat2_contracts::ProviderGoal>) {}
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome) {
         self.record(Ev::Finished {
             turn: turn_id.into(),

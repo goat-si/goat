@@ -212,10 +212,12 @@ pub(super) fn resolve_tool_search(
     let config_dir = resolve_claude_config_dir(&options.env, cwd_path);
     if let Some(config_dir) = config_dir {
         for file in crate::usage::settings_files(cwd, &config_dir) {
-            let value = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .and_then(|settings| from(&settings));
+            let value = crate::project_mcp::read_regular_file_capped(
+                &file,
+                crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+            )
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|settings| from(&settings));
             if value.is_some() {
                 return value;
             }

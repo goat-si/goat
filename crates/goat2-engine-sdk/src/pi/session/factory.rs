@@ -587,6 +587,12 @@ impl EngineFactory for PiFactory {
             tx.clone(),
             Arc::clone(&client),
         ));
+        omo::read_limits(
+            &host_capabilities,
+            Arc::clone(&shared),
+            Arc::clone(&client),
+            tx.clone(),
+        );
         let provider_instance_id = spec.engine.provider_instance_id.to_string();
         let session = PiSession {
             client,

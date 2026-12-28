@@ -635,6 +635,14 @@ impl EngineSession for PiSession {
             status => status,
         }
     }
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        if self.profile != PiProfile::Omo {
+            return Err(EngineError::Unsupported(
+                self.says("cannot stop one subagent"),
+            ));
+        }
+        self.cancel_task(target_id).await
+    }
     async fn read_subagent_detail(
         &self,
         item_id: &str,

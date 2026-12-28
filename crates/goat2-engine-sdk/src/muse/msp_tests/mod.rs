@@ -2,6 +2,7 @@
 
 mod agents;
 mod commands;
+mod goals;
 mod lifecycle;
 mod modes;
 
@@ -42,6 +43,17 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The params of every `method` request the driver wrote.
+    fn sent(&self, method: &str) -> Vec<Value> {
+        (std::fs::read_to_string(self.root.join("frames.jsonl"))
+            .unwrap()
+            .lines())
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|frame| frame["method"] == method)
+        .map(|mut frame| frame["params"].take())
+        .collect()
+    }
+
     fn new(scenario: Value) -> Self {
         let root = std::env::temp_dir().join(format!("muse-msp-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();

@@ -154,6 +154,10 @@ pub struct ChannelConnectionConfig {
     pub enabled: bool,
     #[serde(default)]
     pub status: ChannelConnectionStatus,
+    /// Number of reconnect attempts observed for this connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reconnect_attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,

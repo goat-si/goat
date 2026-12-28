@@ -52,6 +52,19 @@
       }
     },
     {
+      "id": "5b",
+      "op": "swipe",
+      "params": {
+        "x1": 10.0,
+        "y1": 900.0,
+        "x2": 10.0,
+        "y2": 200.5,
+        "durationMs": 300,
+        "holdMs": 650
+      },
+      "pauseEpoch": 3
+    },
+    {
       "id": "6",
       "op": "type",
       "params": {
@@ -192,6 +205,7 @@
           "osVersion": "16",
           "sdkInt": 36,
           "appVersion": "0.1.0",
+          "pauseEpoch": 3,
           "paused": false,
           "revoked": false,
           "locked": false,
@@ -336,6 +350,25 @@
     }
   ],
   "refusals": [
+    {
+      "id": "2",
+      "ok": false,
+      "error": {
+        "code": "deadline_exceeded",
+        "message": "the screen took too long",
+        "retryable": true
+      }
+    },
+    {
+      "id": "3",
+      "ok": false,
+      "error": {
+        "code": "accessibility_unavailable",
+        "message": "screen control is off",
+        "retryable": false,
+        "disconnectReason": "turned_off"
+      }
+    },
     {
       "id": "4",
       "ok": false,

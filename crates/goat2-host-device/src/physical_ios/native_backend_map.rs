@@ -304,12 +304,16 @@ pub(crate) fn map_live_effect(
 
 pub(crate) fn map_phone_error(err: PhoneError) -> PhysicalIosError {
     match err {
-        PhoneError::DeviceNotFound(_) => PhysicalIosError::NotFound,
+        PhoneError::DeviceNotFound(_) | PhoneError::Disconnected { .. } => {
+            PhysicalIosError::NotFound
+        }
         PhoneError::InvalidArgument(msg) => PhysicalIosError::InvalidInput(msg),
         PhoneError::StaleSnapshot { .. } | PhoneError::TaintedSession { .. } => {
             PhysicalIosError::StaleScreen
         }
-        PhoneError::StaleControlEpoch { .. } => PhysicalIosError::DevicePaused,
+        PhoneError::StaleControlEpoch { .. } | PhoneError::StalePauseEpoch { .. } => {
+            PhysicalIosError::DevicePaused
+        }
         PhoneError::ControlLocked(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("paused") || lower.contains("emergency") {

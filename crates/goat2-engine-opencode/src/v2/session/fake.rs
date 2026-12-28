@@ -77,6 +77,12 @@ pub(crate) struct FakeState {
     pub reconnect_failures: usize,
     /// Shutdown's interrupt and MCP removals hang forever (a stuck server).
     pub hang_pre_close: bool,
+    /// What `opencode.goal` answers; the goal command changes it.
+    pub goal: Value,
+    /// The command route fails without saying why.
+    pub command_failure: bool,
+    /// Sessions whose interrupt finds nothing to stop.
+    pub idle: HashSet<String>,
     subscriptions: usize,
     gates: HashMap<&'static str, Gate>,
     interrupt_target: Option<String>,
@@ -128,6 +134,8 @@ impl Fake {
             .route("/api/session/{id}/model", post(session_model))
             .route("/api/session/{id}/prompt", post(session_prompt))
             .route("/api/session/{id}/compact", post(session_compact))
+            .route("/api/session/{id}/command", post(session_command))
+            .route("/api/rpc/opencode.goal/get", post(goal_get))
             .route("/api/session/{id}/interrupt", post(session_interrupt))
             .route("/api/session/{id}/inbox", get(inbox_list))
             .route("/api/session/{id}/inbox/{inbox}", delete(inbox_cancel))
@@ -490,6 +498,49 @@ async fn session_compact(
     ok(json!({"data": {"id": "compact", "sessionID": "session-v2", "type": "compaction"}}))
 }
 
+/// The goal command as OpenCode 2.6.7 answers it. The events it sends are the test's.
+async fn session_command(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    record(&state, "session.command", body_with(&id, &body));
+    let mut st = state.lock().unwrap();
+    if st.command_failure {
+        return failure();
+    }
+    let status = st.goal["status"].as_str().unwrap_or_default().to_owned();
+    let refusal = match body["text"].as_str().unwrap_or_default() {
+        "pause" if status != "active" => "No active goal to pause.",
+        "resume" if status != "paused" => "No paused goal to resume.",
+        "clear" if st.goal.is_null() => "No goal is set.",
+        "pause" => {
+            st.goal["status"] = json!("paused");
+            return no_content();
+        }
+        "resume" => {
+            st.goal["status"] = json!("active");
+            return no_content();
+        }
+        "clear" => {
+            st.goal = Value::Null;
+            return no_content();
+        }
+        _ => return no_content(),
+    };
+    json_reply(
+        500,
+        json!({"_tag": "CommandExecutionError", "command": "goal", "message": refusal}),
+    )
+}
+
+async fn goal_get(State(state): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {
+    record(&state, "goal.get", body);
+    let goal = state.lock().unwrap().goal.clone();
+    pass_gate(&state, "goal", None).await;
+    ok(json!({ "output": goal }))
+}
+
 async fn session_interrupt(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.interrupt", json!({"sessionID": id}));
     if state.lock().unwrap().hang_pre_close {
@@ -499,6 +550,9 @@ async fn session_interrupt(State(state): State<Shared>, Path(id): Path<String>) 
     let mut st = state.lock().unwrap();
     if st.failed_interrupt.as_deref() == Some(id.as_str()) {
         return failure();
+    }
+    if st.idle.contains(&id) {
+        return ok(json!({"interrupted": false}));
     }
     if !st.keep_active.contains(&id) {
         st.active.remove(&id);

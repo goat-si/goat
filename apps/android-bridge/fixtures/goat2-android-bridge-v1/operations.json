@@ -17,6 +17,7 @@
         "appVersion",
         "paused",
         "revoked",
+        "pauseEpoch",
         "locked",
         "accessibilityEnabled",
         "notificationAccessEnabled",
@@ -28,6 +29,7 @@
       ],
       "optionalKeys": [
         "activePackage",
+        "screenError",
         "accessibilityDisconnectReason",
         "notificationDisconnectReason"
       ]
@@ -130,6 +132,22 @@
           "x2": 500,
           "y2": 900,
           "durationMs": 300
+        }
+      },
+      "result": {}
+    },
+    {
+      "name": "swipe that holds first",
+      "request": {
+        "id": "r20",
+        "op": "swipe",
+        "params": {
+          "x1": 500,
+          "y1": 1200,
+          "x2": 500,
+          "y2": 900,
+          "durationMs": 300,
+          "holdMs": 650
         }
       },
       "result": {}
@@ -360,6 +378,22 @@
       }
     },
     {
+      "name": "tap from before a pause",
+      "request": {
+        "id": "r21",
+        "op": "tap",
+        "params": {
+          "x": 100,
+          "y": 200
+        },
+        "pauseEpoch": 7
+      },
+      "error": {
+        "code": "stale_snapshot",
+        "retryable": true
+      }
+    },
+    {
       "name": "control_state pause",
       "request": {
         "id": "r13",
@@ -370,7 +404,8 @@
       },
       "result": {
         "paused": true,
-        "revoked": false
+        "revoked": false,
+        "pauseEpoch": 1
       }
     },
     {
@@ -396,7 +431,8 @@
       },
       "result": {
         "paused": false,
-        "revoked": false
+        "revoked": false,
+        "pauseEpoch": 1
       }
     },
     {
@@ -410,7 +446,8 @@
       },
       "result": {
         "paused": false,
-        "revoked": true
+        "revoked": true,
+        "pauseEpoch": 2
       }
     },
     {
@@ -440,6 +477,7 @@
     "maxRequestChars": 262144,
     "maxScreenshotBytes": 4194304,
     "maxSwipeMs": 3000,
+    "maxHoldMs": 3000,
     "maxWaitingRequests": 32,
     "maxFileBytes": 16777216,
     "maxFilePutBytes": 131072,

@@ -111,29 +111,36 @@ impl ServerContext {
         if !force_refresh && let Some(cached) = self.catalog.lock().await.clone() {
             return cached;
         }
-        let user_file = load_user_models_file(&self.config.models_config_path);
         let resolved = if let Some(remote) = &self.remote {
             match remote.probe_catalog().await {
                 Ok((host_id, catalog)) => (Some(host_id), catalog),
                 Err(err) => {
-                    let usage = cli::probe_usage(&self.config).await;
-                    let mut fallback = AsideCatalog::fallback(usage, user_file.as_ref());
-                    fallback.remote_error = Some(err.to_string());
+                    let mut fallback = self.cli_catalog().await;
+                    fallback.remote_error = Some(self.config.without_token(&err.to_string()));
                     (None, fallback)
                 }
             }
         } else {
-            let usage = cli::probe_usage(&self.config).await;
-            (None, AsideCatalog::fallback(usage, user_file.as_ref()))
+            (None, self.cli_catalog().await)
         };
         *self.catalog.lock().await = Some(resolved.clone());
         resolved
     }
 
-    pub(crate) async fn fallback_catalog_to_cli(&self) -> AsideCatalog {
+    /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
+    async fn cli_catalog(&self) -> AsideCatalog {
         let user_file = load_user_models_file(&self.config.models_config_path);
-        let usage = cli::probe_usage(&self.config).await;
-        let fallback = AsideCatalog::fallback(usage, user_file.as_ref());
+        let (usage, diagnostic) = match cli::probe_usage(&self.config).await {
+            Ok(usage) => (Some(usage), None),
+            Err(error) => (None, Some(error.diagnostic())),
+        };
+        let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref());
+        catalog.diagnostic = diagnostic;
+        catalog
+    }
+
+    pub(crate) async fn fallback_catalog_to_cli(&self) -> AsideCatalog {
+        let fallback = self.cli_catalog().await;
         *self.catalog.lock().await = Some((None, fallback.clone()));
         fallback
     }

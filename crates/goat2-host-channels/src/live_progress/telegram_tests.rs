@@ -321,3 +321,12 @@ async fn a_shared_bot_writes_less_often() {
         assert!(own.typing_with_message && !shared.typing_with_message);
     }
 }
+
+#[tokio::test]
+async fn telegram_typing_keepalive_matches_telegram_window() {
+    let bed = Bed::new(false).await;
+    assert_eq!(
+        bed.target.hop.telegram_cadence("tg", CHAT).typing,
+        Duration::from_secs(5)
+    );
+}

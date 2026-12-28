@@ -58,12 +58,36 @@ pub(super) fn drop_resource_from_url(url: &mut url::Url, issuer: &str) {
 }
 
 impl McpOAuthBroker {
-    /// The fixed sign-in of a Microsoft 365 connector, or what the server at `server_url` advertises.
+    /// The fixed sign-in of a Microsoft 365 connector, or what the server at `server_url` advertises
+    /// (guarded by the bounded unreachable-endpoint cooldown cache).
     pub(super) async fn discover_sign_in(
         &self,
         server: &str,
         server_url: &str,
         resource_metadata_hint: Option<&str>,
+    ) -> Result<Discovered, McpOAuthErrorCode> {
+        self.discover_sign_in_inner(server, server_url, resource_metadata_hint, false)
+            .await
+    }
+
+    /// Like [`Self::discover_sign_in`], clearing any cached unreachable-endpoint cooldown first
+    /// (for explicit retry or reconnect).
+    pub(super) async fn discover_sign_in_fresh(
+        &self,
+        server: &str,
+        server_url: &str,
+        resource_metadata_hint: Option<&str>,
+    ) -> Result<Discovered, McpOAuthErrorCode> {
+        self.discover_sign_in_inner(server, server_url, resource_metadata_hint, true)
+            .await
+    }
+
+    async fn discover_sign_in_inner(
+        &self,
+        server: &str,
+        server_url: &str,
+        resource_metadata_hint: Option<&str>,
+        bypass_cooldown: bool,
     ) -> Result<Discovered, McpOAuthErrorCode> {
         let connector = self
             .declarative_connector(server)
@@ -74,7 +98,14 @@ impl McpOAuthBroker {
             }
             Some(_) => Err(McpOAuthErrorCode::OauthUnsupported),
             None => {
-                discovery::discover_with_hint(&self.guard, server_url, resource_metadata_hint).await
+                discovery::discover_with_hint_cached(
+                    &self.guard,
+                    server_url,
+                    resource_metadata_hint,
+                    &self.discovery_cooldown,
+                    bypass_cooldown,
+                )
+                .await
             }
         }
     }

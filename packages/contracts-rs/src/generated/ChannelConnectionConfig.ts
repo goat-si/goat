@@ -15,7 +15,11 @@ import type { SlackToolOptIns } from "./SlackToolOptIns.ts";
  *
  * Write-only credentials never appear in this struct; only boolean presence flags are exposed.
  */
-export type ChannelConnectionConfig = { connectionId: string, platform: ChannelPlatform, mode: ChannelConnectionMode, enabled: boolean, status: ChannelConnectionStatus, displayName?: string,
+export type ChannelConnectionConfig = { connectionId: string, platform: ChannelPlatform, mode: ChannelConnectionMode, enabled: boolean, status: ChannelConnectionStatus,
+/**
+ * Number of reconnect attempts observed for this connection.
+ */
+reconnectAttempts?: number, displayName?: string,
 /**
  * Provider-verified scope identifier (`team_id` for Slack, `guild_id` for Discord, `chat_id` for Telegram).
  */

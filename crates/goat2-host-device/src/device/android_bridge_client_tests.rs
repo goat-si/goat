@@ -33,6 +33,10 @@ async fn say(phone: &mut BufReader<DuplexStream>, frame: Value) {
     phone.get_mut().write_all(line.as_bytes()).await.unwrap();
 }
 
+fn pass(client: &AndroidBridgeClient) -> ControlPass {
+    client.admit(7).unwrap()
+}
+
 fn tap() -> BridgeCommand {
     BridgeCommand::Tap {
         x: 1.0,
@@ -111,7 +115,10 @@ fn text_and_phone_messages_never_show_in_debug_output() {
 async fn an_unanswered_input_is_unknown_and_an_unanswered_read_is_not() {
     let (client, mut phone) = pair();
     let short = Duration::from_millis(50);
-    let lost = client.call_raw(tap(), Some(7), short).await.unwrap_err();
+    let lost = client
+        .call_raw(tap(), Some(pass(&client)), short)
+        .await
+        .unwrap_err();
     assert!(lost.maybe_sent, "the phone may have tapped");
     assert_eq!(next(&mut phone).await["op"], "tap");
     let read = client
@@ -123,15 +130,18 @@ async fn an_unanswered_input_is_unknown_and_an_unanswered_read_is_not() {
 #[tokio::test]
 async fn input_needs_the_live_lease_and_a_lost_one_is_never_written() {
     let (client, mut phone) = pair();
-    for epoch in [None, Some(6)] {
-        let refused = client.call_raw(tap(), epoch, SOON).await.unwrap_err();
+    let live = pass(&client);
+    for refused in [
+        client.call_raw(tap(), None, SOON).await.unwrap_err(),
+        client.admit(6).unwrap_err(),
+    ] {
         assert_eq!(
             (refused.code.as_str(), refused.maybe_sent),
             ("control_lost", false)
         );
     }
     client.set_live_epoch(None);
-    assert!(client.call_raw(tap(), Some(7), SOON).await.is_err());
+    assert!(client.call_raw(tap(), Some(live), SOON).await.is_err());
     // The first thing on the wire is the read after them.
     let reader = client.clone();
     let read =
@@ -149,6 +159,7 @@ async fn input_needs_the_live_lease_and_a_lost_one_is_never_written() {
 #[tokio::test]
 async fn pause_and_revoke_block_and_only_an_answered_resume_opens() {
     let (client, mut phone) = pair();
+    let given = pass(&client);
     say(
         &mut phone,
         json!({ "event": "paused", "tsMs": 1, "payload": {} }),
@@ -160,7 +171,7 @@ async fn pause_and_revoke_block_and_only_an_answered_resume_opens() {
     );
     assert_eq!(
         client
-            .call_raw(tap(), Some(7), SOON)
+            .call_raw(tap(), Some(given), SOON)
             .await
             .unwrap_err()
             .code,
@@ -200,6 +211,165 @@ async fn pause_and_revoke_block_and_only_an_answered_resume_opens() {
 }
 
 #[tokio::test]
+async fn an_input_that_waited_through_a_pause_and_a_resume_is_never_written() {
+    let (client, mut phone) = pair();
+    // More than the stream takes at once, so the writer waits for the phone with this one.
+    let long = BridgeCommand::Type {
+        text: BridgeText::new("x".repeat(200_000)),
+        vault_secret: false,
+        snapshot_id: None,
+        ref_id: None,
+    };
+    let given = pass(&client);
+    let mut calls = Vec::new();
+    for command in [long, tap()] {
+        let caller = client.clone();
+        calls.push(tokio::spawn(async move {
+            caller.call_raw(command, Some(given), SOON).await
+        }));
+        while client.pending.lock().unwrap().len() < calls.len() {
+            tokio::task::yield_now().await;
+        }
+    }
+    // The lease of the input is live again right after the resume.
+    client.raise_pause();
+    assert!(client.finish_resume(client.pauses()));
+    assert_eq!(client.level(), FenceLevel::Open);
+    let stale = client.call_raw(tap(), Some(given), SOON).await.unwrap_err();
+    assert_eq!(stale.code, "control_lost");
+
+    assert_eq!(next(&mut phone).await["op"], "type");
+    let dropped = calls.pop().unwrap().await.unwrap().unwrap_err();
+    assert_eq!(
+        (dropped.code.as_str(), dropped.maybe_sent),
+        ("control_lost", false)
+    );
+    // The next thing on the wire is what was given after the resume.
+    let caller = client.clone();
+    let fresh = pass(&client);
+    let after = tokio::spawn(async move { caller.call_raw(tap(), Some(fresh), SOON).await });
+    let request = next(&mut phone).await;
+    assert_eq!(
+        (&request["op"], &request["id"]),
+        (&json!("tap"), &json!("3"))
+    );
+    say(&mut phone, json!({ "id": "3", "ok": true, "result": {} })).await;
+    after.await.unwrap().unwrap();
+}
+
+/// The writer had a frame in hand when the phone was paused and resumed. Nothing here can take it back, so the phone has to be
+/// able to tell.
+#[tokio::test]
+async fn an_input_names_the_pause_epoch_it_was_admitted_under() {
+    let (client, mut phone) = pair();
+    let ask = |command, given| {
+        let caller = client.clone();
+        tokio::spawn(async move { caller.call_raw(command, given, SOON).await })
+    };
+    let first = ask(tap(), Some(pass(&client)));
+    let request = next(&mut phone).await;
+    assert!(request.get("pauseEpoch").is_none(), "the phone named none");
+    let answer = json!({ "id": request["id"], "ok": true, "result": { "pauseEpoch": 4 } });
+    say(&mut phone, answer).await;
+    first.await.unwrap().unwrap();
+
+    let given = pass(&client);
+    say(
+        &mut phone,
+        json!({ "event": "service_state", "tsMs": 1, "payload": { "paused": false, "pauseEpoch": 5 } }),
+    )
+    .await;
+    // Read after the event, so the epoch has arrived.
+    let read = ask(BridgeCommand::Observe {}, None);
+    let request = next(&mut phone).await;
+    assert!(request.get("pauseEpoch").is_none(), "looking is no input");
+    say(
+        &mut phone,
+        json!({ "id": request["id"], "ok": true, "result": {} }),
+    )
+    .await;
+    read.await.unwrap().unwrap();
+    for (given, epoch) in [(given, 4), (pass(&client), 5)] {
+        let _input = ask(tap(), Some(given));
+        assert_eq!(next(&mut phone).await["pauseEpoch"], epoch);
+    }
+}
+
+#[tokio::test]
+async fn the_first_reason_a_connection_ended_for_is_the_one_told() {
+    // The phone hangs up.
+    let (client, phone) = pair();
+    drop(phone);
+    client.level_changed(FenceMark::START).await;
+    client.close(DisconnectCause::ClosedByHost);
+    let read = client.call_raw(BridgeCommand::Observe {}, None, SOON).await;
+    let read = read.unwrap_err();
+    assert_eq!(read.code, "disconnected");
+    assert_eq!(read.cause, Some(DisconnectCause::LinkDropped));
+
+    // This host ends it while a call waits.
+    let (client, mut phone) = pair();
+    let reader = client.clone();
+    let read =
+        tokio::spawn(async move { reader.call_raw(BridgeCommand::Observe {}, None, SOON).await });
+    next(&mut phone).await;
+    client.close(DisconnectCause::Replaced);
+    let read = read.await.unwrap().unwrap_err();
+    assert_eq!(read.cause, Some(DisconnectCause::Replaced));
+
+    // The person takes the access back.
+    let (client, mut phone) = pair();
+    say(
+        &mut phone,
+        json!({ "event": "revoked", "tsMs": 1, "payload": {} }),
+    )
+    .await;
+    client.level_changed(FenceMark::START).await;
+    drop(phone);
+    let refused = client.admit(7).unwrap_err();
+    assert_eq!(refused.cause, Some(DisconnectCause::RevokedOnPhone));
+
+    // This host takes it back, and the phone confirms that with the same event.
+    let (client, mut phone) = pair();
+    client.will_end(DisconnectCause::Unpaired);
+    say(
+        &mut phone,
+        json!({ "event": "revoked", "tsMs": 1, "payload": {} }),
+    )
+    .await;
+    client.level_changed(FenceMark::START).await;
+    assert_eq!(client.cause(), Some(DisconnectCause::Unpaired));
+}
+
+#[tokio::test]
+async fn a_missing_service_names_its_cause_and_never_the_phones_words() {
+    for (said, want) in [
+        (
+            json!("turned_off"),
+            Some(DisconnectCause::AccessibilityTurnedOff),
+        ),
+        (json!("hunter2"), Some(DisconnectCause::Other)),
+        (Value::Null, None),
+    ] {
+        let (client, mut phone) = pair();
+        let reader = client.clone();
+        let read =
+            tokio::spawn(
+                async move { reader.call_raw(BridgeCommand::Observe {}, None, SOON).await },
+            );
+        let id = next(&mut phone).await["id"].clone();
+        let error = json!({
+            "code": "accessibility_unavailable", "message": "off", "retryable": false,
+            "disconnectReason": said,
+        });
+        say(&mut phone, json!({ "id": id, "ok": false, "error": error })).await;
+        let read = read.await.unwrap().unwrap_err();
+        assert_eq!(read.cause, want);
+        assert!(!format!("{read:?}").contains("hunter2"));
+    }
+}
+
+#[tokio::test]
 async fn a_broken_oversized_or_closed_stream_ends_the_connection() {
     let (client, mut phone) = pair();
     let reader = client.clone();
@@ -212,6 +382,7 @@ async fn a_broken_oversized_or_closed_stream_ends_the_connection() {
     let _ = phone.get_mut().write_all(&endless).await;
     assert_eq!(read.await.unwrap().unwrap_err().code, "disconnected");
     assert_eq!(client.level(), FenceLevel::Closed);
+    assert_eq!(client.cause(), Some(DisconnectCause::ProtocolError));
 
     // A connection that is over takes no new pause.
     client.raise_pause();
@@ -252,7 +423,10 @@ async fn calls_are_bounded_and_an_abandoned_one_frees_its_place() {
         snapshot_id: None,
         ref_id: None,
     };
-    let large = client.call_raw(large, Some(7), SOON).await.unwrap_err();
+    let large = client
+        .call_raw(large, Some(pass(&client)), SOON)
+        .await
+        .unwrap_err();
     assert_eq!(large.code, "request_too_large");
 }
 

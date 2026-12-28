@@ -1,6 +1,8 @@
 package ai.trygoat.bridge.rpc
 
+import ai.trygoat.bridge.access.BoundedPass
 import ai.trygoat.bridge.access.Bounds
+import ai.trygoat.bridge.access.PassDeadline
 import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.TouchPath
 import ai.trygoat.bridge.access.UiNode
@@ -40,8 +42,8 @@ interface DevicePort {
     /** Whether a picture can be made without the windows of this app in it (Android 14 and later). */
     val canCaptureWindows: Boolean
 
-    /** [checkSecure] also asks Android whether each window may be captured, which takes longer. */
-    suspend fun readScreen(checkSecure: Boolean): ScreenRead
+    /** [checkSecure] also asks Android whether each window may be captured, which takes longer. Runs in a [BoundedPass]. */
+    suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead
 
     suspend fun capture(): CapturedImage
 
@@ -54,8 +56,8 @@ interface DevicePort {
     /** False when the touch did not run to its end, for one because [fence] was lost. Then a part of it may have landed. */
     suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean
 
-    /** See [tap]. */
-    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean
+    /** See [tap]. The finger stays at the start for [holdMs] first, and then moves for [durationMs]. */
+    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean
     fun focusedInput(): UiNode?
 
     /**

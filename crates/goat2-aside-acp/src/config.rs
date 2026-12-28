@@ -136,6 +136,31 @@ impl AsideAcpConfig {
         }
     }
 
+    /// The API token in use. A blank one is none.
+    pub fn active_token(&self) -> Option<&str> {
+        self.api_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+    }
+
+    /// text without the token in use, which the CLI or the API can repeat in an error. Patterns alone miss a
+    /// token of an unknown form.
+    pub fn without_token(&self, text: &str) -> String {
+        match self.active_token() {
+            Some(token) => text.replace(token, "[REDACTED]"),
+            None => text.to_owned(),
+        }
+    }
+
+    /// The account the CLI is told to use. None beside a token, which names its own account: the CLI
+    /// refuses the two together.
+    pub fn account_selector(&self) -> Option<&str> {
+        self.account
+            .as_deref()
+            .filter(|_| self.active_token().is_none())
+    }
+
     /// Stable lock key identifying the account/profile pair for concurrency serialization.
     pub fn profile_lock_key(&self) -> String {
         let acct = self.account.as_deref().unwrap_or("default");

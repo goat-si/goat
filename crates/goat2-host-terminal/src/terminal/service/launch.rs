@@ -61,6 +61,16 @@ impl TerminalService {
         launch: TerminalLaunch,
     ) -> Result<TerminalInfo, TerminalError> {
         use super::super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
+        // Engines merge the host environment and configured overrides before
+        // handing off. Drop a copied VTE hint but preserve a distinct override.
+        let mut launch = launch;
+        if let Some(inherited) = std::env::var_os("VTE_VERSION") {
+            launch.env.retain(|key, value| {
+                let vte = key == "VTE_VERSION"
+                    || cfg!(windows) && key.as_encoded_bytes().eq_ignore_ascii_case(b"VTE_VERSION");
+                !vte || *value != inherited
+            });
+        }
         let host = match &self.launcher {
             Some(launcher) => launcher.clone(),
             None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,

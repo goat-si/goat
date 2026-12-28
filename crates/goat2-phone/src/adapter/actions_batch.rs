@@ -9,7 +9,7 @@ impl Goat2PhoneAdapter {
         target: impl Into<CommandTarget>,
         request: BatchActionRequest,
     ) -> BatchActionReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         let has_mutating = request.steps.iter().any(PhoneCommand::is_mutating);
         // A HID release is allowed on a tainted session (it is not input), but its lost or unknown
         // outcome is as uncertain as input's: it counts for taint and error classification.

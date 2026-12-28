@@ -19,6 +19,7 @@ pub mod mcp_telemetry;
 pub mod memtrace;
 pub mod otlp;
 pub mod problem_report;
+mod problem_report_scrub;
 pub mod problem_report_zip;
 pub mod reclaim;
 pub mod storage;

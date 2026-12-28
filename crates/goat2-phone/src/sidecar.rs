@@ -34,7 +34,10 @@ use crate::provision::{
     provision_sidecar,
 };
 
+use call_params::{command_params, input_params, target_params};
+
 mod apps;
+mod call_params;
 mod control_rpc;
 mod envelope;
 #[cfg(all(test, unix))]
@@ -893,7 +896,7 @@ impl SidecarTransport {
         target: &CommandTarget,
         command: &PhoneCommand,
     ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = command_params(target, std::slice::from_ref(command))?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "command".to_owned(),
@@ -912,7 +915,7 @@ impl SidecarTransport {
         target: &CommandTarget,
         batch: &BatchActionRequest,
     ) -> Result<BatchActionReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = command_params(target, &batch.steps)?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "batch".to_owned(),
@@ -946,24 +949,6 @@ impl SidecarTransport {
                 .map_err(|e| PhoneError::Transport(format!("invalid live_input response: {e}")))
         }
     }
-}
-
-fn target_params(target: &CommandTarget) -> Value {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "deviceId".to_owned(),
-        Value::String(target.device_id.clone()),
-    );
-    if let Some(epoch) = target.control_epoch {
-        map.insert("controlEpoch".to_owned(), json!(epoch));
-    }
-    if let Some(ref cid) = target.command_id {
-        map.insert("commandId".to_owned(), Value::String(cid.clone()));
-    }
-    if let Some(ref pin) = target.device_pin {
-        map.insert("devicePin".to_owned(), Value::String(pin.clone()));
-    }
-    Value::Object(map)
 }
 
 fn default_data_dir() -> PathBuf {

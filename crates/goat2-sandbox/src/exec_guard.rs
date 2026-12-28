@@ -36,6 +36,9 @@ pub fn unsafe_posix_path_entry_reason(entry: &str) -> Option<&'static str> {
     if !entry.starts_with('/') {
         return Some("relative PATH entry is forbidden (POSIX exec hijacking risk)");
     }
+    if let Some(reason) = crate::windows_paths::remote_or_drive_reason(entry) {
+        return Some(reason);
+    }
     if entry.split('/').any(|seg| seg == "..") {
         return Some("PATH entry contains parent-directory traversal (`..`)");
     }
@@ -131,6 +134,11 @@ pub fn validate_posix_exec_target(
     let is_absolute = raw.starts_with('/');
     let has_slash = raw.contains('/');
 
+    if let Some(reason) = crate::windows_paths::remote_or_drive_reason(raw) {
+        return Err(SandboxError::ExecHijackBlocked {
+            detail: format!("executable path {raw:?}: {reason}"),
+        });
+    }
     if has_slash && !is_absolute {
         return Err(SandboxError::ExecHijackBlocked {
             detail: format!("relative executable path {raw:?} is forbidden (POSIX exec hijacking)"),
@@ -307,6 +315,24 @@ mod tests {
             sanitize_posix_path_env(".:./bin:/tmp::"),
             Err(SandboxError::ExecHijackBlocked { .. })
         ));
+    }
+
+    #[test]
+    fn programs_and_path_entries_on_git_bash_drives_and_windows_shares_are_blocked() {
+        let env = |path: &str| BTreeMap::from([("PATH".to_string(), path.to_string())]);
+        let blocked = |program: &str, path: &str| {
+            matches!(
+                validate_posix_exec_target(Path::new(program), &env(path)),
+                Err(SandboxError::ExecHijackBlocked { .. })
+            )
+        };
+        assert!(blocked("/proc/cygdrive/c/Windows/tool", "/usr/bin"));
+        assert!(blocked("/cygdrive/d/tool", "/usr/bin"));
+        assert!(blocked("sh", "/usr/bin:/proc/cygdrive/c/tools"));
+        // Two slashes are the same as one on Unix and the start of a server's name on Windows.
+        assert_eq!(blocked("//server/share/tool", "/usr/bin"), cfg!(windows));
+        assert_eq!(blocked("sh", "//server/share:/usr/bin"), cfg!(windows));
+        assert!(!blocked("/usr/bin/env", "/usr/bin"));
     }
 
     #[test]

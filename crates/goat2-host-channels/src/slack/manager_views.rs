@@ -288,6 +288,7 @@ pub fn slack_to_unified_config(
         mode,
         enabled: cfg.enabled,
         status: map_slack_status(cfg.status),
+        reconnect_attempts: None,
         display_name: oauth
             .and_then(|b| b.team_name.clone())
             .or_else(|| cfg.team_id.clone()),

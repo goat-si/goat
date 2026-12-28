@@ -1,6 +1,7 @@
 //! Error classification and token redaction for `aside-acp`.
 
 use goat2_secret_redaction::redact_diagnostic;
+use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -10,8 +11,22 @@ pub const ERR_RATE_LIMITED: i64 = -32002;
 pub const ERR_INVALID_PARAMS: i64 = -32602;
 pub const ERR_INTERNAL: i64 = -32603;
 
+/// An error's kind and text as the model option's metadata carries them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AsideDiagnostic {
+    pub kind: &'static str,
+    pub message: String,
+}
+
 #[derive(Debug, Error)]
 pub enum AsideError {
+    /// The Aside browser on this machine is not running; says nothing about the sign-in.
+    #[error("{message}")]
+    BrowserClosed { message: String },
+    /// No Aside account is signed in.
+    #[error("{message}")]
+    SignedOut { message: String },
+    /// A sign-in was refused: Aside's own, or that of a provider connected to it.
     #[error("{message}")]
     Auth { message: String },
     #[error("{message}")]
@@ -69,9 +84,25 @@ impl AsideError {
     /// Classify raw CLI or API error text into a structured `AsideError`.
     pub fn classify(raw: &str) -> Self {
         let cleaned = sanitize_error_text(raw);
-        let lower = cleaned.to_lowercase();
+        let lower = cleaned.to_lowercase().replace('\u{2019}', "'");
+        // First: the closed browser's text also tells the person to sign in.
+        if lower.contains("aside isn't running")
+            || lower.contains("aside is not running")
+            || lower.contains("aside browser isn't running")
+            || lower.contains("aside browser is not running")
+            || lower.contains("aside is closed")
+            || lower.contains("aside browser is closed")
+        {
+            return Self::BrowserClosed { message: cleaned };
+        }
         if lower.contains("sign in first")
-            || lower.contains("account not found")
+            || lower.contains("not signed in")
+            || lower.contains("aside login")
+            || lower.contains("signed out of aside")
+        {
+            return Self::SignedOut { message: cleaned };
+        }
+        if lower.contains("account not found")
             || lower.contains("sign-in has expired")
             || lower.contains("unauthorized")
             || lower.contains("401")
@@ -101,8 +132,7 @@ impl AsideError {
                 ),
             };
         }
-        if lower.contains("aside isn't running")
-            || lower.contains("host_offline")
+        if lower.contains("host_offline")
             || lower.contains("remote host is offline")
             || lower.contains("connection refused")
         {
@@ -111,9 +141,17 @@ impl AsideError {
         Self::Internal { message: cleaned }
     }
 
-    /// Convert to a JSON-RPC error object.
-    pub fn to_rpc_error(&self) -> Value {
-        let (code, kind) = match self {
+    pub fn diagnostic(&self) -> AsideDiagnostic {
+        AsideDiagnostic {
+            kind: self.code_and_kind().1,
+            message: self.to_string(),
+        }
+    }
+
+    fn code_and_kind(&self) -> (i64, &'static str) {
+        match self {
+            Self::BrowserClosed { .. } => (ERR_INTERNAL, "browser_closed"),
+            Self::SignedOut { .. } => (ERR_AUTH_REQUIRED, "signed_out"),
             Self::Auth { .. } => (ERR_AUTH_REQUIRED, "auth_required"),
             Self::RateLimit { .. } => (ERR_RATE_LIMITED, "rate_limited"),
             Self::InvalidSelection { .. } => (ERR_INVALID_PARAMS, "invalid_selection"),
@@ -121,7 +159,12 @@ impl AsideError {
             Self::RemoteUnavailable { .. } => (ERR_INTERNAL, "remote_unavailable"),
             Self::Cancelled { .. } => (ERR_INTERNAL, "cancelled"),
             Self::Internal { .. } => (ERR_INTERNAL, "internal"),
-        };
+        }
+    }
+
+    /// Convert to a JSON-RPC error object.
+    pub fn to_rpc_error(&self) -> Value {
+        let (code, kind) = self.code_and_kind();
         json!({
             "code": code,
             "message": self.to_string(),
@@ -173,6 +216,28 @@ mod tests {
         let err = sanitize_error_text("ws failed: wss://api.aside.com/x?token=tok_live_12345&a=1");
         assert!(!err.contains("tok_live_12345"));
         assert!(err.contains("token=[REDACTED]&a=1"));
+    }
+
+    #[test]
+    fn a_closed_browser_a_signed_out_account_and_a_refused_provider_differ() {
+        for (text, code, kind) in [
+            (
+                "Aside isn\u{2019}t running. Open Aside and sign in first.",
+                ERR_INTERNAL,
+                "browser_closed",
+            ),
+            ("Sign in first", ERR_AUTH_REQUIRED, "signed_out"),
+            (
+                "The openai-codex sign-in has expired.",
+                ERR_AUTH_REQUIRED,
+                "auth_required",
+            ),
+            ("The remote host is offline", ERR_INTERNAL, "aside_offline"),
+        ] {
+            let error = AsideError::classify(text).to_rpc_error();
+            assert_eq!(error["code"], code, "{text}");
+            assert_eq!(error["data"]["kind"], kind, "{text}");
+        }
     }
 
     #[test]

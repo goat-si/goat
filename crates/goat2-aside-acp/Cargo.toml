@@ -31,6 +31,8 @@ libc.workspace = true
 [dev-dependencies]
 axum.workspace = true
 tempfile.workspace = true
+# Moved clock for the usage deadline test.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -37,7 +37,12 @@ pub fn resolve_auto_compact_window(
         launch_settings,
         files,
         env,
-        &|file| std::fs::read_to_string(file).ok(),
+        &|file| {
+            crate::project_mcp::read_regular_file_capped(
+                file,
+                crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+            )
+        },
     )
 }
 

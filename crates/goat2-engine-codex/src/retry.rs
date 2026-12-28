@@ -90,7 +90,7 @@ pub(crate) fn put_away_message(rpc: &crate::protocol::RpcError) -> Option<&'stat
 }
 
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
-/// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
+/// (`schema/codex-0.180.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
 /// (`modelProviderNotConfigured`) fail closed and never trigger an automatic fork.
 pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> bool {

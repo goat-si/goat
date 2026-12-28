@@ -1,4 +1,4 @@
-//! Paid credits, earned resets and the backend's word on included usage (pinned schema 0.179.0).
+//! Paid credits, earned resets and the backend's word on included usage (pinned schema 0.180.0).
 use super::*;
 use serde_json::json;
 

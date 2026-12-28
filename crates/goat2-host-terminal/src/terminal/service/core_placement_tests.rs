@@ -88,3 +88,38 @@ fn hc_runs_in_its_own_scope_only_from_inside_a_systemd_service() {
     let args: Vec<_> = here.as_std().get_args().collect();
     assert_eq!(args, ["server", "start"]);
 }
+
+#[test]
+fn embedded_core_drops_inherited_vte_version() {
+    for placement in [
+        CorePlacement::Here,
+        CorePlacement::Scope {
+            systemd_run: "systemd-run".into(),
+            runtime_dir: None,
+        },
+    ] {
+        let command = core_command(Path::new("hc"), "start", &placement);
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .any(|(key, value)| key == "VTE_VERSION" && value.is_none())
+        );
+    }
+}
+
+#[test]
+fn wsl_restore_and_delete_match_share_aliases_lexically() {
+    use super::close::{is_missing_managed_worktree, path_within};
+    let root = Path::new(r"\\wsl$\Ubuntu\home\my link");
+    let cwd = r"\\?\UNC\wsl.localhost\Ubuntu\home\my link\project files";
+    assert!(path_within(Path::new(cwd), root));
+    assert!(!path_within(
+        Path::new(r"\\wsl$\Ubuntu\home\my links"),
+        root
+    ));
+    assert!(!is_missing_managed_worktree(
+        cwd,
+        &normalize_path_for_match(root)
+    ));
+}

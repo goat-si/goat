@@ -42,6 +42,44 @@ use completion_gate::{
 };
 pub use goat2_host_core::mcp::remote_dispatch::*;
 
+pub(crate) mod local_depth;
+
+fn reserve_launch_key(host: &Host, key: Option<&str>, fingerprint: &str) -> Option<SurfaceResult> {
+    if let Some(key) = key {
+        let mut guard = host
+            .mesh_state()
+            .remote_dispatch()
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !guard.persisted.launch_receipts.contains_key(key) {
+            guard.persisted.launch_receipts.insert(
+                key.to_owned(),
+                LaunchReceipt {
+                    fingerprint: fingerprint.to_owned(),
+                    response: json!({ "pending": true }),
+                    attachments: None,
+                },
+            );
+            if let Err(error) = host
+                .mesh_state()
+                .remote_dispatch()
+                .persist_checked(&guard.persisted)
+            {
+                guard.persisted.launch_receipts.remove(key);
+                tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed launch not recorded");
+                return Some(SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This machine could not record the launch, so nothing was made; try again.",
+                    true,
+                ));
+            }
+        }
+    }
+    None
+}
+
 mod thread_launch;
 pub use thread_launch::*;
 

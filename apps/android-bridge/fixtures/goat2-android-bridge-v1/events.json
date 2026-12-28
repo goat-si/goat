@@ -28,6 +28,7 @@
       "payload": {
         "paused": true,
         "revoked": false,
+        "pauseEpoch": 1,
         "by": "person"
       }
     },
@@ -36,7 +37,8 @@
       "tsMs": 1766500000000,
       "payload": {
         "paused": false,
-        "revoked": true
+        "revoked": true,
+        "pauseEpoch": 1
       }
     },
     {
@@ -53,6 +55,7 @@
       "payload": {
         "paused": false,
         "revoked": false,
+        "pauseEpoch": 0,
         "accessibilityEnabled": true,
         "notificationAccessEnabled": true
       }
@@ -63,6 +66,7 @@
       "payload": {
         "paused": false,
         "revoked": false,
+        "pauseEpoch": 0,
         "accessibilityEnabled": false,
         "notificationAccessEnabled": false,
         "accessibilityDisconnectReason": "service_unbound",

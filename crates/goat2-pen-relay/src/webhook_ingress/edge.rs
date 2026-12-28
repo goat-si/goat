@@ -291,6 +291,26 @@ enum Route<'a> {
     NotFound,
 }
 
+/// Returns `true` iff every `%` in `input` is followed by two ASCII hex digits (RFC 3986).
+pub(crate) fn has_valid_percent_encoding(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
 fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
     if path == "/healthz" {
         return if method == Method::GET {
@@ -357,6 +377,14 @@ impl WebhookIngress {
         B: hyper::body::Body<Data = Bytes> + Send,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if !has_valid_percent_encoding(req.uri().path())
+            || req
+                .uri()
+                .query()
+                .is_some_and(|q| !has_valid_percent_encoding(q))
+        {
+            return plain(StatusCode::BAD_REQUEST);
+        }
         let (token, url_secret) = match route(req.method(), req.uri().path()) {
             Route::Health => {
                 let mut response =

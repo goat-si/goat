@@ -104,6 +104,7 @@ fn closed_refusal_code(code: &str) -> String {
         | "driver_stop_unconfirmed"
         | "driver_unavailable"
         | "driver_refused"
+        | "window_not_responding"
         | "driver_crash_loop"
         | "computer_audit_unavailable"
         | "computer_audit_outcome_unknown"

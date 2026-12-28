@@ -273,26 +273,22 @@ html.dark [data-effort-slider-thumb] {
   transition-duration: 60ms;
 }
 
-/* Top ultra stop (Ultracode / Ultrabrowse): subtle theme-aware Recessed Precision accent, zero glow or shadow transitions. */
-[data-effort-slider][data-ultra] {
-  --cc-ultra-accent: var(--goat2-focus-ring);
-}
-
+/* Top ultra stop (Ultracode / Ultrabrowse): neutral Recessed Precision emphasis, zero glow or shadow transitions. */
 [data-effort-slider][data-ultra] [data-effort-slider-well] {
   box-shadow: inset 0 1px 2px var(--bevel-contact-shadow),
-    inset 0 0 0 var(--hairline-width) color-mix(in srgb, var(--cc-ultra-accent) 55%, var(--border-bevel-inner));
+    inset 0 0 0 var(--hairline-width) color-mix(in srgb, var(--fg-primary) 55%, var(--border-bevel-inner));
 }
 
 [data-effort-slider="vertical"][data-ultra] [data-effort-slider-fill] {
   background-image: linear-gradient(to top,
     color-mix(in srgb, var(--fg-primary) 82%, var(--surface-popover)),
-    color-mix(in srgb, var(--cc-ultra-accent) 28%, var(--fg-primary)));
+    color-mix(in srgb, var(--fg-primary) 88%, var(--surface-popover)));
 }
 
 [data-effort-slider="horizontal"][data-ultra] [data-effort-slider-fill] {
   background-image: linear-gradient(to right,
     color-mix(in srgb, var(--fg-primary) 12%, transparent),
-    color-mix(in srgb, var(--cc-ultra-accent) 34%, color-mix(in srgb, var(--fg-primary) 28%, transparent)));
+    color-mix(in srgb, var(--fg-primary) 34%, color-mix(in srgb, var(--fg-primary) 28%, transparent)));
 }
 
 [data-effort-slider="vertical"][data-ultra] [data-effort-slider-stop][data-current] {
@@ -303,7 +299,7 @@ html.dark [data-effort-slider-thumb] {
 
 [data-effort-slider="horizontal"][data-ultra] [data-effort-slider-thumb] {
   box-shadow: 0 1px 2px var(--bevel-contact-shadow), 0 2px 6px -2px var(--bevel-contact-shadow),
-    0 0 0 var(--hairline-width) color-mix(in srgb, var(--cc-ultra-accent) 65%, var(--border-bevel-outer)),
+    0 0 0 var(--hairline-width) color-mix(in srgb, var(--fg-primary) 65%, var(--border-bevel-outer)),
     inset 0 1px 0 var(--bevel-highlight);
 }
 

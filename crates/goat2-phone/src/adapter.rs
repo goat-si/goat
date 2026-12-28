@@ -314,6 +314,9 @@ impl Goat2PhoneAdapter {
             Some(existing) if existing.priority() >= source.priority() => {}
             Some(existing) => *existing = source,
             None => {
+                if source.is_nobodys() {
+                    self.privacy_curtain.count_unexplained_pause(&key);
+                }
                 paused.insert(key, source);
             }
         }

@@ -154,6 +154,9 @@ impl Inner {
         if method == "session/closed" {
             return self.fail_locked(state, "Muse session closed");
         }
+        if method == "session/goalChanged" {
+            return self.on_goal_changed(state, &p);
+        }
         // Once per notification, before a turn's buffer (a replay comes through `replay`).
         state.background.observe(method, &p);
         self.replay(state, method, p);

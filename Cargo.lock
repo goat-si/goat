@@ -1825,6 +1825,7 @@ dependencies = [
  "base64 0.22.1",
  "goat2-client-markdown",
  "goat2-contracts",
+ "goat2-secret-redaction",
  "hmac 0.12.1",
  "icu_normalizer",
  "serde",

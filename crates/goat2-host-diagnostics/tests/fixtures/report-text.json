@@ -1,0 +1,57 @@
+{
+  "description": "What a person types for a problem report and what may leave the machine. Read by goat2-host-diagnostics and by @goat2/client.",
+  "cases": [
+    {
+      "text": "alice@example.com /Users/alice/project https://example.com/?state=private",
+      "scrubbed": "[REDACTED_EMAIL] [REDACTED_PATH]/project https://example.com/?[REDACTED_QUERY]"
+    },
+    {
+      "text": "https://example.com/?a[0]=first&state=private done",
+      "scrubbed": "https://example.com/?[REDACTED_QUERY] done"
+    },
+    {
+      "text": "https://example.com/a,b?ids=1,2&state=private, then",
+      "scrubbed": "https://example.com/a,b?[REDACTED_QUERY], then"
+    },
+    {
+      "text": "(see https://example.com/a?q=(x)&state=private).",
+      "scrubbed": "(see https://example.com/a?[REDACTED_QUERY])."
+    },
+    {
+      "text": "https://example.com/?token=abcdefgh12345678&state=private",
+      "scrubbed": "https://example.com/?[REDACTED_QUERY]"
+    },
+    {
+      "text": "https://bob:pw@example.com/p#frag",
+      "scrubbed": "https://[REDACTED]@example.com/p?[REDACTED_QUERY]"
+    },
+    {
+      "text": "[docs](https://example.com/guide), HTTP://example.com",
+      "scrubbed": "[docs](https://example.com/guide), HTTP://example.com"
+    },
+    {
+      "text": "http://[fe80::1c3e:aff:fe12:9b]:80/a?x=1",
+      "scrubbed": "http://[IP_1]:80/a?[REDACTED_QUERY]"
+    },
+    {
+      "text": "mail Bob.Smith+x@mail.example.co.uk. Not a@b or @here",
+      "scrubbed": "mail [REDACTED_EMAIL]. Not a@b or @here"
+    },
+    {
+      "text": "/home/bob/a, C:\\Users\\Bob\\b and D:/Users/bob: gone",
+      "scrubbed": "[REDACTED_PATH]/a, [REDACTED_PATH]\\b and [REDACTED_PATH]: gone"
+    },
+    {
+      "text": "write to 821012345678@s.whatsapp.net",
+      "scrubbed": "write to [CHAT_1]"
+    },
+    {
+      "text": "https://example.com/a],b?state=private",
+      "scrubbed": "https://example.com/a],b?[REDACTED_QUERY]"
+    },
+    {
+      "text": "https://example.com/a,http://bob@localhost/b",
+      "scrubbed": "https://example.com/a,http://[REDACTED]@localhost/b"
+    }
+  ]
+}

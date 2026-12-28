@@ -386,7 +386,10 @@ pub(crate) fn swipe_error_code(err: &PhoneError) -> &'static str {
         }
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
-        PhoneError::StaleControlEpoch { .. } => "stale_control_epoch",
+        PhoneError::StaleControlEpoch { .. } | PhoneError::StalePauseEpoch { .. } => {
+            "stale_control_epoch"
+        }
+        PhoneError::Disconnected { cause } => cause.error_code(),
         PhoneError::StaleSnapshot { .. } => "stale_snapshot",
         PhoneError::DeviceNotFound(_) => "device_not_found",
         PhoneError::InvalidArgument(_) => "invalid_argument",

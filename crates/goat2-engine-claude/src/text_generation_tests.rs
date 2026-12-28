@@ -322,3 +322,27 @@ fn enforce_text_generation_settings_hardens_malformed_and_existing_user_settings
     );
     assert_eq!(existing["env"]["CUSTOM"], json!("keep"));
 }
+
+#[cfg(unix)]
+#[test]
+fn launch_arg_settings_rejects_fifo_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("settings.fifo");
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+
+    let cwd = dir.path().to_path_buf();
+    let args = vec!["--settings".to_owned(), "settings.fifo".to_owned()];
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(launch_arg_settings(&args, &cwd).is_err());
+    });
+    let failed = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("FIFO in text_generation --settings must never block");
+    assert!(failed, "FIFO --settings must fail closed");
+}
