@@ -58,14 +58,15 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
   say how many running tasks the host left out.
 - Review round 2 (b816a95371) passed with no P0 or P1 and four P2 on the agent sheet, all handled after it: a repeated search
   now covers every line since the last one (both apps), Android says why a search failed and offers to try again, a late
-  answer cannot replace a newer one on Android, and a sheet without recorded work says so. These last changes had no review.
+  answer cannot replace a newer one on Android, and a sheet without recorded work says so.
 - Design audit of the open pull request, applied after 2eafcf67d2: Stop on a whole run asks first, because it sits beside the
   disclosure and ends every agent. A single background task still stops at once. Running has the same shape on both apps,
   Android says durations in the words of the language, the switcher says that it counts listed agents, and the Android wake
   divider breaks lines between words only. 616 focused Android tests pass. 92 focused Swift tests: 1 skipped, 0 failures.
-- After goat2 3f883bd971 was merged in on 2026-12-29 (one conflict, new entries on both sides of the string catalog):
-  goat2-client-core and goat2-client-ffi 1,715 tests pass, Android 616 pass, Swift 138 with 1 skipped and 0 failures, and
-  both apps compile against freshly generated core bindings.
+- After goat2 5fdcd83582 was merged in on 2026-12-29 (conflicts only in the string catalog and the list of required core
+  exports, entries of both sides kept): goat2-client-core and goat2-client-ffi 1,755 tests pass and Clippy is clean, Android
+  616 pass, Swift 138 with 1 skipped and 0 failures, and both apps compile against freshly generated core bindings.
+- A separate review of 2eafcf67d2, 9eed814302 and fdabf73c3d approved them with no P0 or P1.
 - NOT RUN: a tap on the iOS question.
 - NOT RUN: an iOS app linked with the Rust core on a simulator or device. The Rust simulator target is not installed on the
   build machine.
