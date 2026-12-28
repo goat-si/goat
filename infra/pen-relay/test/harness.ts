@@ -33,11 +33,13 @@ export interface Relay {
  */
 export async function startRelay(
   vars: Record<string, string> = {},
-  options: { persist?: string } = {},
+  options: { persist?: string; config?: string; assets?: string } = {},
 ): Promise<Relay> {
   const persist =
     options.persist ?? NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pen-relay-"));
   const args = ["dev", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0"];
+  if (options.config) args.push("--config", options.config);
+  if (options.assets) args.push("--assets", options.assets);
   args.push(
     "--persist-to",
     persist,

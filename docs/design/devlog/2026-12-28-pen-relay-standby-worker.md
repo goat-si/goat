@@ -1,0 +1,88 @@
+# Pen relay Worker: standby gate and outage budget
+
+## Goal
+
+The Cloudflare Worker relay can stand by for a primary relay. It calls no Durable Object while the primary works,
+takes over by itself when the primary is down, and stops before a long outage uses up the month's Durable Object
+allowance. This is the Worker's side of [the standby role in the nodes](./2026-12-28-pen-relay-standby-core.md).
+
+## Baseline & Audit Evidence
+
+Baseline `e6ee0462fe0b5d30cb42c20ec727e1a06b6f32e2`. `infra/pen-relay` was copied from `dev` at `bd37d35b333`.
+
+- Observed: the copied tests passed unchanged on this branch (37 of 37) before any behavior changed.
+- Read in the code: `src/room.ts` refused a client of an offline node with `server.accept()` followed by close 4404. A
+  Durable Object cannot hibernate while it holds a socket taken that way, so a peer that never finished the close
+  handshake kept it in memory.
+- Read in the code: a `Room` handles any path that is not `/v1/node` as a `/v1/client` session and answers `ping` by
+  itself. `crates/goat2-pen-net/src/tunnels.rs` takes a pong on `/v2/tunnel` as proof of tunnel support.
+- From Cloudflare's documentation: a month includes 400,000 GB-s and 1,000,000 requests for Durable Objects, and
+  10,000,000 reads and 1,000,000 writes for KV. Duration counts at 128 MB per object whatever it uses. Connections and
+  alarms count as requests, incoming WebSocket messages at 20 to 1. The shortest KV `cacheTtl` is 30 s.
+
+## Decisions
+
+- **Closed unless proven open** (`src/standbyGate.ts`). The relay routes answer 503 before the Worker touches the `ROOM`
+  binding. Only a well-formed state under three minutes old, with the primary down twice in a row and budget left,
+  opens them. Missing, malformed, stale or unreadable state refuses.
+- **Any value of `STANDBY_GATE_ENABLED` but `false` means standby**, so a typo refuses connections and does not open the
+  relay. With nothing configured the Worker is the direct relay it was.
+- **`/v2/*` answers 503 with the gate closed and 404 with it open**, and never reaches a `Room`. Forwarding it would make
+  nodes believe in a tunnel and lose their sessions. The 404 makes them use `/v1`.
+- **4404 goes through `ctx.acceptWebSocket`** like every other socket of a `Room`.
+- **The budget is charged by the clock.** A cron run adds the minutes since the last state while the gate was open, so
+  a skipped run or an older KV read loses nothing. In steady operation that is one minute a run.
+- **A malformed state counts as a used-up month.** What it had counted is unknown. Deleting the key resets it.
+- **Rooms close sockets that outlive the gate.** A closed gate refuses new connections only, and rooms already open
+  would go on using duration that nothing counts. On its next alarm a `Room` closes its sockets with 1013 when the budget
+  is used up. It does the same once the primary has been healthy for five minutes: nodes leave a standby relay by
+  themselves after one minute, but a node that takes this relay for a primary would stay, and its alarms alone would wake
+  the object about once a minute for good. Missing or unreadable state closes nothing.
+- **One KV read per isolate in 30 s.** See the request capacity below.
+- **Its own pnpm workspace.** The root `package.json` and `pnpm-lock.yaml` are unchanged. Versions are pinned exactly
+  without a nested lockfile, so indirect development dependencies can move. The Worker bundles no npm package.
+- **`wrangler.jsonc` holds no real name or id.** Deploying reads a gitignored copy.
+
+## Capacity for 500 nodes
+
+Duration, with every room counted as active for the whole minute:
+
+| Situation | GB-s |
+|---|---|
+| Primary healthy | 0 |
+| One minute of outage, 500 × 0.128 GB × 60 s | 3,840 |
+| One hour of outage | 230,400 |
+| 78 minutes, the last full minute under the cap | 299,520 |
+| 79th minute, where the budget trips | 303,360 |
+| Cap / monthly allowance | 300,000 / 400,000 |
+
+Hibernating rooms use less than this estimate. After the trip the last sockets can stay for the gate's cache times
+and one alarm: up to 60 s until every location sees the state and about 90 s until the alarm. Three more minutes at the
+full rate are 11,520 GB-s, so a trip ends near 315,000 and leaves the rest of the allowance as reserve.
+
+Requests:
+
+- **Cron**: 44,640 runs in a 31-day month, each with one KV read and one KV write. That needs a plan with more than 1,000
+  KV writes a day.
+- **Outage of 79 minutes**: about 500 connects, 500 alarms a minute (39,500) and 1,000 pings a minute at 20 to 1 (3,950),
+  so about 44,000 Durable Object requests plus the clients' own connects and messages.
+- **Nodes that dial a closed gate**: a node that does not know the relay stands by dials again at most every 30 s. 500 of
+  them make about 43,200,000 upgrades in 30 days. They call no Durable Object, but one KV read each would be over four times
+  the KV allowance. With the isolate cache an isolate reads at most about 86,400 times in 30 days, whatever arrives, so
+  the allowance holds for about 115 isolates that are busy all month. The Worker requests themselves remain.
+
+## Limits
+
+- The estimate is a configured number of rooms, not a count. More active rooms than `STANDBY_ESTIMATED_ROOMS` use more than
+  is charged.
+- The minutes between a recovery and the last socket's close are not charged: at most about seven for each outage.
+- The probe sees the primary from Cloudflare's network. A primary that only Cloudflare cannot reach opens the gate, and
+  nodes that reach the primary still prefer it.
+- `scripts/check-public.ts` still expects the archives `pen-<os>-<arch>.gz` (six) and the variables `PEN_RELAY`,
+  `PEN_RELAYS` and `PEN_VERSION`. `pen/scripts/build.sh` makes `goat2-pen-rust-<os>-<arch>.gz` (five) and
+  `GOAT2_PEN_*`. The check therefore refuses a `goat2` build until one side is changed. Not part of this work.
+- No CI job runs the tests of this folder yet.
+
+## Verification Proofs
+
+Recorded at the end of the branch.

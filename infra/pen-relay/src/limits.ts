@@ -16,6 +16,12 @@ export interface Env {
   // Node ids, comma-separated, whose Rooms keep a traffic row; set as a secret (wrangler secret put
   // TRAFFIC_NODES) so the ids stay out of the repository. Unset keeps no rows.
   readonly TRAFFIC_NODES?: string;
+  // Standby mode (standbyGate.ts). Wrangler passes JSON booleans and numbers in vars as they are.
+  readonly STANDBY_GATE_ENABLED?: string | boolean;
+  readonly PRIMARY_HEALTHZ_URL?: string;
+  readonly STANDBY_STATE?: KVNamespace;
+  readonly STANDBY_ESTIMATED_ROOMS?: string | number;
+  readonly STANDBY_MONTHLY_GB_S_CAP?: string | number;
 }
 
 export interface RelayLimits {

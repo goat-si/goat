@@ -37,6 +37,32 @@ archive and variable names of the release script this folder was first written f
 SHA-256 comparison, and close latency. A standby Worker refuses it while its gate is closed.
 
 ## What the relay sees
+## Standby mode
+
+A standby Worker stays out of the way while the primary relay works. Every `/v1/*` and `/v2/*` request gets a
+503 with `{"error":"standby_inactive","reason":...}` before any Durable Object is called, unless a state in KV
+that is less than three minutes old says that the primary is down. Installers and `/healthz` always work.
+
+A cron trigger probes `PRIMARY_HEALTHZ_URL` once a minute (5 s, no redirects, only 200 is healthy). Two failures
+in a row open the gate, one healthy probe closes it. Caches delay either change by up to a minute.
+
+While the gate is open, each minute adds `STANDBY_ESTIMATED_ROOMS` × 0.128 GB × 60 s to the month's estimate. At
+`STANDBY_MONTHLY_GB_S_CAP` the gate closes until the next UTC month (`outage_budget_reached`), and Rooms close the
+sockets they still hold with 1013 on their next alarm, within about 90 s. They also do that once the primary has
+been back for five minutes.
+
+| Setting | Meaning |
+|---|---|
+| `STANDBY_GATE_ENABLED` | `false` is a normal relay. Any other value is standby mode. Unset, standby mode needs both settings below |
+| `PRIMARY_HEALTHZ_URL` | The primary's health address |
+| `STANDBY_STATE` | KV namespace binding that holds the state |
+| `STANDBY_ESTIMATED_ROOMS` | Rooms assumed active at once, 500 by default. Raise it when more nodes can use this relay |
+| `STANDBY_MONTHLY_GB_S_CAP` | 300000 by default. 0 keeps the gate closed |
+
+To reset a used-up budget before the month ends, delete the key `standby-state` from the KV namespace. That also
+forgets what the month has used. The gate opens again after two failed probes.
+
+## What the relay sees
 
 The relay never decrypts and never logs payloads, and Worker observability is off. It does see which
 node ids accept uplinks, which addresses open client sessions to them and when, and the size and

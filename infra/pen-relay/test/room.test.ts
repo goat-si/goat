@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { CloseCode } from "@goat2/pen-protocol/wire";
 import type { Env } from "../src/limits.ts";
 import { Room } from "../src/room.ts";
+import { STATE_KEY, type StandbyState } from "../src/standbyGate.ts";
 
 const NODE_ID = "a".repeat(26);
 const NOW = Date.UTC(2027, 0, 15, 12);
@@ -60,6 +61,15 @@ function makeRoom(env: Partial<Env> = {}) {
 const dial = (room: Room, kind: "node" | "client") =>
   room.fetch(new Request(`https://relay.example/v1/${kind}/${NODE_ID}`));
 
+/** Marks the newest uplink authenticated, as a correct challenge answer does. */
+function authenticate(ws: FakeSocket) {
+  ws.serializeAttachment({
+    ...(ws.deserializeAttachment() as object),
+    authed: true,
+    deadline: 0,
+    challenge: "",
+  });
+}
 
 const pairs: Array<FakeSocket> = [];
 
@@ -115,3 +125,80 @@ describe("Room refusing a client whose node is offline", () => {
   });
 });
 
+describe("Room sockets that outlive the standby gate", () => {
+  const closedState: StandbyState = {
+    checkedAtMs: NOW,
+    primaryHealthy: false,
+    consecutiveFailures: 90,
+    gateOpen: false,
+    gateClosedAtMs: NOW,
+    outageActiveMinutes: 79,
+    monthKey: "2027-01",
+    estimatedGbSecondsUsed: 303_360,
+    budgetTripped: true,
+  };
+
+  async function roomWithSession(stored: () => Promise<string | null>, env: Partial<Env> = {}) {
+    const made = makeRoom({
+      STANDBY_GATE_ENABLED: "true",
+      STANDBY_STATE: {
+        get: (key: string) => (key === STATE_KEY ? stored() : Promise.resolve(null)),
+      } as unknown as KVNamespace,
+      ...env,
+    });
+    await dial(made.room, "node");
+    authenticate(pairs[0]!);
+    await dial(made.room, "client");
+    return { ...made, uplink: pairs[0]!, client: pairs[1]! };
+  }
+
+  it("close 1013 on the next alarm once the outage budget is reached, and leave no alarm behind", async () => {
+    const { fire, alarm, uplink, client } = await roomWithSession(async () =>
+      JSON.stringify(closedState),
+    );
+    await fire();
+    expect([uplink.closedWith, client.closedWith]).toEqual([1013, 1013]);
+    expect(alarm()).toBeNull();
+  });
+
+  it("close 1013 when the primary has been back for five minutes, and stay open until then", async () => {
+    let closedAt = NOW - 4 * 60_000;
+    const { fire, uplink, client } = await roomWithSession(async () =>
+      JSON.stringify({
+        ...closedState,
+        primaryHealthy: true,
+        consecutiveFailures: 0,
+        budgetTripped: false,
+        estimatedGbSecondsUsed: 3840,
+        gateClosedAtMs: closedAt,
+      }),
+    );
+    await fire();
+    expect([uplink.closedWith, client.closedWith]).toEqual([null, null]);
+    closedAt = NOW - 5 * 60_000;
+    await fire();
+    expect([uplink.closedWith, client.closedWith]).toEqual([1013, 1013]);
+  });
+
+  it("stay open when the gate state cannot be read, is missing or is stale: only a definite closed state ends sessions", async () => {
+    for (const stored of [
+      async () => null,
+      async () => "{",
+      async () => JSON.stringify({ ...closedState, checkedAtMs: NOW - 4 * 60_000 }),
+      async () => Promise.reject(new Error("KV unavailable")),
+    ]) {
+      pairs.length = 0;
+      const { fire, uplink, client } = await roomWithSession(stored);
+      await fire();
+      expect([uplink.closedWith, client.closedWith]).toEqual([null, null]);
+    }
+  });
+
+  it("stay open in standalone mode whatever the state says", async () => {
+    const { fire, uplink } = await roomWithSession(async () => JSON.stringify(closedState), {
+      STANDBY_GATE_ENABLED: "false",
+    });
+    await fire();
+    expect(uplink.closedWith).toBeNull();
+  });
+});

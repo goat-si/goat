@@ -15,4 +15,14 @@
   // install.sh and /dl/<version>/ binaries, written by pen/scripts/build.sh before deploy.
   // Requests that match no file (/healthz, /v1/*) reach the Worker.
   "assets": { "directory": "./public" },
+  // Standby mode (README.md, "Standby mode"). Uncomment all three blocks in wrangler.deploy.jsonc.
+  // "kv_namespaces": [{ "binding": "STANDBY_STATE", "id": "<KV_NAMESPACE_ID>" }],
+  // "triggers": { "crons": ["* * * * *"] },
+  // "vars": {
+  //   "STANDBY_GATE_ENABLED": "true",
+  //   "PRIMARY_HEALTHZ_URL": "https://primary-relay.example.invalid/healthz",
+  //   // Rooms assumed active at once, and the GB-s a month after which the gate stays closed.
+  //   "STANDBY_ESTIMATED_ROOMS": "500",
+  //   "STANDBY_MONTHLY_GB_S_CAP": "300000",
+  // },
 }

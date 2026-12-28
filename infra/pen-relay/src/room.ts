@@ -14,6 +14,7 @@ import {
   relayOrigin,
 } from "@goat2/pen-protocol/wire";
 import { type Env, readLimits, type RelayLimits, tracksTraffic } from "./limits.ts";
+import { standbyMustDrain } from "./standbyGate.ts";
 import {
   addCounts,
   type Counts,
@@ -76,6 +77,7 @@ type Entry<S extends State = State> = readonly [WebSocket, S];
 const UPLINK_TAG = "node";
 const CLIENT_TAG = "client";
 const READY_STATE_OPEN = 1;
+const TRY_AGAIN_LATER = 1013;
 const sessionTag = (sid: number) => `s:${sid}`;
 const MAX_SID = 0xffffffff;
 
@@ -231,6 +233,8 @@ export class Room extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    // Every Room with a socket has an alarm within the idle timeout, so this ends sessions without a wake of its own.
+    if (await standbyMustDrain(this.env)) this.closeAll(TRY_AGAIN_LATER);
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const state = read(ws);
@@ -443,6 +447,15 @@ export class Room extends DurableObject<Env> {
   private fail(ws: WebSocket, state: State, code: number): void {
     if (state.role === "node") this.dropUplink(ws, state, code);
     else this.endSession(ws, state, code);
+  }
+
+  /** Clients first, so they hear this code and not the 4404 of a lost uplink. */
+  private closeAll(code: number): void {
+    for (const [ws, state] of this.clients()) this.closeClient(ws, state, code);
+    for (const ws of this.ctx.getWebSockets(UPLINK_TAG)) {
+      const state = read(ws);
+      if (state?.role === "node") this.dropUplink(ws, state, code);
+    }
   }
 
   private onPeerGone(ws: WebSocket, code: number): void {
