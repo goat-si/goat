@@ -15,6 +15,8 @@ const PROBE_TIMEOUT_MS = 5_000;
 const FAILURES_TO_OPEN = 2;
 /** Nodes leave a standby relay a minute after a primary works again; sockets still here later are closed. */
 const DRAIN_AFTER_RECOVERY_MS = 300_000;
+/** The longest a closed state may have hidden an open gate from a cron run. */
+const HIDDEN_MINUTES_MAX = MAX_STATE_AGE_MS / 60_000;
 
 const MINUTE_MS = 60_000;
 /** A Durable Object's duration counts at its full 128 MB, 0.128 GB. */
@@ -48,12 +50,15 @@ export type ClosedReason =
 
 type StateRead = StandbyState | "state_unavailable" | "state_missing" | "state_malformed";
 
-/** Any value of STANDBY_GATE_ENABLED other than false turns the gate on, so a typo cannot open the relay. */
+/**
+ * Only an explicit false, or no standby setting at all, makes a normal relay: a typo or a forgotten
+ * binding refuses connections and cannot open the relay.
+ */
 export function standbyEnabled(env: Env): boolean {
   const flag = String(env.STANDBY_GATE_ENABLED ?? "")
     .trim()
     .toLowerCase();
-  if (flag === "") return Boolean(env.PRIMARY_HEALTHZ_URL) && env.STANDBY_STATE !== undefined;
+  if (flag === "") return Boolean(env.PRIMARY_HEALTHZ_URL) || env.STANDBY_STATE !== undefined;
   return flag !== "false";
 }
 
@@ -122,11 +127,17 @@ function closedReason(state: StateRead, cap: number, now: number): ClosedReason 
 
 let cached: { readonly state: StateRead; readonly at: number } | undefined;
 
-/** The refusal for a relay route, or null while the gate is open. Reads KV at most once per isolate in 30 s. */
+/**
+ * The refusal for a relay route, or null while the gate is open. An isolate reads KV once in 30 s. Only
+ * the requests that arrive during its very first read add theirs: Workers cannot share a pending read
+ * between requests.
+ */
 export async function standbyRefusal(env: Env): Promise<Response | null> {
   if (!standbyEnabled(env)) return null;
   const asked = Date.now();
   if (!cached || asked - cached.at >= READ_CACHE_S * 1000 || asked < cached.at) {
+    // Requests that arrive during this read go by the old state, whose age is still checked below.
+    if (cached) cached = { state: cached.state, at: asked };
     cached = { state: await readState(env), at: asked };
   }
   const reason = closedReason(cached.state, budgetOf(env).cap, Date.now());
@@ -138,21 +149,21 @@ export async function standbyRefusal(env: Env): Promise<Response | null> {
 }
 
 /**
- * Whether a Room must close the sockets it still holds: the budget is used up, or the primary has been
- * back for a while. A state that is missing, stale or unreadable ends no session.
+ * What a Room does with the sockets it still holds: drain when the budget is used up or the primary has
+ * been back for a while, unknown when the state is missing, malformed, stale or unreadable.
  */
-export async function standbyMustDrain(env: Env): Promise<boolean> {
-  if (!standbyEnabled(env)) return false;
+export async function standbyVerdict(env: Env): Promise<"off" | "keep" | "drain" | "unknown"> {
+  if (!standbyEnabled(env)) return "off";
   const state = await readState(env);
   const now = Date.now();
   const reason = closedReason(state, budgetOf(env).cap, now);
-  if (typeof state === "string") return false;
-  if (reason === "outage_budget_reached") return true;
-  return (
+  if (typeof state === "string" || reason === "state_stale") return "unknown";
+  if (reason === "outage_budget_reached") return "drain";
+  const recovered =
     reason === "primary_healthy" &&
     state.gateClosedAtMs !== null &&
-    now - state.gateClosedAtMs >= DRAIN_AFTER_RECOVERY_MS
-  );
+    now - state.gateClosedAtMs >= DRAIN_AFTER_RECOVERY_MS;
+  return recovered ? "drain" : "keep";
 }
 
 async function probePrimary(url: string): Promise<boolean> {
@@ -175,11 +186,15 @@ function nextState(previous: StateRead, healthy: boolean, env: Env, now: number)
   const state = typeof previous === "string" ? null : previous;
   const month = state?.monthKey === monthKey ? state : null;
 
-  // Charged by the clock, so a cron run that was skipped or read an older state misses no minute.
+  // Charged by the clock: a run may have been skipped, or KV may have returned an older state than the last.
   let minutes = 0;
-  if (state?.gateOpen) {
+  if (state) {
     const since = Math.max(state.checkedAtMs, Date.parse(`${monthKey}-01T00:00:00Z`));
-    minutes = Math.max(1, Math.round((now - since) / MINUTE_MS));
+    const elapsed = Math.round((now - since) / MINUTE_MS);
+    // From a closed state, the runs that can have opened the gate since then count as well.
+    const toOpen = Math.max(0, FAILURES_TO_OPEN - state.consecutiveFailures);
+    if (state.gateOpen) minutes = Math.max(1, elapsed);
+    else if (!state.budgetTripped) minutes = Math.min(HIDDEN_MINUTES_MAX, Math.max(0, elapsed - toOpen));
   }
   // What a malformed state had counted is unknown, so the month counts as used up.
   const before = previous === "state_malformed" ? cap : (month?.estimatedGbSecondsUsed ?? 0);

@@ -25,19 +25,27 @@ Baseline `e6ee0462fe0b5d30cb42c20ec727e1a06b6f32e2`. `infra/pen-relay` was copie
 - **Closed unless proven open** (`src/standbyGate.ts`). The relay routes answer 503 before the Worker touches the `ROOM`
   binding. Only a well-formed state under three minutes old, with the primary down twice in a row and budget left,
   opens them. Missing, malformed, stale or unreadable state refuses.
-- **Any value of `STANDBY_GATE_ENABLED` but `false` means standby**, so a typo refuses connections and does not open the
-  relay. With nothing configured the Worker is the direct relay it was.
+- **Any standby setting means standby unless `STANDBY_GATE_ENABLED` is `false`**, so a typo or a forgotten KV binding
+  refuses connections and does not open the relay. With nothing configured the Worker is the direct relay it was.
 - **`/v2/*` answers 503 with the gate closed and 404 with it open**, and never reaches a `Room`. Forwarding it would make
   nodes believe in a tunnel and lose their sessions. The 404 makes them use `/v1`.
 - **4404 goes through `ctx.acceptWebSocket`** like every other socket of a `Room`.
-- **The budget is charged by the clock.** A cron run adds the minutes since the last state while the gate was open, so
-  a skipped run or an older KV read loses nothing. In steady operation that is one minute a run.
+- **The budget is charged by the clock.** A cron run adds the minutes since the state it read while the gate was open. In
+  steady operation that is one minute a run. From a closed state it also adds the minutes, three at most, in which a
+  later run may have opened the gate, so an older read does not lose them.
+- **The budget stays in KV, which is eventually consistent.** A strongly consistent count would need a Durable Object call
+  in normal operation, which this design rules out. KV gives no upper bound for a stale read. The cron reads
+  with the shortest cache time, half its own interval, and the reserve above the cap covers what a rare older read
+  still loses. The count is an estimate that stops a long outage, not an exact meter.
 - **A malformed state counts as a used-up month.** What it had counted is unknown. Deleting the key resets it.
 - **Rooms close sockets that outlive the gate.** A closed gate refuses new connections only, and rooms already open
   would go on using duration that nothing counts. On its next alarm a `Room` closes its sockets with 1013 when the budget
   is used up. It does the same once the primary has been healthy for five minutes: nodes leave a standby relay by
   themselves after one minute, but a node that takes this relay for a primary would stay, and its alarms alone would wake
-  the object about once a minute for good. Missing or unreadable state closes nothing.
+  the object about once a minute for good. When the state is missing, stale or unreadable nothing counts the duration any
+  more, so the sockets get 10 to 15 minutes from the last good state. A short KV failure ends no session.
+- **A drain writes the traffic totals at once.** They otherwise wait on a socket's attachment for the next allowed write,
+  and after a drain there is no socket.
 - **One KV read per isolate in 30 s.** See the request capacity below.
 - **Its own pnpm workspace.** The root `package.json` and `pnpm-lock.yaml` are unchanged. Versions are pinned exactly
   without a nested lockfile, so indirect development dependencies can move. The Worker bundles no npm package.
@@ -56,9 +64,10 @@ Duration, with every room counted as active for the whole minute:
 | 79th minute, where the budget trips | 303,360 |
 | Cap / monthly allowance | 300,000 / 400,000 |
 
-Hibernating rooms use less than this estimate. After the trip the last sockets can stay for the gate's cache times
-and one alarm: up to 60 s until every location sees the state and about 90 s until the alarm. Three more minutes at the
-full rate are 11,520 GB-s, so a trip ends near 315,000 and leaves the rest of the allowance as reserve.
+Hibernating rooms use less than this estimate. After the trip the last sockets normally stay for the cache times and one
+alarm: about 60 s until a location sees the state and about 90 s until the alarm. Three more minutes at the full rate are
+11,520 GB-s, so a trip ends near 315,000. If the state becomes unreadable the sockets can stay for 15 minutes and one
+alarm, about 63,000 GB-s, which still fits the reserve of 100,000.
 
 Requests:
 
@@ -68,14 +77,16 @@ Requests:
   so about 44,000 Durable Object requests plus the clients' own connects and messages.
 - **Nodes that dial a closed gate**: a node that does not know the relay stands by dials again at most every 30 s. 500 of
   them make about 43,200,000 upgrades in 30 days. They call no Durable Object, but one KV read each would be over four times
-  the KV allowance. With the isolate cache an isolate reads at most about 86,400 times in 30 days, whatever arrives, so
-  the allowance holds for about 115 isolates that are busy all month. The Worker requests themselves remain.
+  the KV allowance. With the isolate cache an isolate reads about 86,400 times in 30 days, whatever arrives, so the
+  allowance holds for about 115 isolates that are busy all month. Requests that arrive during an isolate's very first
+  read add their own, because Workers cannot share a pending read between requests. The Worker requests themselves remain.
 
 ## Limits
 
 - The estimate is a configured number of rooms, not a count. More active rooms than `STANDBY_ESTIMATED_ROOMS` use more than
   is charged.
 - The minutes between a recovery and the last socket's close are not charged: at most about seven for each outage.
+- Deleting the state key resets the month's count, and so would KV reporting the key as missing by mistake.
 - The probe sees the primary from Cloudflare's network. A primary that only Cloudflare cannot reach opens the gate, and
   nodes that reach the primary still prefer it.
 - `scripts/check-public.ts` still expects the archives `pen-<os>-<arch>.gz` (six) and the variables `PEN_RELAY`,

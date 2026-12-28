@@ -15,10 +15,12 @@ async function isolate(vars: Partial<Env> = {}, options: { kv?: boolean } = {}) 
   const store = new Map<string, string>();
   const calls = { room: 0, kvReads: 0 };
   let kvDown = false;
+  let hold: Promise<void> | null = null;
   const kv = {
     get: async (key: string) => {
       calls.kvReads++;
       if (kvDown) throw new Error("KV unavailable");
+      if (hold) await hold;
       return store.get(key) ?? null;
     },
     put: async (key: string, value: string) => void store.set(key, value),
@@ -46,6 +48,7 @@ async function isolate(vars: Partial<Env> = {}, options: { kv?: boolean } = {}) 
     store,
     state,
     failKv: (down: boolean) => (kvDown = down),
+    holdKv: (until: Promise<void> | null) => (hold = until),
     request: (path: string) =>
       worker.fetch(
         new Request(`https://relay.example${path}`, { headers: { upgrade: "websocket" } }) as never,
@@ -184,7 +187,7 @@ describe("standby gate: when it applies", () => {
     ["STANDBY_GATE_ENABLED is false", { STANDBY_GATE_ENABLED: "false", PRIMARY_HEALTHZ_URL: PRIMARY }],
     ["STANDBY_GATE_ENABLED is the JSON value false", { STANDBY_GATE_ENABLED: false, PRIMARY_HEALTHZ_URL: PRIMARY }],
   ])("not when %s: requests go to the Room and cron does nothing", async (_name, vars) => {
-    const relay = await isolate(vars);
+    const relay = await isolate(vars, { kv: "STANDBY_GATE_ENABLED" in vars });
     await expectServed(relay);
     await relay.tick();
     expect(relay.calls.kvReads).toBe(0);
@@ -194,9 +197,17 @@ describe("standby gate: when it applies", () => {
   it.each<[string, Partial<Env>]>([
     ["is the JSON value true", { STANDBY_GATE_ENABLED: true }],
     ["is unset while a primary and KV are configured", { PRIMARY_HEALTHZ_URL: PRIMARY }],
+    ["is unset while only KV is configured", {}],
     ["holds a value that is neither true nor false", { STANDBY_GATE_ENABLED: "yes" }],
   ])("when STANDBY_GATE_ENABLED %s", async (_name, vars) => {
     await expectRefused(await isolate(vars), "state_missing");
+  });
+
+  it("when only the primary is configured and the KV binding was forgotten", async () => {
+    await expectRefused(
+      await isolate({ PRIMARY_HEALTHZ_URL: PRIMARY }, { kv: false }),
+      "state_unavailable",
+    );
   });
 });
 
@@ -341,6 +352,20 @@ describe("standby gate: outage budget", () => {
     expect(relay.state()).toMatchObject({ outageActiveMinutes: 5, estimatedGbSecondsUsed: 5 * 3840 });
   });
 
+  it("charges the minutes a stale read hides: the state before the gate opened, read after it did", async () => {
+    const relay = await outage();
+    const beforeOpen = { ...OPEN, consecutiveFailures: 1, gateOpen: false, gateClosedAtMs: START };
+    vi.setSystemTime(START + 2 * MINUTE);
+    relay.store.set(STATE_KEY, JSON.stringify(beforeOpen));
+    await relay.tick();
+    expect(relay.state()).toMatchObject({ gateOpen: true, estimatedGbSecondsUsed: 3840 });
+    // A long pause of the cron itself is not an outage: it adds three minutes at most.
+    vi.setSystemTime(START + 600 * MINUTE);
+    relay.store.set(STATE_KEY, JSON.stringify({ ...beforeOpen, primaryHealthy: true, consecutiveFailures: 0 }));
+    await relay.tick();
+    expect(relay.state()).toMatchObject({ gateOpen: false, estimatedGbSecondsUsed: 3 * 3840 });
+  });
+
   it("a malformed state counts as a used-up month until someone deletes the key", async () => {
     const relay = await outage();
     relay.store.set(STATE_KEY, "{");
@@ -388,6 +413,20 @@ describe("standby gate: KV reads", () => {
       await relay.request(RELAY_PATHS[0]!);
       expect(relay.calls.kvReads).toBe(2);
     }
+  });
+
+  it("requests that arrive while an expired state is read again use the old one and start no read of their own", async () => {
+    const relay = await isolate(STANDBY);
+    relay.store.set(STATE_KEY, JSON.stringify(OPEN));
+    await expectServed(relay);
+    vi.setSystemTime(START + 30_000);
+    let release!: () => void;
+    relay.holdKv(new Promise<void>((resolve) => (release = resolve)));
+    const first = relay.request(RELAY_PATHS[0]!);
+    const second = relay.request(RELAY_PATHS[0]!);
+    expect(relay.calls.kvReads).toBe(2);
+    release();
+    expect([(await first).status, (await second).status]).toEqual([200, 200]);
   });
 
   it("a cached open state still expires three minutes after its probe", async () => {

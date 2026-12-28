@@ -49,11 +49,11 @@ in a row open the gate, one healthy probe closes it. Caches delay either change 
 While the gate is open, each minute adds `STANDBY_ESTIMATED_ROOMS` × 0.128 GB × 60 s to the month's estimate. At
 `STANDBY_MONTHLY_GB_S_CAP` the gate closes until the next UTC month (`outage_budget_reached`), and Rooms close the
 sockets they still hold with 1013 on their next alarm, within about 90 s. They also do that once the primary has
-been back for five minutes.
+been back for five minutes, and when the state in KV has been missing, stale or unreadable for 10 to 15 minutes.
 
 | Setting | Meaning |
 |---|---|
-| `STANDBY_GATE_ENABLED` | `false` is a normal relay. Any other value is standby mode. Unset, standby mode needs both settings below |
+| `STANDBY_GATE_ENABLED` | `false` is a normal relay. Any other value is standby mode. Unset, either of the next two settings turns standby mode on |
 | `PRIMARY_HEALTHZ_URL` | The primary's health address |
 | `STANDBY_STATE` | KV namespace binding that holds the state |
 | `STANDBY_ESTIMATED_ROOMS` | Rooms assumed active at once, 500 by default. Raise it when more nodes can use this relay |

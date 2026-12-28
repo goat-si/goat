@@ -14,7 +14,7 @@ import {
   relayOrigin,
 } from "@goat2/pen-protocol/wire";
 import { type Env, readLimits, type RelayLimits, tracksTraffic } from "./limits.ts";
-import { standbyMustDrain } from "./standbyGate.ts";
+import { standbyVerdict } from "./standbyGate.ts";
 import {
   addCounts,
   type Counts,
@@ -78,6 +78,9 @@ const UPLINK_TAG = "node";
 const CLIENT_TAG = "client";
 const READY_STATE_OPEN = 1;
 const TRY_AGAIN_LATER = 1013;
+/** How long sockets outlive the last good gate state, and how often a Room stores when that was. */
+const UNKNOWN_GATE_MS = 900_000;
+const GATE_SEEN_EVERY_MS = 300_000;
 const sessionTag = (sid: number) => `s:${sid}`;
 const MAX_SID = 0xffffffff;
 
@@ -234,7 +237,7 @@ export class Room extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     // Every Room with a socket has an alarm within the idle timeout, so this ends sessions without a wake of its own.
-    if (await standbyMustDrain(this.env)) this.closeAll(TRY_AGAIN_LATER);
+    if (await this.mustDrain()) this.closeAll(TRY_AGAIN_LATER);
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const state = read(ws);
@@ -268,6 +271,21 @@ export class Room extends DurableObject<Env> {
   private async armAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
     if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Without a readable gate state nothing counts this Room's duration, so its sockets get a fixed time. */
+  private async mustDrain(): Promise<boolean> {
+    const verdict = await standbyVerdict(this.env);
+    if (verdict === "off" || verdict === "drain") return verdict === "drain";
+    const now = Date.now();
+    const stored = this.ctx.storage.kv.get<number>("gateSeenAt") ?? 0;
+    if (verdict === "keep") {
+      if (now - stored >= GATE_SEEN_EVERY_MS) this.ctx.storage.kv.put("gateSeenAt", now);
+      return false;
+    }
+    // A socket was accepted through an open gate, so its age counts too.
+    const accepted = this.ctx.getWebSockets().map((ws) => read(ws)?.at ?? 0);
+    return now - Math.max(stored, ...accepted) >= UNKNOWN_GATE_MS;
   }
 
   private nextOrder(): number {
@@ -455,6 +473,10 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets(UPLINK_TAG)) {
       const state = read(ws);
       if (state?.role === "node") this.dropUplink(ws, state, code);
+    }
+    // No socket is left to carry the counts through hibernation, so they are written now.
+    if (this.hasUnwritten() && this.stillListed()) {
+      flushTotals(this.totals, this.unwritten(), Date.now(), 0);
     }
   }
 

@@ -12,6 +12,7 @@ class FakeSocket {
   readyState = 1;
   accepted = false;
   closedWith: number | null = null;
+  pingedAt: number | null = null;
   private attachment: unknown = null;
   accept() {
     this.accepted = true;
@@ -30,9 +31,11 @@ class FakeSocket {
 }
 
 /** A Room over in-memory state, and the sockets it handed to the Hibernation API. */
-function makeRoom(env: Partial<Env> = {}) {
+function makeRoom(env: Partial<Env> = {}, totalsWrittenAt?: number) {
   const hibernatable: Array<{ ws: FakeSocket; tags: Array<string> }> = [];
   const kv = new Map<string, unknown>();
+  const trafficRows: Array<Array<unknown>> = [];
+  const stored = { to_node: 0, from_node: 0, sessions: 0, unanswered: 0, since: 0, at: totalsWrittenAt };
   let alarm: number | null = null;
   const ctx = {
     acceptWebSocket: (ws: FakeSocket, tags: Array<string> = []) =>
@@ -40,13 +43,20 @@ function makeRoom(env: Partial<Env> = {}) {
     getWebSockets: (tag?: string) =>
       hibernatable.filter((s) => tag === undefined || s.tags.includes(tag)).map((s) => s.ws),
     setWebSocketAutoResponse: () => {},
-    getWebSocketAutoResponseTimestamp: () => null,
+    getWebSocketAutoResponseTimestamp: (ws: FakeSocket) =>
+      ws.pingedAt === null ? null : new Date(ws.pingedAt),
     waitUntil: () => {},
     storage: {
       getAlarm: async () => alarm,
       setAlarm: async (at: number) => void (alarm = at),
       kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value) },
-      sql: { exec: () => ({ toArray: () => [] }) },
+      sql: {
+        exec: (query: string, ...values: Array<unknown>) => {
+          if (query.startsWith("INSERT INTO traffic")) trafficRows.push(values);
+          const found = query.startsWith("SELECT") && totalsWrittenAt !== undefined;
+          return { toArray: () => (found ? [stored] : []) };
+        },
+      },
     },
   };
   const room = new Room(ctx as unknown as DurableObjectState, env as Env);
@@ -55,7 +65,7 @@ function makeRoom(env: Partial<Env> = {}) {
     alarm = null;
     await room.alarm();
   };
-  return { room, hibernatable, alarm: () => alarm, fire };
+  return { room, hibernatable, alarm: () => alarm, fire, trafficRows };
 }
 
 const dial = (room: Room, kind: "node" | "client") =>
@@ -72,6 +82,11 @@ function authenticate(ws: FakeSocket) {
 }
 
 const pairs: Array<FakeSocket> = [];
+
+/** Keeps sockets clear of the idle timeout, so only the gate can end them. */
+function keepAwake(...sockets: Array<FakeSocket>) {
+  for (const ws of sockets) ws.pingedAt = Date.now();
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
@@ -138,18 +153,32 @@ describe("Room sockets that outlive the standby gate", () => {
     budgetTripped: true,
   };
 
-  async function roomWithSession(stored: () => Promise<string | null>, env: Partial<Env> = {}) {
-    const made = makeRoom({
-      STANDBY_GATE_ENABLED: "true",
-      STANDBY_STATE: {
-        get: (key: string) => (key === STATE_KEY ? stored() : Promise.resolve(null)),
-      } as unknown as KVNamespace,
-      ...env,
-    });
+  async function roomWithSession(
+    stored: () => Promise<string | null>,
+    env: Partial<Env> = {},
+    totalsWrittenAt?: number,
+  ) {
+    const made = makeRoom(
+      {
+        STANDBY_GATE_ENABLED: "true",
+        STANDBY_STATE: {
+          get: (key: string) => (key === STATE_KEY ? stored() : Promise.resolve(null)),
+        } as unknown as KVNamespace,
+        ...env,
+      },
+      totalsWrittenAt,
+    );
     await dial(made.room, "node");
     authenticate(pairs[0]!);
     await dial(made.room, "client");
-    return { ...made, uplink: pairs[0]!, client: pairs[1]! };
+    // Answered by the node, so no pending timeout applies.
+    const client = pairs[1]!;
+    client.serializeAttachment({
+      ...(client.deserializeAttachment() as object),
+      pending: false,
+      deadline: 0,
+    });
+    return { ...made, uplink: pairs[0]!, client };
   }
 
   it("close 1013 on the next alarm once the outage budget is reached, and leave no alarm behind", async () => {
@@ -180,7 +209,7 @@ describe("Room sockets that outlive the standby gate", () => {
     expect([uplink.closedWith, client.closedWith]).toEqual([1013, 1013]);
   });
 
-  it("stay open when the gate state cannot be read, is missing or is stale: only a definite closed state ends sessions", async () => {
+  it("stay open for a while when the gate state cannot be read, is missing or is stale, and close after 15 minutes of it", async () => {
     for (const stored of [
       async () => null,
       async () => "{",
@@ -191,7 +220,59 @@ describe("Room sockets that outlive the standby gate", () => {
       const { fire, uplink, client } = await roomWithSession(stored);
       await fire();
       expect([uplink.closedWith, client.closedWith]).toEqual([null, null]);
+      vi.setSystemTime(NOW + 14 * 60_000);
+      keepAwake(uplink, client);
+      await fire();
+      expect([uplink.closedWith, client.closedWith]).toEqual([null, null]);
+      vi.setSystemTime(NOW + 15 * 60_000);
+      keepAwake(uplink, client);
+      await fire();
+      expect([uplink.closedWith, client.closedWith]).toEqual([1013, 1013]);
+      vi.setSystemTime(NOW);
     }
+  });
+
+  it("count those 15 minutes from the last time the gate state was good, not from the connect", async () => {
+    const at = (minute: number) => {
+      vi.setSystemTime(NOW + minute * 60_000);
+      keepAwake(uplink, client);
+      return fire();
+    };
+    let stored: string | null = JSON.stringify({
+      ...closedState,
+      budgetTripped: false,
+      gateOpen: true,
+      gateClosedAtMs: null,
+      estimatedGbSecondsUsed: 0,
+      checkedAtMs: NOW + 20 * 60_000,
+    });
+    const { fire, uplink, client } = await roomWithSession(async () => stored);
+    await at(20);
+    stored = null;
+    await at(34);
+    expect([uplink.closedWith, client.closedWith]).toEqual([null, null]);
+    await at(35);
+    expect([uplink.closedWith, client.closedWith]).toEqual([1013, 1013]);
+  });
+
+  it("write the traffic they carry as they close, because the Room may hibernate before the next write is due", async () => {
+    const { fire, trafficRows, uplink, client } = await roomWithSession(
+      async () => JSON.stringify(closedState),
+      { TRAFFIC_NODES: NODE_ID },
+      NOW,
+    );
+    uplink.serializeAttachment({
+      ...(uplink.deserializeAttachment() as object),
+      carry: { toNode: 5, fromNode: 6, sessions: 1, unanswered: 0 },
+    });
+    client.serializeAttachment({
+      ...(client.deserializeAttachment() as object),
+      toNode: 10,
+      fromNode: 20,
+    });
+    await fire();
+    // to_node, from_node, sessions, unanswered of the last row written.
+    expect(trafficRows.at(-1)?.slice(0, 4)).toEqual([15, 26, 2, 0]);
   });
 
   it("stay open in standalone mode whatever the state says", async () => {
