@@ -1,6 +1,7 @@
 //! What the owner can be told about public webhooks: which relays this Hub reaches, whether they serve this account, and
 //! what happens to a delivery for one route right now.
 
+use goat2_host_core::gateway::store::PublicWebhookRoute;
 use goat2_pen_proto::webhook::OfflineOffer;
 use serde::Serialize;
 
@@ -58,6 +59,32 @@ pub enum RouteState {
     Disconnected,
     /// The relay is connected and does not know the address yet.
     Unregistered,
+}
+
+/// Whether the relay behind an address follows a change of it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayTold {
+    Confirmed,
+    /// The relay is away, or could not or would not do it. This Hub takes nothing for the old address any more and asks
+    /// again. Until then the relay may still answer the old address with a success and keep what is sent there.
+    Pending,
+}
+
+/// An address that was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revoked {
+    /// False when the webhook had no address.
+    pub was_open: bool,
+    pub relay: RelayTold,
+}
+
+/// A new address in place of an old one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rotated {
+    pub route: PublicWebhookRoute,
+    pub relay: RelayTold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

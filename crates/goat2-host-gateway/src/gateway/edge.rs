@@ -16,8 +16,10 @@ use goat2_contracts::{WebhookIngressDecision, WebhookIngressVerdict};
 use rand::RngCore;
 use serde_json::{Value, json};
 
+use super::store::relay_seen::{CLOCK_SKEW_MS, MAX_KEPT_MS, RelayPassage};
 use super::webhooks::{
-    InboundWebhookRequest, WebhookGatewayError, WebhookIngressGateway, has_valid_percent_encoding,
+    InboundWebhookRequest, MAX_DELIVERY_ID_LEN, WebhookGatewayError, WebhookIngressGateway,
+    has_valid_percent_encoding,
 };
 
 /// A fresh opaque public webhook token: `whpub_` + 32 CSPRNG bytes as unpadded base64url (49 characters).
@@ -122,12 +124,46 @@ pub fn is_internal_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("x-goat-internal-")
 }
 
-/// Like [handle_edge_delivery], at the epoch of the route this Hub holds. A webhook without a public route here is a
+/// Store a delivery its sender waits for, at the epoch of the route this Hub holds. A webhook without a public route here is a
 /// 404: a stale binding at a relay reaches nothing.
 pub fn handle_relay_delivery(
     gateway: &WebhookIngressGateway,
     store: &super::store::GatewayStore,
     delivery: &PublicWebhookDelivery,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    from_relay(gateway, store, delivery, RelayPassage::Live)
+}
+
+/// Store a delivery the relay kept while this Hub was offline. The relay sends it again under the same id until it has
+/// an answer, and it counts once. A signature is checked against the time the relay received it, 72 hours ago at most.
+pub fn handle_kept_delivery(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+    relay_delivery_id: &str,
+    now_ms: u64,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    let arrived_at_ms = delivery.received_at_ms;
+    let valid_id = (1..=MAX_DELIVERY_ID_LEN).contains(&relay_delivery_id.len())
+        && relay_delivery_id.bytes().all(|b| b.is_ascii_graphic());
+    if !valid_id
+        || now_ms.saturating_sub(arrived_at_ms) > MAX_KEPT_MS + CLOCK_SKEW_MS
+        || arrived_at_ms > now_ms + CLOCK_SKEW_MS
+    {
+        return (WebhookEdgeAck::Rejected(400), None);
+    }
+    let passage = RelayPassage::Kept {
+        id: relay_delivery_id,
+        arrived_at_ms,
+    };
+    from_relay(gateway, store, delivery, passage)
+}
+
+fn from_relay(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+    passage: RelayPassage<'_>,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     match store.public_route(&delivery.webhook_id) {
         Ok(Some(route)) => {
@@ -138,7 +174,7 @@ pub fn handle_relay_delivery(
             {
                 return (WebhookEdgeAck::Rejected(503), None);
             }
-            handle_edge_delivery(gateway, delivery, route.hub_epoch)
+            store_delivery(gateway, delivery, route.hub_epoch, Some(passage))
         }
         Ok(None) => (WebhookEdgeAck::Rejected(404), None),
         Err(_) => (WebhookEdgeAck::Rejected(503), None),
@@ -152,6 +188,15 @@ pub fn handle_edge_delivery(
     gateway: &WebhookIngressGateway,
     delivery: &PublicWebhookDelivery,
     current_epoch: u64,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    store_delivery(gateway, delivery, current_epoch, None)
+}
+
+fn store_delivery(
+    gateway: &WebhookIngressGateway,
+    delivery: &PublicWebhookDelivery,
+    current_epoch: u64,
+    passage: Option<RelayPassage<'_>>,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));
@@ -183,10 +228,15 @@ pub fn handle_edge_delivery(
     let mut request = InboundWebhookRequest::new(delivery.webhook_id.clone(), headers, body);
     request.source_ip = Some(delivery.peer_ip.clone());
     request.refuse_undeclared_url_secret = true;
-    let result = gateway.verify_delivery(&request);
+    let result = gateway
+        .receive_from(&request, passage)
+        .map(|receipt| receipt.decision);
     (edge_ack_for(&result), edge_error_code(&result))
 }
 
+#[cfg(test)]
+#[path = "edge_kept_tests.rs"]
+mod kept_tests;
 #[cfg(test)]
 #[path = "edge_tests.rs"]
 mod tests;

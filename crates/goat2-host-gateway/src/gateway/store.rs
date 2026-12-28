@@ -25,6 +25,7 @@ mod endpoint_rows;
 mod get_challenges;
 mod public_routes;
 mod rejections;
+pub(super) mod relay_seen;
 mod rotation;
 mod sqlite;
 mod url_secrets;
@@ -200,6 +201,7 @@ impl GatewayStore {
         keys: &[(String, u64)],
         now_ms: u64,
         signature_verified: bool,
+        relay: Option<&relay_seen::RelaySeen<'_>>,
     ) -> Result<bool, GatewayStoreError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
@@ -229,6 +231,11 @@ impl GatewayStore {
             if exists {
                 return Ok(false);
             }
+        }
+        if let Some(seen) = relay
+            && seen.is_repeat(&tx, &delivery.webhook_id)?
+        {
+            return Ok(false);
         }
         let (count, bytes): (i64, i64) = tx
             .query_row(
@@ -264,6 +271,9 @@ impl GatewayStore {
         .map_err(|_| GatewayStoreError::Sqlite)?;
         for ((key, _), expires) in keys.iter().zip(expirations) {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
+        }
+        if let Some(seen) = relay {
+            seen.record(&tx, &delivery.webhook_id, now_ms)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         self.webhook_enqueued.notify_one();

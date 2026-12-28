@@ -300,6 +300,15 @@ impl GatewayStore {
             .transpose()
     }
 
+    /// Whether a relay still has to be told that a webhook's address stopped.
+    pub fn public_route_removal_pending(
+        &self,
+        webhook_id: &str,
+    ) -> Result<bool, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(rows(&conn, Some(webhook_id))?.iter().any(|row| row.removed))
+    }
+
     /// What the relay behind host should be told. A webhook with any transfer fence (moving, importing or retired
     /// here) is left out, so an old Hub never claims a route that has moved on.
     pub fn public_route_tasks(

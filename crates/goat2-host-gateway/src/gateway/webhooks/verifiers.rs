@@ -56,6 +56,8 @@ pub(super) struct Attempt<'a> {
     pub(super) req: &'a InboundWebhookRequest,
     pub(super) endpoint: &'a WebhookEndpoint,
     pub(super) now_ms: u64,
+    /// The time signed times are checked against: when a relay received the delivery, else now.
+    pub(super) arrived_at_ms: u64,
     /// Counts the attempts that came as far as comparing a secret or a signature.
     pub(super) evaluations: &'a AtomicU64,
 }
@@ -87,7 +89,7 @@ impl Attempt<'_> {
 
     fn check_timestamp(&self, raw: &str) -> Result<(), Refusal> {
         let window = self.endpoint.config.replay_window_secs;
-        validate_timestamp_window(raw, self.now_ms, window)
+        validate_timestamp_window(raw, self.arrived_at_ms, window)
             .map_err(|reason| Refusal::Answered(OutOfWindow, reason))
     }
 
@@ -271,7 +273,7 @@ impl Attempt<'_> {
             );
         };
         let window_ms = u64::from(self.endpoint.config.replay_window_secs) * 1000;
-        if signed.webhook_timestamp.abs_diff(self.now_ms) > window_ms {
+        if signed.webhook_timestamp.abs_diff(self.arrived_at_ms) > window_ms {
             return refuse(
                 OutOfWindow,
                 "linear webhookTimestamp is outside the accepted window",

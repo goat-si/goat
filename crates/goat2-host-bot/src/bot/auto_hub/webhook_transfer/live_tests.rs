@@ -75,6 +75,8 @@ struct RelayState {
     /// The relay is from before kept deliveries, or speaks of them and says there are this many.
     kept: Option<u32>,
     not_entitled: bool,
+    /// The relay can not save a change right now.
+    disk_full: bool,
     /// The last rotation's grace.
     grace_secs: Option<u32>,
 }
@@ -92,6 +94,9 @@ impl RelayState {
     fn change(&mut self, node: &str, request: Request) -> Result<Answer, Refusal> {
         if self.not_entitled {
             return Err(Refusal::NotEntitled);
+        }
+        if self.disk_full {
+            return Err(Refusal::Storage);
         }
         match request {
             Request::Register { registration } => {
@@ -768,6 +773,8 @@ async fn a_leaked_address_is_replaced_or_revoked_at_once() {
     let leaked = registered(&hub, &world).await;
     let c = &hub.control;
     let next = step(|| c.rotate_public_route("hook", 0)).await.unwrap();
+    assert_eq!(next.relay, RelayTold::Confirmed);
+    let next = next.route;
     assert_ne!(next.token, leaked.token);
     assert!(next.hub_epoch > leaked.hub_epoch);
     // Before the call returned, not at some later pass.
@@ -784,7 +791,11 @@ async fn a_leaked_address_is_replaced_or_revoked_at_once() {
             .is_err()
     );
 
-    assert_eq!(step(|| c.revoke_public_route("hook")).await, Ok(true));
+    let revoked = Revoked {
+        was_open: true,
+        relay: RelayTold::Confirmed,
+    };
+    assert_eq!(step(|| c.revoke_public_route("hook")).await, Ok(revoked));
     assert!(relay.state().routes.is_empty());
     assert_eq!(world.source_gateway.public_route("hook").unwrap(), None);
     assert!(step(|| c.rotate_public_route("hook", 0)).await.is_err());
@@ -798,6 +809,8 @@ async fn a_leaked_address_is_replaced_or_revoked_at_once() {
     assert_eq!(offline, Err(TransferError::RelayUnavailable));
     assert_eq!(world.source_gateway.public_route("hook").unwrap(), None);
     assert!(!last.token.is_empty());
+    let revoked = step(|| c.revoke_public_route("hook")).await.unwrap();
+    assert_eq!(revoked.relay, RelayTold::Pending);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -814,4 +827,55 @@ async fn a_kept_delivery_sent_twice_is_stored_once() {
         assert_eq!(sent.await.unwrap(), Sent::Hub(expected, None));
     }
     assert_eq!(pending(&world.source_gateway), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_the_relay_could_not_save_is_asked_for_again() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let leaked = registered(&hub, &world).await;
+    relay.state().disk_full = true;
+    let pending = |was_open| Revoked {
+        was_open,
+        relay: RelayTold::Pending,
+    };
+    for was_open in [true, false] {
+        let revoked = step(|| hub.control.revoke_public_route("hook")).await;
+        assert_eq!(revoked, Ok(pending(was_open)));
+    }
+    // This Hub takes nothing for it from here on.
+    let sent = relay.post(&leaked.token, &world.request("github-leaked"));
+    let refused = Sent::Hub(EdgeAck::Rejected(404), None);
+    assert_eq!(sent.await.unwrap(), refused);
+    relay.state().disk_full = false;
+    eventually("the relay forgets the address", || {
+        relay.state().routes.is_empty()
+    })
+    .await;
+}
+
+/// A store that hangs, and senders that do not stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_past_the_queue_are_refused_at_once() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let route = registered(&hub, &world).await;
+    let mut db = rusqlite::Connection::open(world.source_gateway.path()).unwrap();
+    let stuck = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let request = world.request("github-1");
+    let mut waiting: Vec<_> = (0..64)
+        .map(|_| relay.post(&route.token, &request))
+        .collect();
+    let refused = relay.post(&route.token, &request);
+    tokio::select! {
+        sent = refused => {
+            assert_eq!(sent.unwrap(), Sent::Hub(EdgeAck::Rejected(503), None));
+        }
+        _ = waiting.remove(0) => panic!("the store hangs"),
+    }
+    drop(stuck);
 }

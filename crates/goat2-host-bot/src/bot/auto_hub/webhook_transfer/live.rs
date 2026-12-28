@@ -2,7 +2,7 @@
 //! webhook.attach). It stores what relays deliver, keeps their route tables in step with gateway.sqlite, and carries a
 //! transfer's relay operations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as blocking;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,7 +14,7 @@ use goat2_contracts::public_webhook::{
     OldHubWebhookLeaseRevoked, PublicWebhookBindingState, PublicWebhookDelivery, WebhookBindUpdate,
     WebhookEdgeAck,
 };
-use goat2_host_core::gateway::edge::handle_relay_delivery;
+use goat2_host_core::gateway::edge::{handle_kept_delivery, handle_relay_delivery};
 use goat2_host_core::gateway::store::{GatewayStore, PublicRouteTask, PublicWebhookRoute};
 use goat2_host_core::gateway::webhooks::WebhookIngressGateway;
 use goat2_host_peer::pen::pen_node;
@@ -28,9 +28,10 @@ use goat2_pen_proto::webhook::{
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{Notify, Semaphore, mpsc};
 
-use super::kept::KeptDeliveries;
 use super::offline_ttl::OfflineTtls;
-use super::status::{RelayStatus, RouteState, RouteStatus, Uplink, Welcome};
+use super::status::{
+    RelayStatus, RelayTold, Revoked, Rotated, RouteState, RouteStatus, Uplink, Welcome,
+};
 use super::{
     NodeSigner, PeerKeys, RelayBinding, TransferError, WebhookRelayControl, log_recovery, recovery,
 };
@@ -41,11 +42,28 @@ const MIN_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 /// Deliveries verified and stored at the same time.
 const MAX_STORING: usize = 16;
+/// Deliveries held in memory, with those being stored. The relay hears 503 for the ones past it.
+const MAX_QUEUED: usize = 64;
 
 pub(in crate::bot::auto_hub) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+/// How a relay took one change of a route.
+enum Told {
+    Done,
+    /// The same request may succeed later.
+    Later,
+    Refused,
+}
+
+/// One pass over the routes with every connected relay.
+#[derive(Default)]
+struct Pass {
+    done: HashSet<String>,
+    later: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -72,7 +90,6 @@ struct Inner {
     gateway: Arc<GatewayStore>,
     identity: Arc<ProductionNodeIdentity>,
     state: Mutex<State>,
-    kept: KeptDeliveries,
     offline_ttls: OfflineTtls,
     /// Webhooks whose old token keeps working this long once the relay learns the new one.
     graces: Mutex<HashMap<String, u32>>,
@@ -80,6 +97,8 @@ struct Inner {
     routes: Mutex<()>,
     /// A relay welcomed this Hub: recover deferred transfers and register its routes.
     welcomed: Notify,
+    /// A relay did not take a change of a route: ask it again after a while.
+    unsettled: Notify,
 }
 
 /// The live relay side of public webhooks. Every operation answers RelayUnavailable while no relay is connected.
@@ -95,11 +114,11 @@ impl LivePenWebhookRelayControl {
                 data_dir: data_dir.to_owned(),
             }),
             state: Mutex::default(),
-            kept: KeptDeliveries::default(),
             offline_ttls: OfflineTtls::open(data_dir),
             graces: Mutex::default(),
             routes: Mutex::default(),
             welcomed: Notify::new(),
+            unsettled: Notify::new(),
         }))
     }
 
@@ -201,6 +220,7 @@ impl LivePenWebhookRelayControl {
             Ok(())
         };
         let storing = Arc::new(Semaphore::new(MAX_STORING));
+        let queued = Arc::new(Semaphore::new(MAX_QUEUED));
         let read = async {
             loop {
                 let mut header = [0; 4];
@@ -251,17 +271,25 @@ impl LivePenWebhookRelayControl {
                             let (ingress, store) =
                                 (Arc::clone(ingress), Arc::clone(&self.0.gateway));
                             let (commands, storing) = (commands.clone(), Arc::clone(&storing));
-                            let me = self.clone();
+                            let Ok(place) = Arc::clone(&queued).try_acquire_owned() else {
+                                let message = ToRelay::Ack {
+                                    ack: EdgeAck::Rejected(503),
+                                    reason: None,
+                                };
+                                let _ = commands.send(HostCommand { link, id, message });
+                                continue;
+                            };
                             tokio::spawn(async move {
+                                let _place = place;
                                 let _turn = storing.acquire_owned().await;
                                 let (ack, reason) = tokio::task::spawn_blocking(move || {
                                     let delivery = contract(delivery);
                                     match relay_delivery_id {
                                         None => handle_relay_delivery(&ingress, &store, &delivery),
-                                        Some(id) => me.0.kept.store(
+                                        Some(id) => handle_kept_delivery(
                                             &ingress,
                                             &store,
-                                            delivery,
+                                            &delivery,
                                             &id,
                                             now_ms(),
                                         ),
@@ -432,13 +460,25 @@ impl LivePenWebhookRelayControl {
         self.0.offline_ttls.get(webhook_id)
     }
 
-    /// Stop a webhook's public address now. This Hub refuses its deliveries from here on, and a connected relay forgets
-    /// the address and what it kept for it before this returns. Another one does as soon as it connects. Blocking.
-    pub fn revoke_public_route(&self, webhook_id: &str) -> Result<bool, TransferError> {
-        let closed = self.0.gateway.close_public_route(webhook_id);
-        let closed = closed.map_err(|_| TransferError::Gateway)?;
-        self.register_routes();
-        Ok(closed)
+    /// Stop a webhook's public address now. This Hub refuses its deliveries from here on. Once the relay confirmed, it
+    /// has forgotten the address and what it kept for it. Otherwise it is asked until it does, also after a restart.
+    /// Blocking.
+    pub fn revoke_public_route(&self, webhook_id: &str) -> Result<Revoked, TransferError> {
+        let was_open = self.0.gateway.close_public_route(webhook_id);
+        let was_open = was_open.map_err(|_| TransferError::Gateway)?;
+        let pass = self.register_routes();
+        self.retry_later(&pass);
+        let pending = self.0.gateway.public_route_removal_pending(webhook_id);
+        Ok(Revoked {
+            was_open,
+            relay: told(pending.is_ok_and(|pending| !pending)),
+        })
+    }
+
+    fn retry_later(&self, pass: &Pass) {
+        if !pass.later.is_empty() {
+            self.0.unsettled.notify_one();
+        }
     }
 
     /// Give a webhook a new public address. The old one stops as with [Self::revoke_public_route], or keeps working for
@@ -447,7 +487,7 @@ impl LivePenWebhookRelayControl {
         &self,
         webhook_id: &str,
         grace_secs: u32,
-    ) -> Result<PublicWebhookRoute, TransferError> {
+    ) -> Result<Rotated, TransferError> {
         if grace_secs > MAX_ROTATION_GRACE_SECS {
             return Err(TransferError::InvalidState);
         }
@@ -466,31 +506,55 @@ impl LivePenWebhookRelayControl {
             }
             gateway.open_public_route(webhook_id, old.portable, old.forward_bearer)
         };
-        self.register_routes();
-        route.map_err(|_| TransferError::RelayUnavailable)
+        let pass = self.register_routes();
+        self.retry_later(&pass);
+        Ok(Rotated {
+            route: route.map_err(|_| TransferError::RelayUnavailable)?,
+            relay: told(pass.done.contains(webhook_id)),
+        })
     }
 
     /// Tell the relays about this Hub's routes whenever one connects or a route changes.
     pub(super) async fn keep_in_step(&self) {
         let mut changed = self.0.gateway.relay_offers().routes_changed();
+        let mut pause = MIN_RETRY;
+        let mut retry_at = None;
         loop {
+            let retry = async {
+                match retry_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             let connected = tokio::select! {
                 () = self.0.welcomed.notified() => true,
                 _ = changed.changed() => false,
+                () = retry => false,
+                () = self.0.unsettled.notified() => {
+                    retry_at.get_or_insert_with(|| tokio::time::Instant::now() + pause);
+                    continue;
+                }
             };
             let me = self.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let pass = tokio::task::spawn_blocking(move || {
                 // Transfers first: they decide which routes are this Hub's.
                 if connected {
                     me.recover();
                 }
-                me.register_routes();
+                me.register_routes()
             })
             .await;
+            if pass.is_ok_and(|pass| pass.later.is_empty()) {
+                (pause, retry_at) = (MIN_RETRY, None);
+            } else {
+                retry_at = Some(tokio::time::Instant::now() + pause);
+                pause = (pause * 2).min(MAX_RETRY);
+            }
         }
     }
 
-    fn register_routes(&self) {
+    fn register_routes(&self) -> Pass {
+        let mut pass = Pass::default();
         let _routes = self.0.routes.lock().unwrap_or_else(|p| p.into_inner());
         let links: Vec<(u64, Welcome)> = {
             let state = self.state();
@@ -504,16 +568,29 @@ impl LivePenWebhookRelayControl {
                 Ok(tasks) => tasks,
                 Err(error) => {
                     tracing::warn!(%error, "public webhook routes could not be read");
-                    return;
+                    return pass;
                 }
             };
+            let mut silent = false;
             for task in tasks {
-                if self.register_route(link, &welcome, task).is_err() {
-                    // The link is gone. Its next welcome starts over.
-                    break;
-                }
+                let (PublicRouteTask::Register(route) | PublicRouteTask::Revoke(route)) = &task;
+                let webhook_id = route.webhook_id.clone();
+                // A relay that did not answer once is not asked about every other route too.
+                let told = if silent {
+                    Told::Later
+                } else {
+                    let told = self.register_route(link, &welcome, task);
+                    silent = told.is_err();
+                    told.unwrap_or(Told::Later)
+                };
+                match told {
+                    Told::Done => pass.done.insert(webhook_id),
+                    Told::Later => pass.later.insert(webhook_id),
+                    Told::Refused => false,
+                };
             }
         }
+        pass
     }
 
     fn register_route(
@@ -521,7 +598,7 @@ impl LivePenWebhookRelayControl {
         link: u64,
         welcome: &Welcome,
         task: PublicRouteTask,
-    ) -> Result<(), TransferError> {
+    ) -> Result<Told, TransferError> {
         match &task {
             PublicRouteTask::Register(route) => {
                 let registration = Registration {
@@ -555,10 +632,10 @@ impl LivePenWebhookRelayControl {
                     Answer::Refused {
                         reason: Refusal::WrongNode,
                     } if grace_secs.is_some() => Request::Register { registration },
-                    answer => return self.registered(route, &answer),
+                    answer => return Ok(self.registered(route, &answer)),
                 };
                 let answer = self.request(link, request)?;
-                self.registered(route, &answer)
+                Ok(self.registered(route, &answer))
             }
             PublicRouteTask::Revoke(route) => {
                 match self.request(link, revoke(route))? {
@@ -571,28 +648,34 @@ impl LivePenWebhookRelayControl {
                             tracing::warn!(webhook_id = %route.webhook_id, %error, "a revoked webhook route was not forgotten");
                         }
                     }
-                    answer => return self.registered(route, &answer),
+                    answer => return Ok(self.registered(route, &answer)),
                 }
-                Ok(())
+                Ok(Told::Done)
             }
         }
     }
 
     /// Takes note of a relay's answer about a route.
-    fn registered(&self, route: &PublicWebhookRoute, answer: &Answer) -> Result<(), TransferError> {
+    fn registered(&self, route: &PublicWebhookRoute, answer: &Answer) -> Told {
         match answer {
             Answer::Done => {
                 self.graces().remove(&route.webhook_id);
+                Told::Done
             }
             // Said once by [Self::request].
             Answer::Refused {
                 reason: Refusal::NotEntitled,
-            } => {}
+            } => Told::Later,
             answer => {
                 tracing::warn!(webhook_id = %route.webhook_id, ?answer, "a relay refused a webhook route");
+                match answer {
+                    Answer::Refused {
+                        reason: Refusal::Storage | Refusal::Migrating,
+                    } => Told::Later,
+                    _ => Told::Refused,
+                }
             }
         }
-        Ok(())
     }
 
     /// Ask one relay and wait for its answer. Blocking: never call it on an async worker.
@@ -659,6 +742,14 @@ impl LivePenWebhookRelayControl {
             } => Err(TransferError::RelayUnavailable),
             _ => Err(TransferError::RelayState),
         }
+    }
+}
+
+fn told(confirmed: bool) -> RelayTold {
+    if confirmed {
+        RelayTold::Confirmed
+    } else {
+        RelayTold::Pending
     }
 }
 

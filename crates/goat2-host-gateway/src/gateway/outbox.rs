@@ -166,6 +166,6 @@ impl GatewayStore {
         now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
         let keys: Vec<(String, u64)> = keys.iter().map(|k| (k.clone(), expires_at_ms)).collect();
-        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms, false)
+        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms, false, None)
     }
 }

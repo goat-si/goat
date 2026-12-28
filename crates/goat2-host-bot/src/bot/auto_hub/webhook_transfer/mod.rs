@@ -15,7 +15,6 @@ mod bundle;
 mod crypto;
 mod export_journal;
 mod journal;
-mod kept;
 mod live;
 mod offline_ttl;
 mod ports;
@@ -54,7 +53,7 @@ pub(in crate::bot::auto_hub) use ports::{MovePorts, open_exports};
 pub use recovery::{RecoveryIssue, RecoveryReport};
 use source_end::{abort_export, abort_exported_with_proof, give_up, retire_export};
 pub use source_end::{abort_portable_export, retire_source_after_activation};
-pub use status::{RelayOffer, RelayStatus, RouteState, RouteStatus};
+pub use status::{RelayOffer, RelayStatus, RelayTold, Revoked, Rotated, RouteState, RouteStatus};
 
 /// One relay binding as observed by the Hub. `expired` is the relay's expired-epoch fence for a departed old Hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
