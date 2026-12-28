@@ -12,7 +12,7 @@ use crate::ws::peer::{
 };
 use crate::ws::prompt_suggestion;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, HostFrame, ItemId, MachineRef, ThreadCursor};
+use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -154,6 +154,15 @@ async fn forward_through(
         error(&tx.unbounded(), sub.clone(), req.clone(), code, message)
     };
     let offline = || format!("{} is offline or unreachable", machine.name);
+    let gone = |suggestions: &mut prompt_suggestion::Relayed| {
+        if let Some(sub) = sub.as_deref()
+            && suggestions.give_up()
+        {
+            let frame = prompt_suggestion::withdrawal(&machine, sub, &thread);
+            send(&tx.unbounded(), frame);
+        }
+        fail("remote_unreachable", offline());
+    };
     let Ok(mut encoded) = serde_json::to_string(&frame) else {
         fail("remote_unreachable", offline());
         return;
@@ -208,7 +217,7 @@ async fn forward_through(
                 }
                 _ => {
                     let Some(wait) = redialing.then(|| redials.next_wait()).flatten() else {
-                        fail("remote_unreachable", offline());
+                        gone(&mut suggestions);
                         return;
                     };
                     tokio::time::sleep(wait).await;
@@ -260,18 +269,18 @@ async fn forward_through(
                     redials.caught_up(up.elapsed());
                 }
                 let Some(wait) = redials.next_wait() else {
-                    fail("remote_unreachable", offline());
+                    gone(&mut suggestions);
                     return;
                 };
                 let Ok(again) = serde_json::to_string(&resume.frame(&frame)) else {
-                    fail("remote_unreachable", offline());
+                    gone(&mut suggestions);
                     return;
                 };
                 encoded = again;
                 tokio::time::sleep(wait).await;
             }
             Relayed::Lost { .. } => {
-                fail("remote_unreachable", offline());
+                gone(&mut suggestions);
                 return;
             }
         }
@@ -750,12 +759,7 @@ async fn relay(
             () = suggestions.withdrawn(suggested), if got_first => {
                 let Some(sub_id) = want.sub else { continue };
                 tx.wait_drained().await;
-                send(&tx.unbounded(), HostFrame::PromptSuggestion {
-                    machine: Some(actual_machine.clone()),
-                    sub_id: sub_id.to_owned(),
-                    thread_id: want.thread.into(),
-                    suggestion: None,
-                });
+                send(&tx.unbounded(), prompt_suggestion::withdrawal(&actual_machine, sub_id, want.thread));
                 tx.burst_done();
             }
             // P15-9: a caught-up subscription on a relay opens a direct candidate once the machine's card link is direct.

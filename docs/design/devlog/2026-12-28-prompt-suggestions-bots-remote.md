@@ -29,6 +29,10 @@ Baseline `6fb06edf287` (`origin/goat2`, 2026-12-28). Observed by reading the cod
   it shows, on the web, the desktop and a phone connected to that machine. Switched off, the shown one goes at once.
 - The viewer checks the text against the contract's bounds (one line, 160 UTF-16 units) and drops anything else.
 - A subscription resumed after a cursor gets `null` when there is no suggestion. A fresh one gets no frame.
+- A machine that stays away cannot withdraw its suggestion, so the viewer's host does, just before it reports the
+  machine offline. Retry brings back the current one (review round 1, P2).
+- Switching the viewer's setting on again shows nothing until the next finished turn, as for a local thread (review
+  round 1 asked for a replay; kept equal to the local rule).
 - Nothing new is generated and the critical-pressure skip is unchanged: only the owner makes suggestions, whether or not
   anyone watches. A relayed one costs one frame of a few hundred bytes.
 - The code is one module, `crates/goat2-host-ws/src/ws/prompt_suggestion.rs`. It replaces `send_suggestion` in

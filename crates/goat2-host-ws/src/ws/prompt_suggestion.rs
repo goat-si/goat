@@ -8,7 +8,7 @@
 
 use super::{Tx, WsHost, send};
 use goat2_contracts::{
-    ClientFrame, HostFrame, HostSettings, MeshHello, PromptSuggestion, ThreadId,
+    ClientFrame, HostFrame, HostSettings, MachineRef, MeshHello, PromptSuggestion, ThreadId,
 };
 use tokio::sync::watch;
 
@@ -107,6 +107,16 @@ impl Feed {
     }
 }
 
+/// Tells the viewer of `machine`'s thread that there is no suggestion.
+pub(super) fn withdrawal(machine: &MachineRef, sub: &str, thread: &str) -> HostFrame {
+    HostFrame::PromptSuggestion {
+        machine: Some(machine.clone()),
+        sub_id: sub.to_owned(),
+        thread_id: thread.into(),
+        suggestion: None,
+    }
+}
+
 /// The suggestion side of one subscription relayed from another machine, kept across its streams.
 pub(super) struct Relayed {
     settings: watch::Receiver<HostSettings>,
@@ -132,6 +142,12 @@ impl Relayed {
         let shown = std::mem::replace(&mut self.may_show, suggestion.is_some());
         frame["suggestion"] = serde_json::json!(suggestion);
         shown || self.may_show
+    }
+
+    /// The machine stays away, so nothing would withdraw what the viewer shows. True when it may show one and must be
+    /// told ([withdrawal]).
+    pub(super) fn give_up(&mut self) -> bool {
+        std::mem::replace(&mut self.may_show, false)
     }
 
     /// Resolves once the viewer must drop what it may show: this machine's setting went off, or the owner's stream

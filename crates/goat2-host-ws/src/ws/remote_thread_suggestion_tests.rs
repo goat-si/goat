@@ -4,7 +4,7 @@ use crate::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError}
 use crate::ws::peer::{
     MESH_CAP_UI_THREAD_PROMPT_SUGGESTIONS, MESH_MIN_PROTOCOL, MESH_PROTOCOL, peer_io,
 };
-use goat2_contracts::MeshHello;
+use goat2_contracts::{HostFrame, MeshHello};
 use serde_json::{Value, json};
 
 struct Owner {
@@ -54,6 +54,57 @@ impl PeerDialer for Owner {
 
 fn machine() -> MachineRef {
     serde_json::from_value(json!({"nodeId":"device-b","name":"B"})).unwrap()
+}
+
+struct Offline;
+
+#[async_trait::async_trait]
+impl PeerDialer for Offline {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        Err(RemoteDialError::Unreachable("gone".into()))
+    }
+}
+
+/// Nothing withdraws the suggestion of a machine that stays away, not even the setting: it goes before the notice.
+#[tokio::test]
+async fn a_view_whose_machine_stays_away_drops_the_suggestion_it_showed() {
+    for (after, expected) in [
+        (
+            json!({"epoch":"e","seq":1}),
+            vec!["prompt_suggestion", "error"],
+        ),
+        (Value::Null, vec!["error"]),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":after}),
+        )
+        .unwrap();
+        let (_settings, settings) =
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+        let suggestions = prompt_suggestion::Relayed::new(settings, &frame);
+        let (queue, mut frames) = mpsc::unbounded_channel();
+        forward_through(
+            Arc::new(Offline),
+            Tx::new(queue, 1 << 20),
+            machine(),
+            frame,
+            None,
+            None,
+            Vec::new(),
+            suggestions,
+        )
+        .await;
+        let mut types = Vec::new();
+        while let Some(out) = frames.recv().await {
+            let frame: Value = serde_json::from_str(&out.into_text()).unwrap();
+            if frame["type"] == "prompt_suggestion" {
+                assert_eq!(frame["suggestion"], Value::Null);
+                assert_eq!(frame["machine"]["nodeId"], "device-b");
+            }
+            types.push(frame["type"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(types, expected);
+    }
 }
 
 #[tokio::test]
