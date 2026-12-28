@@ -556,6 +556,251 @@ fn aside_reads_the_current_account_only_and_leaves_hidden_skills_out() {
 }
 
 #[test]
+fn aside_agent_scoped_skills_disambiguate_and_filter_hidden_frontmatter() {
+    let m = Machine::new();
+    m.write("home/.aside/accounts.json", r#"{"currentAccountId":0}"#);
+    m.skill("home/.aside/u/0/skills/user/draft");
+    m.skill("home/.aside/u/0/agents/editor/skills/draft");
+    m.skill("home/.aside/u/0/agents/writer/skills/draft");
+    m.skill("home/.aside/u/0/agents/writer/skills/polish");
+    for (name, field) in [
+        ("off", "disabled: true"),
+        ("site", "siteSpecific: true"),
+        ("hidden", "hidden: true"),
+        ("internal", "metadata:\n  internal: true"),
+        ("meta-hidden", "metadata: { hidden: true }"),
+    ] {
+        m.write(
+            &format!("home/.aside/u/0/agents/writer/skills/{name}/SKILL.md"),
+            &format!("---\ndescription: x\n{field}\n---\nHIDDEN"),
+        );
+    }
+
+    let listed = m.list("aside");
+    let summary: Vec<(&str, Option<&str>)> = listed
+        .iter()
+        .map(|s| (s.name.as_str(), s.plugin_name.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("draft", None),
+            ("editor:draft", Some("editor")),
+            ("writer:draft", Some("writer")),
+            ("polish", Some("writer")),
+        ]
+    );
+    let polish = listed.iter().find(|s| s.name == "polish").unwrap();
+    assert!(
+        polish
+            .aliases
+            .as_deref()
+            .is_some_and(|a| a.iter().any(|alias| alias == "writer:polish")),
+        "{:?}",
+        polish.aliases
+    );
+
+    // Qualified mentions disambiguate cleanly to the matching agent root.
+    assert!(
+        m.turn("aside", "$draft", &[])
+            .contains("BODY home/.aside/u/0/skills/user/draft")
+    );
+    assert!(
+        m.turn("aside", "$editor:draft", &[])
+            .contains("BODY home/.aside/u/0/agents/editor/skills/draft")
+    );
+    assert!(
+        m.turn("aside", "$writer:draft", &[])
+            .contains("BODY home/.aside/u/0/agents/writer/skills/draft")
+    );
+    assert!(
+        m.turn("aside", "$writer:polish", &[])
+            .contains("BODY home/.aside/u/0/agents/writer/skills/polish")
+    );
+    assert!(
+        !m.turn(
+            "aside",
+            "$writer:off $writer:site $writer:hidden $writer:internal $writer:meta-hidden",
+            &[]
+        )
+        .contains("<goat_skill")
+    );
+}
+
+#[test]
+fn aside_defaults_account_to_zero_when_omitted_and_honors_configured_aside_account() {
+    let m = Machine::new();
+    m.skill("home/.aside/u/0/skills/user/zero-skill");
+    m.skill("home/.aside/u/2/skills/user/two-skill");
+    m.skill("home/.aside/u/2/agents/researcher/skills/deep");
+
+    // Absent accounts.json defaults to account 0.
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // accounts.json that omits currentAccountId defaults to account 0.
+    m.write("home/.aside/accounts.json", r#"{"accounts":[]}"#);
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // Configured asideAccount in provider-instances.json overrides accounts.json.
+    for selector in ["u2", "u2:work", "2"] {
+        m.write(
+            "data/provider-instances.json",
+            &serde_json::json!([{
+                "instanceId": "aside",
+                "driver": "aside",
+                "enabled": true,
+                "config": { "asideAccount": selector }
+            }])
+            .to_string(),
+        );
+        let listed = m.list("aside");
+        let names: Vec<_> = listed.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["two-skill", "deep"], "selector={selector}");
+        assert_eq!(listed[1].plugin_name.as_deref(), Some("researcher"));
+    }
+
+    // Invalid configured asideAccount fails closed instead of falling back.
+    for bad in ["../u/2", "u-1", "invalid"] {
+        m.write(
+            "data/provider-instances.json",
+            &serde_json::json!([{
+                "instanceId": "aside",
+                "driver": "aside",
+                "enabled": true,
+                "config": { "asideAccount": bad }
+            }])
+            .to_string(),
+        );
+        assert!(m.names("aside").is_empty(), "bad selector={bad}");
+    }
+
+    // "default" falls back to accounts.json / 0.
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([{
+            "instanceId": "aside",
+            "driver": "aside",
+            "enabled": true,
+            "config": { "asideAccount": "default" }
+        }])
+        .to_string(),
+    );
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // Secondary Aside instance does not hijack the default "aside" instance's account.
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([
+            { "instanceId": "aside", "driver": "aside", "enabled": true, "config": {} },
+            { "instanceId": "aside-work", "driver": "aside", "enabled": true, "config": { "asideAccount": "u2" } }
+        ])
+        .to_string(),
+    );
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // When apiToken is configured on the Aside instance, asideAccount is ignored (matching aside-acp).
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([{
+            "instanceId": "aside",
+            "driver": "aside",
+            "enabled": true,
+            "config": { "asideAccount": "u2" },
+            "secretConfig": ["apiToken"]
+        }])
+        .to_string(),
+    );
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // Non-string asideAccount and malformed provider-instances.json fail closed.
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([{
+            "instanceId": "aside",
+            "driver": "aside",
+            "enabled": true,
+            "config": { "asideAccount": 2 }
+        }])
+        .to_string(),
+    );
+    assert!(m.names("aside").is_empty());
+
+    m.write("data/provider-instances.json", "{ not valid json");
+    assert!(m.names("aside").is_empty());
+
+    // Intra-aside_home symlink crossing account boundaries (u/3 -> u/2) is rejected.
+    #[cfg(unix)]
+    {
+        m.write(
+            "data/provider-instances.json",
+            &serde_json::json!([{
+                "instanceId": "aside",
+                "driver": "aside",
+                "enabled": true,
+                "config": { "asideAccount": "u3" }
+            }])
+            .to_string(),
+        );
+        std::os::unix::fs::symlink(m.path("home/.aside/u/2"), m.path("home/.aside/u/3")).unwrap();
+        assert!(m.names("aside").is_empty());
+    }
+}
+
+#[test]
+fn aside_native_exclusion_skips_double_injection_while_injecting_non_aside_skills() {
+    let m = Machine::new();
+    m.skill("home/.aside/u/0/skills/user/deep-research");
+    m.skill("home/.aside/u/0/skills/builtin/shipped-only");
+    m.skill("home/.aside/u/0/agents/writer/skills/draft");
+    m.skill("ws/.agents/skills/ws-skill");
+    m.skill("data/skills/notes");
+    m.skill("home/.codex/skills/codex-only");
+    m.skill("home/.claude/skills/claude-only");
+    m.skill("home/.gemini/config/skills/gemini-only");
+
+    // Non-Aside drivers never see Aside's shipped builtin folder.
+    for other in ["codex", "claudeAgent", "antigravity"] {
+        assert!(
+            !m.names(other).iter().any(|n| n == "shipped-only"),
+            "{other} leaked aside builtin"
+        );
+    }
+
+    let (ws, home) = (m.path("ws"), m.path("home"));
+    let roots = discover_skill_roots_for_driver(
+        &m.path("data"),
+        Some(&ws),
+        Some(&home),
+        skill_source_for_driver("aside"),
+        true,
+    );
+    let ctx = TurnSkillContext {
+        discovered_roots: &roots,
+        workspace_boundary: Some(&ws),
+        ..TurnSkillContext::default()
+    };
+    let text = "Use $deep-research $writer:draft $ws-skill $goat:notes $codex-only $claude-only $gemini-only";
+    let excluded = vec!["deep-research".to_owned(), "writer:draft".to_owned()];
+    let prefix = m
+        .skills
+        .turn_skill_prefix_excluding(text, &ctx, |_| false, &excluded);
+
+    // Aside-native skills excluded -> zero double-injection.
+    assert!(!prefix.contains("name=\"deep-research\""), "{prefix}");
+    assert!(!prefix.contains("name=\"writer:draft\""), "{prefix}");
+    // Non-Aside skills (Workspace/GOAT/Codex/Claude/Antigravity) still inject normally.
+    for expected in [
+        "BODY ws/.agents/skills/ws-skill",
+        "BODY data/skills/notes",
+        "BODY home/.codex/skills/codex-only",
+        "BODY home/.claude/skills/claude-only",
+        "BODY home/.gemini/config/skills/gemini-only",
+    ] {
+        assert!(prefix.contains(expected), "missing {expected}: {prefix}");
+    }
+}
+
+#[test]
 fn a_skills_json_registers_more_folders_with_its_filters() {
     let m = Machine::new();
     m.skill("shelf/one");
@@ -657,6 +902,18 @@ mod hostile {
         for (target, link) in [
             ("outside", "home/.aside/u/0/agents/evil"),
             (
+                "home/.aside/u/0/skills/builtin",
+                "home/.aside/u/0/agents/sneaky/skills",
+            ),
+            (
+                "outside/skills/leak",
+                "home/.aside/u/0/agents/good/skills/escaped",
+            ),
+            (
+                "outside/skills/leak/SKILL.md",
+                "home/.aside/u/0/agents/good/skills/escaped-file/SKILL.md",
+            ),
+            (
                 "home/.aside/u/0/skills/builtin/shipped",
                 "home/.aside/u/0/skills/user/shipped",
             ),
@@ -664,6 +921,9 @@ mod hostile {
             ("outside/skills", "ws/.grok/skills"),
             ("home/.cursor/skills-cursor", "home/.cursor/skills"),
         ] {
+            if let Some(parent) = m.path(link).parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
             symlink(m.path(target), m.path(link)).unwrap();
         }
         for driver in ["aside", "antigravity", "grok", "codex"] {

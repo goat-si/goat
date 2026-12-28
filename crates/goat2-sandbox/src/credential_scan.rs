@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::credentials::{
     CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_file_name,
 };
+use crate::windows_paths::stays_here;
 use crate::workspace_protect::{contains, real_root};
 
 /// Folders of a home that hold a person's own files, on any system.
@@ -73,6 +74,9 @@ pub(crate) fn add_home_file_targets(
     targets: &mut Vec<CredentialMaskTarget>,
 ) {
     // A home that does not exist or cannot be listed has only the targets with a fixed name.
+    if !stays_here(home) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -91,14 +95,15 @@ pub(crate) fn add_home_file_targets(
         if has_sensitive_name(&path) && (kind.is_file() || kind.is_symlink()) {
             targets.push(mask(path, CredentialMaskKind::File));
         } else if LISTS_USER_CONTENT
-            && entry
-                .file_name()
-                .to_str()
-                .is_some_and(is_content_folder)
-            // Only a content folder itself is followed when it is a link.
-            && (kind.is_dir() || (kind.is_symlink() && path.is_dir()))
+            && entry.file_name().to_str().is_some_and(is_content_folder)
+            && (kind.is_dir() || kind.is_symlink())
         {
-            content.push(path);
+            // Only a content folder itself is followed when it is a link, and never to another computer.
+            if !stays_here(&path) {
+                targets.push(mask(path, CredentialMaskKind::Directory));
+            } else if kind.is_dir() || path.is_dir() {
+                content.push(path);
+            }
         }
     }
     scan_folders(&content, granted, &GRANTED_LIMITS, &OTHER_LIMITS, targets);

@@ -251,6 +251,40 @@ fn a_signed_out_default_gives_its_place_to_the_next_open_account() {
     assert_eq!(default(), None);
 }
 
+/// The row of an entry with an open sign-in can be of the account before.
+#[test]
+fn the_default_does_not_move_by_itself_to_an_entry_that_is_signing_in() {
+    let f = fixture();
+    let default = || {
+        f.settings
+            .get()
+            .driver_default_accounts
+            .get("codex")
+            .cloned()
+    };
+    let sign_in = |id: &str, phase| {
+        let mut open = super::super::auth::idle_auth(id, Vec::new());
+        open.phase = phase;
+        let mut state = f.providers.state.lock().unwrap();
+        state.auth.insert(id.to_owned(), open);
+    };
+    sign_in("work", ProviderAuthPhase::Verifying);
+    let promote = |id| {
+        f.providers
+            .promote_next_open_default_after_logout("codex", id)
+    };
+    assert_eq!(promote("codex").as_deref(), Some("home"));
+    assert_eq!(default().as_deref(), Some("home"));
+    // Nobody else is left: the choice is cleared, and new work still finds the open account.
+    for id in ["codex", "home"] {
+        let mut state = f.providers.state.lock().unwrap();
+        state.probes.get_mut(id).unwrap().auth.status = ServerProviderAuthStatus::Unauthenticated;
+    }
+    assert_eq!(promote("home"), None);
+    assert_eq!(default(), None);
+    assert_eq!(f.chosen().as_deref(), Some("work"));
+}
+
 #[test]
 fn cooldowns_survive_a_restart_and_an_unreadable_file_is_kept_aside() {
     let f = fixture();

@@ -114,7 +114,7 @@ object ThreadFeedSourceResolver {
                         detail = sub.detail, startedAt = sub.startedAtEpochMs,
                         completedAt = sub.completedAtEpochMs,
                         isProviderNative = sub.isProviderNative,
-                        remoteHost = sub.remoteHost,
+                        remoteHost = sub.remoteHost, workflowRun = sub.workflowRun,
                     ),
                 )))
             }

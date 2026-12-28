@@ -169,6 +169,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod account_edit;
 pub mod account_health;
+pub mod account_identity;
 pub mod account_moves;
 mod account_name;
 mod account_select;

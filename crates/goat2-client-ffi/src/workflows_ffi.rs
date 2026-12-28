@@ -131,8 +131,12 @@ pub struct FfiWorkflowAgent {
     pub index: u32,
     pub label: String,
     pub state: FfiWorkflowAgentState,
+    /// `subagentId` of the item that recorded its work.
+    pub agent_id: Option<String>,
     pub phase_index: Option<u32>,
     pub model: Option<String>,
+    /// One line without a stack trace.
+    pub error: Option<String>,
     pub last_tool_name: Option<String>,
     pub last_tool_summary: Option<String>,
     pub tokens: Option<u64>,
@@ -146,8 +150,10 @@ impl From<core::WorkflowAgentView> for FfiWorkflowAgent {
             index: agent.index,
             label: agent.label,
             state: (&agent.state).into(),
+            agent_id: agent.agent_id,
             phase_index: agent.phase_index,
             model: agent.model,
+            error: agent.error,
             last_tool_name: agent.last_tool_name,
             last_tool_summary: agent.last_tool_summary,
             tokens: agent.tokens,
@@ -204,6 +210,8 @@ pub struct FfiWorkflowRunView {
     pub counts: FfiWorkflowAgentCounts,
     pub auto_open: bool,
     pub visible_agents: Vec<FfiWorkflowAgent>,
+    /// The listed agents after `visible_agents`. `hidden_count` also counts the ones no list names.
+    pub more_agents: Vec<FfiWorkflowAgent>,
     pub hidden_count: u32,
     pub failure_count: u32,
     pub inline_failures: Vec<FfiWorkflowFailure>,
@@ -233,6 +241,7 @@ impl From<core::WorkflowRunViewModel> for FfiWorkflowRunView {
             counts: run.counts.into(),
             auto_open: run.auto_open,
             visible_agents: run.visible_agents.into_iter().map(Into::into).collect(),
+            more_agents: run.more_agents.into_iter().map(Into::into).collect(),
             hidden_count: run.hidden_count,
             failure_count: run.failure_count,
             inline_failures: run
