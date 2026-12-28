@@ -4,6 +4,13 @@ use super::held_requests::{Filed, HeldRequest};
 use super::*;
 use crate::computer_use::{self, ComputerUseArbitration};
 
+impl State {
+    pub(super) fn in_plan_mode(&self) -> bool {
+        is_plan_session_mode(self.modes.as_ref(), &self.config_options)
+            || self.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan)
+    }
+}
+
 impl Shared {
     pub(super) fn on_request(
         self: &Arc<Self>,
@@ -500,8 +507,7 @@ impl Shared {
                     .unread_tool_calls
                     .has(session.as_deref().unwrap_or_default(), id)
             });
-            let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options)
-                || state.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan);
+            let plan = state.in_plan_mode();
             let policy_request =
                 auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread);
             let in_plan_mode = plan
@@ -627,6 +633,10 @@ impl Shared {
                 None
             };
             let fingerprint = held_requests::permission_fingerprint(&params, &options);
+            if let Some(fingerprint) = &fingerprint {
+                let mode = self.approval_mode(&state);
+                state.drop_outdated_approval(fingerprint, &mode);
+            }
             let Some(Filed {
                 key,
                 responder,
@@ -851,6 +861,7 @@ impl Shared {
                 summary: summary.clone(),
                 item: item.clone(),
                 answer: None,
+                answered_in: None,
             };
             let known = state.note_asked(fingerprint, held, now);
             let opened = if background.is_some() {

@@ -40,6 +40,7 @@ impl State {
             summary: summary.clone(),
             item: item.clone(),
             answer: None,
+            answered_in: None,
         };
         if !self.note_asked(fingerprint, held, now) {
             out.push(EngineEvent::RequestOpened {

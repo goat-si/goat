@@ -538,7 +538,8 @@ impl EngineSession for AcpSession {
             let mut guard = self.shared.state();
             let state = &mut *guard;
             let Some(pending) = state.pending.remove(key) else {
-                let held = state.answer_held(key, &answer);
+                let mode = self.shared.approval_mode(state);
+                let held = state.answer_held(key, &answer, mode);
                 drop(guard);
                 if !held {
                     return Err(EngineError::Unavailable(format!("no open request {key}")));

@@ -169,6 +169,42 @@ async fn a_changed_request_never_takes_a_held_answer() {
     handle.session.shutdown().await;
 }
 
+/// An approval was given under the access mode of that moment. In another one the person is asked again.
+#[tokio::test]
+async fn an_approval_given_in_another_mode_is_asked_again() {
+    let mut agent = Agent::new("some-agent", RuntimeMode::ApprovalRequired);
+    let request = command_request("call-1", "make");
+    let (key, session) = agent.ends_while_asking(PERMISSION, &request).await;
+    agent.plays(&[json!({"request": PERMISSION, "params": request})]);
+    let mut handle = agent.start(Some(session)).await;
+    handle
+        .session
+        .answer_request(&key, answer(RequestOutcome::Accept))
+        .await
+        .expect("the held request takes an answer");
+    agent.mode = RuntimeMode::AutoAcceptEdits;
+    agent.go(&handle).await;
+    let again = tokio::time::timeout(
+        Duration::from_secs(10),
+        until(&mut handle, |event| match event {
+            EngineEvent::RequestOpened { key, .. } => Some(key.clone()),
+            EngineEvent::TurnFinished { .. } => Some("the old answer was used".into()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("asked again");
+    assert!(again.starts_with("permission:") && again != key, "{again}");
+    handle
+        .session
+        .answer_request(&again, answer(RequestOutcome::Decline))
+        .await
+        .unwrap();
+    let (events, _) = rest(&mut handle).await;
+    assert!(text(&events).contains(r#""optionId":"no""#), "{events:?}");
+    handle.session.shutdown().await;
+}
+
 /// An agent that goes on without its question no longer waits for it.
 #[tokio::test]
 async fn a_held_request_closes_when_the_agent_goes_on_without_it() {

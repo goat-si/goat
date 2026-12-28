@@ -44,9 +44,14 @@ pub(super) struct HeldRequest {
     pub summary: String,
     /// None when only the journal knows it.
     pub item: Option<Box<TurnItem>>,
-    /// The person answered while no process was asking.
+    /// The person answered while no process was asking. It stays until the agent has it.
     pub answer: Option<RequestAnswer>,
+    /// What the session let the agent do when the person answered.
+    pub answered_in: Option<ApprovalMode>,
 }
+
+/// The access mode, and whether the session was in plan mode.
+pub(super) type ApprovalMode = (goat2_contracts::RuntimeMode, bool);
 
 impl HeldRequest {
     /// The person has it in front of them and has not answered.
@@ -209,6 +214,7 @@ fn read_journal(path: &Path) -> Option<Kept> {
                 summary: String::new(),
                 item: None,
                 answer: None,
+                answered_in: None,
             })
             .collect(),
     })
@@ -381,6 +387,18 @@ impl State {
         })
     }
 
+    /// An approval the person gave while the session was in another mode does not count in `mode`: the request
+    /// is then a new one to them.
+    pub(super) fn drop_outdated_approval(&mut self, fingerprint: &str, mode: &ApprovalMode) {
+        let before = self.held.len();
+        self.held.retain(|held| {
+            held.fingerprint != fingerprint
+                || !held.expects_action()
+                || held.answered_in.as_ref() == Some(mode)
+        });
+        self.journal_stale |= self.held.len() != before;
+    }
+
     /// Remember an open request, and whether the person already has it in front of them. An answer they gave
     /// before the agent asked again goes out with [Shared::answer_repeated_requests].
     pub(super) fn note_asked(
@@ -391,13 +409,22 @@ impl State {
     ) -> bool {
         self.journal_stale = true;
         let known = held.as_ref().is_some_and(|held| held.item.is_some());
-        if let Some(answer) = held.and_then(|held| held.answer) {
-            self.repeated_answers.push((now.key.clone(), answer));
+        let (answer, answered_in) = held
+            .map(|held| (held.answer, held.answered_in))
+            .unwrap_or_default();
+        if let Some(answer) = &answer {
+            self.repeated_answers
+                .push((now.key.clone(), answer.clone()));
         }
         if let Some(fingerprint) = fingerprint
             && self.asked.len() < MAX_REQUESTS
         {
-            self.asked.push(HeldRequest { fingerprint, ..now });
+            self.asked.push(HeldRequest {
+                fingerprint,
+                answer,
+                answered_in,
+                ..now
+            });
         }
         known
     }
@@ -423,7 +450,12 @@ impl State {
     }
 
     /// The answer to a request no process is asking right now.
-    pub(super) fn answer_held(&mut self, key: &str, answer: &RequestAnswer) -> bool {
+    pub(super) fn answer_held(
+        &mut self,
+        key: &str,
+        answer: &RequestAnswer,
+        mode: ApprovalMode,
+    ) -> bool {
         let held = self
             .held
             .iter_mut()
@@ -432,6 +464,7 @@ impl State {
             return false;
         };
         held.answer = Some(answer.clone());
+        held.answered_in = Some(mode);
         self.journal_stale = true;
         true
     }
@@ -464,6 +497,11 @@ impl State {
 }
 
 impl Shared {
+    pub(super) fn approval_mode(&self, state: &State) -> ApprovalMode {
+        let access = self.policy.lock().expect("policy").runtime_mode.clone();
+        (access, state.in_plan_mode())
+    }
+
     /// Sessions that ask nobody keep nothing: probes, one-off sessions and sandboxed ones.
     fn holds_requests(&self) -> bool {
         !self.probe && !self.text_generation && self.strict_mcp_only_tools.is_none()
@@ -566,6 +604,7 @@ mod tests {
                 text: Some("PRIVATE answer".into()),
                 answers: None,
             }),
+            answered_in: None,
         }
     }
 
@@ -624,6 +663,31 @@ mod tests {
         assert!(held.take("agent", "s-1").is_none());
         held.put("agent", "s-2", kept(1, &[]));
         assert!(held.take("agent", "s-2").is_none(), "nothing was open");
+    }
+
+    /// The process ended before a kept answer went out: the next one still gets it.
+    #[test]
+    fn a_kept_answer_stays_until_it_is_delivered() {
+        let (shared, _events) = super::super::test_support::test_shared();
+        let mut state = shared.state();
+        let held = request("permission:3", "print");
+        let now = HeldRequest {
+            answer: None,
+            ..held.clone()
+        };
+        state.note_asked(Some("print".into()), Some(held), now);
+        assert_eq!(state.repeated_answers.len(), 1);
+        state.note_closed("permission:3", true);
+        let kept = state.open_requests();
+        assert_eq!(kept.requests.len(), 1);
+        assert!(
+            kept.requests[0].answer.is_some(),
+            "the answer is still there"
+        );
+        state.unresolved.clear();
+        state.note_asked(Some("print".into()), None, request("permission:3", "print"));
+        state.note_closed("permission:3", false);
+        assert!(state.open_requests().requests.is_empty(), "delivered");
     }
 
     #[test]

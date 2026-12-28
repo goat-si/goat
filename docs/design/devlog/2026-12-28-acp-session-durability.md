@@ -9,6 +9,8 @@ Base `76d9aa1b39b19ce2681784d9b0fc3ef974448d8e`, branch
   session shows each unanswered request again under its old key, as a request of the session. The agent has to ask
   again before an answer can reach it, and gets the kept answer only when method, id and everything shown are the
   same. Another command under the same call id is a new request. A turn the person stopped keeps nothing.
+  An approval counts only in the access and plan mode it was given in, otherwise the person is asked again. A kept
+  answer stays with its request until the agent has it.
 - **What goes to disk.** `caches/acp-requests` holds keys, sequence numbers and SHA-256 digests, with no text and no
   answers. After a host restart a repeated request therefore keeps its key, but it is only shown once the agent asks.
 - **A repeated open request** is one prompt. Every copy gets the answer.
