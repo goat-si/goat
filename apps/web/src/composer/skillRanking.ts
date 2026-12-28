@@ -5,7 +5,6 @@ import {
   type MentionUsageMetadata,
   type SkillSourceKind,
   mergeSkillAliases,
-  mergeSkillSources,
 } from "@goat2/client";
 import {
   computeFrecency,
@@ -15,36 +14,33 @@ import {
   type TextMatchTier,
 } from "./mentionRanking.ts";
 import { dedupeComposerSkills, skillEntryToCandidate } from "./mentionSections.ts";
-
-export const SKILL_SOURCE_LABELS: Readonly<Record<SkillSourceKind, string>> = {
-  workspace: "Workspace",
-  goat: "GOAT",
-  antigravity: "Antigravity",
-  codex: "Codex",
-  claude: "Claude",
-  agents: "Agents",
-  builtIn: "Built in",
-};
-
-export type HarnessSkillSource = "antigravity" | "codex" | "claude";
-
-export const HARNESS_SKILL_SOURCES: ReadonlyArray<HarnessSkillSource> = [
-  "antigravity",
-  "codex",
-  "claude",
-];
+import {
+  canonicalHarnessId,
+  harnessPlaceFromPath,
+  isZone1Place,
+  resolveActiveHarness,
+  skillAlternates,
+  skillAtPlace,
+  skillItemIdForCatalogEntry,
+  skillPlace,
+  skillPlaceLabel,
+  skillScope,
+  withAlternates,
+  type SkillPlace,
+} from "./skillHarness.ts";
 
 export type SkillZone = "available" | "other";
 
 /**
  * Zone 1 tiers (strictly ordered on empty `$`, tie-breaking equal match quality on typed `$query`):
- *   0 = Global & Workspace (`workspace`, `goat`, `agents`)
- *   1 = Active Harness (`activeSource`)
- *   2 = Built-in (`builtIn`)
+ *   0 = Global & Workspace (`workspace`, `goat`)
+ *   1 = The thread's harness and its plugins (`activeHarness`)
+ *   2 = Shared by every harness (`agents`)
+ *   3 = Built-in (`builtIn`)
  * Zone 2 (`other`):
- *   3 = Non-active harnesses (strictly behind Zone 1, never interleaved)
+ *   4 = Every other harness (strictly behind Zone 1, never interleaved)
  */
-export type SkillTierRank = 0 | 1 | 2 | 3;
+export type SkillTierRank = 0 | 1 | 2 | 3 | 4;
 
 export interface ProviderSkillLike {
   readonly name: string;
@@ -56,6 +52,13 @@ export interface ProviderSkillLike {
   readonly displayName?: string | undefined;
   readonly userInvocationOnly?: boolean | undefined;
   readonly userInvocable?: boolean | undefined;
+  /** Wire spelling, so "builtin". */
+  readonly source?: string | undefined;
+  readonly harnessId?: string | undefined;
+  readonly alsoIn?: ReadonlyArray<string> | undefined;
+  readonly alsoInHarnesses?: ReadonlyArray<string> | undefined;
+  readonly pluginName?: string | undefined;
+  readonly aliases?: ReadonlyArray<string> | undefined;
 }
 
 export interface MergeCatalogAndProviderSkillsInput {
@@ -63,12 +66,13 @@ export interface MergeCatalogAndProviderSkillsInput {
   readonly providerSkills?: ReadonlyArray<ProviderSkillLike> | null | undefined;
   readonly disabledGlobalSkills?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkills?: ReadonlyArray<string> | undefined;
-  readonly activeSource?: SkillSourceKind | null | undefined;
+  /** The thread's harness when the caller knows it; else it is read from `providerDriver`. */
+  readonly activeHarness?: string | null | undefined;
   readonly providerDriver?: string | null | undefined;
 }
 
 export interface PreparedHarnessSkills {
-  readonly activeSource: SkillSourceKind | null;
+  readonly activeHarness: string | null;
   readonly zone1: ReadonlyArray<ComposerSkillEntry>;
   readonly zone2: ReadonlyArray<ComposerSkillEntry>;
 }
@@ -82,7 +86,7 @@ export interface RankedSkillEntry {
 }
 
 export interface OtherHarnessSkillGroup {
-  readonly harness: SkillSourceKind;
+  readonly harness: string;
   readonly label: string;
   readonly skills: ReadonlyArray<ComposerSkillEntry>;
 }
@@ -90,14 +94,14 @@ export interface OtherHarnessSkillGroup {
 export interface RankSkillsTwoZoneInput {
   readonly skills: ReadonlyArray<ComposerSkillEntry>;
   readonly query: string;
+  readonly activeHarness?: string | null | undefined;
   readonly providerDriver?: string | null | undefined;
   readonly getUsage?: ((id: string) => MentionUsageMetadata | null | undefined) | undefined;
-  readonly getItemId?: ((skill: ComposerSkillEntry) => string) | undefined;
   readonly now?: number | undefined;
 }
 
 export interface RankSkillsTwoZoneResult {
-  readonly activeSource: SkillSourceKind | null;
+  readonly activeHarness: string | null;
   readonly isEmptyQuery: boolean;
   readonly available: ReadonlyArray<RankedSkillEntry>;
   readonly other: ReadonlyArray<RankedSkillEntry>;
@@ -109,7 +113,6 @@ const SCORE_EPSILON = 1e-9;
 const GLOBAL_WORKSPACE_ORDER: Readonly<Record<string, number>> = {
   workspace: 0,
   goat: 1,
-  agents: 2,
 };
 
 const ZONE1_FALLBACK_PROMOTION_ORDER: ReadonlyArray<SkillSourceKind> = [
@@ -141,33 +144,6 @@ const ZONE2_ALLOWED_TIERS: ReadonlySet<TextMatchTier> = new Set([
   "segment-fuzzy",
 ]);
 
-/** Maps a thread's provider driver onto its corresponding skill catalog harness source. */
-export function resolveActiveSkillSource(providerDriver?: string | null): SkillSourceKind | null {
-  if (!providerDriver) return null;
-  const normalized = providerDriver.trim().toLowerCase();
-  if (normalized === "antigravity" || normalized === "gemini") return "antigravity";
-  if (normalized === "codex") return "codex";
-  if (
-    normalized === "claude" ||
-    normalized === "claudeagent" ||
-    normalized === "claude-code" ||
-    normalized === "claude_code"
-  ) {
-    return "claude";
-  }
-  return null;
-}
-
-function inferSkillSourceFromPath(path: string): SkillSourceKind | null {
-  const norm = path.replace(/\\/g, "/").toLowerCase();
-  if (norm.includes("/.antigravity/") || norm.includes("/antigravity/")) return "antigravity";
-  if (norm.includes("/.codex/") || norm.includes("/codex/")) return "codex";
-  if (norm.includes("/.claude/") || norm.includes("/claude/")) return "claude";
-  if (norm.includes("/.goat2/") || norm.includes("/.goat/")) return "goat";
-  if (norm.includes("/.agents/")) return "agents";
-  return null;
-}
-
 function normalizeSkillPathKey(rawPath: string | undefined): string {
   if (!rawPath) return "";
   return rawPath
@@ -176,16 +152,6 @@ function normalizeSkillPathKey(rawPath: string | undefined): string {
     .replace(/\/skill\.md$/i, "")
     .replace(/\/+$/, "")
     .toLowerCase();
-}
-
-function normalizeEntryAlternateSources(skill: ComposerSkillEntry): ComposerSkillEntry {
-  const merged = mergeSkillSources(skill.source, skill.shadowed, skill.alsoIn);
-  if (merged.length === 0) return skill;
-  return {
-    ...skill,
-    alsoIn: merged,
-    shadowed: merged,
-  };
 }
 
 interface MergedCatalog {
@@ -197,19 +163,22 @@ interface MergedCatalog {
 // with different ones). The catalog and the provider's list are new arrays when they change; the disabled lists can be new
 // arrays with the same names on every render, so they are compared by content.
 const mergedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<string, MergedCatalog>>();
-const preparedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<SkillSourceKind | null, PreparedHarnessSkills>>();
+const preparedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<string | null, PreparedHarnessSkills>>();
+
+/** The harness a caller names, else the one its provider driver names. */
+export const activeHarnessOf = (input: { readonly activeHarness?: string | null | undefined; readonly providerDriver?: string | null | undefined }): string | null =>
+  input.activeHarness === undefined ? resolveActiveHarness(input.providerDriver) : input.activeHarness;
 
 /** mergeSkillCatalog, kept while its inputs are the same: a menu asks for it on every keystroke. */
 export function mergeCatalogAndProviderSkills(input: MergeCatalogAndProviderSkillsInput): ReadonlyArray<ComposerSkillEntry> {
-  const activeSource =
-    input.activeSource !== undefined ? input.activeSource : resolveActiveSkillSource(input.providerDriver);
-  const settingsKey = JSON.stringify([activeSource, input.disabledGlobalSkills ?? [], input.disabledBuiltInSkills ?? []]);
+  const activeHarness = activeHarnessOf(input);
+  const settingsKey = JSON.stringify([activeHarness, input.disabledGlobalSkills ?? [], input.disabledBuiltInSkills ?? []]);
   const providerSkills = input.providerSkills?.length ? input.providerSkills : null;
   let bySettings = mergedCatalogs.get(input.catalogSkills);
   if (!bySettings) mergedCatalogs.set(input.catalogSkills, (bySettings = new Map()));
   const kept = bySettings.get(settingsKey);
   if (kept && kept.providerSkills === providerSkills) return kept.merged;
-  const merged = mergeSkillCatalog(input, activeSource);
+  const merged = mergeSkillCatalog(input, activeHarness);
   bySettings.set(settingsKey, { providerSkills, merged });
   return merged;
 }
@@ -220,12 +189,12 @@ export function mergeCatalogAndProviderSkills(input: MergeCatalogAndProviderSkil
  */
 function mergeSkillCatalog(
   input: MergeCatalogAndProviderSkillsInput,
-  activeSource: SkillSourceKind | null,
+  activeHarness: string | null,
 ): ComposerSkillEntry[] {
   const disabledGlobal = new Set(input.disabledGlobalSkills ?? []);
   const disabledBuiltIn = new Set(input.disabledBuiltInSkills ?? []);
 
-  const filteredCatalog = dedupeComposerSkills(input.catalogSkills.map((skill) => ({ ...skill, pickBehavior: skill.pickBehavior ?? "skill-chip" as const }))).filter((skill) => {
+  const filteredCatalog = dedupeComposerSkills(input.catalogSkills.map((skill) => ({ ...skill, pickBehavior: skill.pickBehavior ?? "skill-chip" as const })), activeHarness).filter((skill) => {
     if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
     if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
     return true;
@@ -235,22 +204,19 @@ function mergeSkillCatalog(
     return filteredCatalog;
   }
 
-  const merged: ComposerSkillEntry[] = [...filteredCatalog];
-  const seenPaths = new Set<string>();
-  const seenSourceNames = new Set<string>();
-
-  for (const skill of merged) {
-    const rpKey = normalizeSkillPathKey(skill.realpath);
-    const pKey = normalizeSkillPathKey(skill.path);
-    if (rpKey) seenPaths.add(rpKey);
-    if (pKey) seenPaths.add(pKey);
-    const nameKey = skill.name.trim().toLowerCase();
-    if (nameKey) {
-      seenSourceNames.add(`${skill.source}:${nameKey}`);
-      for (const alt of mergeSkillSources(skill.source, skill.alsoIn, skill.shadowed)) {
-        seenSourceNames.add(`${alt}:${nameKey}`);
-      }
+  const merged: Array<ComposerSkillEntry | null> = [...filteredCatalog];
+  const indexByPath = new Map<string, number>();
+  const indexByScopeName = new Map<string, number>();
+  const index = (skill: ComposerSkillEntry, at: number) => {
+    for (const key of [normalizeSkillPathKey(skill.realpath), normalizeSkillPathKey(skill.path)]) {
+      if (key) indexByPath.set(key, at);
     }
+    indexByScopeName.set(scopeNameKey(skill), at);
+  };
+  // Backwards, so the first of two rows with one path is the one found.
+  for (let at = filteredCatalog.length - 1; at >= 0; at -= 1) {
+    const skill = filteredCatalog[at];
+    if (skill) index(skill, at);
   }
 
   for (const rawSkill of input.providerSkills) {
@@ -261,79 +227,102 @@ function mergeSkillCatalog(
     // The `goat:` namespace belongs to GOAT alone.
     if (trimmedName.toLowerCase().startsWith("goat:") && scopeLower !== "goat") continue;
 
-    let mappedSource: SkillSourceKind;
-    if (scopeLower === "repo" || scopeLower === "project" || scopeLower === "workspace") {
-      mappedSource = "workspace";
-    } else if (scopeLower === "goat") {
-      mappedSource = "goat";
-    } else if (scopeLower === "builtin" || scopeLower === "built_in" || scopeLower === "built-in") {
-      mappedSource = "builtIn";
-    } else {
-      mappedSource = activeSource ?? inferSkillSourceFromPath(rawSkill.path) ?? "agents";
-    }
+    const place = providerSkillPlace(rawSkill, scopeLower, activeHarness);
+    if (place === "goat" && disabledGlobal.has(trimmedName)) continue;
+    if (place === "builtIn" && disabledBuiltIn.has(trimmedName)) continue;
 
-    if (mappedSource === "goat" && disabledGlobal.has(trimmedName)) continue;
-    if (mappedSource === "builtIn" && disabledBuiltIn.has(trimmedName)) continue;
-
-    const pathKey = normalizeSkillPathKey(rawSkill.path);
-    const sourceNameKey = `${mappedSource}:${trimmedName.toLowerCase()}`;
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
-    const entry: ComposerSkillEntry = {
-      pickBehavior: "skill-chip",
-      name: trimmedName,
-      ...(displayName ? { displayName } : {}),
-      ...(description ? { description } : {}),
-      source: mappedSource,
-      path: rawSkill.path,
-    };
-    const collision = merged.findIndex((skill) =>
-      (skill.source === mappedSource && skill.name.trim().toLowerCase() === trimmedName.toLowerCase()) ||
-      Boolean(pathKey && [skill.path, skill.realpath].some((path) => normalizeSkillPathKey(path) === pathKey)),
+    const pluginName = rawSkill.pluginName?.trim();
+    const entry = withAlternates(
+      {
+        pickBehavior: "skill-chip",
+        name: trimmedName,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...placeFields(place),
+        path: rawSkill.path,
+        ...(pluginName ? { pluginName } : {}),
+        ...(rawSkill.aliases?.length ? { aliases: rawSkill.aliases } : {}),
+      },
+      skillAlternates({ ...placeFields(place), alsoIn: rawSkill.alsoIn?.flatMap((source) => sourceOfWire(source) ?? []), alsoInHarnesses: rawSkill.alsoInHarnesses }),
     );
-    if (collision >= 0) {
-      merged[collision] = entry;
-      continue;
+    // The catalog can hold this name and this file as two rows. The provider says they are one skill.
+    const matches = new Set([indexByScopeName.get(scopeNameKey(entry)), indexByPath.get(normalizeSkillPathKey(rawSkill.path))]);
+    const joined: ComposerSkillEntry[] = [];
+    let at = merged.length;
+    for (const match of matches) {
+      const known = match === undefined ? null : merged[match];
+      if (match === undefined || !known) continue;
+      joined.push(known);
+      merged[match] = null;
+      at = Math.min(at, match);
     }
-    if ((pathKey && seenPaths.has(pathKey)) || seenSourceNames.has(sourceNameKey)) continue;
-    merged.push(entry);
-    if (pathKey) seenPaths.add(pathKey);
-    seenSourceNames.add(sourceNameKey);
+    merged[at] = joined.reduce(withCatalogDetails, entry);
+    // Later entries find this row under the names and paths of every row it joined.
+    for (const skill of [...joined, entry]) index(skill, at);
   }
 
-  return merged;
+  return merged.filter((skill) => skill !== null);
 }
 
-function isZone1Source(source: SkillSourceKind, activeSource: SkillSourceKind | null): boolean {
-  if (
-    source === "workspace" ||
-    source === "goat" ||
-    source === "agents" ||
-    source === "builtIn"
-  ) {
-    return true;
+/** The provider's entry wins; what only the catalog knew about the same skill stays with it. */
+function withCatalogDetails(entry: ComposerSkillEntry, known: ComposerSkillEntry): ComposerSkillEntry {
+  const aliases = mergeSkillAliases(entry.aliases, known.aliases);
+  const pluginName = entry.pluginName ?? (skillPlace(known) === skillPlace(entry) ? known.pluginName : undefined);
+  return withAlternates(
+    { ...entry, ...(pluginName ? { pluginName } : {}), ...(aliases.length > 0 ? { aliases } : {}) },
+    [...skillAlternates(entry), skillPlace(known), ...skillAlternates(known)],
+  );
+}
+
+const scopeNameKey = (skill: ComposerSkillEntry): string => `${skillScope(skill)}:${skill.name.trim().toLowerCase()}`;
+
+const placeFields = (place: SkillPlace): Pick<ComposerSkillEntry, "source" | "harnessId"> => {
+  const source = sourceOfWire(place);
+  return source ? { source } : { source: "agents", harnessId: place };
+};
+
+function sourceOfWire(source: string): SkillSourceKind | null {
+  switch (source) {
+    case "builtin":
+      return "builtIn";
+    case "workspace":
+    case "goat":
+    case "antigravity":
+    case "codex":
+    case "claude":
+    case "agents":
+    case "builtIn":
+      return source;
+    default:
+      return null;
   }
-  return activeSource !== null && source === activeSource;
 }
 
-function tierRankForSource(
-  source: SkillSourceKind,
-  activeSource: SkillSourceKind | null,
-): SkillTierRank {
-  if (source === "workspace" || source === "goat" || source === "agents") return 0;
-  if (activeSource !== null && source === activeSource) return 1;
-  if (source === "builtIn") return 2;
-  return 3;
+/** Where a skill the provider listed comes from: its scope, then the harness or source it names, then the thread's harness. */
+function providerSkillPlace(skill: ProviderSkillLike, scope: string, activeHarness: string | null): SkillPlace {
+  if (scope === "repo" || scope === "project" || scope === "workspace") return "workspace";
+  if (scope === "goat") return "goat";
+  if (scope === "builtin" || scope === "built_in" || scope === "built-in") return "builtIn";
+  const source = skill.source === undefined ? null : sourceOfWire(skill.source);
+  // Only the scope makes a skill GOAT's own: "goat" as a source alone names nothing.
+  const named = canonicalHarnessId(skill.harnessId) ?? (source === "goat" ? null : source);
+  return named ?? activeHarness ?? harnessPlaceFromPath(skill.path) ?? "agents";
 }
 
-function emptySectionTitleForTier(
-  tierRank: SkillTierRank,
-  activeSource: SkillSourceKind | null,
-): string {
+function tierRankForPlace(place: SkillPlace, activeHarness: string | null): SkillTierRank {
+  if (place === "workspace" || place === "goat") return 0;
+  if (place === activeHarness) return 1;
+  if (place === "agents") return 2;
+  return place === "builtIn" ? 3 : 4;
+}
+
+function sectionTitleForTier(tierRank: SkillTierRank, activeHarness: string | null): string {
   if (tierRank === 0) return "Global & Workspace";
-  if (tierRank === 1 && activeSource) return SKILL_SOURCE_LABELS[activeSource];
-  if (tierRank === 2) return "Built-in";
-  return "Other harnesses";
+  if (tierRank === 1 && activeHarness) return skillPlaceLabel(activeHarness);
+  if (tierRank === 2) return "Agents";
+  return tierRank === 3 ? "Built-in" : "Other harnesses";
 }
 
 /**
@@ -343,118 +332,34 @@ function emptySectionTitleForTier(
  */
 export function prepareSkillsForActiveHarness(
   skills: ReadonlyArray<ComposerSkillEntry>,
-  providerDriver?: string | null,
+  activeHarness: string | null,
 ): PreparedHarnessSkills {
-  const activeSource = resolveActiveSkillSource(providerDriver);
   let kept = preparedCatalogs.get(skills);
   if (!kept) preparedCatalogs.set(skills, (kept = new Map()));
-  let prepared = kept.get(activeSource);
-  if (!prepared) kept.set(activeSource, (prepared = partitionSkills(skills, activeSource)));
+  let prepared = kept.get(activeHarness);
+  if (!prepared) kept.set(activeHarness, (prepared = partitionSkills(skills, activeHarness)));
   return prepared;
 }
 
 function partitionSkills(
   skills: ReadonlyArray<ComposerSkillEntry>,
-  activeSource: SkillSourceKind | null,
+  activeHarness: string | null,
 ): PreparedHarnessSkills {
-  const deduped = dedupeComposerSkills(skills);
+  // A row of another harness that Zone 1 offers too is shown from there: the thread's harness first, then the shared places.
+  const promoted = dedupeComposerSkills(skills, activeHarness).map((entry) => {
+    if (isZone1Place(skillPlace(entry), activeHarness)) return entry;
+    const alternates = skillAlternates(entry);
+    const target = [activeHarness, ...ZONE1_FALLBACK_PROMOTION_ORDER].find((place) => place !== null && alternates.includes(place));
+    return target ? skillAtPlace(entry, target) : entry;
+  });
 
-  // 1. Active-harness (and Zone 1) `alsoIn` / `shadowed` promotion.
-  const promoted: ComposerSkillEntry[] = [];
-  for (const rawEntry of deduped) {
-    const entry = normalizeEntryAlternateSources(rawEntry);
-    const alts = mergeSkillSources(entry.source, entry.alsoIn, entry.shadowed);
-    if (!isZone1Source(entry.source, activeSource) && alts.length > 0) {
-      let targetSource: SkillSourceKind | null = null;
-      if (activeSource !== null && alts.includes(activeSource)) {
-        targetSource = activeSource;
-      } else {
-        for (const fallback of ZONE1_FALLBACK_PROMOTION_ORDER) {
-          if (alts.includes(fallback)) {
-            targetSource = fallback;
-            break;
-          }
-        }
-      }
-      if (targetSource !== null) {
-        const nextAlts = mergeSkillSources(targetSource, alts, [entry.source]);
-        promoted.push({
-          ...entry,
-          source: targetSource,
-          ...(nextAlts.length > 0 ? { alsoIn: nextAlts, shadowed: nextAlts } : {}),
-        });
-        continue;
-      }
-    }
-    promoted.push(entry);
-  }
-
-  // Re-dedupe after promotion in case promoted entry collides on (source, name).
-  const normalized = dedupeComposerSkills(promoted).map(normalizeEntryAlternateSources);
-
-  // 2. Partition into Zone 1 and Zone 2.
+  // Again, as a promoted entry can meet one of its new place; this also joins Zone 2 copies with their Zone 1 row.
   const zone1: ComposerSkillEntry[] = [];
-  const zone2Raw: ComposerSkillEntry[] = [];
-  for (const entry of normalized) {
-    if (isZone1Source(entry.source, activeSource)) {
-      zone1.push(entry);
-    } else {
-      zone2Raw.push(entry);
-    }
-  }
-
-  // 3. Zone 1 vs Zone 2 identical-content / physical-realpath dedupe.
-  const z1ByRealpath = new Map<string, number>();
-  const z1ByNameHash = new Map<string, number>();
-  for (let i = 0; i < zone1.length; i += 1) {
-    const entry = zone1[i];
-    if (!entry) continue;
-    const rp = entry.realpath?.trim() || "";
-    if (rp && !z1ByRealpath.has(rp)) z1ByRealpath.set(rp, i);
-    const hash = entry.contentHash?.trim() || "";
-    if (hash) {
-      const nh = `${entry.name.trim().toLowerCase()}:${hash}`;
-      if (!z1ByNameHash.has(nh)) z1ByNameHash.set(nh, i);
-    }
-  }
-
   const zone2: ComposerSkillEntry[] = [];
-  for (const entry of zone2Raw) {
-    const rp = entry.realpath?.trim() || "";
-    const hash = entry.contentHash?.trim() || "";
-    const nh = hash ? `${entry.name.trim().toLowerCase()}:${hash}` : "";
-    const z1Idx =
-      (rp ? z1ByRealpath.get(rp) : undefined) ?? (nh ? z1ByNameHash.get(nh) : undefined);
-    if (z1Idx !== undefined) {
-      const z1 = zone1[z1Idx];
-      if (z1) {
-        const nextAlts = mergeSkillSources(
-          z1.source,
-          z1.alsoIn,
-          z1.shadowed,
-          entry.alsoIn,
-          entry.shadowed,
-          [entry.source],
-        );
-        const nextAliases = mergeSkillAliases(z1.aliases, entry.aliases);
-        zone1[z1Idx] = {
-          ...z1,
-          ...(nextAliases.length > 0 ? { aliases: nextAliases } : {}),
-          ...(nextAlts.length > 0 ? { alsoIn: nextAlts, shadowed: nextAlts } : {}),
-        };
-      }
-      continue;
-    }
-    zone2.push(entry);
-  }
-
-  return { activeSource, zone1, zone2 };
-}
-
-function defaultSkillItemId(skill: ComposerSkillEntry): string {
-  if (skill.source === "goat") return `skill:global:${skill.name}`;
-  if (skill.source === "builtIn") return `skill:builtin:${skill.name}`;
-  return `skill:catalog:${skill.source}:${skill.name}`;
+  const isAvailable = (entry: ComposerSkillEntry) => isZone1Place(skillPlace(entry), activeHarness);
+  const zone1First = [...promoted.filter(isAvailable), ...promoted.filter((entry) => !isAvailable(entry))];
+  for (const entry of dedupeComposerSkills(zone1First, activeHarness)) (isAvailable(entry) ? zone1 : zone2).push(entry);
+  return { activeHarness, zone1, zone2 };
 }
 
 function skillFrecency(
@@ -511,111 +416,44 @@ function skillSortLabel(skill: ComposerSkillEntry): string {
 
 /**
  * Ranks and partitions skills into two strict zones:
- * - Zone 1 ("Available in this thread"): Global & Workspace (`tierRank 0`), Active Harness (`tierRank 1`), Built-in (`tierRank 2`)
+ * - Zone 1 ("Available in this thread"): Global & Workspace, the thread's harness, shared, built-in (`tierRank` 0 to 3)
  * - Zone 2 ("Other harnesses"): non-active harnesses, strictly behind Zone 1 and never interleaved.
  */
 export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZoneResult {
   const now = input.now ?? Date.now();
-  const getItemId = input.getItemId ?? defaultSkillItemId;
+  const getItemId = skillItemIdForCatalogEntry;
   const trimmedQuery = input.query.trim();
-  const { activeSource, zone1, zone2 } = prepareSkillsForActiveHarness(
-    input.skills,
-    input.providerDriver,
-  );
+  const { activeHarness, zone1, zone2 } = prepareSkillsForActiveHarness(input.skills, activeHarnessOf(input));
+  const tierOf = (skill: ComposerSkillEntry) => tierRankForPlace(skillPlace(skill), activeHarness);
 
   // Empty `$`: structured Zone 1 sections + collapsed Zone 2 harness groups.
   if (trimmedQuery.length === 0) {
-    const frecencyCache = new Map<string, number>();
-    const getFrec = (skill: ComposerSkillEntry): number => {
-      const id = getItemId(skill);
-      const cached = frecencyCache.get(id);
-      if (cached !== undefined) return cached;
-      const val = skillFrecency(skill, id, input.getUsage, now);
-      frecencyCache.set(id, val);
-      return val;
+    const frecencies = new Map([...zone1, ...zone2].map((skill) => [skill, skillFrecency(skill, getItemId(skill), input.getUsage, now)]));
+    const compare = (a: ComposerSkillEntry, b: ComposerSkillEntry): number => {
+      const difference = (frecencies.get(b) ?? 0) - (frecencies.get(a) ?? 0);
+      if (Math.abs(difference) > SCORE_EPSILON) return difference;
+      const order = (GLOBAL_WORKSPACE_ORDER[a.source] ?? 9) - (GLOBAL_WORKSPACE_ORDER[b.source] ?? 9);
+      return order || skillSortLabel(a).localeCompare(skillSortLabel(b)) || a.name.localeCompare(b.name);
     };
+    const available = zone1
+      .map((skill): RankedSkillEntry => {
+        const tierRank = tierOf(skill);
+        return { skill, zone: "available", tierRank, sectionTitle: sectionTitleForTier(tierRank, activeHarness) };
+      })
+      .sort((a, b) => a.tierRank - b.tierRank || compare(a.skill, b.skill));
 
-    const globalWorkspace = zone1
-      .filter((s) => tierRankForSource(s.source, activeSource) === 0)
-      .sort((a, b) => {
-        const fb = getFrec(b);
-        const fa = getFrec(a);
-        if (Math.abs(fb - fa) > SCORE_EPSILON) return fb - fa;
-        const oa = GLOBAL_WORKSPACE_ORDER[a.source] ?? 9;
-        const ob = GLOBAL_WORKSPACE_ORDER[b.source] ?? 9;
-        if (oa !== ob) return oa - ob;
-        return skillSortLabel(a).localeCompare(skillSortLabel(b)) || a.name.localeCompare(b.name);
-      });
-
-    const activeHarnessSkills =
-      activeSource !== null
-        ? zone1
-            .filter((s) => tierRankForSource(s.source, activeSource) === 1)
-            .sort((a, b) => {
-              const fb = getFrec(b);
-              const fa = getFrec(a);
-              if (Math.abs(fb - fa) > SCORE_EPSILON) return fb - fa;
-              return skillSortLabel(a).localeCompare(skillSortLabel(b)) || a.name.localeCompare(b.name);
-            })
-        : [];
-
-    const builtInSkills = zone1
-      .filter((s) => tierRankForSource(s.source, activeSource) === 2)
-      .sort((a, b) => {
-        const fb = getFrec(b);
-        const fa = getFrec(a);
-        if (Math.abs(fb - fa) > SCORE_EPSILON) return fb - fa;
-        return skillSortLabel(a).localeCompare(skillSortLabel(b)) || a.name.localeCompare(b.name);
-      });
-
-    const available: RankedSkillEntry[] = [
-      ...globalWorkspace.map((skill) => ({
-        skill,
-        zone: "available" as const,
-        tierRank: 0 as const,
-        sectionTitle: emptySectionTitleForTier(0, activeSource),
-      })),
-      ...activeHarnessSkills.map((skill) => ({
-        skill,
-        zone: "available" as const,
-        tierRank: 1 as const,
-        sectionTitle: emptySectionTitleForTier(1, activeSource),
-      })),
-      ...builtInSkills.map((skill) => ({
-        skill,
-        zone: "available" as const,
-        tierRank: 2 as const,
-        sectionTitle: emptySectionTitleForTier(2, activeSource),
-      })),
-    ];
-
-    const otherHarnesses = HARNESS_SKILL_SOURCES.filter((h) => h !== activeSource);
-    const otherHarnessGroups: OtherHarnessSkillGroup[] = [];
-    for (const harness of otherHarnesses) {
-      const groupSkills = zone2
-        .filter((s) => s.source === harness)
-        .sort((a, b) => {
-          const fb = getFrec(b);
-          const fa = getFrec(a);
-          if (Math.abs(fb - fa) > SCORE_EPSILON) return fb - fa;
-          return skillSortLabel(a).localeCompare(skillSortLabel(b)) || a.name.localeCompare(b.name);
-        });
-      if (groupSkills.length > 0) {
-        otherHarnessGroups.push({
-          harness,
-          label: SKILL_SOURCE_LABELS[harness],
-          skills: groupSkills,
-        });
-      }
+    const byHarness = new Map<string, ComposerSkillEntry[]>();
+    for (const skill of zone2) {
+      const harness = skillPlace(skill);
+      const group = byHarness.get(harness);
+      if (group) group.push(skill);
+      else byHarness.set(harness, [skill]);
     }
+    const otherHarnessGroups = [...byHarness]
+      .map(([harness, skills]): OtherHarnessSkillGroup => ({ harness, label: skillPlaceLabel(harness), skills: skills.sort(compare) }))
+      .sort((a, b) => a.label.localeCompare(b.label) || a.harness.localeCompare(b.harness));
 
-    return {
-      activeSource,
-      isEmptyQuery: true,
-      available,
-      other: [],
-      otherHarnessGroups,
-    };
+    return { activeHarness, isEmptyQuery: true, available, other: [], otherHarnessGroups };
   }
 
   // Typed `$query`: rank Zone 1 and Zone 2 independently (STRICT WALL — never interleave).
@@ -642,7 +480,7 @@ export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZ
     z1Entries.push({
       skill,
       zone: "available",
-      tierRank: tierRankForSource(skill.source, activeSource),
+      tierRank: tierOf(skill),
       sectionTitle: "Skills",
       ranked,
     });
@@ -678,7 +516,7 @@ export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZ
     z2Entries.push({
       skill,
       zone: "other",
-      tierRank: 3,
+      tierRank: 4,
       sectionTitle: "Other harnesses",
       ranked,
     });
@@ -697,7 +535,7 @@ export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZ
   });
 
   return {
-    activeSource,
+    activeHarness,
     isEmptyQuery: false,
     available: z1Entries,
     other: z2Entries,

@@ -68,7 +68,8 @@ import {
   ensureComputerUseTargetsLoaded,
   useComputerUseTargetsFeed,
 } from "../computerUseTargetsFeed.ts";
-import type { ComposerSkillEntry, ComputerUseTargets, SkillSourceKind } from "@goat2/client";
+import type { ComposerSkillEntry, ComputerUseTargets } from "@goat2/client";
+import { useActiveSkillHarness } from "./useActiveSkillHarness.ts";
 import {
   parseMentionQuery,
   shouldFetchComputerUseTargets,
@@ -107,6 +108,7 @@ import {
   isTriggerAtPromptStart,
   MESSAGE_INVOCABLE_BUILTIN_SKILLS,
   type BuildSkillTriggerItemsInput,
+  type ExpandedHarnesses,
   type ComposerProviderSlashCommandTriggerItem,
   type ComposerSkillCategory,
   type ComposerSkillHarnessGroupItem,
@@ -182,7 +184,6 @@ function useOptionalHostCards(
   return override ?? live;
 }
 
-const EVERY_HARNESS: ReadonlySet<SkillSourceKind> = new Set(["workspace", "goat", "antigravity", "codex", "claude", "agents", "builtIn"]);
 const EMPTY_BOTS: HostState["bots"] = {};
 const GET_EMPTY_BOTS = () => EMPTY_BOTS;
 
@@ -232,7 +233,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly showSkillsInSlashMenuOverride?: boolean | undefined;
-  readonly expandedOtherHarnesses?: ReadonlySet<SkillSourceKind> | undefined;
+  readonly expandedOtherHarnesses?: ExpandedHarnesses | undefined;
 }
 
 export interface ComposerTriggerSourcesResult {
@@ -455,6 +456,7 @@ export function useComposerTriggerSources(
     trigger?.kind === "path" ||
     (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
   const pins = usePinnedSkills();
+  const activeHarness = useActiveSkillHarness({ threadId, providerDriver, providers, providerSkills, cardsOverride });
   const needsComputerUseTargets =
     !machine && isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
 
@@ -518,6 +520,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           deliveredBuiltInSkills,
           computerUseTargets: effectiveComputerUseTargets,
@@ -531,6 +534,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           deliveredBuiltInSkills,
           expandedOtherHarnesses,
@@ -555,6 +559,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           providerSlashCommands,
           compactSlashCommandAvailable,
@@ -572,7 +577,7 @@ export function useComposerTriggerSources(
   const skillsUnread = remoteSkillsMachine === null && effectiveCatalogSkills === null && effectiveGlobalSkills.length === 0;
   const pinnedSkills = pins.length === 0 ? pins : pinnedSkillsFor(pins, skillsUnread ? null : buildSkillTriggerItems({
     catalogSkills: effectiveCatalogSkills, globalSkills: effectiveGlobalSkills, disabledGlobalSkills, disabledBuiltInSkills,
-    providerDriver, providerSkills, deliveredBuiltInSkills, query: "", expandedOtherHarnesses: EVERY_HARNESS,
+    providerDriver, activeHarness, providerSkills, deliveredBuiltInSkills, query: "", expandedOtherHarnesses: "all",
   }));
   const items = keepRows(trigger?.kind === "slash-command" || trigger?.kind === "skill" ? promotePinnedSkills(builtItems, pins, trigger.query) : builtItems);
 

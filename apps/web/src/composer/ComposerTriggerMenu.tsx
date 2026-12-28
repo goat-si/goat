@@ -17,7 +17,6 @@ import {
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CodeIcon,
   CpuIcon,
   FileIcon,
   FolderIcon,
@@ -42,8 +41,8 @@ import { StillBotFace } from "../face/BotFaceV1.tsx";
 import { Badge } from "../components/ui/badge";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
-import { SKILL_SOURCE_LABELS } from "./skillRanking.ts";
-import type { SkillSourceKind } from "@goat2/client";
+import { SkillOrigin, SkillPlaceMark } from "./SkillPlaceMark.tsx";
+import { skillPlace } from "./skillHarness.ts";
 import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
@@ -82,23 +81,6 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> 
   other: PackageIcon,
 };
 
-const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
-  workspace: FolderIcon,
-  goat: StarIcon,
-  antigravity: LayersIcon,
-  codex: CodeIcon,
-  claude: TerminalIcon,
-  agents: LayersIcon,
-  builtIn: SlidersHorizontalIcon,
-};
-
-function skillSourceLabel(source: SkillSourceKind, t: ReturnType<typeof useWebT>): string {
-  if (source === "workspace") return t("details.workspace");
-  if (source === "agents") return t("settings.group.agents");
-  if (source === "builtIn") return t("composer.sourceBuiltIn");
-  return SKILL_SOURCE_LABELS[source];
-}
-
 function menuAriaLabel(
   kind: ComposerTriggerKind | null,
   t: ReturnType<typeof useWebT>,
@@ -121,7 +103,7 @@ function menuAriaLabel(
 function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
   const keys = {
     "Pinned": "composer.groupPinned", "Issues": "pullRequestPanel.issues", "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
-    "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
+    "Global & Workspace": "composer.groupGlobalWorkspace", "Agents": "settings.group.agents", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
     "Bots": "nav.bots", "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
@@ -209,15 +191,12 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
     case "model":
       return <CpuIcon className={iconClass} aria-hidden="true" />;
     case "skill": {
-      const SkillIcon = item.catalogSource
-        ? CATALOG_SKILL_ICON_BY_SOURCE[item.catalogSource]
-        : SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
+      if (item.catalogSource) return <SkillPlaceMark place={skillPlace({ source: item.catalogSource, harnessId: item.harnessId })} />;
+      const SkillIcon = SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
       return <SkillIcon className={iconClass} aria-hidden="true" />;
     }
-    case "skill-harness-group": {
-      const HarnessIcon = CATALOG_SKILL_ICON_BY_SOURCE[item.harness];
-      return <HarnessIcon className={iconClass} aria-hidden="true" />;
-    }
+    case "skill-harness-group":
+      return <SkillPlaceMark place={item.harness} />;
     case "slash-command":
       if (item.command === "side") {
         return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
@@ -244,26 +223,12 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   }
 }
 
+/** The scope badge of a host without a skill catalog. */
 function SkillSourceBadge(props: {
   readonly kind: ProviderSkillSourceKind;
-  readonly catalogSource?: SkillSourceKind | undefined;
   readonly showSkillSuffix: boolean;
 }) {
   const t = useWebT();
-  if (props.catalogSource) {
-    const Icon = CATALOG_SKILL_ICON_BY_SOURCE[props.catalogSource];
-    return (
-      <Badge
-        className="ms-auto shrink-0"
-        size="sm"
-        variant="secondary"
-        data-skill-source-badge={props.catalogSource}
-      >
-        <Icon aria-hidden="true" className="text-current" />
-        {skillSourceLabel(props.catalogSource, t)}
-      </Badge>
-    );
-  }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
   const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "common.secretsScopesProvider" } as const;
   const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
@@ -387,10 +352,6 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
   const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
   const isNestedWindow = item.kind === "window" && item.nested;
   const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
-  const shadowedHint =
-    item.kind === "skill" && item.shadowed && item.shadowed.length > 0
-      ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
-      : "";
   const categoryKeys = {
     "@skill:": ["composer.groupSkills", "composer.categorySkillsDescription"],
     "@app:": ["composer.groupApps", "composer.categoryAppsDescription"],
@@ -408,11 +369,7 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
           ? "composer.phoneDescription"
           : "composer.computerDescription",
     ) :
-    item.kind === "skill" && shadowedHint
-      ? item.description
-        ? `${item.description} · ${shadowedHint}`
-        : shadowedHint
-      : item.description;
+    item.description;
   const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
   return (
     <button
@@ -490,13 +447,11 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
           {secondaryText}
         </span>
       ) : null}
-      {item.kind === "skill" ? (
-        <SkillSourceBadge
-          kind={item.sourceKind}
-          catalogSource={item.catalogSource}
-          showSkillSuffix={triggerKind === "skill"}
-        />
-      ) : null}
+      {item.kind !== "skill" ? null : item.catalogSource ? (
+        <SkillOrigin source={item.catalogSource} harnessId={item.harnessId} pluginName={item.pluginName} alsoIn={item.alsoIn} />
+      ) : (
+        <SkillSourceBadge kind={item.sourceKind} showSkillSuffix={triggerKind === "skill"} />
+      )}
       {item.kind === "skill" && pin !== null ? (
         // For the pointer only: a listbox holds options and nothing else, so the keyboard and screen readers have Alt+P.
         <span
