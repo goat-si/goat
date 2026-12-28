@@ -35,7 +35,7 @@ where
 /// The rest after a refresh that took `took`, before one for newer edits: it reads every file, so a tool
 /// that keeps writing into the memory folder would otherwise keep it running.
 pub(super) fn rest_after_refresh(took: Duration) -> Duration {
-    (took * 4).min(Duration::from_secs(30))
+    (took * 9).min(Duration::from_secs(30))
 }
 
 /// Refreshes the indexes until no outside edit is newer than the last refresh. Only one runs, so edits that
@@ -84,8 +84,8 @@ async fn run_outside_edit_worker(weak: std::sync::Weak<MemoryService>) {
 async fn refresh_after_outside_edit(svc: Arc<MemoryService>) -> Result<(), MemoryError> {
     #[cfg(test)]
     svc.outside_refreshes.fetch_add(1, Ordering::SeqCst);
-    if svc.is_memory_pressure_active() {
-        // Under memory pressure, refresh FTS only and leave vectors stale until clear.
+    if svc.is_memory_pressure_active() || !svc.is_enabled() {
+        // Under memory pressure or with memory off, refresh FTS only and leave vectors stale until clear.
         svc.run_blocking(|s| s.refresh_index()).await.map(drop)
     } else {
         svc.rebuild_fts_and_vectors(true).await.map(drop)

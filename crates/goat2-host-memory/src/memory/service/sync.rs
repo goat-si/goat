@@ -117,8 +117,9 @@ impl MemoryService {
                 Ok(((outcome, vec), episodic_sessions))
             })
             .await?;
-        self.finish_received_forgets(&forgets, &res.0.removed_paths, &res.0.written_paths)
+        self.scrub_received_forgets(&forgets, &res.0.removed_paths, &res.0.written_paths)
             .await;
+        self.track_received_forgets(&forgets);
         let changed_count = res
             .0
             .written_paths
@@ -294,8 +295,11 @@ impl MemoryService {
                 ))
             })
             .await?;
-        self.finish_received_forgets(&forgets, &outcome.removed_paths, &outcome.written_paths)
+        self.scrub_received_forgets(&forgets, &outcome.removed_paths, &outcome.written_paths)
             .await;
+        // A snapshot repeats forgets of devices that left long ago. Those must not become trusted again and
+        // hold up the purge progress, so the old ones are left out here.
+        self.track_received_forgets(newest_tracked(&forgets));
         if new_episodic_shards > 0
             && self.is_enabled()
             && self.dream.leader_status().await.is_leader
@@ -351,18 +355,22 @@ impl MemoryService {
     }
 
     /// Follows the purge of forgets, given as (tombstone id, device it came from, its sequence number,
-    /// oldest first), on the trusted devices. This device and the one it came from have purged it. Only the
-    /// newest are kept, so an old snapshot never floods the file or the status frames, and the file is
-    /// written once.
+    /// oldest first), on the trusted devices, which every device named here becomes. This device and the one
+    /// it came from have purged it. Only the newest are followed, and the file is written once.
     pub(super) fn track_tombstone_acks(&self, forgets: &[(&str, &str, u64)]) {
-        let newest = &forgets[forgets.len().saturating_sub(MAX_TRACKED_TOMBSTONES)..];
         let _guard = self
             .tombstone_ack_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
         let saved = tracker.clone();
-        for &(tombstone_id, origin, seq) in newest {
+        tracker.trusted_peers.extend(
+            forgets
+                .iter()
+                .filter(|(_, origin, _)| *origin != self.device_id)
+                .map(|(_, origin, _)| (*origin).to_owned()),
+        );
+        for &(tombstone_id, origin, seq) in newest_tracked(forgets) {
             let entry = tracker
                 .tombstones
                 .entry(tombstone_id.to_owned())
@@ -375,9 +383,6 @@ impl MemoryService {
                 });
             entry.acked_devices.insert(self.device_id.clone());
             entry.acked_devices.insert(origin.to_owned());
-            if origin != self.device_id {
-                tracker.trusted_peers.insert(origin.to_owned());
-            }
         }
         prune_tombstone_acks(&mut tracker, &self.device_id);
         // The same snapshot received again tells nothing new.
@@ -395,7 +400,7 @@ impl MemoryService {
         .await;
     }
 
-    async fn finish_received_forgets(
+    async fn scrub_received_forgets(
         &self,
         forgets: &[ReceivedForget],
         removed_files: &[String],
@@ -412,6 +417,12 @@ impl MemoryService {
             }
         }
         self.scrub_receipts(forgotten).await;
+    }
+
+    fn track_received_forgets(&self, forgets: &[ReceivedForget]) {
+        if forgets.is_empty() {
+            return;
+        }
         let tracked: Vec<_> = forgets
             .iter()
             .map(|f| (f.tombstone_id.as_str(), f.origin.as_str(), f.seq))
@@ -445,6 +456,11 @@ impl MemoryService {
             self.write_tombstone_acks(&tracker);
         }
     }
+}
+
+/// The newest of `forgets` (oldest first) that the purge progress has room for.
+fn newest_tracked<T>(forgets: &[T]) -> &[T] {
+    &forgets[forgets.len().saturating_sub(MAX_TRACKED_TOMBSTONES)..]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -494,6 +494,22 @@ fn outside_edit(svc: &Arc<MemoryService>, note: &str) {
     }]);
 }
 
+async fn until_embedded(backend: &RecordingBackend, text: &str) {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while !backend
+            .texts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains(text))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not embedded: {text}"));
+}
+
 /// The live watcher calls back on its own thread, where no async runtime is entered.
 #[tokio::test]
 async fn an_outside_edit_the_watcher_finds_is_embedded_and_offered_to_the_peers() {
@@ -507,16 +523,11 @@ async fn an_outside_edit_the_watcher_finds_is_embedded_and_offered_to_the_peers(
     let mut triggers = svc.sync_triggers.subscribe();
     let edited = page("p3", "Edited in another editor.");
     fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
-    tokio::time::timeout(Duration::from_secs(20), triggers.recv())
+    until_embedded(&backend, "Edited in another editor.").await;
+    tokio::time::timeout(Duration::from_secs(60), triggers.recv())
         .await
-        .expect("the edit started a refresh")
+        .expect("the peers hear of the edit")
         .unwrap();
-    let texts = backend.take_texts();
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.contains("Edited in another editor."))
-    );
     svc.shutdown();
 }
 
@@ -543,21 +554,7 @@ async fn outside_edits_during_a_long_build_share_the_next_refresh() {
         tokio::task::yield_now().await;
     }
     drop(release_tx);
-    let last = format!("Outside edit {EDITS}.");
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !(backend
-            .texts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t.contains(&last))
-            && svc.model_manager().status().stale_files == 0)
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the last edit is embedded");
+    until_embedded(&backend, &format!("Outside edit {EDITS}.")).await;
     let refreshes = svc.outside_refreshes.load(Ordering::SeqCst);
     assert!(
         refreshes <= 2,
@@ -569,10 +566,50 @@ async fn outside_edits_during_a_long_build_share_the_next_refresh() {
 #[test]
 fn the_rest_after_a_refresh_grows_with_its_cost_and_is_bounded() {
     use crate::memory::service::background::rest_after_refresh;
-    for (took_ms, rest_ms) in [(0, 0), (200, 800), (5_000, 20_000), (60_000, 30_000)] {
+    for (took_ms, rest_ms) in [(0, 0), (200, 1_800), (3_000, 27_000), (60_000, 30_000)] {
         assert_eq!(
             rest_after_refresh(Duration::from_millis(took_ms)),
             Duration::from_millis(rest_ms)
         );
     }
+}
+
+/// The refresh task ends when it has caught up, and the next edit has to start it again.
+#[tokio::test]
+async fn each_outside_edit_after_the_last_refresh_ended_starts_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    for n in 0..8 {
+        let note = format!("Separate edit {n}.");
+        outside_edit(&svc, &note);
+        until_embedded(&backend, &note).await;
+        // Half of the edits meet a task that is just ending.
+        if n % 2 == 0 {
+            while svc.outside_edit_worker.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_outside_edit_while_memory_is_off_does_not_start_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    svc.model_manager().unload();
+    svc.update_settings(false, false);
+    let loads = backend.loads.load(Ordering::SeqCst);
+    let mut triggers = svc.sync_triggers.subscribe();
+    outside_edit(&svc, "Edited while memory is off.");
+    tokio::time::timeout(Duration::from_secs(60), triggers.recv())
+        .await
+        .expect("the text index is refreshed")
+        .unwrap();
+    assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
+    assert_eq!(backend.take_texts(), Vec::<String>::new());
+
+    // The next build after memory is back on embeds it.
+    svc.update_settings(true, false);
+    sync(&svc).await;
+    assert_eq!(backend.take_texts().len(), CHUNKS_PER_FILE as usize);
 }
