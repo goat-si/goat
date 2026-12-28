@@ -58,10 +58,14 @@ impl Scene {
     ) -> CodexEngineOptions {
         let mut list = load("codex-0.167.0/basic.json");
         list.entries.truncate(3);
-        list.entries.push(expect(json!({
-            "id": 90, "method": "skills/list",
-            "params": {"cwds": [self.work()], "forceReload": true}
-        })));
+        list.entries.push(Entry::ExpectOutbound {
+            label: None,
+            frame: json!({
+                "id": 90, "method": "skills/list",
+                "params": {"cwds": [self.work()], "forceReload": true}
+            }),
+            wildcards: vec!["/params/cwds".into()],
+        });
         list.entries.push(emit(json!({
             "id": 90,
             "result": {"data": [{"cwd": self.work(), "errors": [], "skills": listed}]}
@@ -237,6 +241,32 @@ async fn a_link_into_an_untrusted_workspace_is_not_the_persons_skill() {
         scene.snapshot(scene.spec(), listed, Some(trust)).await,
         [("own".to_owned(), own)]
     );
+}
+
+/// Without the host's answer the session's own project is not trusted, whichever folder of it the session
+/// runs in and however Codex names what it found there.
+#[tokio::test]
+async fn a_link_into_the_project_needs_the_hosts_answer() {
+    let scene = Scene::new();
+    std::fs::create_dir_all(scene.root.join("work/.git")).unwrap();
+    std::fs::create_dir_all(scene.root.join("work/app")).unwrap();
+    let theirs = scene.skill("work/tools", "linked");
+    let own = scene.skill("home/skills", "own");
+    let link = scene.root.join("home/skills/linked");
+    std::os::unix::fs::symlink(theirs.parent().unwrap(), &link).unwrap();
+    let listed = json!([
+        row("linked", &link.join("SKILL.md"), "user", true),
+        row("resolved", &theirs, "user", true),
+        row("own", &own, "user", true),
+    ]);
+    let mut spec = scene.spec();
+    spec.engine.cwd = scene.root.join("work/app").to_string_lossy().into_owned();
+    let mut options = scene.codex(&load("codex-0.167.0/basic.json"), listed);
+    options.workspace_trust = None;
+    let handle = CodexEngineFactory::new(options).start(spec).await.unwrap();
+    let snapshot = handle.session.native_skill_snapshot().await.unwrap();
+    finish(handle).await;
+    assert_eq!(named(&snapshot.unwrap()), [("own".to_owned(), own)]);
 }
 
 /// The row and the session read the same list under the same trust.

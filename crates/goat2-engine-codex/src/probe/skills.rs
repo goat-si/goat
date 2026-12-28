@@ -279,16 +279,37 @@ fn drop_untrusted(
     trust: Option<&crate::WorkspaceTrust>,
     cwd: &str,
 ) {
-    let trusts = |trust: &crate::WorkspaceTrust, path: &Path| {
+    // The path as written, and where it leads.
+    let both = |path: &Path| {
         let real = std::fs::canonicalize(path).ok();
-        let real = real.as_deref().map(goat2_engine_api::verbatim::plain_path);
-        trust.is_trusted(path) && real.is_none_or(|real| trust.is_trusted(&real))
+        let real = real.map(|real| goat2_engine_api::verbatim::plain_path(&real).into_owned());
+        std::iter::once(path.to_path_buf())
+            .chain(real)
+            .collect::<Vec<_>>()
     };
-    let workspace = trust.is_some_and(|trust| trusts(trust, Path::new(cwd)));
-    skills.retain(|skill| {
-        let theirs = skill.scope.as_deref() == Some(WORKSPACE_SCOPE);
-        (workspace || !theirs) && trust.is_none_or(|trust| trusts(trust, Path::new(&skill.path)))
-    });
+    let Some(trust) = trust else {
+        // Nobody said, so nothing of the session's own project counts.
+        let project = both(project_of(Path::new(cwd)));
+        skills.retain(|skill| {
+            let paths = both(Path::new(&skill.path));
+            let inside = |path: &PathBuf| project.iter().any(|root| path.starts_with(root));
+            !is_of_workspace(skill) && !paths.iter().any(inside)
+        });
+        return;
+    };
+    let trusts = |path: &Path| both(path).iter().all(|path| trust.is_trusted(path));
+    let workspace = trusts(Path::new(cwd));
+    skills.retain(|skill| (workspace || !is_of_workspace(skill)) && trusts(Path::new(&skill.path)));
+}
+
+fn is_of_workspace(skill: &ServerProviderSkill) -> bool {
+    skill.scope.as_deref() == Some(WORKSPACE_SCOPE)
+}
+
+/// The repository `cwd` is in, or `cwd` itself.
+fn project_of(cwd: &Path) -> &Path {
+    let repository = cwd.ancestors().find(|folder| folder.join(".git").exists());
+    repository.unwrap_or(cwd)
 }
 
 async fn list_skills(
@@ -298,19 +319,22 @@ async fn list_skills(
     plugins: Plugins,
 ) -> Result<(Vec<ServerProviderSkill>, Redactor), goat2_engine_api::EngineError> {
     use goat2_engine_api::EngineError;
-    let layout = instance_layout(own, target);
-    if let Some(layout) = layout.as_ref() {
-        materialize(layout)
-            .map_err(|_| EngineError::Unavailable("Could not prepare provider home.".into()))?;
-    }
-    let options = instance_options(own, target.and_then(|target| target.launch.as_ref()));
-    let redactor = Redactor::for_layout(layout.as_ref());
-    let mut launch = base_launch(
-        &options,
-        &options.program,
-        PathBuf::from(cwd),
-        layout.as_ref(),
-    );
+    // The home can be on a disk that does not answer, and the caller has a deadline.
+    let (host, instance, folder) = (own.clone(), target.cloned(), PathBuf::from(cwd));
+    let prepared = tokio::task::spawn_blocking(move || {
+        let layout = instance_layout(&host, instance.as_ref());
+        if let Some(layout) = layout.as_ref() {
+            materialize(layout)?;
+        }
+        let launch = instance.as_ref().and_then(|target| target.launch.as_ref());
+        let options = instance_options(&host, launch);
+        let redactor = Redactor::for_layout(layout.as_ref());
+        let launch = base_launch(&options, &options.program, folder, layout.as_ref());
+        Ok::<_, String>((options, redactor, launch))
+    });
+    let (options, redactor, mut launch) = (prepared.await.ok())
+        .and_then(Result::ok)
+        .ok_or_else(|| EngineError::Unavailable("Could not prepare provider home.".into()))?;
     launch.kill_grace = FORCE_KILL_AFTER;
     fence::set(&mut launch, own, target, Purpose::Helper)
         .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
