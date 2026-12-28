@@ -924,6 +924,12 @@ mod tests {
             ids("opencodex", "opencodex/gpt-6.1-terra"),
             ["opencodex/gpt-6.1-terra"]
         );
+        assert_eq!(
+            ids("openrouter", "google/gemini-4-neon"),
+            ["openrouter/google/gemini-4-neon"]
+        );
+        // Another provider's name that only starts the same.
+        assert_eq!(ids("open", "opencodex/m"), ["open/opencodex/m"]);
         assert_eq!(ids("aside", "aside/normal"), ["aside/normal"]);
     }
 

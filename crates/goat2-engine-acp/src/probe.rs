@@ -353,8 +353,8 @@ pub const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duratio
 const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `EngineFactory::probe_instance_full`: [probe_instance_with] plus provider-specific usage
-/// probes for Antigravity and Grok within a bounded envelope well under host `PROBE_DEADLINE`.
-/// Registry agents (including MiniMax via `RegistryUsageSink`) and fx return
+/// probes for Antigravity, Grok, and Aside within a bounded envelope well under host
+/// `PROBE_DEADLINE`. Registry agents (including MiniMax via `RegistryUsageSink`) and fx return
 /// `ProbeUsageUpdate::Unchanged`.
 pub async fn probe_instance_full(
     factory: &crate::engine::AcpEngineFactory,
@@ -441,6 +441,12 @@ pub async fn probe_instance_full(
             };
             Ok(goat2_engine_api::ProbeOutcome { probe, usage })
         }
+        "aside" => Ok(aside::check_aside_provider_status_with_usage(
+            &factory,
+            &config,
+            &target.instance_id,
+        )
+        .await),
         _ => {
             let probe = probe_provider(&factory).await;
             Ok(goat2_engine_api::ProbeOutcome {
@@ -631,6 +637,148 @@ mod tests {
             probe_timeout_message(std::time::Duration::from_millis(90_500))
                 .contains("90.5 seconds")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_instance_full_emits_aside_usage_snapshot_and_clears_when_unauthenticated() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        use goat2_contracts::{ProviderInstanceId, ServerProviderState, UsageWindowKind};
+        use goat2_engine_api::{ProbeOptions, ProbeUsageUpdate, ProviderTarget};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_aside_cli = dir.path().join("aside");
+        std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bridge = dir.path().join("aside-acp");
+        let meta = json!({
+            "providerSources": [
+                {"id": "aside", "label": "Aside Pro", "available": true}
+            ],
+            "transport": "remote_control",
+            "catalogVerified": true,
+            "usage": {
+                "planSlug": "pro",
+                "planName": "Pro",
+                "remainingPercent": 63,
+                "usedPercent": 37,
+                "resetsAt": "2026-12-30T00:00:00Z",
+                "addOnCredits": 12.5,
+                "isTrial": true
+            }
+        });
+        let session = json!({
+            "sessionId": "acp_probe_aside_usage",
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "aside/normal",
+                "options": [{"value": "aside/normal", "name": "Normal"}],
+                "_meta": meta
+            }]
+        });
+        std::fs::write(dir.path().join("session.json"), session.to_string()).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | awk -F'"id":' '{{split($2,a,/[,}}]/); print a[1]}}')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) result='{{"protocolVersion":1,"agentInfo":{{"name":"aside-acp","version":"0.2.0"}},"agentCapabilities":{{}},"authMethods":[]}}' ;;
+    *'"session/new"'*) result=$(cat "{}/session.json") ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+done
+"#,
+            dir.path().display()
+        );
+        std::fs::write(&bridge, script).unwrap();
+        std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let factory = crate::engine::AcpEngineFactory::new(Arc::new(crate::agents::aside::Aside {
+            binary_path: Some(bridge),
+            ..crate::agents::aside::Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("aside"),
+            launch: Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    (
+                        "PATH".into(),
+                        format!("{}:/usr/bin:/bin", dir.path().display()),
+                    ),
+                    ("ASIDE_API_TOKEN".into(), "aside_test_token_1234".into()),
+                ]),
+            }),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let outcome = probe_instance_full(&factory, &target, &ProbeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(outcome.probe.status, ServerProviderState::Ready);
+        let ProbeUsageUpdate::Snapshot(snap) = outcome.usage else {
+            panic!("expected Usage Dashboard Snapshot, got {:?}", outcome.usage);
+        };
+        assert_eq!(snap.provider_instance_id, ProviderInstanceId::new("aside"));
+        assert_eq!(snap.status, None);
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].id, "weekly");
+        assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
+        assert_eq!(snap.windows[0].label, "Pro Trial · Weekly");
+        assert_eq!(snap.windows[0].used_percent, 37.0);
+        assert_eq!(
+            snap.windows[0].resets_at.as_deref(),
+            Some("2026-12-30T00:00:00.000Z")
+        );
+        assert_eq!(snap.windows[0].window_duration_mins, Some(7 * 24 * 60));
+        let credits = snap.credits.as_deref().expect("add-on credits snapshot");
+        assert!(credits.has_credits);
+        assert!(!credits.unlimited);
+        assert_eq!(credits.balance.as_deref(), Some("12.5"));
+
+        // Rejected token (fell back to cli_fallback) must clear stale usage in probe_instance_full.
+        let rejected_session = json!({
+            "sessionId": "acp_probe_aside_rejected",
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "aside/normal",
+                "options": [{"value": "aside/normal", "name": "Normal"}],
+                "_meta": {
+                    "providerSources": [
+                        {"id": "aside", "label": "Aside Pro", "available": true}
+                    ],
+                    "transport": "cli_fallback",
+                    "catalogVerified": true,
+                    "remoteError": "401 Unauthorized"
+                }
+            }]
+        });
+        std::fs::write(
+            dir.path().join("session.json"),
+            rejected_session.to_string(),
+        )
+        .unwrap();
+        let rejected = probe_instance_full(&factory, &target, &ProbeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(rejected.probe.status, ServerProviderState::Warning);
+        assert_eq!(rejected.usage, ProbeUsageUpdate::Clear);
     }
 }
 

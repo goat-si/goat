@@ -33,6 +33,11 @@ fn read(prompt: &ExtractedPrompt) -> Option<Request> {
     })
 }
 
+/// Whether the prompt switches proactive mode on for a task it names.
+pub(crate) fn starts_task(prompt: &ExtractedPrompt) -> bool {
+    matches!(read(prompt), Some(Request::Task(_)))
+}
+
 /// Runs the command when the prompt is one. What is left to send to Aside, or None when the command was
 /// all of it and the session has its answer.
 pub(crate) async fn run_command(

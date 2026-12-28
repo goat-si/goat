@@ -17,7 +17,9 @@ use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError, ERR_INVALID_PARAMS};
 use crate::local_models::load_local_models;
 use crate::remote::RemoteControlClient;
+use crate::session_delete::admit_and_spawn_delete;
 use crate::state::{ActiveSessionJournalEntry, StateStore, StoredSessionRecord};
+use crate::steer::TurnPrompts;
 use crate::turn::handle_session_prompt;
 use crate::usage::AsideUsageSummary;
 
@@ -53,6 +55,7 @@ impl LiveSession {
 pub(crate) struct ActiveTurnHandle {
     pub(crate) cancel_tx: watch::Sender<bool>,
     pub(crate) done_rx: watch::Receiver<bool>,
+    pub(crate) prompts: Arc<TurnPrompts>,
 }
 
 pub(crate) struct ServerContext {
@@ -72,6 +75,23 @@ pub(crate) struct ServerContext {
 }
 
 impl ServerContext {
+    pub(crate) fn new(config: AsideAcpConfig, writer_tx: mpsc::UnboundedSender<Value>) -> Self {
+        Self {
+            remote: RemoteControlClient::from_config(&config),
+            state: StateStore::new(config.state_dir.clone()),
+            config,
+            catalog: Mutex::new(None),
+            skills: Arc::default(),
+            option_updates: Mutex::new(()),
+            sessions: Mutex::new(HashMap::new()),
+            active_turns: Mutex::new(HashMap::new()),
+            deleting_sessions: Mutex::new(HashSet::new()),
+            pending_client_requests: Mutex::new(HashMap::new()),
+            next_outbound_id: AtomicU64::new(1),
+            writer_tx,
+        }
+    }
+
     pub(crate) fn send_message(&self, msg: Value) {
         let _ = self.writer_tx.send(msg);
     }
@@ -297,17 +317,18 @@ impl ServerContext {
         }
     }
 
-    /// Sweep dead-PID journal entries serialized under each entry's profile lock, clearing each
-    /// entry ONLY after backend stop succeeds so failures remain recoverable.
+    /// Stops the runs that dead bridge processes left behind. An entry goes only after its stop
+    /// succeeded, so a failure is tried again.
     pub(crate) async fn sweep_orphaned_sessions(&self) {
-        let Ok(orphans) = self.state.list_orphaned_active_sessions() else {
-            return;
-        };
-        for entry in orphans {
-            let Ok(_lock) = self.state.lock_profile(&entry.profile_key).await else {
+        let orphans = || self.state.list_orphaned_active_sessions();
+        for entry in orphans().unwrap_or_default() {
+            // A held lock means that a live process runs a turn of that session.
+            let Ok(Some(_lock)) = self.state.try_lock_session(&entry.acp_session_id) else {
                 continue;
             };
-            if self.stop_journal_entry(&entry).await {
+            // It may have run and ended before the lock was free.
+            let left = orphans().is_ok_and(|orphans| orphans.contains(&entry));
+            if left && self.stop_journal_entry(&entry).await {
                 let _ = self.state.clear_active_session(&entry.aside_session_id);
             }
         }
@@ -339,22 +360,7 @@ where
         }
     });
 
-    let remote = RemoteControlClient::from_config(&config);
-    let state = StateStore::new(config.state_dir.clone());
-    let ctx = Arc::new(ServerContext {
-        config,
-        state,
-        remote,
-        catalog: Mutex::new(None),
-        skills: Arc::default(),
-        option_updates: Mutex::new(()),
-        sessions: Mutex::new(HashMap::new()),
-        active_turns: Mutex::new(HashMap::new()),
-        deleting_sessions: Mutex::new(HashSet::new()),
-        pending_client_requests: Mutex::new(HashMap::new()),
-        next_outbound_id: AtomicU64::new(1),
-        writer_tx,
-    });
+    let ctx = Arc::new(ServerContext::new(config, writer_tx));
 
     // Recover orphaned sessions BEFORE accepting turns so new prompts never race orphan cleanup.
     ctx.sweep_orphaned_sessions().await;
@@ -395,6 +401,7 @@ where
             "session/cancel" => {
                 handle_session_cancel(&ctx, id, params).await;
             }
+            "$/cancel_request" => cancel_request(&ctx, &params).await,
             "session/delete" => {
                 // Mark deleting synchronously to block new prompts, then run async teardown so
                 // the stdin loop stays responsive for pending cancel/permission frames.
@@ -419,7 +426,8 @@ pub async fn run_stdio_server(config: AsideAcpConfig) -> std::io::Result<()> {
 }
 
 /// Register the active turn synchronously on the reader loop BEFORE spawning so an immediate
-/// `session/cancel` or `session/delete` always observes the turn handle without racing.
+/// `session/cancel` or `session/delete` always observes the turn handle without racing. A prompt for a
+/// session whose turn runs goes into that turn.
 async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
     let Some(session_id) = params
         .get("sessionId")
@@ -449,14 +457,16 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
         return;
     }
 
-    let (cancel_rx, done_tx) = {
+    let params = Arc::new(params);
+    let (prompts, cancel_rx, done_tx) = {
         let mut active = ctx.active_turns.lock().await;
-        if active.contains_key(&session_id) {
-            if let Some(req_id) = id {
+        if let Some(turn) = active.get(&session_id) {
+            let ending = *turn.cancel_tx.borrow() || !turn.prompts.push(id.clone(), params);
+            if ending && let Some(req_id) = id {
                 ctx.send_error(
                     req_id,
                     &AsideError::invalid_selection(
-                        "A prompt is already running on this session; cancel it first.",
+                        "The running prompt of this session is ending; send this again after it.",
                     ),
                 );
             }
@@ -464,35 +474,31 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
-        active.insert(session_id.clone(), ActiveTurnHandle { cancel_tx, done_rx });
-        (cancel_rx, done_tx)
+        let prompts = TurnPrompts::new(id, ctx.writer_tx.clone());
+        active.insert(
+            session_id.clone(),
+            ActiveTurnHandle {
+                cancel_tx,
+                done_rx,
+                prompts: Arc::clone(&prompts),
+            },
+        );
+        (prompts, cancel_rx, done_tx)
     };
 
     let task_ctx = Arc::clone(ctx);
     tokio::spawn(async move {
-        handle_session_prompt(task_ctx, session_id, id, params, cancel_rx, done_tx).await;
+        handle_session_prompt(task_ctx, session_id, params, prompts, cancel_rx, done_tx).await;
     });
 }
 
-async fn admit_and_spawn_delete(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
-    let Some(session_id) = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
-        }
-        return;
-    };
-    ctx.deleting_sessions
-        .lock()
-        .await
-        .insert(session_id.clone());
-    let task_ctx = Arc::clone(ctx);
-    tokio::spawn(async move {
-        handle_session_delete(task_ctx, session_id, id).await;
-    });
+/// Takes back a steer that is not on its way to Aside yet. Any other request runs on: a turn ends with
+/// `session/cancel`.
+async fn cancel_request(ctx: &ServerContext, params: &Value) {
+    if let Some(request) = params.get("requestId") {
+        let active = ctx.active_turns.lock().await;
+        let _ = active.values().any(|turn| turn.prompts.withdraw(request));
+    }
 }
 
 async fn handle_control_message(
@@ -530,7 +536,9 @@ async fn handle_control_message(
                         "embeddedContext": true,
                         "image": true
                     },
-                    "sessionCapabilities": session_caps
+                    "sessionCapabilities": session_caps,
+                    // A prompt sent while one runs goes into the running turn.
+                    "_meta": { "steerWithPrompt": true }
                 },
                 "authMethods": []
             });
@@ -892,85 +900,6 @@ async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, para
     {
         let _ = active.cancel_tx.send(true);
     }
-    if let Some(req_id) = id {
-        ctx.send_response(req_id, json!({}));
-    }
-}
-
-async fn handle_session_delete(ctx: Arc<ServerContext>, session_id: String, id: Option<Value>) {
-    // Cancel any active turn on this session and wait on its durable watch channel (fail closed on timeout).
-    let maybe_done_rx = {
-        let active = ctx.active_turns.lock().await;
-        active.get(&session_id).map(|handle| {
-            let _ = handle.cancel_tx.send(true);
-            handle.done_rx.clone()
-        })
-    };
-    if let Some(mut done_rx) = maybe_done_rx {
-        let settled = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            done_rx.wait_for(|&done| done),
-        )
-        .await
-        .is_ok();
-        if !settled {
-            ctx.deleting_sessions.lock().await.remove(&session_id);
-            if let Some(req_id) = id {
-                ctx.send_error(
-                    req_id,
-                    &AsideError::internal(
-                        "Timed out waiting for active Aside turn to finish before deleting session.",
-                    ),
-                );
-            }
-            return;
-        }
-    }
-
-    let removed = ctx.sessions.lock().await.remove(&session_id);
-    let stored = ctx.state.load_sessions().remove(&session_id);
-    let aside_sid = removed
-        .as_ref()
-        .and_then(|s| s.aside_session_id.clone())
-        .or_else(|| stored.as_ref().and_then(|r| r.aside_session_id.clone()));
-    let remote_host_id = removed
-        .as_ref()
-        .and_then(|s| s.remote_host_id.clone())
-        .or_else(|| stored.and_then(|r| r.remote_host_id));
-
-    if let Some(sid) = aside_sid {
-        let backend_res = match cli::delete_session(&ctx.config, &sid).await {
-            Ok(()) => Ok(()),
-            Err(cli_err) => {
-                if let Some(remote) = &ctx.remote {
-                    let host = match remote_host_id {
-                        Some(h) => Ok(h),
-                        None => remote.discover_host_id().await,
-                    };
-                    match host {
-                        Ok(hid) => remote.archive_session(&hid, &sid).await,
-                        Err(_) => Err(cli_err),
-                    }
-                } else {
-                    Err(cli_err)
-                }
-            }
-        };
-        if let Err(err) = backend_res {
-            if let Some(sess) = removed {
-                ctx.sessions.lock().await.insert(session_id.clone(), sess);
-            }
-            ctx.deleting_sessions.lock().await.remove(&session_id);
-            if let Some(req_id) = id {
-                ctx.send_error(req_id, &err);
-            }
-            return;
-        }
-        let _ = ctx.state.clear_active_session(&sid);
-    }
-
-    let _ = ctx.state.remove_session(&session_id);
-    ctx.deleting_sessions.lock().await.remove(&session_id);
     if let Some(req_id) = id {
         ctx.send_response(req_id, json!({}));
     }
