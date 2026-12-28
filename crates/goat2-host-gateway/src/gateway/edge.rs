@@ -43,14 +43,7 @@ pub fn edge_ack_for(
                 WebhookEdgeAck::Rejected(WebhookIngressGateway::http_status_for_verdict(verdict))
             }
         },
-        Err(WebhookGatewayError::UnknownEndpoint) => WebhookEdgeAck::Rejected(404),
-        Err(WebhookGatewayError::EmptySecret | WebhookGatewayError::InvalidConfig(_)) => {
-            WebhookEdgeAck::Rejected(400)
-        }
-        // Same as the host's own ingress: a missing stored secret or a store failure is a retryable 503.
-        Err(WebhookGatewayError::Storage(_) | WebhookGatewayError::MissingSecret) => {
-            WebhookEdgeAck::Rejected(503)
-        }
+        Err(err) => WebhookEdgeAck::Rejected(WebhookIngressGateway::http_status_for_error(err)),
     }
 }
 

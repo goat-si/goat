@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Linear's own advice: a delivery is at most a minute old.
+const MAX_LINEAR_WINDOW_SECS: u32 = 60;
+
 /// Wire-safe endpoint fields accepted by [`WebhookIngressGateway::sync_endpoint`].
 #[derive(Debug, Clone)]
 pub struct WebhookEndpointSpec {
@@ -24,6 +27,32 @@ pub struct WebhookEndpoint {
     pub scheme: WebhookAuthScheme,
     /// The secret path segment every sender must use, when the endpoint declares one ([Self::with_url_secret]).
     pub url_secret: Option<WebhookUrlSecret>,
+    /// The rules of one service, which then replace those of scheme.
+    pub sender: Option<WebhookSender>,
+    /// The secret a rotation replaced ([GatewayStore::rotate_with_grace] writes it, a registration never does).
+    pub(in crate::gateway) previous: Option<PreviousSecret>,
+}
+
+/// A service whose deliveries are verified by rules of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebhookSender {
+    /// Stripe-Signature with a signed time and one or more HMAC-SHA256 signatures. The secret is the text Stripe shows,
+    /// whsec_ included.
+    Stripe,
+    /// Linear-Signature, an HMAC-SHA256 of the body, and the time inside that body.
+    Linear,
+    /// GitLab's older secret token, sent as it is in X-Gitlab-Token. A GitLab signing token (whsec_...) is a Standard
+    /// Webhooks secret and takes [WebhookEndpoint::standard_webhooks].
+    GitLabToken,
+    /// x-vercel-signature, an HMAC-SHA1 of the body.
+    VercelSha1,
+}
+
+/// A replaced secret and the last millisecond it is valid.
+#[derive(Debug, Clone)]
+pub(in crate::gateway) struct PreviousSecret {
+    pub(in crate::gateway) secret: WebhookSecret,
+    pub(in crate::gateway) grace_until_ms: u64,
 }
 
 impl WebhookEndpoint {
@@ -35,6 +64,8 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::Standard,
             url_secret: None,
+            sender: None,
+            previous: None,
         }
     }
 
@@ -57,6 +88,8 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::GitHub,
             url_secret: None,
+            sender: None,
+            previous: None,
         }
     }
 
@@ -80,6 +113,8 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::Slack,
             url_secret: None,
+            sender: None,
+            previous: None,
         }
     }
 
@@ -108,6 +143,8 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::BodyHmac,
             url_secret: None,
+            sender: None,
+            previous: None,
         }
     }
 
@@ -131,6 +168,8 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: true,
             scheme: WebhookAuthScheme::StandardWebhooks,
             url_secret: None,
+            sender: None,
+            previous: None,
         }
     }
 
@@ -153,6 +192,78 @@ impl WebhookEndpoint {
             timestamp_in_signed_payload: false,
             scheme: WebhookAuthScheme::BearerOrPathSecret,
             url_secret: None,
+            sender: None,
+            previous: None,
+        }
+    }
+
+    /// An endpoint for one service. The secret holds the bytes the service shows as text.
+    pub fn for_sender(
+        webhook_id: impl Into<String>,
+        sender: WebhookSender,
+        secret: WebhookSecret,
+    ) -> Self {
+        let (header, replay_window_secs) = match sender {
+            WebhookSender::Stripe => ("stripe-signature", 300),
+            WebhookSender::Linear => ("linear-signature", MAX_LINEAR_WINDOW_SECS),
+            WebhookSender::GitLabToken => ("x-gitlab-token", 300),
+            WebhookSender::VercelSha1 => ("x-vercel-signature", 300),
+        };
+        let hex = WebhookSignatureEncoding::Hex;
+        let mut endpoint = Self::body_hmac(webhook_id, secret, header.to_owned(), None, hex);
+        endpoint.config.replay_window_secs = replay_window_secs;
+        endpoint.scheme = WebhookAuthScheme::Standard;
+        endpoint.sender = Some(sender);
+        endpoint
+    }
+
+    /// When the previous secret of a rotation stops being valid, while one is kept.
+    pub fn grace_until_ms(&self) -> Option<u64> {
+        self.previous.as_ref().map(|p| p.grace_until_ms)
+    }
+
+    pub(super) fn grace_is_over(&self, now_ms: u64) -> bool {
+        self.grace_until_ms().is_some_and(|until| now_ms > until)
+    }
+
+    /// The secrets that prove a sender now, the current one first.
+    pub(super) fn live_secrets(
+        &self,
+        now_ms: u64,
+    ) -> impl Iterator<Item = (MatchedSecret, &WebhookSecret)> {
+        let previous = self.previous.as_ref();
+        std::iter::once((MatchedSecret::Current, &self.secret)).chain(
+            previous
+                .filter(move |p| now_ms <= p.grace_until_ms)
+                .map(|p| (MatchedSecret::Previous, &p.secret)),
+        )
+    }
+
+    /// Whether a verified delivery carried a signature over its body, not just a shared secret.
+    pub(super) fn is_signed(&self) -> bool {
+        self.sender != Some(WebhookSender::GitLabToken)
+            && self.scheme != WebhookAuthScheme::BearerOrPathSecret
+    }
+
+    /// How long a delivery's signed content and its delivery id are remembered. Without a signed time the content
+    /// alone has to stop a replay, so it is kept as long as a sender may repeat it.
+    pub(super) fn replay_retention_secs(&self) -> (u64, u64) {
+        const DAY: u64 = 24 * 3600;
+        let window = u64::from(self.config.replay_window_secs) + MAX_FUTURE_SKEW_SECS as u64 + 1;
+        let long = window.max(GITHUB_REPLAY_RETENTION_SECS);
+        match (self.sender, self.scheme) {
+            // Stripe repeats an event for up to three days, each time with a new signed time.
+            (Some(WebhookSender::Stripe), _) => (window, long),
+            (Some(WebhookSender::VercelSha1), _) => (long, long),
+            (Some(WebhookSender::Linear | WebhookSender::GitLabToken), _) => {
+                (window, window.max(DAY))
+            }
+            (None, WebhookAuthScheme::GitHub) => (long, long),
+            (None, WebhookAuthScheme::BodyHmac) => (long, window.max(DAY)),
+            (None, WebhookAuthScheme::StandardWebhooks | WebhookAuthScheme::BearerOrPathSecret) => {
+                (window, window.max(DAY))
+            }
+            (None, WebhookAuthScheme::Standard | WebhookAuthScheme::Slack) => (window, window),
         }
     }
 
@@ -265,6 +376,13 @@ pub(crate) fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), Webhoo
             }
         }
         WebhookAuthScheme::BearerOrPathSecret => {}
+    }
+    if endpoint.sender == Some(WebhookSender::Linear)
+        && cfg.replay_window_secs > MAX_LINEAR_WINDOW_SECS
+    {
+        return Err(WebhookGatewayError::InvalidConfig(
+            "a Linear webhook takes a replay_window_secs of at most 60",
+        ));
     }
     if !(MIN_REPLAY_WINDOW_SECS..=MAX_REPLAY_WINDOW_SECS).contains(&cfg.replay_window_secs) {
         return Err(WebhookGatewayError::InvalidConfig(

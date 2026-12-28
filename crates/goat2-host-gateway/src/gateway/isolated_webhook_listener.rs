@@ -1,7 +1,7 @@
 //! Optional webhook ingress listener bound apart from the host control router (B-02 Stage 1).
 //!
-//! GOAT2_WEBHOOK_LISTEN_ADDR serves only POST /v1/hooks/{webhook_id}[/{secret}] and GET /healthz,
-//! so a machine can publish webhook ingress without /api/*, share links, websocket RPC, or
+//! GOAT2_WEBHOOK_LISTEN_ADDR serves only /v1/hooks/{webhook_id}[/{secret}] (POST, and GET for a webhook that
+//! answers address checks) and GET /healthz, so a machine can publish webhook ingress without /api/*, share links, websocket RPC, or
 //! admin routes. Unset means no listener. A bad address is logged without the value and does
 //! not stop the host.
 //!
@@ -11,30 +11,44 @@
 //! host's approval values and tracks the returned task.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::gateway::connections::BoundedConnections;
 use crate::gateway::edge::{edge_ack_for, edge_error_code, edge_response};
 use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
-    InboundWebhookRequest, MAX_PAYLOAD_BYTES_CAP, WebhookGatewayError, WebhookIngressGateway,
-    has_valid_percent_encoding, inbound_request,
+    EarlyRefusal, InboundWebhookRequest, MAX_PAYLOAD_BYTES_CAP, WebhookGatewayError,
+    WebhookIngressGateway, WebhookIngressReceipt, has_valid_percent_encoding, inbound_request,
 };
+use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as HookId, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::{IncomingStream, Listener};
 use axum::{Json, RequestExt, Router};
 use goat2_contracts::WebhookIngressDecision;
+use goat2_contracts::public_webhook::PUBLIC_WEBHOOK_RETRY_AFTER_SECS;
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use crate::secrets::approval_values::ApprovalValues;
 
 /// Exact GET /healthz body. Key order is fixed so callers can match the bytes.
 pub const LISTENER_HEALTH_BODY: &str = r#"{"service":"goat2-webhook-listener","ready":true}"#;
+
+/// Connections at once; the next one waits.
+const MAX_CONNECTIONS: usize = 256;
+/// A connection carries one request and ends after this long, whatever it does.
+const CONNECTION_LIFE: Duration = Duration::from_secs(60);
+/// Requests read and verified at once; one past it answers a retryable 503. Bounds the memory their bodies take.
+const MAX_IN_FLIGHT: usize = 32;
+/// The time a sender has for the body, so a slow one does not keep its place.
+const BODY_TIME: Duration = Duration::from_secs(20);
 
 /// Parsed GOAT2_WEBHOOK_LISTEN_ADDR. IP literals only, so parsing never resolves DNS.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +62,19 @@ pub enum WebhookListenAddr {
 struct ListenerState {
     gateway: Arc<WebhookIngressGateway>,
     max_body_bytes: usize,
+    in_flight: Arc<Semaphore>,
+}
+
+/// The address a TCP connection comes from.
+#[derive(Clone, Copy)]
+struct PeerIp(IpAddr);
+
+impl Connected<IncomingStream<'_, BoundedConnections<tokio::net::TcpListener>>> for PeerIp {
+    fn connect_info(
+        stream: IncomingStream<'_, BoundedConnections<tokio::net::TcpListener>>,
+    ) -> Self {
+        Self(stream.remote_addr().ip())
+    }
 }
 
 /// Parse host:port (IP literal) or unix:/absolute/path.
@@ -88,17 +115,22 @@ pub fn isolated_webhook_router(
     let state = ListenerState {
         gateway,
         max_body_bytes,
+        in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
     };
+    router_of(state)
+}
+
+fn router_of(state: ListenerState) -> Router {
+    let max_body_bytes = state.max_body_bytes;
+    let hooks = || post(ingress).get(address_check).fallback(not_found);
     Router::new()
-        .route("/v1/hooks/{webhook_id}", post(ingress).fallback(not_found))
-        .route(
-            "/v1/hooks/{webhook_id}/{secret}",
-            post(ingress).fallback(not_found),
-        )
+        .route("/v1/hooks/{webhook_id}", hooks())
+        .route("/v1/hooks/{webhook_id}/{secret}", hooks())
         .route("/healthz", get(healthz).fallback(not_found))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(axum::middleware::map_response(no_store))
+        .layer(axum::middleware::map_response(last_of_connection))
         .with_state(state)
 }
 
@@ -106,6 +138,13 @@ pub fn isolated_webhook_router(
 pub async fn no_store(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// One request per connection, so a connection's limited life never cuts into a later request.
+async fn last_of_connection(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     response
 }
 
@@ -160,20 +199,7 @@ fn spawn_listener(
                     return None;
                 }
             };
-            let handle = tokio::spawn(async move {
-                if let Err(err) = axum::serve(
-                    listener,
-                    router.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .await
-                {
-                    tracing::warn!(
-                        error_kind = %err.kind(),
-                        "isolated webhook listener stopped"
-                    );
-                }
-            });
-            Some(handle)
+            Some(tokio::spawn(serve_tcp(listener, router)))
         }
         #[cfg(unix)]
         WebhookListenAddr::Unix(path) => {
@@ -187,16 +213,26 @@ fn spawn_listener(
                     return None;
                 }
             };
-            let handle = tokio::spawn(async move {
-                if let Err(err) = axum::serve(listener, router.into_make_service()).await {
-                    tracing::warn!(
-                        error_kind = %err.kind(),
-                        "isolated webhook listener stopped"
-                    );
-                }
-            });
-            Some(handle)
+            Some(tokio::spawn(async move {
+                let service = router.into_make_service();
+                stopped(axum::serve(bounded(listener), service).await);
+            }))
         }
+    }
+}
+
+fn bounded<L: Listener>(listener: L) -> BoundedConnections<L> {
+    BoundedConnections::new(listener, MAX_CONNECTIONS, CONNECTION_LIFE)
+}
+
+async fn serve_tcp(listener: tokio::net::TcpListener, router: Router) {
+    let service = router.into_make_service_with_connect_info::<PeerIp>();
+    stopped(axum::serve(bounded(listener), service).await);
+}
+
+fn stopped(result: std::io::Result<()>) {
+    if let Err(err) = result {
+        tracing::warn!(error_kind = %err.kind(), "isolated webhook listener stopped");
     }
 }
 
@@ -261,72 +297,190 @@ async fn healthz() -> Response {
 }
 
 async fn not_found(uri: axum::http::Uri) -> StatusCode {
-    if uri.path().starts_with("/v1/hooks/")
-        && (!has_valid_percent_encoding(uri.path())
-            || uri.query().is_some_and(|q| !has_valid_percent_encoding(q)))
-    {
+    if uri.path().starts_with("/v1/hooks/") && !readable_address(&uri) {
         return StatusCode::BAD_REQUEST;
     }
     StatusCode::NOT_FOUND
 }
 
-async fn ingress(
-    State(state): State<ListenerState>,
-    HookId(params): HookId<HashMap<String, String>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    request: Request,
-) -> Response {
-    if !has_valid_percent_encoding(request.uri().path())
-        || request
-            .uri()
-            .query()
-            .is_some_and(|q| !has_valid_percent_encoding(q))
-    {
-        return StatusCode::BAD_REQUEST.into_response();
+type Peer = Option<Extension<ConnectInfo<PeerIp>>>;
+
+/// What a request says before its body is read.
+struct Head {
+    params: HashMap<String, String>,
+    headers: HeaderMap,
+    query: Option<String>,
+    source_ip: Option<String>,
+}
+
+impl Head {
+    fn new(params: HashMap<String, String>, peer: Peer, request: &Request) -> Self {
+        Self {
+            params,
+            headers: request.headers().clone(),
+            query: request.uri().query().map(str::to_owned),
+            source_ip: peer.map(|Extension(ConnectInfo(PeerIp(ip)))| ip.to_string()),
+        }
     }
-    let source_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip().to_string());
-    let headers = request.headers().clone();
-    let query = request.uri().query().map(str::to_owned);
-    // Headers are refused before the body is read; the request is built from them again once it is.
-    let build = |body| {
-        inbound_request(
-            params.get("webhook_id").cloned().unwrap_or_default(),
-            params.get("secret").cloned(),
+
+    /// The gateway's request, or None for one that is a 400 (see [inbound_request]).
+    fn inbound(&self, body: Vec<u8>) -> Option<InboundWebhookRequest> {
+        let headers = &self.headers;
+        let mut inbound = inbound_request(
+            self.webhook_id().to_owned(),
+            self.params.get("secret").cloned(),
             headers.iter().map(|(n, v)| (n.as_str(), v.to_str().ok())),
-            query.as_deref(),
+            self.query.as_deref(),
             body,
-        )
-    };
-    if build(Vec::new()).is_none() {
-        return StatusCode::BAD_REQUEST.into_response();
+        )?;
+        inbound.source_ip = self.source_ip.clone();
+        Some(inbound)
     }
-    if content_length_exceeds(&headers, state.max_body_bytes) {
-        return payload_too_large();
+
+    fn webhook_id(&self) -> &str {
+        self.params.get("webhook_id").map_or("", String::as_str)
     }
-    let limit = state.max_body_bytes;
-    let body = request.into_limited_body();
-    let bytes = match axum::body::to_bytes(body, limit).await {
-        Ok(bytes) => bytes,
-        Err(_) => return payload_too_large(),
-    };
-    let Some(mut inbound) = build(bytes.to_vec()) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    inbound.source_ip = source_ip;
-    let gateway = Arc::clone(&state.gateway);
-    let joined = tokio::task::spawn_blocking(move || verify_synced(&gateway, inbound)).await;
-    match joined {
-        Ok(result) => edge_http(&result),
-        Err(_) => edge_http(&Err(WebhookGatewayError::Storage("listener"))),
+
+    /// Answer a request that can not be verified, and keep it for the webhook's owner.
+    async fn refuse(
+        &self,
+        state: &ListenerState,
+        method: &'static str,
+        status: StatusCode,
+        reason: &'static str,
+    ) -> Response {
+        let gateway = Arc::clone(&state.gateway);
+        let webhook_id = self.webhook_id().to_owned();
+        let headers: std::collections::BTreeMap<String, String> = (self.headers.iter())
+            .map(|(name, value)| {
+                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                (name.as_str().to_owned(), value)
+            })
+            .collect();
+        let kept = tokio::task::spawn_blocking(move || {
+            gateway.audit_early_refusal(&EarlyRefusal {
+                webhook_id: &webhook_id,
+                http_status: status.as_u16(),
+                method,
+                body_bytes: declared_length(&headers),
+                headers,
+                reason,
+            });
+        });
+        if kept.await.is_err() {
+            tracing::warn!("refused webhook request not recorded");
+        }
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return payload_too_large();
+        }
+        status.into_response()
     }
 }
 
-fn verify_synced(
+/// The body length a refused request announced; its body was not read.
+fn declared_length(headers: &std::collections::BTreeMap<String, String>) -> u64 {
+    headers
+        .get("content-length")
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0)
+}
+
+const MALFORMED: &str = "the request has a malformed address or a repeated or unreadable header";
+
+async fn ingress(
+    State(state): State<ListenerState>,
+    HookId(params): HookId<HashMap<String, String>>,
+    peer: Peer,
+    request: Request,
+) -> Response {
+    // A saturated listener does no work at all for the request, not even to keep it.
+    let Ok(_place) = Arc::clone(&state.in_flight).try_acquire_owned() else {
+        return busy();
+    };
+    let readable = readable_address(request.uri());
+    let head = Head::new(params, peer, &request);
+    // Headers are refused before the body is read; the request is built from them again once it is.
+    if !readable || head.inbound(Vec::new()).is_none() {
+        return head
+            .refuse(&state, "POST", StatusCode::BAD_REQUEST, MALFORMED)
+            .await;
+    }
+    const TOO_LARGE: &str = "the body is larger than this listener takes";
+    let limit = state.max_body_bytes;
+    if content_length_exceeds(&head.headers, limit) {
+        return head
+            .refuse(&state, "POST", StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE)
+            .await;
+    }
+    let body = axum::body::to_bytes(request.into_limited_body(), limit);
+    let bytes = match tokio::time::timeout(BODY_TIME, body).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
+            return head
+                .refuse(&state, "POST", StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE)
+                .await;
+        }
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    let Some(inbound) = head.inbound(bytes.to_vec()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let gateway = Arc::clone(&state.gateway);
+    let joined = tokio::task::spawn_blocking(move || receive_synced(&gateway, &inbound)).await;
+    match joined.unwrap_or(Err(WebhookGatewayError::Storage("listener"))) {
+        Ok(WebhookIngressReceipt {
+            challenge: Some(reply),
+            ..
+        }) => reply.into_response(),
+        result => edge_http(&result.map(|receipt| receipt.decision)),
+    }
+}
+
+/// GET on a webhook's address: answered only for one that was given a verify token, 404 otherwise.
+async fn address_check(
+    State(state): State<ListenerState>,
+    HookId(params): HookId<HashMap<String, String>>,
+    peer: Peer,
+    request: Request,
+) -> Response {
+    let Ok(_place) = Arc::clone(&state.in_flight).try_acquire_owned() else {
+        return busy();
+    };
+    if !readable_address(request.uri()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(inbound) = Head::new(params, peer, &request).inbound(Vec::new()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let gateway = Arc::clone(&state.gateway);
+    let joined = tokio::task::spawn_blocking(move || gateway.answer_get_challenge(&inbound)).await;
+    match joined.unwrap_or(Err(WebhookGatewayError::Storage("listener"))) {
+        Ok(reply) => reply.into_response(),
+        Err(WebhookGatewayError::UnknownEndpoint) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => edge_http(&Err(err)),
+    }
+}
+
+fn readable_address(uri: &axum::http::Uri) -> bool {
+    has_valid_percent_encoding(uri.path()) && uri.query().is_none_or(has_valid_percent_encoding)
+}
+
+fn busy() -> Response {
+    let retry = HeaderValue::from(PUBLIC_WEBHOOK_RETRY_AFTER_SECS);
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, retry)],
+        Json(json!({"error": "busy", "retryable": true})),
+    )
+        .into_response()
+}
+
+fn receive_synced(
     gateway: &WebhookIngressGateway,
-    inbound: InboundWebhookRequest,
-) -> Result<WebhookIngressDecision, WebhookGatewayError> {
+    inbound: &InboundWebhookRequest,
+) -> Result<WebhookIngressReceipt, WebhookGatewayError> {
     gateway.sync_endpoint_from_store(&inbound.webhook_id)?;
-    gateway.verify_delivery(&inbound)
+    gateway.receive(inbound)
 }
 
 fn content_length_exceeds(headers: &HeaderMap, cap: usize) -> bool {
