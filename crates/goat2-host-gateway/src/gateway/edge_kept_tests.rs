@@ -727,21 +727,43 @@ fn a_name_that_was_used_again_does_not_end_the_event_that_waits() {
     }
 }
 
-/// A version from before this memory left only its replay keys. They are carried over once.
-#[test]
-fn what_ran_before_the_update_does_not_run_again() {
-    for webhook in ["github", "vercel", "body-hmac", "stripe", "standard"] {
-        let mut hub = Hub::new();
-        assert_eq!(hub.direct(&hub.delivery(webhook)), Accepted, "{webhook}");
-        run_everything(&hub);
-        rusqlite::Connection::open(hub.store.path())
+impl Hub {
+    /// The Hub ran until now with a version from before this memory, which left only its replay keys. Now it is updated.
+    fn update(&mut self) {
+        rusqlite::Connection::open(self.store.path())
             .unwrap()
             .execute_batch(
                 "DROP TABLE webhook_relay_seen; DROP TABLE webhook_relay_forgotten; \
                  DELETE FROM gateway_migration_state;",
             )
             .unwrap();
-        (hub.store, hub.ingress) = Hub::open(&hub.dir, &hub.now);
+        (self.store, self.ingress) = Hub::open(&self.dir, &self.now);
+    }
+}
+
+/// The older version ran the second one while the first one waited.
+#[test]
+fn what_ran_before_the_update_does_not_end_an_older_event_that_waits() {
+    let mut hub = Hub::new();
+    let first = hub.delivery("unsigned-time");
+    hub.pass(2 * HOUR_MS);
+    let second = hub.delivery("unsigned-time");
+    assert_eq!(hub.direct(&second), Accepted);
+    hub.update();
+    hub.pass(HOUR_MS);
+    assert_eq!(hub.answer(&first, "whbuf-1"), MAY_HAVE_RUN);
+    assert_eq!(hub.store(&second, "whbuf-2"), WebhookEdgeAck::Duplicate);
+    assert_eq!(hub.pending(), 1);
+}
+
+/// The replay keys are carried over once.
+#[test]
+fn what_ran_before_the_update_does_not_run_again() {
+    for webhook in ["github", "vercel", "body-hmac", "stripe", "standard"] {
+        let mut hub = Hub::new();
+        assert_eq!(hub.direct(&hub.delivery(webhook)), Accepted, "{webhook}");
+        run_everything(&hub);
+        hub.update();
         // As late as the sender may repeat it, and then past every replay key.
         hub.pass(if webhook == "standard" { 23 } else { 71 } * HOUR_MS);
         let retry = hub.delivery(webhook);

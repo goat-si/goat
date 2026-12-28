@@ -189,7 +189,7 @@ The commands and results on the final commit are in the pull request body. What 
 | No `429` from what is remembered, and a limit for it | `what_relays_delivered_never_blocks_an_endpoint_and_stays_bounded` |
 | Straight to the Hub, then late, and the other way round after a new secret | `a_request_the_hub_took_itself_does_not_run_again_as_a_kept_one`, `a_kept_request_that_ran_does_not_run_again_at_the_hubs_own_address` |
 | A repeat after three days that waits three more | `a_late_retry_that_then_waited_for_days_is_the_same_event` |
-| A name used again while the first event waits, and what ran before the update | `a_name_that_was_used_again_does_not_end_the_event_that_waits`, `what_ran_before_the_update_does_not_run_again` |
+| A name used again while the first event waits, and what ran before the update | `a_name_that_was_used_again_does_not_end_the_event_that_waits`, `what_ran_before_the_update_does_not_run_again`, `what_ran_before_the_update_does_not_end_an_older_event_that_waits` |
 | Same body again after its window, without a signed time | `a_body_that_comes_again_after_its_window_is_a_new_delivery` |
 | What was dropped, for signatures without a time and for event ids | `a_forgotten_request_without_a_signed_time_does_not_run_again`, `a_forgotten_event_id_does_not_let_the_event_run_again` |
 | No duplicate for one that never ran | `a_delivery_that_never_ran_is_not_called_a_duplicate_after_a_move`, `a_relay_id_outlives_everything_else_and_is_never_dropped_silently` |
@@ -247,4 +247,7 @@ this change against a new host (the shapes are compared, the old binaries were n
 13. A request signed with a secret whose grace is over when the Hub returns is refused with `401` and deleted at the relay
     (W10). The owner sees it among the refused requests.
 14. Replay keys carried over by the update (W18c) hold the signature of the secret of that time. If the owner also changes the
-    secret within three days after it, a late repeat of an untimed request without a sender id can run again.
+    secret within three days after it, a late repeat of an untimed request without a sender id can run again. Closing this
+    would set aside every kept delivery of those webhooks for three days after the update.
+15. They are carried over once. What an older version runs on the same database after that, after a rollback or because its
+    process was not stopped before the new one started, has only replay keys, and a late repeat of it can run again.

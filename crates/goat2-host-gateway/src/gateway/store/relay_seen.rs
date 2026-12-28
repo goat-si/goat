@@ -99,20 +99,21 @@ impl Seen<'_> {
         {
             return Ok(true);
         }
+        // A kept one is also looked up under the keys that depend on the secret. Those have rows only from before the
+        // update (adopt_replay_keys), and stand for the same content.
+        let content = self.keys.iter().find(|k| !k.key.starts_with(SENDER_ID));
+        let by_secret = (replay_keys.iter())
+            .filter(|(key, _)| relay_key.is_some() && self.keys.iter().all(|k| k.key != *key))
+            .filter_map(|(key, _)| content.map(|content| (key, content)));
         let mut unknown = false;
-        for SeenKey {
-            key,
-            window_ms,
-            unique,
-        } in &self.keys
-        {
+        for (key, of) in self.keys.iter().map(|k| (&k.key, k)).chain(by_secret) {
             match seen_at(key)? {
                 // The name came again for another delivery while this one waited. Whether this one ran before that is
                 // not known: a name has one row.
                 Some(at)
                     if relay_key.is_some()
-                        && !unique
-                        && at > arrived.saturating_add(ms(*window_ms)?) =>
+                        && !of.unique
+                        && at > arrived.saturating_add(ms(of.window_ms)?) =>
                 {
                     unknown = true;
                 }
@@ -122,12 +123,6 @@ impl Seen<'_> {
         }
         if relay_key.is_none() {
             return Ok(false);
-        }
-        // The ones that depend on the secret have rows only from before the update (adopt_replay_keys).
-        let mut others =
-            (replay_keys.iter()).filter(|(key, _)| self.keys.iter().all(|k| k.key != *key));
-        if others.try_fold(false, |ran, (key, _)| Ok(ran || seen_at(key)?.is_some()))? {
-            return Ok(true);
         }
         let forgotten = Forgotten::load(tx, webhook)?;
         unknown |= forgotten.relay_ids.is_some_and(|at| arrived <= at);
@@ -292,7 +287,8 @@ fn trim(tx: &Connection, webhook: &str, keep: i64) -> Result<(), GatewayStoreErr
 }
 
 /// Once, when this memory is new to a database: what ran until then is known only by its replay keys. A repeat of it may
-/// arrive at a relay until such a key ends, and wait there from then on.
+/// arrive at a relay until such a key ends, and wait there from then on. When it arrived itself is not known. Its end
+/// stands for that, so only a repeat from after it ran counts as certain.
 pub(super) fn adopt_replay_keys(conn: &mut Connection) -> Result<(), GatewayStoreError> {
     let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
     let first = sql(tx.execute(
