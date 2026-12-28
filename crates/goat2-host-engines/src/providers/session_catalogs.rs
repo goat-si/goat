@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    ProviderInstance, Providers, State, WorkspaceInventory, catalog_cache, refresh, settings,
+    ProviderInstance, Providers, State, WorkspaceInventory, account_select, catalog_cache,
+    live_skills, refresh, settings,
 };
 use crate::ProvidersHost;
 
@@ -488,8 +489,9 @@ fn save_early_reports(state: &mut State, instance_id: &str) {
 }
 
 /// Shows the confirmed account's saved lists. A folder that already has a row keeps it: that row
-/// is newer.
+/// is newer. The person can have stopped trusting a folder since its list was saved.
 fn show_saved(state: &mut State, instance_id: &str) {
+    let driver = account_select::driver_of(state, instance_id);
     let saved = state.session_catalogs.confirmed(instance_id);
     if saved.is_empty() {
         return;
@@ -503,18 +505,22 @@ fn show_saved(state: &mut State, instance_id: &str) {
     let mut shown: Vec<_> = saved
         .iter()
         .filter(|catalog| !rows.iter().any(|row| row.snapshot.cwd == catalog.cwd))
-        .map(|catalog| WorkspaceInventory {
-            snapshot: ServerProviderWorkspaceSnapshot {
-                cwd: catalog.cwd.clone(),
-                checked_at: catalog.checked_at.clone(),
-                slash_commands: catalog.commands.clone(),
-                slash_commands_pending: None,
-                skills: catalog.skills.clone(),
-            },
-            commands_inherited: false,
-            skills_inherited: catalog.skills.is_empty(),
-            skills_from_session: true,
-            host_skills: host_skills.clone(),
+        .map(|catalog| {
+            let mut skills = catalog.skills.clone();
+            live_skills::drop_distrusted(&mut skills, driver.as_deref(), &catalog.cwd);
+            WorkspaceInventory {
+                commands_inherited: false,
+                skills_inherited: live_skills::says_nothing(&skills),
+                skills_from_session: true,
+                host_skills: host_skills.clone(),
+                snapshot: ServerProviderWorkspaceSnapshot {
+                    cwd: catalog.cwd.clone(),
+                    checked_at: catalog.checked_at.clone(),
+                    slash_commands: catalog.commands.clone(),
+                    slash_commands_pending: None,
+                    skills,
+                },
+            }
         })
         .collect();
     shown.append(rows);

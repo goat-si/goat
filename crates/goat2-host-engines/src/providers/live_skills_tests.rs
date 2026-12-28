@@ -7,6 +7,7 @@ use goat2_host_kit::workspace_policy::WorkspacePolicies;
 use goat2_host_store::{LaneAStore, ThreadStore};
 
 use super::super::*;
+use super::drop_distrusted;
 use crate::engine::fake::{FakeEngine, FakeScript};
 
 #[derive(Clone)]
@@ -154,4 +155,18 @@ async fn a_distrusted_workspace_offers_no_grok_skills_of_its_own() {
     assert_eq!(host.report("grok", &cwd, skills()), ["mine"]);
     let trusted = host.report("grok", "/elsewhere", vec![skill("theirs", Some("project"))]);
     assert_eq!(trusted, ["theirs"]);
+
+    // Where a skill comes from has to be said: `skill:<name>` commands say nothing.
+    let mut skills = vec![
+        skill("unknown", None),
+        skill("custom", Some("custom")),
+        skill("plugin", Some("plugin")),
+        skill("builtin", Some("builtin")),
+    ];
+    let mut of_claude = skills.clone();
+    drop_distrusted(&mut skills, Some(ACP_REGISTRY), &cwd);
+    let names: Vec<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
+    assert_eq!(names, ["plugin", "builtin"]);
+    drop_distrusted(&mut of_claude, Some("claudeAgent"), &cwd);
+    assert_eq!(of_claude.len(), 4);
 }

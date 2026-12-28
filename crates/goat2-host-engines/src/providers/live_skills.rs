@@ -5,11 +5,13 @@ use std::path::Path;
 use goat2_contracts::ServerProviderSkill;
 use goat2_host_kit::workspace_policy::for_path;
 
-use super::WorkspaceInventory;
+use super::{ACP_REGISTRY, WorkspaceInventory};
+use crate::engine::acp::{ANTIGRAVITY, FX, GROK};
 
-/// Drivers whose workspace check leaves out the skills of a workspace the person does not trust. Their
-/// sessions still list those.
-const TRUST_CHECKED_DRIVERS: &[&str] = &["grok", "fx"];
+/// Drivers whose sessions also list the skills of the workspace they run in.
+const WORKSPACE_SKILL_DRIVERS: &[&str] = &[GROK, FX, ANTIGRAVITY, ACP_REGISTRY];
+/// Scopes that are not the workspace. Any other one, or none, can be.
+const OUTSIDE_SCOPES: &[&str] = &["user", "builtin", "plugin"];
 
 /// Whether a report leaves the skills open: an agent that lists only commands reports none.
 pub(super) fn says_nothing(skills: &[ServerProviderSkill]) -> bool {
@@ -25,20 +27,21 @@ pub(super) fn take_report(item: &mut WorkspaceInventory, skills: &[ServerProvide
     }
 }
 
-/// Leaves out what the workspace check of the same driver leaves out.
+/// In a workspace the person does not trust, keeps only skills known to come from elsewhere.
 pub(super) fn drop_distrusted(
     skills: &mut Vec<ServerProviderSkill>,
     driver: Option<&str>,
     cwd: &str,
 ) {
-    if !driver.is_some_and(|driver| TRUST_CHECKED_DRIVERS.contains(&driver)) {
+    if !driver.is_some_and(|driver| WORKSPACE_SKILL_DRIVERS.contains(&driver)) {
         return;
     }
     let distrusted = |path: &Path| for_path(path).untrusted_project;
     let workspace = distrusted(Path::new(cwd));
     skills.retain(|skill| {
         let path = Path::new(&skill.path);
-        let theirs = workspace && skill.scope.as_deref() == Some("project");
+        let outside = (skill.scope.as_deref()).is_some_and(|s| OUTSIDE_SCOPES.contains(&s));
+        let theirs = workspace && !outside;
         !(theirs || path.is_absolute() && distrusted(path))
     });
 }

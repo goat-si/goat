@@ -23,7 +23,11 @@ person marked as untrusted offers no skills of its own.
   the plain name wins over the prefixed one.
 - **Trust** is a predicate the host passes to the fx and Grok drivers, because `goat2-engine-acp` (layer 0)
   cannot depend on `goat2-host-kit` (layer 1). Without it a workspace counts as untrusted. Grok then runs
-  `grok inspect` from the home folder, so it reads nothing in the workspace.
+  `grok inspect` from the home folder, so it reads nothing in the workspace, and not at all when the home
+  folder is untrusted too. fx skills that link into an untrusted workspace are left out.
+- **Session lists in an untrusted workspace** keep only skills whose scope is `user`, `builtin` or
+  `plugin`, for Grok, fx, Antigravity and registry agents. A skill without a scope can come from the
+  workspace. Lists saved before a restart are filtered again when they are shown.
 - **An empty skill list of a session** says nothing about skills, since many agents only list commands. The
   row then keeps the list of the workspace check, or the machine's.
 - **Antigravity plugins** are linked into the isolated profile beside the skills. A plugin brings its own
