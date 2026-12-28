@@ -22,6 +22,7 @@ use crate::catalog::{
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::media::Image;
+use crate::steer::SteerIntake;
 use crate::usage::AsideUsageSummary;
 
 /// Longest wait of the catalog probe for Remote Control and for its billing reply, which can take 15 s. The
@@ -91,6 +92,7 @@ pub struct RemoteTurnRequest<'a> {
     pub cancel_rx: watch::Receiver<bool>,
     pub updates_tx: mpsc::UnboundedSender<Value>,
     pub suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,
+    pub(crate) steers: SteerIntake,
 }
 
 #[derive(Clone)]

@@ -401,11 +401,12 @@ impl WorkLedger {
 
     /// The worker's run ended. `reported` = its result reached the bot: the work is done and
     /// leaves the ledger. Otherwise it waits for the report ([Self::reported]) until the
-    /// watchdog's silent-death grace runs out. Either way its lane is free.
-    pub fn ended(&mut self, thread: &ThreadId, reported: bool, now_ms: i64) -> Option<Promotion> {
-        let i = self.live_index(thread)?;
-        let bot = self.entries[i].bot_id.clone();
-        let held_lane = self.entries[i].state == WorkState::Running;
+    /// watchdog's silent-death grace runs out. Either way its lane is free. Returns whether the
+    /// worker held one.
+    pub fn ended(&mut self, thread: &ThreadId, reported: bool, now_ms: i64) -> bool {
+        let Some(i) = self.live_index(thread) else {
+            return false;
+        };
         if reported {
             self.entries.remove(i);
         } else {
@@ -416,11 +417,7 @@ impl WorkLedger {
             e.asks_unread = false;
             e.waiting_usage_limit = false;
         }
-        if held_lane {
-            self.promote(&bot, now_ms)
-        } else {
-            None
-        }
+        true
     }
 
     /// The report of the worker's run `run_id` (None: a run the ledger never knew the id of)
@@ -436,20 +433,19 @@ impl WorkLedger {
     }
 
     /// The worker's thread is gone (deleted).
-    pub fn removed(&mut self, thread: &ThreadId, now_ms: i64) -> Option<Promotion> {
+    pub fn removed(&mut self, thread: &ThreadId, now_ms: i64) -> bool {
         self.ended(thread, false, now_ms)
     }
 
     /// The worker's work can never go on (#5893): its thread was archived, or its workspace
     /// preparation failed for good (nothing reached the agent and no Retry is offered). Its live
-    /// entry leaves the ledger: its lane goes to the next queued piece and a new request for its
-    /// key starts afresh instead of joining it (JOINED_NOTE). An earlier run of it that ended and
+    /// entry leaves the ledger and a new request for its key starts afresh instead of joining it (JOINED_NOTE). An earlier run of it that ended and
     /// still waits for its report keeps its own entry and its silent-death watch.
-    pub fn dismissed(&mut self, thread: &ThreadId, now_ms: i64) -> Option<Promotion> {
+    pub fn dismissed(&mut self, thread: &ThreadId, now_ms: i64) -> bool {
         self.ended(thread, true, now_ms)
     }
 
-    /// The local workers of `bot`'s queued or running work on `work_key`: the ones a new
+    /// The local workers of `bot`'s running work on `work_key`: the ones a new
     /// request for that key would join, checked with [Self::dismissed] first.
     pub fn live_workers(&self, bot: &BotId, work_key: &str) -> Vec<ThreadId> {
         let key = normalize_work_key(work_key);
@@ -459,35 +455,30 @@ impl WorkLedger {
                 &e.bot_id == bot
                     && e.work_key == key
                     && e.remote.is_none()
-                    && matches!(e.state, WorkState::Queued | WorkState::Running)
+                    && e.state == WorkState::Running
             })
             .filter_map(|e| e.thread_id.clone())
             .collect()
     }
 
     /// The person stopped work: its key is blocked for `config.stop_cooldown_ms`. With
-    /// `thread`, only that worker's queued or running entry leaves the ledger (another worker
+    /// `thread`, only that worker's running entry leaves the ledger (another worker
     /// on the same key stays tracked, and an earlier run of this worker that ended and still
     /// waits for its report keeps waiting: its silent-death watch is not the stopped run's);
-    /// without, every piece of the key does. Each lane freed goes to the next queued piece.
+    /// without, every piece of the key does.
     pub fn stop_by_person(
         &mut self,
         bot: &BotId,
         work_key: &str,
         thread: Option<&ThreadId>,
         now_ms: i64,
-    ) -> Vec<Promotion> {
+    ) {
         let key = normalize_work_key(work_key);
         self.block(bot, &key, now_ms);
-        let before = self.running(bot);
         self.entries.retain(|e| match thread {
             Some(t) => e.thread_id.as_ref() != Some(t) || e.state == WorkState::Ended,
             None => !(&e.bot_id == bot && e.work_key == key),
         });
-        let freed = before.saturating_sub(self.running(bot));
-        (0..freed)
-            .map_while(|_| self.promote(bot, now_ms))
-            .collect()
     }
 
     /// The person resumed work they stopped: the key is no longer blocked.

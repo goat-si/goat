@@ -82,3 +82,39 @@ fn text_after_the_authors_words_never_completes_a_skill() {
     assert_eq!(sent("$", "$docs now"), "$docs now");
     assert_eq!(sent("$do", "$docs now"), "$docs now");
 }
+
+#[tokio::test]
+async fn aside_native_skill_snapshot_returns_advertised_skills_and_skips_non_aside_and_goat_prefix()
+{
+    let (mut shared, _events) = test_shared();
+    Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::aside::Aside::default());
+    shared.state().available_commands = Some(vec![
+        json!({"name": "proactive", "description": "Toggle Ultrabrowse"}),
+        json!({"name": "$Deep-Research", "description": "Research a topic", "_meta": {"scope": "builtin"}}),
+        json!({"name": "$writer:draft", "description": "Draft prose", "_meta": {"scope": "agent"}}),
+        json!({"name": "$goat:internal", "description": "Must never shadow GOAT prefix"}),
+        json!({"name": "$GOAT:upper", "description": "Case-insensitive GOAT prefix guard"}),
+    ]);
+    let session = AcpSession { shared };
+    let snapshot = EngineSession::native_skill_snapshot(&session)
+        .await
+        .expect("snapshot ok")
+        .expect("aside returns snapshot");
+    let names: Vec<&str> = snapshot.0.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Deep-Research", "deep-research", "writer:draft"]);
+
+    // Non-Aside ACP drivers retain Ok(None) so host skill injection is unchanged.
+    let (other_shared, _events) = test_shared();
+    other_shared.state().available_commands = Some(vec![
+        json!({"name": "$deep-research", "description": "Research"}),
+    ]);
+    let other = AcpSession {
+        shared: other_shared,
+    };
+    assert!(
+        EngineSession::native_skill_snapshot(&other)
+            .await
+            .expect("ok")
+            .is_none()
+    );
+}

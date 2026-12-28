@@ -125,9 +125,10 @@ pub(super) fn with_file_commands(
 }
 
 /// Drivers whose engine runs a `$name` from its own list natively (Claude, v1
-/// ClaudeSkillDispatch.ts:23-35 over the provider's skills; Codex, its `skills/list`), so their
-/// own skills win a name on the row; for every other driver the host's skills win.
-const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent", "codex"];
+/// ClaudeSkillDispatch.ts:23-35 over the provider's skills; Codex, its `skills/list`; Aside, its
+/// advertised `$skill` commands), so their own skills win a name on the row; for every other driver
+/// the host's skills win.
+const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent", "codex", "aside"];
 
 /// A row's (or workspace snapshot's) skills: the host's and the driver's own, with the side that
 /// owns a name on this driver's send path first.

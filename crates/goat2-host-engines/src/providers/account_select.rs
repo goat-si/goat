@@ -10,8 +10,10 @@ use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
-    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account,
-    worth_showing,
+    HealthFile, choose, classify, evaluate, is_api_key, is_limit, worth_showing,
+};
+use super::account_identity::{
+    AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, match_account, same_account,
 };
 use super::*;
 
@@ -54,6 +56,7 @@ pub(super) fn note_sign_in(
 ) {
     let id = instance.instance_id.as_str();
     sign_in_check::forget_if_contradicted(state, id, auth);
+    sign_in_check::note_check(state, id, auth);
     if auth.status != ServerProviderAuthStatus::Authenticated {
         return;
     }
@@ -133,6 +136,59 @@ fn sibling_with<'a>(
             })
         })
         .map(|other| other.instance_id.as_str())
+}
+
+/// Whether instance is signed in to the expected account, as far as the host knows for certain.
+pub(super) fn match_instance(
+    state: &State,
+    instance: &ProviderInstance,
+    expected: &AccountExpectation,
+) -> AccountMatchOutcome {
+    match sign_in_check::confirmed_sign_in(state, &instance.instance_id) {
+        Ok(sign_in) => match_sign_in(state, instance, expected, sign_in),
+        Err(reason) => AccountMatchOutcome::IdentityUnconfirmed {
+            instance_id: instance.instance_id.clone(),
+            reason,
+        },
+    }
+}
+
+/// [match_account] for an instance among the others of its provider. An address alone does not say which of its
+/// workspaces is meant, so it is not enough while another instance has the same address, or had it when it was last
+/// read, and is not known to be the same account.
+pub(super) fn match_sign_in(
+    state: &State,
+    instance: &ProviderInstance,
+    expected: &AccountExpectation,
+    sign_in: SignIn<'_>,
+) -> AccountMatchOutcome {
+    let id = instance.instance_id.as_str();
+    let outcome = match_account(&instance.driver, id, expected, sign_in);
+    let matched =
+        |outcome: &AccountMatchOutcome| matches!(outcome, AccountMatchOutcome::Matched { .. });
+    if !matched(&outcome) || expected.names_account_id() {
+        return outcome;
+    }
+    let several = state
+        .instances
+        .iter()
+        .filter(|other| other.instance_id != id && same_provider(instance, other))
+        .filter_map(|other| {
+            let id = other.instance_id.as_str();
+            let known = sign_in_check::confirmed_sign_in(state, id).ok();
+            known.or_else(|| sign_in_check::last_sign_in(state, id))
+        })
+        .any(|other| {
+            matched(&match_account(&instance.driver, id, expected, other))
+                && !same_account(&instance.driver, sign_in, other)
+        });
+    if several {
+        return AccountMatchOutcome::IdentityUnconfirmed {
+            instance_id: id.to_owned(),
+            reason: UnconfirmedReason::SeveralWorkspaces,
+        };
+    }
+    outcome
 }
 
 /// Whether an account's catalog has model. A list that is empty (not checked yet) or that names models in
@@ -326,6 +382,36 @@ impl Providers {
         sibling_with(&state, own, new, state.instances.iter()).map(str::to_owned)
     }
 
+    /// The entry of selector's provider that is signed in to the expected account, one that is on before one that is
+    /// off. That nobody has the account is said only when every entry is confirmed as another one.
+    pub fn find_expected_account(
+        &self,
+        selector: &AccountSelector,
+        expected: &AccountExpectation,
+    ) -> AccountMatchOutcome {
+        let state = self.locked();
+        let (on, off): (Vec<_>, Vec<_>) = state
+            .instances
+            .iter()
+            .filter(|i| is_of(selector, i))
+            .partition(|i| i.enabled);
+        let mut unconfirmed = None;
+        for instance in on.into_iter().chain(off) {
+            match match_instance(&state, instance, expected) {
+                AccountMatchOutcome::Mismatch { .. } => {}
+                several @ AccountMatchOutcome::IdentityUnconfirmed {
+                    reason: UnconfirmedReason::SeveralWorkspaces,
+                    ..
+                } => return several,
+                other @ AccountMatchOutcome::IdentityUnconfirmed { .. } => {
+                    unconfirmed.get_or_insert(other);
+                }
+                found => return found,
+            }
+        }
+        unconfirmed.unwrap_or(AccountMatchOutcome::Mismatch { instance_id: None })
+    }
+
     /// The accounts of selector's provider that a session may use: on, allowed on this host, installed and not
     /// failing. One not checked yet counts as open. One that a limit closes is listed also when its check failed,
     /// so the search still ends at it ([choose]).
@@ -412,6 +498,8 @@ impl Providers {
             .iter()
             .filter(|(_, p)| p.auth.status == ServerProviderAuthStatus::Authenticated)
             .map(|(id, _)| id.clone())
+            // Its row can be of the account before.
+            .filter(|id| !sign_in_check::is_signing_in(&state, id))
             .collect()
     }
 

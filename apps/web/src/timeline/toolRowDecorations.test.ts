@@ -254,7 +254,7 @@ describe("toolRowDecorationsByItem", () => {
   });
 });
 
-it("keeps only Antigravity decisions and prefers the completed audit for a reused tool id", () => {
+it("extracts valid autoReview decisions across all drivers and prefers the completed audit for a reused tool id", () => {
   const native = (autoReview: string, driver = "antigravity") => ({
     nativeItemRef: { driver, nativeId: "call", strength: "weak", autoReview },
   });
@@ -264,11 +264,17 @@ it("keeps only Antigravity decisions and prefers the completed audit for a reuse
   });
   const map = toolRowDecorationsByItem([
     completedLine(1, "r1", approved),
-    completedLine(2, "r3", dynamicToolItem("r3", "other", native("approved", "codex"))),
-    completedLine(3, "r4", dynamicToolItem("r4", "unknown", native("untrusted"))),
-  ], [denied, dynamicToolItem("r1", "call", native("escalated")), dynamicToolItem("r5", "new", native("escalated"))]);
+    completedLine(2, "r3", dynamicToolItem("r3", "codex-call", native("approved", "codex"))),
+    completedLine(3, "r4", dynamicToolItem("r4", "claude-call", native("denied", "claudeAgent"))),
+    completedLine(4, "r5", dynamicToolItem("r5", "aside-call", native("escalated", "aside"))),
+    completedLine(5, "r6", dynamicToolItem("r6", "unknown", native("untrusted", "codex"))),
+  ], [denied, dynamicToolItem("r1", "call", native("escalated")), dynamicToolItem("r7", "new", native("escalated", "acpRegistry"))]);
   expect(map.get("call")?.autoReview).toBe("approved");
   expect(map.get(qualifiedItemId("call", "r2"))?.autoReview).toBe("denied");
+  expect(map.get("codex-call")?.autoReview).toBe("approved");
+  expect(map.get("claude-call")?.autoReview).toBe("denied");
+  expect(map.get("aside-call")?.autoReview).toBe("escalated");
   expect(map.get("new")?.autoReview).toBe("escalated");
-  expect(map.size).toBe(3);
+  expect(map.has("unknown")).toBe(false);
+  expect(map.size).toBe(6);
 });

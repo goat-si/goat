@@ -45,7 +45,7 @@ import { answerFromChat } from "../../requests/chatApproval.ts";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending } from "../../providers/ModelChip.tsx";
 import { useMachineProviders } from "../../providers/machineProviders.ts";
 import { useRemoteDeleteArchive, useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../../host/remoteThreadCommands.ts";
-import { followUpModeOf, followUpSendButtonLabels } from "../../host/followUpMode.ts";
+import { followUpModeOf, followUpSendButtonLabels, providerSupportsActiveSteering } from "../../host/followUpMode.ts";
 import { runningWithLiveWork } from "@goat2/client/runtime/state/liveWork";
 import { useAgents } from "../../agents/useAgents.ts";
 import { useProviderUsage } from "../../agents/useProviderUsage.ts";
@@ -359,6 +359,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
+  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || !card || fenced) return false;
@@ -374,7 +376,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       } else setComposerDraftFromTimeline(joined);
       return false;
     }
-    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
+    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running, canPromoteToSteer: providerSupportsActiveSteering(engineProvider) }));
     return true;
   });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
@@ -411,6 +413,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         followUpBehavior,
         running,
         alternateModifier: options?.alternateModifier,
+        canPromoteToSteer: providerSupportsActiveSteering(engineProvider),
       }),
       options?.attachments,
       options?.contextRecords, undefined, options?.quotedMessage,
@@ -677,8 +680,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
-  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
-  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const providerAllowsFork = engineProvider ? supportsProviderFork(engineProvider) : true;
   const canFork = card !== null && !card.sideChatOf && !editing && providerAllowsFork;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
@@ -741,6 +742,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     running: runningPrimary,
     card,
     followUpBehavior,
+    canPromoteToSteer: providerSupportsActiveSteering(engineProvider),
     macPlatform,
     locale,
   });
@@ -753,7 +755,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     planMode: interactionMode === "plan",
   });
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
-  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
+  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton, forceStopping, handleForceStop } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands, providerEntry: engineProvider });
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
   // handlers re-rendered the whole composer on every streamed delta.
   const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
@@ -943,6 +945,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 providerDriver={engineProvider?.driver ?? card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(handleForceStop ? { forceStopping, onForceStop: () => void handleForceStop() } : {})}
                 {...(heldNativeTurnId !== null ? { stoppingHeldTurn, onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId) } : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork} currentCheckoutBranch={currentCheckoutBranch} restoringBranch={restoringBranch}
                 onOpenThread={onOpenThreadKey ?? onStarted} onStopBackgroundWork={handleStopBackgroundWork}

@@ -5,33 +5,23 @@
 
 use super::*;
 
-/// A pure ledger: dismissing a worker frees its lane for the queue and its key starts again.
+/// A pure ledger: dismissing a worker frees its lane and its key starts again.
 #[test]
 fn a_dismissed_worker_frees_its_lane_and_its_key_starts_afresh() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+    let mut l = WorkLedger::default();
     started(&mut l, "b", "PR evidence", "t1", T0);
-    assert_eq!(
-        l.request(req("b", "docs", WorkOrigin::Bot), T0 + 1),
-        Admission::Queued { position: 1 }
-    );
+    started(&mut l, "b", "docs", "t2", T0 + 1);
     assert_eq!(
         l.live_workers(&bot("b"), " pr  EVIDENCE "),
         vec![thread("t1")]
     );
-    let p = l
-        .dismissed(&thread("t1"), T0 + 2)
-        .expect("its lane goes to the queue");
-    assert_eq!(p.work_key, "docs");
+    assert!(l.dismissed(&thread("t1"), T0 + 2));
+    assert_eq!(l.running(&bot("b")), 1, "only the other worker");
     assert!(
         l.entry_for_thread(&thread("t1")).is_none(),
         "no entry is left"
     );
     assert!(l.live_workers(&bot("b"), "PR evidence").is_empty());
-    assert!(l.bind(&bot("b"), "docs", &thread("t2"), T0 + 3));
-    l.set_max_lanes(&bot("b"), 2);
     assert!(
         matches!(
             l.request(req("b", "PR evidence", WorkOrigin::Bot), T0 + 4),
