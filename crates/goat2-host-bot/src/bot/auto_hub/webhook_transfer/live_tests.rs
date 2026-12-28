@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use goat2_host_core::gateway::store::PublicWebhookRoute;
 use goat2_pen_proto::webhook::{
-    AckReason, Answer, Delivery, EdgeAck, HostCommand, HostEvent, Refusal, Registration, Request,
-    ToNode, ToRelay, attach_len, encode_attach,
+    AckReason, Answer, Delivery, EdgeAck, HostCommand, HostEvent, OfflineOffer, PROTOCOL_OFFLINE,
+    Refusal, Registration, Request, ToNode, ToRelay, attach_len, encode_attach,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{mpsc, oneshot};
@@ -72,6 +72,11 @@ struct RelayState {
     routes: HashMap<String, Bound>,
     waiting: HashMap<u32, oneshot::Sender<Sent>>,
     last_delivery: u32,
+    /// The relay is from before kept deliveries, or speaks of them and says there are this many.
+    kept: Option<u32>,
+    not_entitled: bool,
+    /// The last rotation's grace.
+    grace_secs: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -85,14 +90,24 @@ impl RelayState {
     }
 
     fn change(&mut self, node: &str, request: Request) -> Result<Answer, Refusal> {
+        if self.not_entitled {
+            return Err(Refusal::NotEntitled);
+        }
         match request {
             Request::Register { registration } => {
+                assert!(self.kept.is_some() || registration.offline_ttl_secs == 0);
                 registration.validate().map_err(|_| Refusal::Invalid)?;
                 if registration.hub_node_id != node {
                     return Err(Refusal::WrongNode);
                 }
                 if let Some(held) = self.routes.get(&registration.webhook_id) {
-                    if held.registration == registration && held.moving_to.is_none() {
+                    let same = Registration {
+                        offline_ttl_secs: held.registration.offline_ttl_secs,
+                        ..registration.clone()
+                    };
+                    if held.registration == same && held.moving_to.is_none() {
+                        let bound = self.routes.get_mut(&registration.webhook_id).unwrap();
+                        bound.registration = registration;
                         return Ok(Answer::Done);
                     }
                     if held.registration.hub_node_id != node {
@@ -145,7 +160,25 @@ impl RelayState {
                 self.own(node, &webhook_id, hub_epoch)?;
                 self.routes.remove(&webhook_id);
             }
-            Request::Rotate { .. } | Request::Offline { .. } => return Err(Refusal::Invalid),
+            // A relay from before these drops the connection over them.
+            Request::Rotate { .. } | Request::Offline { .. } if self.kept.is_none() => {
+                panic!("sent to a relay that does not know it")
+            }
+            Request::Offline { .. } => {
+                return Ok(Answer::Offline {
+                    ttl_secs: 3600,
+                    items: self.kept.unwrap_or_default(),
+                    bytes: 10,
+                    oldest_received_at_ms: Some(START_MS),
+                });
+            }
+            Request::Rotate {
+                registration,
+                grace_secs,
+            } => {
+                self.grace_secs = Some(grace_secs);
+                return self.change(node, Request::Register { registration });
+            }
             Request::PublishBindUpdate { update } => {
                 if !self.signed_by(node, &update.signing_bytes(), &update.sig) {
                     return Err(Refusal::BadSignature);
@@ -199,15 +232,21 @@ impl TestRelay {
                 message,
             });
         };
-        say(
-            0,
-            ToNode::Welcome {
-                account_id: "acct-1".into(),
-                public_host: HOST.into(),
-                max_body_bytes: 640 << 10,
-                offline: None,
-            },
-        );
+        let _ = events.send(HostEvent::Up {
+            link: 1,
+            relay: "wss://relay.example.com".into(),
+        });
+        let welcome = |offline| ToNode::Welcome {
+            account_id: "acct-1".into(),
+            public_host: HOST.into(),
+            max_body_bytes: 640 << 10,
+            offline,
+        };
+        if self.state().not_entitled {
+            say(0, ToNode::NotEntitled);
+        } else {
+            say(0, welcome(None));
+        }
         let attached = Attached {
             sign_pub,
             events: events.clone(),
@@ -228,6 +267,18 @@ impl TestRelay {
                 let mut body = vec![0; attach_len(header).unwrap()];
                 reader.read_exact(&mut body).await.unwrap();
                 let command: HostCommand = serde_json::from_slice(&body).unwrap();
+                if command.link == 0 {
+                    assert_eq!(command, HostCommand::hello(PROTOCOL_OFFLINE));
+                    if self.state().kept.is_some() {
+                        let offer = OfflineOffer {
+                            max_ttl_secs: 3600,
+                            route_items: 200,
+                            route_bytes: 1 << 24,
+                        };
+                        say(0, welcome(Some(offer)));
+                    }
+                    continue;
+                }
                 match command.message {
                     ToRelay::Ready { .. } => panic!("the daemon says ready, never the host"),
                     ToRelay::Ack { ack, reason } => {
@@ -254,6 +305,16 @@ impl TestRelay {
 
     /// A sender's request to an address: what the Hub that holds the route answers.
     fn post(&self, segment: &str, request: &InboundWebhookRequest) -> JoinHandle<Sent> {
+        self.deliver(segment, request, None, START_MS)
+    }
+
+    fn deliver(
+        &self,
+        segment: &str,
+        request: &InboundWebhookRequest,
+        kept: Option<&str>,
+        received_at_ms: u64,
+    ) -> JoinHandle<Sent> {
         let mut state = self.state();
         let state = &mut *state;
         let now = |sent| tokio::spawn(std::future::ready(sent));
@@ -280,7 +341,7 @@ impl TestRelay {
             query: String::new(),
             body_b64: URL_SAFE_NO_PAD.encode(&request.body),
             peer_ip: "198.51.100.7".into(),
-            received_at_ms: START_MS,
+            received_at_ms,
         };
         state.last_delivery += 1;
         let id = state.last_delivery;
@@ -291,7 +352,7 @@ impl TestRelay {
             id,
             message: ToNode::Deliver {
                 delivery,
-                relay_delivery_id: None,
+                relay_delivery_id: kept.map(str::to_owned),
             },
         });
         tokio::spawn(async move { rx.await.unwrap_or(Sent::Offline) })
@@ -311,6 +372,17 @@ impl Drop for Hub {
 
 impl Hub {
     async fn start(
+        dir: &Path,
+        store: &Arc<GatewayStore>,
+        id: &PenIdentity,
+        relay: &TestRelay,
+    ) -> Self {
+        let hub = Self::start_unwelcome(dir, store, id, relay);
+        eventually("the relay's welcome", || hub.control.welcomed_relays() == 1).await;
+        hub
+    }
+
+    fn start_unwelcome(
         dir: &Path,
         store: &Arc<GatewayStore>,
         id: &PenIdentity,
@@ -336,9 +408,7 @@ impl Hub {
                 () = me.keep_in_step() => {}
             }
         });
-        let hub = Hub { control, attached };
-        eventually("the relay's welcome", || hub.control.welcomed_relays() == 1).await;
-        hub
+        Hub { control, attached }
     }
 }
 
@@ -579,4 +649,169 @@ fn a_member_key_must_derive_its_node_id() {
         |sign: &[u8; 32]| super::super::live::member_key_pair(&id.node_id(), &encode(sign), &noise);
     assert_eq!(pair(id.sign_pub()), Some((*id.sign_pub(), *id.noise_pub())));
     assert_eq!(pair(other.sign_pub()), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_can_tell_why_an_address_works_or_not() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    relay.state().kept = Some(0);
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let c = &hub.control;
+    let status = async || {
+        let status = step(|| c.route_status("hook")).await.unwrap();
+        status.map(|s| (s.state, s.offline_ttl_secs))
+    };
+    assert_eq!(status().await, None, "no address yet");
+    eventually("the relay's offer", || {
+        matches!(&c.relays()[..], [RelayStatus { relay, offer: RelayOffer::Offered { offline_max_ttl_secs: Some(3600), .. } }]
+            if relay == "wss://relay.example.com")
+    })
+    .await;
+    let route = registered(&hub, &world).await;
+    assert_eq!(
+        status().await,
+        Some((RouteState::Active, DEFAULT_OFFLINE_TTL_SECS))
+    );
+    let ttl = || relay.state().routes["hook"].registration.offline_ttl_secs;
+    assert_eq!(ttl(), DEFAULT_OFFLINE_TTL_SECS);
+    // The owner turns it off, which reaches the relay and outlives this process.
+    c.set_offline_ttl("hook", 0).unwrap();
+    eventually("the new limit", || ttl() == 0).await;
+    assert!(c.set_offline_ttl("hook", 259_201).is_err());
+    let again = LivePenWebhookRelayControl::new(&world.source_dir, world.source_gateway.clone());
+    assert_eq!(again.offline_ttl("hook"), 0);
+
+    relay.state().kept = Some(3);
+    let buffered = RouteState::Buffered {
+        items: 3,
+        bytes: 10,
+        oldest_received_at_ms: Some(START_MS),
+    };
+    assert_eq!(status().await, Some((buffered, 0)));
+    relay.state().routes.get_mut("hook").unwrap().moving_to = Some("n".into());
+    assert_eq!(status().await.unwrap().0, RouteState::Moving);
+    relay.state().routes.remove("hook");
+    assert_eq!(status().await.unwrap().0, RouteState::Unregistered);
+
+    // The plan ends while connected. No new address is opened on that relay.
+    relay.state().not_entitled = true;
+    assert_eq!(status().await.unwrap().0, RouteState::NotEntitled);
+    assert_eq!(c.relays()[0].offer, RelayOffer::NotEntitled);
+    world.source_gateway.close_public_route("hook").unwrap();
+    assert!(
+        world
+            .source_gateway
+            .open_public_route("hook", true, false)
+            .is_err()
+    );
+    // It comes back.
+    relay.state().not_entitled = false;
+    c.set_offline_ttl("hook", 60).unwrap();
+    eventually("the offer again", || {
+        world
+            .source_gateway
+            .open_public_route("hook", true, false)
+            .is_ok()
+    })
+    .await;
+    assert_ne!(
+        world
+            .source_gateway
+            .public_route("hook")
+            .unwrap()
+            .unwrap()
+            .token,
+        route.token
+    );
+    let json = serde_json::to_value(c.relays()).unwrap();
+    assert_eq!(json[0]["offer"]["state"], "offered");
+    hub.attached.abort();
+    eventually("the host's detach", || c.relays().is_empty()).await;
+    assert_eq!(status().await.unwrap().0, RouteState::Disconnected);
+}
+
+/// What used to be one line in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_does_not_serve_the_account_says_so_from_the_start() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    relay.state().not_entitled = true;
+    let hub = Hub::start_unwelcome(&world.source_dir, &world.source_gateway, &world.old, &relay);
+    eventually("the refusal", || {
+        hub.control
+            .relays()
+            .first()
+            .is_some_and(|r| r.offer == RelayOffer::NotEntitled)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leaked_address_is_replaced_or_revoked_at_once() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    relay.state().kept = Some(0);
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    eventually("the relay's offer", || {
+        hub.control.relays().iter().any(|r| {
+            matches!(
+                r.offer,
+                RelayOffer::Offered {
+                    offline_max_ttl_secs: Some(_),
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    let leaked = registered(&hub, &world).await;
+    let c = &hub.control;
+    let next = step(|| c.rotate_public_route("hook", 0)).await.unwrap();
+    assert_ne!(next.token, leaked.token);
+    assert!(next.hub_epoch > leaked.hub_epoch);
+    // Before the call returned, not at some later pass.
+    let sent = relay.post(&leaked.token, &world.request("github-leaked"));
+    assert_eq!(sent.await.unwrap(), Sent::UnknownToken);
+    let sent = relay.post(&next.token, &world.request("github-new"));
+    assert_eq!(sent.await.unwrap(), STORED);
+    assert_eq!(relay.state().grace_secs, None);
+    step(|| c.rotate_public_route("hook", 600)).await.unwrap();
+    assert_eq!(relay.state().grace_secs, Some(600));
+    assert!(
+        step(|| c.rotate_public_route("hook", 86_401))
+            .await
+            .is_err()
+    );
+
+    assert_eq!(step(|| c.revoke_public_route("hook")).await, Ok(true));
+    assert!(relay.state().routes.is_empty());
+    assert_eq!(world.source_gateway.public_route("hook").unwrap(), None);
+    assert!(step(|| c.rotate_public_route("hook", 0)).await.is_err());
+
+    // Without a relay a leaked address still stops here.
+    let last = registered(&hub, &world).await;
+    hub.attached.abort();
+    eventually("the host's detach", || c.relays().is_empty()).await;
+    world.source_gateway.relay_offers().set(Default::default());
+    let offline = step(|| c.rotate_public_route("hook", 0)).await;
+    assert_eq!(offline, Err(TransferError::RelayUnavailable));
+    assert_eq!(world.source_gateway.public_route("hook").unwrap(), None);
+    assert!(!last.token.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_delivery_sent_twice_is_stored_once() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let route = registered(&hub, &world).await;
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    let arrived = now - 24 * 3_600_000;
+    let request = world.request("github-kept");
+    for expected in [EdgeAck::Stored, EdgeAck::Duplicate] {
+        let sent = relay.deliver(&route.token, &request, Some("whbuf-1"), arrived);
+        assert_eq!(sent.await.unwrap(), Sent::Hub(expected, None));
+    }
+    assert_eq!(pending(&world.source_gateway), 1);
 }
