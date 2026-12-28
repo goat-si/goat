@@ -162,6 +162,13 @@
           },
           "type": "array"
         },
+        "readStatus": {
+          "description": "Whether the provider tells this machine where a session is. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "resourceSamples": {
           "type": "boolean"
         },
@@ -190,6 +197,17 @@
             "null"
           ]
         },
+        "timeline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentTimelineMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How much of a session's conversation this machine gets. Absent: `summary`."
+        },
         "vmPresets": {
           "items": {
             "$ref": "#/$defs/CloudAgentVmPreset"
@@ -207,6 +225,35 @@
         "keepAwake",
         "spendingLimit",
         "resourceSamples"
+      ],
+      "type": "object"
+    },
+    "CloudAgentDiffStats": {
+      "description": "What a session changed in its repository.",
+      "properties": {
+        "filesChanged": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "linesAdded": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "linesRemoved": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filesChanged",
+        "linesAdded",
+        "linesRemoved"
       ],
       "type": "object"
     },
@@ -553,8 +600,31 @@
             "null"
           ]
         },
+        "completedAt": {
+          "description": "When this machine saw the session's work end. Absent while it works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "createdAt": {
           "type": "string"
+        },
+        "diffStats": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentDiffStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "GOAT's id of the session, set before the provider answers.",
@@ -563,6 +633,13 @@
         "keepAwake": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "lastPromptAt": {
+          "description": "When a person last sent the session something from this machine.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -580,6 +657,20 @@
         },
         "message": {
           "description": "What the provider says about the state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageIsNote": {
+          "description": "The message is GOAT's own note about the state. Absent: the agent said it, or the host is older than this field.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model and effort the start named. Absent: the provider's default.",
           "type": [
             "string",
             "null"
@@ -656,6 +747,85 @@
         "updatedAt"
       ],
       "type": "object"
+    },
+    "CloudAgentTimelineEntry": {
+      "description": "One entry of a session's conversation, as this machine saw it.",
+      "properties": {
+        "at": {
+          "description": "When this machine learned of it.",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Names the entry within its session, in the order the entries came.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/CloudAgentTimelineKind"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The page of a pull request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CloudAgentTimelineKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "user_message",
+            "agent_message",
+            "tool_summary",
+            "pull_request",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentTimelineMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "stream",
+            "summary",
+            "external_only"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "CloudAgentVmPreset": {
       "description": "A machine size the provider offers.",
@@ -899,6 +1069,16 @@
         },
         "session": {
           "$ref": "#/$defs/CloudAgentSessionState"
+        },
+        "timeline": {
+          "description": "The session's conversation, oldest first. Only this answer has it. Absent: the host does not keep one.",
+          "items": {
+            "$ref": "#/$defs/CloudAgentTimelineEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

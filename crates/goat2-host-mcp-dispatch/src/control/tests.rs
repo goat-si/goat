@@ -24,6 +24,7 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+mod control_plane;
 mod secret_fetch;
 #[cfg(unix)]
 mod vault_fence_sessions;

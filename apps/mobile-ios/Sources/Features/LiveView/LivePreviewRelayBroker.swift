@@ -421,7 +421,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     func recordDeviceSnapshot(environmentID: String, devices: [DeviceSummaryRecord]) {
         lock.withLock {
             cachedDevicesByEnv[environmentID] = Dictionary(
-                uniqueKeysWithValues: devices.map { (ThreadDevicePreviews.key(hostId: $0.hostId, deviceId: $0.id), $0) }
+                devices.map { (ThreadDevicePreviews.key(hostId: $0.hostId, deviceId: $0.id), $0) }, uniquingKeysWith: { _, latest in latest }
             )
         }
     }

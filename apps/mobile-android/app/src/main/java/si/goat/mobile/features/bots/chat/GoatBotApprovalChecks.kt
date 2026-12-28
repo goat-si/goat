@@ -11,7 +11,8 @@ internal suspend fun checkGoatBotBiometric(
     option: GoatBotApprovalOption,
     onError: (String) -> Unit,
 ): Boolean {
-    if (!option.approves || !request.requiresBiometric) return true
+    // Owner decision (2026-12-29): biometric prompts are permanently retired for human_approval/1 cards.
+    if (!option.approves || !request.requiresBiometric || request.humanApproval != null) return true
     return when (val outcome = biometricAuthorizer.authorize(GoatBotApprovalCopy.reason(request.presentation.title))) {
         M4CBiometricOutcome.Authorized -> true
         M4CBiometricOutcome.Cancelled -> {
@@ -35,7 +36,8 @@ internal suspend fun checkGoatBotApprovalUnchanged(
     option: GoatBotApprovalOption,
     onError: (String) -> Unit,
 ): Boolean {
-    if (!option.approves || !request.requiresBiometric) return true
+    // Decoupled from biometric auth: human_approval/1 still re-checks the latest request before submitting.
+    if (!option.approves || (!request.requiresBiometric && request.humanApproval == null)) return true
     return when (val read = service.readApproval(request.requestId)) {
         is M4CResult.Failure -> {
             onError(read.error.message)

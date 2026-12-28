@@ -18,7 +18,8 @@ use tokio::process::{Child, ChildStderr, ChildStdout};
 use tokio::sync::{mpsc, watch};
 
 use super::cli::{self, Scratch};
-use crate::drivers::DriverError;
+use crate::cloud::record::SessionWriter;
+use crate::drivers::{DriverError, Said, SessionUpdate};
 
 /// A longer line is not an event GOAT reads.
 const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -129,6 +130,12 @@ impl Turn {
         self.seen.borrow().clone()
     }
 
+    /// A message had no answer, and no turn of it was seen.
+    pub(super) fn is_lost(&self) -> bool {
+        let seen = self.now();
+        seen.end == Some(End::Lost) && !seen.works
+    }
+
     /// Interrupts the turn and waits for its end. None when it did not end by then. It is followed on, and can be
     /// interrupted again.
     pub(super) async fn stop(&self, until: tokio::time::Instant) -> Option<End> {
@@ -145,6 +152,12 @@ pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
     let (table, key) = (table(), key(account, session));
     let pending = table.reserved.get(&key).and_then(Option::as_ref);
     pending.or_else(|| table.turns.get(&key)).cloned()
+}
+
+/// As in a host that started again.
+#[cfg(all(test, unix))]
+pub(super) fn forget(account: &str, session: &str) {
+    table().turns.remove(&key(account, session));
 }
 
 fn remember(key: Key, turn: Arc<Turn>) {
@@ -176,6 +189,10 @@ pub(super) struct Start {
     pub account: String,
     /// Held until the turn of a message is known. None for a new session.
     pub reserved: Option<Reserved>,
+    /// Where the turn is written down, so its answer is kept when nobody asks for it before the host ends.
+    pub record: Option<SessionWriter>,
+    /// The session runs without a saved environment.
+    pub read_only: bool,
 }
 
 /// Starts a program and returns its session's id: for a new session once it has one, for a message once its turn began.
@@ -186,6 +203,8 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         folder,
         account,
         reserved,
+        record,
+        read_only,
     } = start;
     command
         .stdin(Stdio::piped())
@@ -217,6 +236,7 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         reserved.begins(&turn);
     }
     let mut caller = Caller(Some(interrupt));
+    let written = (record.clone(), Arc::clone(&turn), account.clone());
     let program = Program {
         child,
         interrupts,
@@ -224,6 +244,8 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         turn,
         account,
         reserved,
+        record,
+        heard: Vec::new(),
         interrupted: false,
         waiting: false,
         trouble: false,
@@ -234,6 +256,8 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
             group.disarm();
         }
         drop((group, recorded, folder));
+        let (record, ended, account) = written;
+        write_end(record, &ended, &account, read_only).await;
     });
     let known = |seen: &Seen| {
         let began = seen.session.is_some() && (seen.works || !is_message);
@@ -254,6 +278,28 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
     let session = first.session.ok_or_else(lost)?;
     caller.0 = None;
     Ok(session)
+}
+
+/// Writes how a turn ended, unless it never began or another one of the session follows it by now.
+async fn write_end(
+    record: Option<SessionWriter>,
+    ended: &Arc<Turn>,
+    account: &str,
+    read_only: bool,
+) {
+    let seen = ended.now();
+    let (Some(record), Some(session), true) = (record, seen.session.as_deref(), seen.works) else {
+        return;
+    };
+    if turn(account, session).is_some_and(|newest| Arc::ptr_eq(&newest, ended)) {
+        // A start that gave up waiting never learned the id.
+        let session_id = seen.session.clone();
+        let update = SessionUpdate {
+            session_id,
+            ..super::update(seen, read_only)
+        };
+        record.settle_end(update).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -278,6 +324,9 @@ struct Program {
     turn: Arc<Turn>,
     account: String,
     reserved: Option<Reserved>,
+    record: Option<SessionWriter>,
+    /// What the agent said and did since it was last written down.
+    heard: Vec<Said>,
     /// An interrupt was sent while the program ran.
     interrupted: bool,
     /// An interrupt is due once the turn began. Before that the program may drop it.
@@ -339,8 +388,10 @@ impl Program {
                 }
             }
             self.interrupt();
+            self.write_heard().await;
         }
         self.read(&line);
+        self.write_heard().await;
         let status = match status {
             Some(status) => status,
             None => (tokio::time::timeout(LEAVE, self.child.wait()).await)
@@ -352,6 +403,15 @@ impl Program {
         let errors = errors.lock().unwrap_or_else(PoisonError::into_inner).text();
         self.ended(status.and_then(|status| status.code()), &errors, whole);
         status.is_some()
+    }
+
+    async fn write_heard(&mut self) {
+        let heard = std::mem::take(&mut self.heard);
+        if let Some(record) = &self.record
+            && !heard.is_empty()
+        {
+            record.hear(heard).await;
+        }
     }
 
     /// Sends a due interrupt to the program itself. A wrapper passes it on, so its group would get it twice.
@@ -389,12 +449,15 @@ impl Program {
                 self.reserved = None;
             }
             "item.completed" => {
-                let message =
-                    (event.item).filter(|item| item.kind.as_deref() == Some("agent_message"));
-                if let Some(text) = message.and_then(|item| item.text) {
-                    let mut text = text;
-                    text.truncate(text.floor_char_boundary(MAX_TEXT));
-                    self.say.send_modify(|seen| seen.text = Some(text));
+                let Some(item) = event.item else { return };
+                match (item.kind.as_deref(), item.text) {
+                    (Some("agent_message"), Some(mut text)) => {
+                        text.truncate(text.floor_char_boundary(MAX_TEXT));
+                        self.heard.push(Said::Agent(text.clone()));
+                        self.say.send_modify(|seen| seen.text = Some(text));
+                    }
+                    (None | Some("agent_message" | "reasoning" | "error"), _) => {}
+                    (Some(_), _) => self.heard.push(Said::Steps(1)),
                 }
             }
             "turn.completed" => self.end(End::Completed),

@@ -1,19 +1,22 @@
 //! The sessions this machine started: `<data dir>/cloud/sessions.json`, readable by this user only.
 //!
 //! A row is written before the provider is called, so a start whose answer was lost is still listed. No row holds a prompt,
-//! a credential or a remote's address.
+//! a credential or a remote's address. What was said in a session is in a file of its own ([super::timeline]).
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use goat2_contracts::{CloudAgentLifecycle, CloudAgentSessionState};
+use chrono::Utc;
+use goat2_contracts::{CloudAgentLifecycle, CloudAgentSessionState, CloudAgentTimelineEntry};
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_host_kit::durable_fs::write_file_atomic_with_mode;
 use serde::{Deserialize, Serialize};
 
 use super::lifecycle::{is_open, settle_run};
+use super::record::time;
+use super::timeline::{Note, Timelines};
 
 /// Rows kept. Rows of sessions that may still cost money come on top.
 const MAX_ROWS: usize = 500;
@@ -43,12 +46,14 @@ pub struct SessionBook {
     /// Held while the file is written. Taken before rows.
     file: Mutex<()>,
     steps: AtomicU64,
+    timelines: Timelines,
 }
 
 impl SessionBook {
     /// Reads the file. A start that was still waiting for its answer when the host ended has an unknown outcome.
     pub fn open(data_dir: &Path) -> io::Result<Self> {
-        let path = data_dir.join("cloud").join("sessions.json");
+        let cloud = data_dir.join("cloud");
+        let path = cloud.join("sessions.json");
         let mut file = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<File>(&bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => File::default(),
@@ -65,6 +70,7 @@ impl SessionBook {
             rows: Mutex::new(file.rows),
             file: Mutex::default(),
             steps: AtomicU64::new(1),
+            timelines: Timelines::new(&cloud),
         })
     }
 
@@ -119,7 +125,11 @@ impl SessionBook {
         let mut next = self.rows().clone();
         push(&mut next, row.clone());
         self.save(&next)?;
-        push(&mut self.rows(), row);
+        // The rows are free again before the disk is touched.
+        let gone = push(&mut self.rows(), row);
+        for gone in gone {
+            self.timelines.remove(&gone);
+        }
         Ok(())
     }
 
@@ -174,18 +184,53 @@ impl SessionBook {
     pub(super) async fn remove(self: &Arc<Self>, id: &str) {
         self.rows().retain(|row| row.state.id != id);
         self.written().await;
+        let (book, id) = (Arc::clone(self), id.to_owned());
+        let _ = tokio::task::spawn_blocking(move || book.timelines.remove(&id)).await;
+    }
+
+    /// Adds to a session's conversation. What the provider did stands when that cannot be saved.
+    pub(super) async fn tell(self: &Arc<Self>, id: &str, notes: Vec<Note>) {
+        if notes.is_empty() {
+            return;
+        }
+        let Some(works) = (self.get(id)).map(|row| row.state.lifecycle.is_active()) else {
+            return;
+        };
+        let (book, id, at) = (Arc::clone(self), id.to_owned(), time(Utc::now()));
+        let added = move || book.timelines.append(&id, notes, &at, works);
+        let added = tokio::task::spawn_blocking(added).await;
+        if let Err(error) = added.map_err(io::Error::other).and_then(|added| added) {
+            tracing::error!(%error, "the conversation of a cloud session could not be saved");
+        }
+    }
+
+    /// A session's conversation, oldest first. None when it cannot be read.
+    pub(super) async fn conversation(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Option<Vec<CloudAgentTimelineEntry>> {
+        let (book, id) = (Arc::clone(self), id.to_owned());
+        let read = tokio::task::spawn_blocking(move || book.timelines.read(&id)).await;
+        read.map_err(io::Error::other)
+            .and_then(|read| read)
+            .inspect_err(|error| {
+                tracing::error!(%error, "the conversation of a cloud session could not be read");
+            })
+            .ok()
     }
 }
 
-/// Adds a row and makes room for it among the sessions that are over.
-fn push(rows: &mut Vec<SessionRow>, row: SessionRow) {
+/// Adds a row and makes room for it among the sessions that are over. Answers the ids of those that went.
+fn push(rows: &mut Vec<SessionRow>, row: SessionRow) -> Vec<String> {
+    let mut gone = Vec::new();
     while rows.len() >= MAX_ROWS {
         let Some(done) = rows.iter().position(|row| !is_open(&row.state.lifecycle)) else {
             break;
         };
-        rows.remove(done);
+        gone.push(rows.remove(done).state.id);
     }
     rows.push(row);
+    gone
 }
 
 /// Marks a start as unknown when its request ends without an answer, for example because its caller went away.

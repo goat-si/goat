@@ -41,7 +41,7 @@ internal val SettingsRoute.neededSections: Set<SettingsHostSection>?
         -> setOf(SettingsHostSection.HOST_SETTINGS)
         SettingsRoute.GOAT_BOT -> setOf(SettingsHostSection.HOST_SETTINGS, SettingsHostSection.BOTS)
         SettingsRoute.CHANNELS -> setOf(SettingsHostSection.CHANNELS)
-        SettingsRoute.CONNECTORS -> setOf(SettingsHostSection.CONNECTORS)
+        SettingsRoute.CONNECTORS, SettingsRoute.AGENT_APPROVALS -> setOf(SettingsHostSection.CONNECTORS)
         SettingsRoute.MEMORY -> setOf(SettingsHostSection.HOST_SETTINGS, SettingsHostSection.MEMORY)
         SettingsRoute.CLIENT_STORAGE -> setOf(SettingsHostSection.STORAGE)
         // Account shows its own "checking" row, and the task list asks for its rows itself.

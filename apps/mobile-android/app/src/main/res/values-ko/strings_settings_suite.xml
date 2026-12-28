@@ -51,6 +51,7 @@
     <string name="settings_suite_route_goat_bot">GOAT Bot</string>
     <string name="settings_suite_route_channels">채널</string>
     <string name="settings_suite_route_connectors">커넥터</string>
+    <string name="settings_suite_route_agent_approvals">에이전트 승인</string>
     <string name="settings_suite_route_decision_inbox">결정 받은함</string>
     <string name="settings_suite_route_scheduled_tasks">예약 작업</string>
     <string name="settings_suite_route_project_overview">프로젝트 개요</string>

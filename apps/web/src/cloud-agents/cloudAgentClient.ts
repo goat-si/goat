@@ -8,6 +8,7 @@ import { newId } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { forgetStart, needsStartAnother, openStarts, rememberStart, requestPrint } from "./cloudStartKeys.ts";
 import { webT } from "../i18n/index.ts";
+import { keepCloudTimeline } from "./cloudTimelines.ts";
 
 export type CloudClient = Pick<HostClient, "command">;
 
@@ -58,6 +59,14 @@ async function expect<K extends CloudAgentResult["kind"]>(
   return value.kind === kind ? { ok: true, value: value as Extract<CloudAgentResult, { kind: K }> } : cloudFailure(undefined);
 }
 
+/** The session of an answer. Its conversation goes to where the open session reads it. */
+function sessionOf(client: CloudClient, machine: MachineRef | null, answer: CloudAnswer<Extract<CloudAgentResult, { kind: "session" }>>): CloudAnswer<CloudAgentSessionState> {
+  if (!answer.ok) return answer;
+  const { session, timeline } = answer.value;
+  keepCloudTimeline(client, machine, session.id, timeline);
+  return { ok: true, value: session };
+}
+
 export async function readCloudOverview(client: CloudClient, machine: MachineRef | null): Promise<CloudAnswer<ReadonlyArray<CloudAgentProviderOverview>>> {
   const answer = await expect(client, { kind: "overview" }, machine, "overview");
   return answer.ok ? { ok: true, value: answer.value.providers } : answer;
@@ -81,7 +90,7 @@ export async function listCloudSessions(client: CloudClient, machine: MachineRef
 /** refresh asks the provider. The host never wakes a machine for a read, and callers ask only about a session that works. */
 export async function readCloudSession(client: CloudClient, id: string, machine: MachineRef | null, refresh: boolean): Promise<CloudAnswer<CloudAgentSessionState>> {
   const answer = await expect(client, { kind: "session", id, ...(refresh ? { refresh } : {}) }, machine, "session");
-  return answer.ok ? { ok: true, value: answer.value.session } : answer;
+  return sessionOf(client, machine, answer);
 }
 
 const startPrint = (input: CloudAgentSpawnRequest, machine: MachineRef | null) => requestPrint([machine?.nodeId ?? null, input]);
@@ -98,7 +107,7 @@ export async function startCloudSession(client: CloudClient, input: CloudAgentSp
   // An earlier try with this key may have started. That this one was refused on its way does not change that.
   if (answer.ok || (answer.outcome === "refused" && (!open || answer.judged))) forgetStart(start.key);
   else if (answer.outcome === "unknown") rememberStart({ ...start, said: "unknown" });
-  return answer.ok ? { ok: true, value: answer.value.session } : answer;
+  return sessionOf(client, machine, answer);
 }
 
 /** Keys of messages whose answer was lost, by window connection and exact message. */
@@ -115,5 +124,5 @@ export async function controlCloudSession(client: CloudClient, id: string, contr
   const open = !answer.ok && (answer.outcome === "lost" || (answer.outcome === "refused" && earlier !== undefined && !answer.judged));
   if (control.kind === "send" && open) kept.set(print, key);
   else kept.delete(print);
-  return answer.ok ? { ok: true, value: answer.value.session } : answer;
+  return sessionOf(client, machine, answer);
 }

@@ -224,10 +224,14 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         if let mainNodeID = Self.nonEmpty(mainObj?["nodeId"]), mainNodeID != ownerNodeID {
             return lock.withLock { poolOwnerByEnv.removeValue(forKey: environmentID) != nil }
         }
+        // These two are sent as text because they use the whole UInt64 range.
+        func counter(_ value: Any?) -> UInt64 {
+            (value as? String).flatMap { UInt64($0) } ?? LiveGoatCoreClientProjections.uint64Value(value) ?? 0
+        }
         let record = LivePoolOwnerRecord(
             nodeID: ownerNodeID, mainBotID: Self.nonEmpty(mainObj?["botId"]),
-            generation: LiveGoatCoreClientProjections.uint64Value(ownerObj["generation"]) ?? 0,
-            rosterRevision: LiveGoatCoreClientProjections.uint64Value(ownerObj["rosterRevision"]) ?? 0,
+            generation: counter(ownerObj["generation"]),
+            rosterRevision: counter(ownerObj["rosterRevision"]),
             remoteBotRevision: LiveGoatCoreClientProjections.uint64Value(root["remoteBotRevision"]) ?? 0
         )
         return lock.withLock {

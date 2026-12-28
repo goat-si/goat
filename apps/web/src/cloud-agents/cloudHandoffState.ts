@@ -1,7 +1,7 @@
-// Which cloud dialog is open, outside React: the sidebar, a thread's timeline and the composer all open one. The dialogs mount at the
-// app's root, so none of them depends on a sidebar that is folded away.
+// The open handoff of local work, outside React: a thread's menu and the composer both open one. The dialog mounts at the app's root, so it
+// does not depend on a sidebar that is folded away.
 import { useSyncExternalStore } from "react";
-import type { CloudAgentRepoTarget, MachineRef } from "@goat2/contracts-rs";
+import type { CloudAgentRepoTarget } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { CloudCheckout } from "./cloudCheck.ts";
 import type { CloudChoices } from "./cloudSpawn.ts";
@@ -23,25 +23,30 @@ export interface HandoffRequest {
   readonly done: (started: boolean) => void;
 }
 
-export type CloudDialog =
-  | { readonly kind: "session"; readonly client: HostClient; readonly id: string; readonly machine: MachineRef | null }
-  | { readonly kind: "handoff"; readonly client: HostClient; readonly request: HandoffRequest };
+/** key: a new one per handoff, so a dialog never opens with the choices of the one before. */
+export interface OpenHandoff { readonly key: string; readonly client: HostClient; readonly request: HandoffRequest }
 
-let open: CloudDialog | null = null;
+let open: OpenHandoff | null = null;
 let started: HandoffRequest | null = null;
+let made = 0;
 const listeners = new Set<() => void>();
 
-/** An open handoff keeps its place until it is closed or has started: it may be pushing, and what was confirmed in it is for it alone. */
-export function openCloudDialog(next: CloudDialog | null): void {
-  const last = open;
-  if (next && last?.kind === "handoff" && last.request !== started) {
-    if (next.kind === "handoff") next.request.done(false);
-    return;
-  }
+function show(next: OpenHandoff | null): void {
   open = next;
   for (const listener of [...listeners]) listener();
+}
+
+/** An open handoff keeps its place until it is closed or has started: it may be pushing, and what was confirmed in it is for it alone. */
+export function openCloudHandoff(client: HostClient, request: HandoffRequest): void {
+  if (open && open.request !== started) return request.done(false);
+  show({ key: "handoff-" + (made += 1), client, request });
+}
+
+export function closeCloudHandoff(): void {
+  const last = open;
+  show(null);
   // A handoff that is closed has not started anything. After a start, done was told already.
-  if (last?.kind === "handoff" && last !== next && last.request !== started) last.request.done(false);
+  if (last && last.request !== started) last.request.done(false);
 }
 
 /** link: the thread the work came from, and its session. */
@@ -51,7 +56,7 @@ export function handoffStarted(request: HandoffRequest, link: CloudThreadLink | 
   request.done(true);
 }
 
-export function useCloudDialog(): CloudDialog | null {
+export function useOpenCloudHandoff(): OpenHandoff | null {
   return useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     () => open,

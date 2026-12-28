@@ -312,6 +312,8 @@ function Details({ card, threadId, agents, density, stamp }: {
   </>;
 }
 
+export type ThreadDetailsDensity = "full" | "compact" | "essential";
+
 interface StartedThreadDetailsProps {
   readonly threadId: string;
   readonly card: ThreadCard;
@@ -324,8 +326,9 @@ interface StartedThreadDetailsProps {
  * (its card has not arrived): the children keep their slot, so the thread's composer is the same element before and
  * after the card lands (P4-C frame 1). Preview sessions wait for the card; the details card is there from the first frame
  * as an empty shell, so it holds the chat lane it will keep and the composer does not narrow when the details fill in.
+ * details: what the details card holds for a conversation without a thread card (a cloud session).
  */
-export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp }: Omit<StartedThreadDetailsProps, "card"> & { readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode }) {
+export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp, details }: Omit<StartedThreadDetailsProps, "card" | "cards"> & { readonly cards?: StartedThreadDetailsProps["cards"]; readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode; readonly details?: (density: ThreadDetailsDensity) => ReactNode }) {
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
@@ -340,7 +343,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
       {card && !stage ? <DeferredPreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
-        {(density) => card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
+        {(density) => details ? details(density) : card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
           <Details card={card} threadId={threadId} agents={agents} density={density} stamp={stamp} />
         </ThreadDetailsCloseContext> : <div data-thread-details-pending="" aria-hidden="true" className="h-12" />}
       </ThreadDetailsCard>
@@ -351,7 +354,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
 }
 
 /** The header's ≡ control; the card itself lives inside V1StartedThreadCanvas, as in v1 ChatView. */
-export function V1ThreadDetailsPopover({ threadId }: StartedThreadDetailsProps) {
+export function V1ThreadDetailsPopover({ threadId }: Pick<StartedThreadDetailsProps, "threadId"> & Partial<StartedThreadDetailsProps>) {
   const t = useWebT();
   const { anchor: anchorRef, handle, presentation } = useStartedThreadDetails();
   const threadRef = startedThreadRef(threadId);

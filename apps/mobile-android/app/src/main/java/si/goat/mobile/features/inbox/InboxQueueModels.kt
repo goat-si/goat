@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.settings.agentapprovals.HumanApprovalCardView
 import si.goat.mobile.features.threads.CodeCellApproval
 import si.goat.mobile.features.threads.responseCapability
 
@@ -95,6 +96,8 @@ data class InboxQueueItem(
     val isTextCut: Boolean = false,
     /** The call of a script that waits, once its thread said which one. */
     val codeCell: CodeCellApproval? = null,
+    /** Structured `human_approval/1` signed display fields, when present on the request. */
+    val humanApproval: HumanApprovalCardView? = null,
     val approvalAppName: String? = null,
     val approvalReason: String? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null,

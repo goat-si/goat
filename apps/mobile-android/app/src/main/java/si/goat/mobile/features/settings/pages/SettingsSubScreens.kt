@@ -87,13 +87,14 @@ fun SettingsSubScreen(
     actions: SettingsActions,
     modifier: Modifier = Modifier,
     environmentId: String? = null,
+    waitingCount: Int = 0,
     headerTrailing: (@Composable () -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
     // Both pages show something the person may just have changed outside the app: the permission or a browser sign-in.
-    if (route == SettingsRoute.NOTIFICATIONS || route == SettingsRoute.CONNECTORS) {
+    if (route == SettingsRoute.NOTIFICATIONS || route == SettingsRoute.CONNECTORS || route == SettingsRoute.AGENT_APPROVALS) {
         DisposableEffect(lifecycleOwner, viewModel) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME && viewModel.uiState.value.loadState is SettingsSuiteLoadState.Loaded) {
@@ -173,7 +174,7 @@ fun SettingsSubScreen(
                 Text(localizedSettingsText(body.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 TextButton(onClick = { viewModel.load() }) { Text(stringResource(R.string.settings_suite_retry)) }
             }
-            SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions, environmentId)
+            SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions, environmentId, waitingCount)
         }
         if (local != null && (page != null || state.loadState !is SettingsSuiteLoadState.Loading)) {
             val ui = state.pageUi().copy(notificationsCopy = notificationsCopy, testNotificationSent = local.testSent)
@@ -214,6 +215,7 @@ private fun SettingsSubScreenContent(
     state: SettingsSuiteUiState,
     actions: SettingsActions,
     environmentId: String? = null,
+    waitingCount: Int = 0,
 ) {
     run {
         if (route == SettingsRoute.ACCOUNT_DELETE) {
@@ -228,7 +230,7 @@ private fun SettingsSubScreenContent(
         } else if (route == SettingsRoute.SCHEDULED_TASKS) {
             ScheduledList(viewModel.scheduledList, state, actions)
         } else if (isCustomAutomationOrProjectRoute(route)) {
-            SettingsAutomationOrProjectBody(route, viewModel, state, actions)
+            SettingsAutomationOrProjectBody(route, viewModel, state, actions, waitingCount)
         } else {
             page?.let { SettingsPageContent(it, viewModel, actions, routeEnvironmentId = environmentId) }
         }

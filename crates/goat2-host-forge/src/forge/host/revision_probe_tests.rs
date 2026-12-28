@@ -429,3 +429,69 @@ fn the_cache_forgets_the_least_recently_used_folder_first() {
         "older than MAX_AGE"
     );
 }
+
+/// 2026-12-29: a folder check that hung was followed by a git in the same folder, which hung as well, once a minute for every
+/// worktree of a disk that waited for a macOS prompt.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_git_starts_in_a_folder_that_does_not_answer() {
+    let repo = repo_with_upstream();
+    let data = tempfile::tempdir().unwrap();
+    let host = forge(&data);
+    let stuck = goat2_engine_api::fs_gate::test_hooks::stick(repo.path());
+    // The first look runs into the stall itself, the next one hears of it.
+    for _ in 0..2 {
+        assert_eq!(host.discovery_revision(repo.path()).await, None);
+    }
+    let discovered = host
+        .discover_branch_prs(
+            &goat2_contracts::ThreadId::new("stuck"),
+            repo.path(),
+            Some("main"),
+            None,
+            false,
+        )
+        .await;
+    assert!(
+        matches!(discovered, Err(ForgeHostError::Unavailable(_))),
+        "{discovered:?}"
+    );
+    assert_eq!(
+        spawn_log::under_by(repo.path()),
+        Vec::new(),
+        "git started in a folder that does not answer"
+    );
+    assert_eq!(stuck.entered(), 1);
+    let mut changes = goat2_engine_api::fs_gate::watch_changes();
+    drop(stuck);
+    let answers = async {
+        while goat2_engine_api::fs_gate::is_not_responding(repo.path()) {
+            changes.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), answers)
+        .await
+        .expect("the folder answers again");
+    assert!(host.discovery_revision(repo.path()).await.is_some());
+}
+
+/// The linked pull request sweeps read from the host's own folder while macOS has not allowed the disk of the checkout.
+#[cfg(unix)]
+#[tokio::test]
+async fn forge_reads_stay_off_a_volume_that_is_not_allowed() {
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+    let repo = repo_with_upstream();
+    let data = tempfile::tempdir().unwrap();
+    let host = forge(&data);
+    {
+        let _mounted = mount(repo.path(), Access::Unknown);
+        assert_eq!(host.background_context_cwd(repo.path()).await, data.path());
+        assert_eq!(
+            host.credential_context_cwd(repo.path()).await,
+            repo.path(),
+            "a person asked for this one"
+        );
+    }
+    let _mounted = mount(repo.path(), Access::Allowed);
+    assert_eq!(host.background_context_cwd(repo.path()).await, repo.path());
+}

@@ -246,6 +246,8 @@ impl CloudAgentDriver for Scripted {
             resource_samples: false,
             send: None,
             stop: None,
+            timeline: None,
+            read_status: None,
         })
     }
     async fn probe_repos(
@@ -359,7 +361,7 @@ impl Lab {
         request: serde_json::Value,
     ) -> Result<CloudAgentSessionState, CommandError> {
         match self.run(request).await? {
-            CloudAgentResult::Session { session } => Ok(*session),
+            CloudAgentResult::Session { session, .. } => Ok(*session),
             other => panic!("not a session: {other:?}"),
         }
     }
@@ -1122,3 +1124,6 @@ async fn a_start_also_tells_the_models() {
     let expected = [("one", vec!["cloud-of-one low,high".to_owned()])];
     assert_eq!(own_models(&lab.overview().await), expected);
 }
+
+#[path = "conversation_tests.rs"]
+mod conversation_tests;

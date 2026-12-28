@@ -37,6 +37,16 @@ impl ForgeHost {
         }
     }
 
+    /// [Self::credential_context_cwd] for a sweep nobody asked for. It also answers the data folder while macOS has not
+    /// allowed the external volume of `cwd`: a forge program started there would make macOS ask a person.
+    pub async fn background_context_cwd(&self, cwd: &Path) -> PathBuf {
+        if goat2_engine_api::external_volume::background_may_read(cwd) {
+            self.credential_context_cwd(cwd).await
+        } else {
+            self.data_dir.clone()
+        }
+    }
+
     /// True when headless PR discovery may call `pr_driver` (true whenever a forge service is
     /// configured or a test injected an explicit PR driver; false on isolated default test hosts
     /// so unit tests never spawn ambient `gh`).

@@ -22,6 +22,7 @@
   "thread.cancel": "キャンセル",
   "thread.cancelEditing": "編集をキャンセル",
   "thread.clearSessionFailed": "セッションをクリアできませんでした。",
+  "thread.cloudComposerPlaceholder": "クラウドエージェントに任せる作業を書いてください",
   "thread.composerAria": "メッセージ",
   "thread.composerPlaceholder": "何でも質問してください。@ ファイル、$ スキル、/ コマンド",
   "thread.confirm.archive": "スレッド「{title}」をアーカイブしますか？",

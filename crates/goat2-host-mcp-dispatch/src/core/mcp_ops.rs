@@ -1985,6 +1985,9 @@ impl McpHost for McpSurface {
         path: &str,
         args: &serde_json::Value,
     ) -> Result<(), SurfaceResult> {
+        if path == "control.run" {
+            return crate::mcp::control_plane::precheck_run(self, caller, args).await;
+        }
         crate::mcp::control_extended::precheck_write(self, caller, path, args)
     }
 

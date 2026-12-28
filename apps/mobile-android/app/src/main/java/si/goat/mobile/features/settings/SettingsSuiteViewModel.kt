@@ -763,5 +763,27 @@ class SettingsSuiteViewModel(
     private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> ((SettingsSuiteUiState) -> SettingsSuiteUiState)) =
         launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
 
+    /** Revokes one standing grant or bot allow strictly on [environmentId]; refuses & refreshes if that machine went offline. */
+    suspend fun revokeConnectorGrantResult(grantKey: String, environmentId: String? = null): Boolean {
+        state.update { it.copy(activeMutations = it.activeMutations + 1) }
+        return try {
+            writeMutex.withLock {
+                when (val result = service.revokeConnectorGrant(environmentId, grantKey)) {
+                    is M4CResult.Success -> {
+                        ++loadGeneration
+                        state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value), partial = null).withReconciledScope() }
+                        true
+                    }
+                    is M4CResult.Failure -> {
+                        if (result.error is M4CServiceError.Offline) load(preserveStatus = true)
+                        false
+                    }
+                }
+            }
+        } finally {
+            state.update { it.copy(activeMutations = (it.activeMutations - 1).coerceAtLeast(0)) }
+        }
+    }
+
     override fun onCleared() { cachedProviderAuthController?.clearAllDrafts(); super.onCleared() }
 }

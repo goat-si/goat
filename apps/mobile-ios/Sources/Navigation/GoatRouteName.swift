@@ -106,6 +106,7 @@ public enum GoatRouteName: String, CaseIterable, Sendable, Hashable, Identifiabl
     case settingsGoatBot = "SettingsGoatBot"
     case settingsChannels = "SettingsChannels"
     case settingsConnectors = "SettingsConnectors"
+    case settingsAgentApprovals = "SettingsAgentApprovals"
     case settingsHubNodes = "SettingsHubNodes"
     case settingsDecisionInbox = "SettingsDecisionInbox"
     case settingsLegal = "SettingsLegal"

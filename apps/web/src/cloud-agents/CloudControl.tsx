@@ -51,7 +51,8 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
   };
   return (
     <Popover open={cloud.panelOpen} onOpenChange={open}>
-      <Tooltip>
+      {/* Above the row it would lie on the model control and take its presses, because it comes back with the focus after Escape. */}
+      <Tooltip disableHoverablePopup>
         <TooltipTrigger
           render={
             <PopoverTrigger
@@ -70,7 +71,7 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
           {stopped ? <span aria-hidden="true" data-cloud-control-stopped="" className="size-1.5 shrink-0 rounded-full bg-(--signal-needs)" /> : null}
           <ComposerControlChevron size="xs" />
         </TooltipTrigger>
-        <TooltipPopup side="top">{controlLabel}</TooltipPopup>
+        <TooltipPopup side="bottom">{controlLabel}</TooltipPopup>
       </Tooltip>
       <PopoverPopup side="top" align="start" width="lg" padding="none" contentGrows data-cloud-panel="">
         <CloudPanel client={client} checkout={checkout} accounts={accounts} check={check?.key === key ? check : null} checking={checking} />

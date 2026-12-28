@@ -1,0 +1,491 @@
+{
+  "description": "A cloud session as a row among the threads. cloud_threads_golden.rs, the FFI test and packages/goat2-client/src/cloudThread.test.ts replay it.",
+  "cases": [
+    {
+      "name": "the state submitting",
+      "session": {
+        "id": "s-submitting",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "submitting",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-submitting",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "queued",
+        "unread": false,
+        "rank": 1
+      }
+    },
+    {
+      "name": "the state booting",
+      "session": {
+        "id": "s-booting",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "booting",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-booting",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "running",
+        "unread": false,
+        "rank": 1
+      }
+    },
+    {
+      "name": "the state running",
+      "session": {
+        "id": "s-running",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "running",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-running",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "running",
+        "unread": false,
+        "rank": 1
+      }
+    },
+    {
+      "name": "the state waiting_input",
+      "session": {
+        "id": "s-waiting_input",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "waiting_input",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-waiting_input",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "needs_you",
+        "unread": false,
+        "rank": 0
+      }
+    },
+    {
+      "name": "the state budget_paused",
+      "session": {
+        "id": "s-budget_paused",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "budget_paused",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-budget_paused",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "needs_you",
+        "unread": false,
+        "rank": 0
+      }
+    },
+    {
+      "name": "the state unknown",
+      "session": {
+        "id": "s-unknown",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "unknown",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-unknown",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "needs_you",
+        "unread": false,
+        "rank": 0
+      }
+    },
+    {
+      "name": "the state pr_ready",
+      "session": {
+        "id": "s-pr_ready",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "pr_ready",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-pr_ready",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "the state sleeping",
+      "session": {
+        "id": "s-sleeping",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-sleeping",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "the state expired",
+      "session": {
+        "id": "s-expired",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "expired",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-expired",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "the state failed",
+      "session": {
+        "id": "s-failed",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "failed",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-failed",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "failed",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "the state not_reported",
+      "session": {
+        "id": "s-not_reported",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "not_reported",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-not_reported",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "the state hibernating",
+      "session": {
+        "id": "s-hibernating",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "hibernating",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:s-hibernating",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "work that ended after the last message is unread",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "idle",
+        "unread": true,
+        "rank": 2
+      }
+    },
+    {
+      "name": "a ready pull request nobody saw is unread",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "pr_ready",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "idle",
+        "unread": true,
+        "rank": 2
+      }
+    },
+    {
+      "name": "a failure nobody saw is unread, as a thread's",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "failed",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "failed",
+        "unread": true,
+        "rank": 2
+      }
+    },
+    {
+      "name": "a visit after the end reads it",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {
+        "visitedAt": "2026-12-24T04:00:00.000Z"
+      },
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "a visit before the end does not",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T01:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {
+        "visitedAt": "2026-12-24T02:00:00.000Z"
+      },
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": true,
+        "rank": 2
+      }
+    },
+    {
+      "name": "a message after the end reads it",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T04:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T04:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "marked as unread",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z",
+        "completedAt": "2026-12-24T03:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {
+        "visitedAt": "2026-12-24T04:00:00.000Z",
+        "unread": true
+      },
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "idle",
+        "unread": true,
+        "rank": 2
+      }
+    },
+    {
+      "name": "a working session is not unread",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "running",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {
+        "unread": true
+      },
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "running",
+        "unread": false,
+        "rank": 1
+      }
+    },
+    {
+      "name": "a session of an older host has no end, so it is not unread",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    },
+    {
+      "name": "a session on another machine",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "running",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "lastPromptAt": "2026-12-24T02:00:00.000Z"
+      },
+      "nodeId": "node-1",
+      "marks": {},
+      "expect": {
+        "key": "cloud:node-1:a",
+        "promptedAt": "2026-12-24T02:00:00.000Z",
+        "status": "running",
+        "unread": false,
+        "rank": 1
+      }
+    },
+    {
+      "name": "a time that cannot be read is no end",
+      "session": {
+        "id": "a",
+        "providerId": "devinCloud",
+        "providerInstanceId": "devin",
+        "lifecycle": "sleeping",
+        "createdAt": "2026-12-24T01:00:00.000Z",
+        "updatedAt": "2026-12-24T05:00:00.000Z",
+        "completedAt": "later"
+      },
+      "nodeId": null,
+      "marks": {},
+      "expect": {
+        "key": "cloud:local:a",
+        "promptedAt": "2026-12-24T01:00:00.000Z",
+        "status": "idle",
+        "unread": false,
+        "rank": null
+      }
+    }
+  ]
+}

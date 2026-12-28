@@ -29,7 +29,7 @@ import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
+import { PROVIDERS_CHOICE, cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
 import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
@@ -143,11 +143,12 @@ export function useBotModelChange(botId: string | null, threadId: string | null,
 }
 
 /** The rail's effort label: the reasoning step's name ("High", "Ultracode"), a thinking switch's name while it is on,
- * or null. */
+ * or null. A choice left to the provider is silent, as every default is. */
 function effortLabel(selection: Selection, m: ServerProviderModel | undefined): string | null {
   const track = resolveEffortTrack(selection, m);
   if (!track || (track.kind === "boolean" && track.index === 0)) return null;
-  return track.kind === "boolean" ? track.label : track.steps[track.index]?.label ?? null;
+  const step = track.steps[track.index];
+  return track.kind === "boolean" ? track.label : step && step.id !== PROVIDERS_CHOICE ? step.label : null;
 }
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
@@ -361,7 +362,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
             {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>

@@ -747,7 +747,7 @@ pub struct HostSettings {
     #[ts(as = "Option<crate::ProactiveBotSettings>", optional)]
     pub proactive_bot: crate::ProactiveBotSettings,
     /// Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
-    /// host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
+    /// host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

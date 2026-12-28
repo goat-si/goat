@@ -25,11 +25,15 @@ import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { setGoat2RefsClient } from "./state/vcs";
 import { useWebLocale, useWebT } from "./i18n/index.ts";
 import { CloudControlSlot } from "./cloud-agents/CloudSlots.tsx";
+import { useCloudAgentsFlag } from "./cloud-agents/cloudAgentsFlag.ts";
+import { useCloudDraft } from "./cloud-agents/cloudDraftStore.ts";
 
 function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, supportsAdditionalFolders }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode; readonly supportsAdditionalFolders: boolean }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
   const locale = useWebLocale();
+  const offersCloud = useCloudAgentsFlag(useOptionalHostClient());
+  const inCloud = useCloudDraft().target !== null;
   const project = newThreadProject(draft);
   const missingProject = !draft.namedWorkspace && draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
     !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
@@ -40,11 +44,34 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
   const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
   const showGitControls = !draft.machine && !draft.namedWorkspace && project.id !== GOAT2_SCRATCH_PROJECT_ID;
 
+  const branch = (machine: string | null) => <BranchToolbarBranchSelector
+    environmentId={machine === null ? GOAT2_ENVIRONMENT_ID : EnvironmentId.make(machine)}
+    threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
+    draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
+    envLocked={false}
+    effectiveEnvModeOverride={machine === null ? draft.workspace.envMode : "worktree"}
+    startFromOrigin={draft.workspace.startFromOrigin}
+    onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
+    className="min-w-0 flex-initial"
+  />;
+
+  // A cloud agent works on the provider's machine: of this row, a start reads only the branch it begins from (draftCheckout.ts).
+  if (inCloud) {
+    return (
+      <div data-new-thread-toolbar="cloud" className="pointer-events-auto">
+        <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground">
+          {showGitControls ? branch(null) : draft.machine && remoteOffersWorktree && draft.workspace.envMode === "worktree" ? branch(draft.machine.nodeId) : null}
+          <CloudControlSlot />
+        </ComposerSurface.ContextStrip>
+      </div>
+    );
+  }
+
   // Omit the sub-tray completely when there are no visible controls (e.g. No project on a single-machine host).
   const showWorkspaces = hasHostClient && !draft.machine && !isHostedWeb();
   const showFolders = !draft.namedWorkspace && !draft.machine && (supportsAdditionalFolders || additionalNewThreadRoots(draft).length > 0);
   if (!showWorkspaces && !showFolders && !hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
-    return trailing ? (
+    return trailing || offersCloud ? (
       <div data-new-thread-toolbar="" className="pointer-events-auto">
         <ComposerSurface.ContextStrip className="items-center gap-1 text-xs font-normal text-foreground/75 dark:text-muted-foreground"><CloudControlSlot />{trailing}</ComposerSurface.ContextStrip>
       </div>
@@ -63,16 +90,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
           activeWorktreePath={null}
           onEnvModeChange={chooseNewThreadEnvMode}
         />
-        {draft.workspace.envMode === "worktree" ? <BranchToolbarBranchSelector
-          environmentId={EnvironmentId.make(draft.machine.nodeId)}
-          threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
-          draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
-          envLocked={false}
-          effectiveEnvModeOverride="worktree"
-          startFromOrigin={draft.workspace.startFromOrigin}
-          onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
-          className="min-w-0 flex-initial"
-        /> : null}
+        {draft.workspace.envMode === "worktree" ? branch(draft.machine.nodeId) : null}
       </> : null : missingProject ? (
         <span role="status" className="text-sm text-muted-foreground">{t("newThread.projectDetailsUnavailable")}</span>
       ) : showGitControls ? <div className="contents [&>[data-slot=composer-context-strip]]:contents [&>[data-slot=composer-context-strip]]:before:hidden"><BranchToolbar

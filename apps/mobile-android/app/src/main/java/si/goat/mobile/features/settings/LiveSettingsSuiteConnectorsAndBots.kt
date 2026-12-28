@@ -399,6 +399,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
         cachedConnectorsByEnv.remove(envId)
         cachedApprovalsByEnv.remove(envId)
         cachedConnectorGrantsByEnv.remove(envId)
+        cachedConnectorsLoadFailedByEnv[envId] = true
         ConnectorDetailsStore.of(this).remove(envId)
         return ConnectAppsLoad.Relayed
     }
@@ -411,6 +412,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
             cachedConnectorsByEnv[envId] = parsed.connectors
             cachedApprovalsByEnv[envId] = parsed.approvals
             cachedConnectorGrantsByEnv[envId] = parsed.grants
+            cachedConnectorsLoadFailedByEnv[envId] = false
             ConnectorDetailsStore.of(this).put(envId, ConnectorDetails.parse(root).copy(googleConnectionsOpen = parsed.apps.googleConnectionsOpen))
             val hashMap = cachedConnectorSurfaceHashByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
             hashMap.clear()
@@ -420,6 +422,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
     }
     val unread = if (snapPair == null || snapPair.first == 503) ConnectAppsLoad.Offline
     else ConnectAppsLoad.Failed(LiveSettingsSuiteParsers.extractHttpError(snapPair.second, "").ifBlank { null })
+    cachedConnectorsLoadFailedByEnv[envId] = true
     // The settings know nothing about health, so they never replace a list the computer sent before.
     if (cachedConnectorsByEnv[envId] != null && cachedConnectorSurfaceHashByEnv[envId] != null) return unread
     val mcpObj = runtime.frames.hostSettingsFor(envId)?.optJSONObject("mcpServers") ?: return unread
@@ -670,14 +673,18 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorSignOutImpl(envId: S
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorGrantRevokeImpl(envId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
-    val grant = cachedConnectorGrantsByEnv[target].orEmpty().firstOrNull { it.key == grantKey } ?: return loadSnapshot()
+    val grant = cachedConnectorGrantsByEnv[target].orEmpty().firstOrNull { it.key == grantKey }
+        ?: return M4CResult.Failure(M4CServiceError.NotFound("Connector grant"))
     val (path, body) = if (grant.grantId != null) {
         "/api/connectors/standing-grants/revoke" to JSONObject().put("grantId", grant.grantId)
     } else {
         "/api/connectors/bot-readonly-allows/revoke" to JSONObject().put("botId", grant.botId).put("connectorId", grant.connectorId)
             .put("accountId", grant.accountId).put("toolName", grant.action)
     }
-    return postConnectorHttp(target, path, body, "Could not revoke this grant.") { loadSnapshot() }
+    return postConnectorHttp(target, path, body, "Could not revoke this grant.") {
+        refreshConnectorsImpl(target)
+        loadSnapshot()
+    }
 }
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorVaultSecretImpl(

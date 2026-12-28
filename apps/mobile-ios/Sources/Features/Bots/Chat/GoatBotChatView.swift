@@ -451,7 +451,7 @@ public struct GoatBotChatView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
                 feedWidth = newWidth
             }
-            .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { geometry in
+            .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { @Sendable geometry in
                 GoatBotFeedScrollGeometry.measure(
                     offsetY: geometry.contentOffset.y,
                     containerHeight: geometry.containerSize.height,

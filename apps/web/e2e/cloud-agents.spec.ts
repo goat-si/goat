@@ -5,7 +5,7 @@ import { lowContrastText } from "./testing/contrast.ts";
 // Cloud agents in the real page against the demo host's cloud preset (src/host/fakeCloudAgents.ts), which keeps every request it
 // answered. GOAT2_SHOT_DIR keeps the screenshots.
 const shotDir = process.env.GOAT2_SHOT_DIR;
-const PARTS = "[data-cloud-panel],[data-cloud-sessions],[data-cloud-session-dialog],[data-cloud-handoff],[data-new-thread-toolbar]";
+const PARTS = "[data-cloud-panel],[data-cloud-thread] [data-chat-composer-area],[data-cloud-empty],[data-cloud-thread-details],[data-cloud-handoff],[data-new-thread-toolbar]";
 
 interface Seen { readonly type: string; readonly request?: { readonly kind: string; readonly id?: string; readonly refresh?: boolean; readonly control?: { readonly kind: string; readonly allowWake?: boolean }; readonly input?: Record<string, unknown> }; readonly action?: string; readonly filePaths?: string[]; readonly branchName?: string; readonly branch?: string }
 interface Scene { seen: Seen[]; access: Record<string, unknown>; named: Record<string, unknown[]>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; head: number; hold: string | null; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
@@ -27,16 +27,40 @@ async function open(browser: Browser, scheme: "light" | "dark") {
   return { page, done: async () => { expect(errors).toEqual([]); await context.close(); } };
 }
 
+const sessionRow = (page: Page, id: string) => page.locator('[data-goat2-thread-list] [data-sidebar-row$="cloud:local:' + id + '"]');
+/** A narrow window folds the details card into its button in the title bar, as for a thread. */
+async function showDetails(page: Page) {
+  // The card comes with the canvas. A press on its button before that would close it.
+  await expect(page.locator("[data-cloud-thread]")).toBeVisible();
+  const shown = await page.locator("[data-cloud-thread-details]").waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false);
+  if (!shown) await page.locator("[data-thread-details-toggle] button").last().click();
+  await expect(page.locator("[data-cloud-thread-details]")).toBeVisible();
+}
+/** Sessions that ask for nothing are in the folded group, as threads are. */
+async function unfold(page: Page) {
+  const more = page.locator("[data-goat2-thread-list]").getByRole("button", { name: /^Threads/ });
+  if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+}
+
 async function pick(page: Page, account: string) {
   await page.locator("[data-cloud-control]").click();
   await page.locator('[data-cloud-account="' + account + '"]').click();
+}
+
+/** Closes the account panel and takes a model in the composer's own model control. */
+async function pickModel(page: Page) {
+  await page.keyboard.press("Escape");
+  await page.locator("[data-cloud-model] [data-model-chip-trigger]").click();
+  await page.locator("[data-model-chip-popup] button[data-model-row]").filter({ hasText: /^SWE-2(?! Fast)/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-model-chip-popup]")).toHaveCount(0);
 }
 
 for (const scheme of ["light", "dark"] as const) {
   const shoot = async (page: Page, name: string) => {
     await page.mouse.move(0, 0);
     if (shotDir) await page.screenshot({ path: path.join(shotDir, name + "-" + scheme + ".png"), animations: "disabled" });
-    expect(await lowContrastText(page, PARTS, "[data-cloud-panel-body], [data-cloud-session-dialog], [data-cloud-handoff]"), name).toEqual([]);
+    expect(await lowContrastText(page, PARTS, "[data-cloud-panel-body], [data-cloud-handoff]"), name).toEqual([]);
   };
 
   test("composer panel and gate " + scheme, async ({ browser }) => {
@@ -49,8 +73,8 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator('[data-cloud-account="devin-old"]')).toContainText("Paused in Settings.");
     await expect(page.locator('[data-cloud-connect="codexCloud"]')).toContainText("Connect Codex");
     await expect(page.locator('[data-cloud-account="antigravity-2"]')).toContainText("Add API key");
-    await page.locator('[data-cloud-option="model"]').click();
-    await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+    await pickModel(page);
+    await page.locator("[data-cloud-control]").click();
     await page.locator('[data-cloud-option="machine"]').click();
     await expect(page.getByRole("option", { name: /GPU/ })).toContainText("8 vCPU · 64 GB · 400 GB disk · A10G");
     await page.getByRole("option", { name: /GPU/ }).click();
@@ -71,50 +95,12 @@ for (const scheme of ["light", "dark"] as const) {
     await done();
   });
 
-  test("models and effort of the account " + scheme, async ({ browser }) => {
-    const { page, done } = await open(browser, scheme);
-    await patch(page, { files: [], named: { "devin-work": [{ id: "swe-3-low", label: "SWE-3", efforts: ["Low", "High", "Max"] }, { id: "devin-auto", label: "Fusion", efforts: [] }] } });
-    await pick(page, "devin-work");
-    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
-    const [model, effort] = [page.locator('[data-cloud-option="model"]'), page.locator('[data-cloud-option="effort"]')];
-    // The check just told what this account may use. Without a model there is no effort to choose.
-    await expect(effort).toHaveText("Choose a model first");
-    await expect(effort).toBeDisabled();
-    await model.click();
-    await expect(page.getByRole("option")).toHaveText(["Default", "SWE-3", "Fusion"]);
-    await page.getByRole("option", { name: "SWE-3", exact: true }).click();
-    await effort.click();
-    await expect(page.getByRole("option")).toHaveText(["Default", "Low", "High", "Max"]);
-    await page.getByRole("option", { name: "Max", exact: true }).click();
-    await expect(page.locator("[data-cloud-phrase]")).toHaveText("SWE-3 · Max");
-    await effort.scrollIntoViewIfNeeded();
-    await shoot(page, "10-model-effort");
-    // Another model does not keep the effort.
-    await model.click();
-    await page.getByRole("option", { name: "Fusion", exact: true }).click();
-    await expect(page.locator("[data-cloud-phrase]")).toHaveText("Fusion");
-    await expect(effort).toBeDisabled();
-    await model.click();
-    await page.getByRole("option", { name: "SWE-3", exact: true }).click();
-    await effort.click();
-    await page.getByRole("option", { name: "High", exact: true }).click();
-    await page.keyboard.press("Escape");
-    await page.getByLabel("Message", { exact: true }).fill("Tidy the readme");
-    await page.keyboard.press("Enter");
-    await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
-    const spawn = (await seen(page)).find((frame) => frame.request?.kind === "spawn");
-    expect(spawn?.request?.input).toMatchObject({ providerInstanceId: "devin-work", model: "swe-3-low", effort: "High" });
-    await done();
-  });
-
   test("a model the account lost stops the start " + scheme, async ({ browser }) => {
     const { page, done } = await open(browser, scheme);
     await patch(page, { files: [] });
     await pick(page, "devin-work");
     await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
-    await page.locator('[data-cloud-option="model"]').click();
-    await page.getByRole("option", { name: "SWE-2", exact: true }).click();
-    await page.keyboard.press("Escape");
+    await pickModel(page);
     await page.evaluate(() => {
       const scene = (window as unknown as { __goat2FakeHost: { cloudAgents: { named: Record<string, unknown[]>; learn(account: string): void } } }).__goat2FakeHost.cloudAgents;
       scene.named = { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] };
@@ -127,7 +113,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(message).toBeVisible();
     await expect(page.locator("[data-cloud-panel]")).toHaveCount(0);
     expect(await message.evaluate((el) => { const box = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })).toBe(true);
-    await expect(page.locator("[data-cloud-phrase]")).toHaveText("Devin's default model");
+    await expect(page.locator("[data-cloud-model]")).toHaveText("Devin's default model");
     await expect(page.getByLabel("Message", { exact: true })).toHaveText("Tidy the readme");
     expect(kinds(await seen(page))).not.toContain("spawn");
     await shoot(page, "11-choice-gone");
@@ -136,41 +122,45 @@ for (const scheme of ["light", "dark"] as const) {
 
   test("lifecycle " + scheme, async ({ browser }) => {
     const { page, done } = await open(browser, scheme);
-    const section = page.locator("[data-cloud-sessions]");
-    await expect(section.locator("[data-cloud-session]")).toHaveCount(5);
-    await expect(section.locator("[data-cloud-session]").first()).toContainText("Waiting for you");
-    await section.locator('[data-cloud-session="s-sleep"]').click();
-    const dialog = page.locator("[data-cloud-session-dialog]");
-    await expect(dialog).toContainText("Sleeping");
-    await expect(dialog.locator('[data-cloud-step="wake"]')).toBeVisible();
+    await unfold(page);
+    await sessionRow(page, "s-sleep").click();
+    const dialog = page.locator("[data-started-thread-canvas]");
+    // The details card is in the canvas, or in a popup of the title bar where the window is narrow.
+    const details = page.locator("[data-cloud-thread-details]");
+    await showDetails(page);
+    await expect(details).toContainText("Sleeping");
+    await expect(details.locator('[data-cloud-step="wake"]')).toBeVisible();
     await shoot(page, "3-session-sleeping");
     await page.keyboard.press("Escape");
-    await section.locator('[data-cloud-session="s-pr"]').click();
-    await expect(dialog).toContainText("github.com/goat-si/goat/pull/7300");
+    await sessionRow(page, "s-pr").click();
+    await expect(dialog).toContainText("goat-si/goat/pull/7300");
     await page.keyboard.press("Escape");
     // Looking at them asked no provider about them and sent no step.
     const looked = (await seen(page)).filter((frame) => frame.request?.kind === "control" || (frame.request?.refresh && frame.request.id !== "s-run"));
     expect(looked).toEqual([]);
 
-    await section.locator('[data-cloud-session="s-run"]').click();
-    await expect(dialog).toContainText("$1.20 of $5.00");
+    await sessionRow(page, "s-run").click();
+    await showDetails(page);
+    await expect(details).toContainText("$1.20 of $5.00");
     await shoot(page, "4-session-running");
-    await dialog.locator('[data-cloud-step="keepAwake"]').click();
-    await dialog.locator('[data-cloud-step="cancelKeepAwake"]').click();
-    await dialog.locator('[data-cloud-step="sleep"]').click();
-    await dialog.locator("[data-cloud-message]").fill("Go on");
+    await details.locator('[data-cloud-step="keepAwake"]').click();
+    await details.locator('[data-cloud-step="cancelKeepAwake"]').click();
+    await details.locator('[data-cloud-step="sleep"]').click();
+    await page.keyboard.press("Escape");
+    await dialog.locator('[data-goat2-composer-editor="true"]').click();
+    await page.keyboard.type("Go on");
     await dialog.locator('[data-cloud-step="wakeAndSend"]').click();
-    await expect(dialog.locator('[data-cloud-step="sleep"]')).toBeVisible();
+    await expect(page.locator('[data-cloud-thread="running"]')).toBeVisible();
     await page.keyboard.press("Escape");
 
-    await section.locator('[data-cloud-session="s-limit"]').click();
+    await sessionRow(page, "s-limit").click();
     const raise = dialog.locator('[data-cloud-step="raiseBudgetAndResume"]');
-    await dialog.locator("[data-cloud-raise] input").fill("5");
+    await dialog.locator('[data-cloud-notice="budget"] input').fill("5");
     await expect(raise).toBeDisabled();
-    await dialog.locator("[data-cloud-raise] input").fill("8");
+    await dialog.locator('[data-cloud-notice="budget"] input').fill("8");
     await shoot(page, "5-session-limit");
     await raise.click();
-    await expect(dialog).toContainText("Working");
+    await expect(page.locator('[data-cloud-thread="running"]')).toBeVisible();
     const controls = (await seen(page)).flatMap((frame) => (frame.request?.kind === "control" ? [frame.request.control] : []));
     expect(controls).toEqual([{ kind: "keepAwake" }, { kind: "cancelKeepAwake" }, { kind: "sleep" }, { kind: "send", text: "Go on", allowWake: true }, { kind: "raiseBudgetAndResume", maxCostCents: 800 }]);
     await done();
@@ -191,14 +181,15 @@ for (const scheme of ["light", "dark"] as const) {
     await page.keyboard.press("Escape");
 
     // Its session can be read, and offers no message and no stop.
-    const section = page.locator("[data-cloud-sessions]");
-    await section.getByRole("button", { name: /^Show \d+ more$/ }).click();
-    await section.locator('[data-cloud-session="s-grok-build"]').click();
-    const dialog = page.locator("[data-cloud-session-dialog]");
+    await unfold(page);
+    await sessionRow(page, "s-grok-build").click();
+    const dialog = page.locator("[data-started-thread-canvas]");
     await expect(dialog).toContainText("docs/import.md");
     await expect(dialog).toContainText("Open in Grok");
-    await expect(dialog.locator("[data-cloud-step]")).toHaveCount(0);
-    await expect(dialog.locator("[data-cloud-message]")).toHaveCount(0);
+    await showDetails(page);
+    await expect(page.locator('[data-cloud-step="stop"]')).toHaveCount(0);
+    await expect(dialog.locator('[data-cloud-notice="readOnly"]')).toBeVisible();
+    await expect(dialog.locator('[data-cloud-step="send"] button')).toBeDisabled();
     await shoot(page, "9-grok-session");
     await done();
   });
@@ -246,7 +237,7 @@ for (const scheme of ["light", "dark"] as const) {
     // The draft is empty and off the cloud again, and the session is in the list.
     await expect(page.locator("[data-cloud-control]")).toHaveText("Cloud");
     await expect(page.getByLabel("Message", { exact: true })).toHaveText("");
-    await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
+    await expect(sessionRow(page, "s-new-1")).toBeVisible();
     await done();
   });
 }
@@ -268,7 +259,7 @@ test("a clean project starts at once, and a blocked account opens the panel with
   await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByLabel("Message", { exact: true }).press("Enter");
-  await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
+  await expect(sessionRow(page, "s-new-1")).toBeVisible();
   expect(kinds(await seen(page)).filter((kind) => kind === "spawn")).toHaveLength(1);
   await done();
 });
@@ -441,9 +432,7 @@ test("a handoff pushes nothing for a model that is gone, and names the model it 
   const { page, done } = await open(browser, "light");
   await pick(page, "devin-work");
   await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
-  await page.locator('[data-cloud-option="model"]').click();
-  await page.getByRole("option", { name: "SWE-2", exact: true }).click();
-  await page.keyboard.press("Escape");
+  await pickModel(page);
   await page.getByLabel("Message", { exact: true }).fill("Tidy up");
   // The check of this Send tells other models than the ones the person chose from.
   await patch(page, { named: { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] } });
@@ -506,5 +495,5 @@ test("a host without cloud agents shows none of it", async ({ page }) => {
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
   await expect(page.locator("[data-new-thread-toolbar]").getByLabel("Run on")).toBeVisible();
-  await expect(page.locator("[data-cloud-control], [data-cloud-sessions]")).toHaveCount(0);
+  await expect(page.locator('[data-cloud-control], [data-sidebar-row*="cloud:"]')).toHaveCount(0);
 });

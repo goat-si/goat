@@ -46,6 +46,7 @@
     <string name="settings_suite_route_goat_bot">GOAT Bot</string>
     <string name="settings_suite_route_channels">チャンネル</string>
     <string name="settings_suite_route_connectors">コネクタ</string>
+    <string name="settings_suite_route_agent_approvals">エージェントの承認</string>
     <string name="settings_suite_route_decision_inbox">決定の受信箱</string>
     <string name="settings_suite_route_scheduled_tasks">スケジュールタスク</string>
     <string name="settings_suite_route_project_overview">プロジェクト概要</string>

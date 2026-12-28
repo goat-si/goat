@@ -441,6 +441,7 @@ impl Work {
             self.settle(SessionUpdate {
                 lifecycle: Some(lifecycle),
                 message: Some(message.clone()),
+                is_note: true,
                 ..SessionUpdate::default()
             })
             .await;

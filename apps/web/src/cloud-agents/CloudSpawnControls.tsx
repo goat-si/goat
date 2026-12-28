@@ -1,5 +1,5 @@
-// What a person can choose for a cloud session. Every entry comes from the provider's own answer. A row the provider does not support
-// keeps its place, dimmed, and says who decides.
+// Where a cloud session runs and what it may cost. Every entry comes from the provider's own answer. A row the provider does not support
+// keeps its place and says who decides. The model and the effort are chosen in the composer's own model control.
 import { useId, type ReactNode } from "react";
 import type { CloudAgentCapabilities } from "@goat2/contracts-rs";
 import { Input } from "../components/ui/input.tsx";
@@ -32,7 +32,7 @@ function Choice({ name, label, options, value, fallback, onPick }: {
   const chosen = options.find((option) => option.value === value);
   return (
     <Row label={label} id={id}>
-      <Select value={value ?? DEFAULT} disabled={options.length === 0} onValueChange={(next) => onPick(next === DEFAULT || next === null ? null : next)}>
+      {options.length === 0 ? <span data-cloud-option={name} className="truncate px-1 text-muted-foreground text-xs">{fallback}</span> : <Select value={value ?? DEFAULT} onValueChange={(next) => onPick(next === DEFAULT || next === null ? null : next)}>
         <SelectTrigger size="xs" variant="ghost" className="min-w-0 max-w-60" aria-labelledby={id} data-cloud-option={name}>
           <SelectValue>{chosen?.label ?? fallback}</SelectValue>
         </SelectTrigger>
@@ -47,7 +47,7 @@ function Choice({ name, label, options, value, fallback, onPick }: {
             </SelectItem>
           ))}
         </SelectPopup>
-      </Select>
+      </Select>}
     </Row>
   );
 }
@@ -57,11 +57,8 @@ export function CloudSpawnControls({ target, choices, capabilities }: { readonly
   const limitId = useId();
   const provider = cloudProviderMeta(target.providerId).label;
   const now = currentChoices(choices, capabilities);
-  const model = capabilities?.models.find((entry) => entry.id === now.model);
   const decides = t("cloudAgents.option.provider", { provider });
   const byDefault = (options: ReadonlyArray<unknown>) => (options.length > 0 ? t("cloudAgents.option.default") : decides);
-  const models = (capabilities?.models ?? []).map((entry) => ({ value: entry.id, label: entry.label ?? entry.id }));
-  const efforts = (model?.efforts ?? []).map((effort) => ({ value: effort, label: effort }));
   const machines = (capabilities?.vmPresets ?? []).map((preset) => ({
     value: preset.id, label: preset.label, detail: presetFacts(preset, (gb) => t("cloudAgents.option.disk", { gb })),
   }));
@@ -72,10 +69,6 @@ export function CloudSpawnControls({ target, choices, capabilities }: { readonly
   const lost = limitLost(choices, capabilities);
   return (
     <div className="flex flex-col gap-1" data-cloud-options="">
-      <Choice name="model" label={t("cloudAgents.option.model")} options={models} value={now.model} fallback={byDefault(models)}
-        onPick={(next) => changeCloudChoices({ model: next, effort: null })} />
-      <Choice name="effort" label={t("cloudAgents.option.effort")} options={efforts} value={now.effort}
-        fallback={models.length > 0 && !model ? t("cloudAgents.option.effortNeedsModel") : byDefault(efforts)} onPick={(next) => changeCloudChoices({ effort: next })} />
       <Choice name="machine" label={t("cloudAgents.option.machine")} options={machines} value={now.vmPreset} fallback={byDefault(machines)}
         onPick={(next) => changeCloudChoices({ vmPreset: next })} />
       <Choice name="system" label={t("cloudAgents.option.system")} options={systems} value={now.operatingSystem} fallback={byDefault(systems)}

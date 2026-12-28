@@ -23,6 +23,10 @@ public struct SettingsPageContext {
     public let accountService: (any SettingsAccountServing)?
     /// The Settings scope the hub menu sets; pages that list environments read it (RN settings-environment-filter.tsx).
     public let scope: SettingsScopeStore
+    /// Live inbox waiting count for the current workspace (used by Settings -> Agent approvals).
+    public let waitingCount: @MainActor () -> Int
+    /// Switches to the top-level Inbox tab when offered (Settings -> Agent approvals -> Open Inbox).
+    public let openInbox: (@MainActor () -> Void)?
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -33,10 +37,14 @@ public struct SettingsPageContext {
         hostedByNavigator: Bool = false,
         canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
         accountService: (any SettingsAccountServing)? = nil,
-        scope: SettingsScopeStore = .app
+        scope: SettingsScopeStore = .app,
+        waitingCount: @escaping @MainActor () -> Int = { 0 },
+        openInbox: (@MainActor () -> Void)? = nil
     ) {
         self.accountService = accountService
         self.scope = scope
+        self.waitingCount = waitingCount
+        self.openInbox = openInbox
         self.hostedByNavigator = hostedByNavigator
         self.canOpenExternal = canOpenExternal
         self.client = client
@@ -142,8 +150,8 @@ extension SettingsPageDestinations {
             )) { SettingsArchivedThreadsPage(model: $0) }) },
             .settingsLegal: { _, _ in AnyView(SettingsLegalModalHost(embedsStack: !context.hostedByNavigator)) },
         ]
-        // GOAT Bot, Channels and Connectors (RN SettingsGoatBot, SettingsChannels, SettingsConnectors).
-        for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors {
+        // GOAT Bot, Channels, Connectors and Agent approvals.
+        for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors || name == .settingsAgentApprovals {
             builders[name] = builder
         }
         if let accountService = context.accountService {
@@ -207,6 +215,7 @@ extension SettingsPageDestinations {
                     .settingsDiagnostics,
                     .settingsGoatBot,
                     .settingsConnectors,
+                    .settingsAgentApprovals,
                 ]
                 let makeState = { () -> SettingsEnvironmentControlsPageState in
                     let focusedID = request.params["environmentId"]

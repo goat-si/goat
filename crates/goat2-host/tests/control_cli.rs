@@ -237,7 +237,7 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     // `config keys` lists every known setting; a new key must not need an edit here.
     assert_eq!(
         body["keys"].as_array().map(Vec::len),
-        Some(goat2_host_ports::control::settings::ALL_KNOWN_KEYS.len()),
+        Some(goat2_host_ports::control::settings::known_setting_keys().count()),
         "{body}"
     );
     assert!(

@@ -8,7 +8,8 @@
 //! - **Lanes**: every admitted piece of work starts at once and holds a lane (its entry) until it
 //!   ends, is stopped or is abandoned. The ledger does not limit how many a bot holds. Work that
 //!   an earlier version left waiting for a lane starts with the first watchdog round
-//!   ([WorkLedger::release_queued]).
+//!   ([super::watchdog::release_queued]). Work here that gets no worker within the stall window
+//!   leaves the ledger ([super::watchdog::expire_unstarted]).
 //! - **STOPPED_AGAIN**: when the person stops a piece of work, its key is blocked for 24 hours.
 //!   A bot's retry or a routine asking for the same key gets `StoppedAgain { until_ms }`. Only
 //!   the person's explicit resume (`origin: Person, resume: true`, or [WorkLedger::resume])
@@ -50,6 +51,9 @@ pub struct Book {
     pub(crate) ledger: WorkLedger,
     /// Workers whose start is under way in this process ([LaneHold]); not stored.
     pub starting: BTreeMap<ThreadId, u32>,
+    /// Local starts under way in this process, by request ([LaneHold]); not stored. The supervisor
+    /// never gives up work whose call may still make its worker ([expire_unstarted]).
+    pub(crate) local_starting: BTreeMap<String, u32>,
     /// Remote starts under way in this process, by request ([RemoteLaneHold]); not stored.
     pub(crate) remote_starting: BTreeMap<String, u32>,
     /// Starts the switch-off safety gate let through, under way in this process ([safety]);
@@ -258,6 +262,15 @@ impl Book {
         }
     }
 
+    fn unmark_local(&mut self, request_id: &str) {
+        if let Some(n) = self.local_starting.get_mut(request_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.local_starting.remove(request_id);
+            }
+        }
+    }
+
     fn write(&mut self, host: &Host) {
         match self.ledger.save(&path(host)) {
             Ok(()) => self.dirty = false,
@@ -415,15 +428,17 @@ impl LaneHold {
 impl Drop for LaneHold {
     fn drop(&mut self) {
         safety::release(&self.host, self.claim.take());
-        if self.settled {
-            return;
-        }
-        match self.child.clone() {
-            Some(child) if self.sending => {
-                tracing::debug!(target: "goat2_host_core::bot::work_ledger", %child, "bot worker start cancelled while its task was under way; its lane waits for the worker's queue");
-                drain_then_settle(&self.host, child, self.admitted);
+        if !self.settled {
+            match self.child.clone() {
+                Some(child) if self.sending => {
+                    tracing::debug!(target: "goat2_host_core::bot::work_ledger", %child, "bot worker start cancelled while its task was under way; its lane waits for the worker's queue");
+                    drain_then_settle(&self.host, child, self.admitted);
+                }
+                _ => self.release(),
             }
-            _ => self.release(),
+        }
+        if self.admitted {
+            book(&self.host).unmark_local(&self.request_id);
         }
     }
 }
@@ -537,6 +552,13 @@ fn decide(
         book.dirty = false;
         if remote && !matches!(admission, Admission::Start { .. }) {
             book.give_up_remote(host, bot, request_id);
+        }
+        if !remote && matches!(admission, Admission::Start { .. }) {
+            // Its [LaneHold] gives this back.
+            *book
+                .local_starting
+                .entry(request_id.to_owned())
+                .or_default() += 1;
         }
         let existing_host = match &admission {
             Admission::JoinedNote {
@@ -911,6 +933,41 @@ pub fn admit_replayed_child(
         hold.bind(&child.id);
         hold
     }))
+}
+
+/// Work on this machine that never got a worker leaves the ledger
+/// ([super::watchdog::expire_unstarted]). Kept: a start whose call still runs here, and released
+/// work while its bot is in a run or has messages it has not read, which may ask for the start.
+pub(super) fn expire_unstarted(host: &Host, now_ms: i64) -> Vec<super::watchdog::WatchdogAlert> {
+    let unclaimed: std::collections::BTreeSet<BotId> = with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| {
+                e.state == WorkState::Running && e.thread_id.is_none() && e.request_id.is_none()
+            })
+            .map(|e| e.bot_id.clone())
+            .collect()
+    });
+    // Read before the ledger's lock: the bots and their threads have locks of their own.
+    let busy: std::collections::BTreeSet<BotId> = unclaimed
+        .into_iter()
+        .filter(|id| {
+            host.bot(id)
+                .filter(|b| b.archived_at.is_none())
+                .and_then(|b| host.store().fold(&b.session_thread_id))
+                .is_some_and(|f| f.active_run_id.is_some() || !f.queued_inputs.is_empty())
+        })
+        .collect();
+    let mut book = book(host);
+    let Book {
+        ledger,
+        local_starting,
+        ..
+    } = &mut *book;
+    super::watchdog::expire_unstarted(ledger, now_ms, |e| match &e.request_id {
+        Some(id) => local_starting.contains_key(id),
+        None => busy.contains(&e.bot_id),
+    })
 }
 
 /// The supervisor's release of an admitted worker that never got its task: under one lock, the

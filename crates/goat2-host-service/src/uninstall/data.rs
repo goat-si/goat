@@ -78,6 +78,7 @@ const KNOWN: &[&str] = &[
     "connector_peer_bot_bindings.json",
     "connectors",
     "control",
+    "control-runs.json",
     "control-adoption.json",
     "cua",
     "cua-driver",

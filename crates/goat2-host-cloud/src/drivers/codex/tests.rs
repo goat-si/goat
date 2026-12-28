@@ -3,9 +3,16 @@ use goat2_contracts::{
 };
 use serde_json::{Value, json};
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use goat2_contracts::{CloudAgentResult, CloudAgentSessionState, CloudAgentTimelineEntry};
+use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
+
 use super::super::KnownModels;
 use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row};
 use super::*;
+use crate::cloud::CloudRuntimeDispatch;
 
 /// Notes how it was called, then does what the test says. T is the session's id.
 const NOTES: &str = r#"echo run >> "$log/runs"
@@ -144,6 +151,7 @@ says 'All done'; echo '{"type":"turn.completed"}'"#,
     assert_eq!(started.session_id.as_deref(), Some(&*lab.session));
     assert_eq!(started.lifecycle, Some(L::Running));
     assert_eq!(started.message.as_deref(), Some(READ_ONLY_NOTE));
+    assert!(started.is_note);
     let args = lab.kit.log("args");
     let expected = [
         "exec",
@@ -169,6 +177,7 @@ says 'All done'; echo '{"type":"turn.completed"}'"#,
     let ended = lab.ended().await;
     assert_eq!(ended.lifecycle, Some(L::Sleeping));
     assert_eq!(ended.message.as_deref(), Some("All done"));
+    assert!(!ended.is_note);
     // Reading asked the followed program and started none.
     assert_eq!(lab.runs(), 1);
 }
@@ -394,7 +403,7 @@ async fn after_a_message_with_an_unclear_end_nothing_counts_as_stopped() {
             let sent = lab.send().await;
             if is_sent {
                 let sent = sent.unwrap();
-                assert_eq!(sent.lifecycle, Some(L::Unknown("not_reported".into())));
+                assert_eq!(sent.lifecycle, Some(L::Unconfirmed));
                 assert_eq!(sent.message.as_deref(), Some(UNSURE));
             } else {
                 assert!(refused(sent).contains("on the provider's page"));
@@ -606,4 +615,159 @@ async fn what_codex_cloud_does_not_take_is_refused_before_a_start() {
     assert_eq!(lab.runs(), 0);
     let raise = json!({ "kind": "raiseBudgetAndResume", "maxCostCents": 5 });
     refused(lab.control(CloudWakePolicy::AllowWake, raise).await);
+}
+
+/// The driver with the test's tools, so a start looks at no repository outside.
+struct Started(Tools);
+
+#[async_trait]
+impl CloudAgentDriver for Started {
+    fn provider(&self) -> Provider {
+        Provider::Codex
+    }
+    fn credential_rule(&self) -> CloudAccountRule {
+        RULE
+    }
+    fn capabilities(&self) -> Option<CloudAgentCapabilities> {
+        CodexCloud.capabilities()
+    }
+    async fn spawn(
+        &self,
+        call: &DriverCall<'_>,
+        input: &CloudAgentSpawnRequest,
+        repos: &[Repository],
+    ) -> Result<SessionUpdate, DriverError> {
+        spawn_with(&self.0, call, input, repos).await
+    }
+    async fn read_session(
+        &self,
+        call: &DriverCall<'_>,
+        known: &SessionRow,
+    ) -> Result<SessionUpdate, DriverError> {
+        CodexCloud.read_session(call, known).await
+    }
+    async fn control(
+        &self,
+        call: &DriverCall<'_>,
+        known: &SessionRow,
+        control: &CloudAgentControl,
+    ) -> Result<SessionUpdate, DriverError> {
+        CodexCloud.control(call, known, control).await
+    }
+}
+
+impl Lab {
+    fn host(&self, data: &std::path::Path) -> CloudRuntimeDispatch {
+        let tools = self.kit.tools(PUBLIC, "exit 1");
+        CloudRuntimeDispatch::with_drivers(data.into(), vec![Arc::new(Started(tools))])
+    }
+    async fn ask(
+        &self,
+        host: &CloudRuntimeDispatch,
+        request: Value,
+    ) -> Result<(CloudAgentSessionState, Vec<CloudAgentTimelineEntry>), String> {
+        let call = CloudCall {
+            accounts: &self.kit.providers,
+            holder: None,
+        };
+        let request = serde_json::from_value(request).unwrap();
+        match host.run(call, &request).await {
+            Ok(CloudAgentResult::Session { session, timeline }) => {
+                Ok((*session, timeline.unwrap_or_default()))
+            }
+            Ok(other) => panic!("not a session: {other:?}"),
+            Err(error) => Err(error.message),
+        }
+    }
+    fn start(&self) -> Value {
+        json!({ "kind": "spawn", "input": { "providerId": "codexCloud", "providerInstanceId": self.account, "prompt": "Fix it",
+            "repos": [{ "remoteUrl": "https://github.com/goat-si/goat.git" }] } })
+    }
+}
+
+/// The turn goes on after the request that started it. A person can stop it all the same.
+#[tokio::test]
+async fn a_session_that_works_can_be_stopped_through_the_host() {
+    let lab = lab("trap 'exit 1' INT; started; works; forever");
+    let data = tempfile::tempdir().unwrap();
+    let host = lab.host(data.path());
+    let id = lab.ask(&host, lab.start()).await.unwrap().0.id;
+    eventually("the turn", || {
+        follow::turn(&lab.account, &lab.session).is_some_and(|turn| turn.now().works)
+    })
+    .await;
+    let stop = json!({ "kind": "control", "id": id, "control": { "kind": "stop" } });
+    let stopped = lab.ask(&host, stop).await.unwrap().0;
+    assert_eq!(stopped.lifecycle, L::Sleeping);
+}
+
+/// Nobody reads the session while its turn runs and ends. A host that starts again still has the whole answer.
+#[tokio::test]
+async fn an_answer_is_kept_when_nobody_reads_the_session_before_the_host_ends() {
+    let lab = lab(
+        r#"started; works; says Looking; echo '{"type":"item.completed","item":{"type":"command_execution"}}'; says Done; echo '{"type":"turn.completed"}'"#,
+    );
+    let data = tempfile::tempdir().unwrap();
+    let first = lab.host(data.path());
+    let id = lab.ask(&first, lab.start()).await.unwrap().0.id;
+    let sessions = data.path().join("cloud").join("sessions.json");
+    eventually("the end on the disk", || {
+        std::fs::read_to_string(&sessions).is_ok_and(|text| text.contains("sleeping"))
+    })
+    .await;
+    drop(first);
+    let again = lab.host(data.path());
+    let read = json!({ "kind": "session", "id": id });
+    let (session, timeline) = lab.ask(&again, read).await.unwrap();
+    assert_eq!(session.lifecycle, L::Sleeping);
+    assert_eq!(session.message.as_deref(), Some("Done"));
+    // The start said that it can only read. The answer took the place of that note.
+    assert_eq!(session.message_is_note, None);
+    assert!(session.completed_at.is_some());
+    let kinds: Vec<(&str, Option<&str>)> = (timeline.iter())
+        .map(|entry| (entry.kind.as_str(), entry.text.as_deref()))
+        .collect();
+    let expected = [
+        ("user_message", Some("Fix it")),
+        ("agent_message", Some("Looking")),
+        ("tool_summary", None),
+        ("agent_message", Some("Done")),
+    ];
+    assert_eq!(kinds, expected);
+}
+
+/// The same through the host, from the row that it kept.
+#[tokio::test]
+async fn a_kept_session_with_a_lost_message_can_go_on_with_its_warning() {
+    let lab = lab(r#"started; works; echo '{"type":"turn.completed"}'"#);
+    let data = tempfile::tempdir().unwrap();
+    let first = lab.host(data.path());
+    let id = lab.ask(&first, lab.start()).await.unwrap().0.id;
+    let sessions = data.path().join("cloud").join("sessions.json");
+    let kept = || std::fs::read_to_string(&sessions).unwrap_or_default();
+    eventually("the end on the disk", || kept().contains("sleeping")).await;
+    drop(first);
+    std::fs::write(&sessions, kept().replace("sleeping", "unknown")).unwrap();
+    follow::forget(&lab.account, &lab.session);
+    let again = lab.host(data.path());
+    let look = json!({ "kind": "session", "id": id, "refresh": true });
+    for _ in 0..2 {
+        let session = lab.ask(&again, look.clone()).await.unwrap().0;
+        assert_eq!(session.lifecycle, L::Unknown("not_reported".into()));
+        assert_eq!(session.message.as_deref(), Some(UNSURE));
+        assert_eq!(session.message_is_note, Some(true));
+    }
+}
+
+/// A message without an answer, and then a host that started again: the session is not lost to the person, and the warning stays.
+#[tokio::test]
+async fn a_lost_message_can_be_looked_at_after_the_host_started_again() {
+    let lab = lab("started; works; forever");
+    let read = lab.read(&L::Unconfirmed).await.unwrap();
+    assert_eq!(read.lifecycle, Some(L::Unknown("not_reported".into())));
+    assert_eq!(
+        (read.message.as_deref(), read.is_note),
+        (Some(UNSURE), true)
+    );
+    assert_eq!(lab.runs(), 0);
 }

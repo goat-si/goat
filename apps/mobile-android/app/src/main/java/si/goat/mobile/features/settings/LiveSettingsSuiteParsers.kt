@@ -494,9 +494,11 @@ internal object LiveSettingsSuiteParsers {
 
     private fun parseConnectorGrants(root: JSONObject): List<SettingsConnectorGrant> {
         val standing = root.optJSONArray("standingGrants").mapObjects { g ->
+            val createdAtMs = if (g.has("createdAtMs") && !g.isNull("createdAtMs")) g.optLong("createdAtMs") else null
             SettingsConnectorGrant(
                 connectorId = g.optString("connectorId"), accountId = g.optString("accountId"), action = g.optString("action"),
                 target = g.optNullableString("recipientOrTarget"), grantId = g.optNullableString("grantId") ?: return@mapObjects null,
+                createdAtMs = createdAtMs,
             )
         }
         val perBot = root.optJSONArray("botReadOnlyAllows").mapObjects { g ->
