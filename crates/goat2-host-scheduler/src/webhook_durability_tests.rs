@@ -604,3 +604,205 @@ async fn a_filtered_delivery_says_which_filter_did_not_match() {
     );
     rig.close().await;
 }
+
+#[tokio::test]
+async fn a_wake_starts_a_queued_delivery_without_waiting_for_the_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task("Run", schedule(None, None, None), false);
+    let wake = Arc::new(tokio::sync::Notify::new());
+    // The tick is an hour away: only the wake can start anything.
+    rig.host.scheduled_tasks().runner().consume_webhooks(
+        &rig.host,
+        Arc::clone(&rig.gateway),
+        Arc::clone(&wake),
+        Duration::from_secs(3600),
+    );
+    for id in ["first", "second"] {
+        rig.enqueue(&delivery(&task, id, "{}", now_ms()));
+        wake.notify_one();
+        eventually(id, || rig.outcome(&task, id).as_deref() == Some("accepted")).await;
+    }
+    rig.close().await;
+}
+
+struct PanickingClassifier;
+
+#[async_trait]
+impl EventClassifier for PanickingClassifier {
+    async fn classify(
+        &self,
+        _request: &ClassificationRequest,
+    ) -> Result<ClassificationVerdict, ClassifierError> {
+        panic!("classifier bug");
+    }
+}
+
+#[tokio::test]
+async fn a_panic_in_one_delivery_is_bounded_and_the_consumer_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    rig.host
+        .scheduled_tasks()
+        .set_event_classifier(Arc::new(PanickingClassifier));
+    let bad = rig.task("Bad", schedule(None, None, None), true);
+    let good = rig.task("Good", schedule(None, None, None), false);
+    rig.enqueue(&delivery(&bad, "bad", "{}", now_ms()));
+    rig.consume();
+    eventually("the panicking delivery to be given up", || {
+        rig.outbox().is_empty()
+    })
+    .await;
+    let row = rig.row(&bad, "bad");
+    assert_eq!(row.outcome, "dispatch_failed");
+    assert!(row.error.unwrap().contains("stopped unexpectedly"));
+    rig.enqueue(&delivery(&good, "good", "{}", now_ms()));
+    eventually("the next delivery", || {
+        rig.outcome(&good, "good").as_deref() == Some("accepted")
+    })
+    .await;
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_busy_task_is_waited_for_and_not_counted_as_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task("Run", schedule(None, None, None), false);
+    let guard = rig
+        .host
+        .scheduled_tasks()
+        .acquire_dispatch_guard_for_test(&task);
+    rig.enqueue(&delivery(&task, "d", "{}", now_ms()));
+    rig.consume();
+    let state = dir.path().join("webhook-intake");
+    eventually("the first refused start", || {
+        std::fs::read_dir(&state).is_ok_and(|mut files| files.next().is_some())
+    })
+    .await;
+    assert_eq!(rig.outcome(&task, "d").as_deref(), Some("pending"));
+    drop(guard);
+    eventually("the delivery", || {
+        rig.outcome(&task, "d").as_deref() == Some("accepted")
+    })
+    .await;
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_burst_whose_state_file_is_lost_still_runs_once_with_the_latest_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task(
+        "Build {{body.sha}}",
+        schedule(None, coalesce("{{body.pr}}"), None),
+        false,
+    );
+    let at = now_ms() - 7_000;
+    for (n, sha) in [(0, "aaa"), (1, "bbb"), (2, "ccc")] {
+        let body = format!(r#"{{"pr":7,"sha":"{sha}"}}"#);
+        rig.enqueue(&delivery(&task, &format!("l{n}"), &body, at + n));
+    }
+    rig.consume();
+    eventually("the replaced event to leave the outbox", || {
+        rig.outbox() == ["l0", "l2"]
+    })
+    .await;
+    rig.close().await;
+    std::fs::remove_dir_all(dir.path().join("webhook-intake")).unwrap();
+
+    let rig = Rig::open(dir.path()).await;
+    rig.consume();
+    eventually("the window to fire", || rig.outbox().is_empty()).await;
+    let prompt = rig.prompt("l0").unwrap();
+    assert!(prompt.lines().next().unwrap().contains("ccc"), "{prompt}");
+    assert_eq!(rig.prompt("l2"), None);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_row_that_outlived_its_run_is_removed_and_never_runs_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task("Run", schedule(None, replay("{{body.id}}"), None), false);
+    let event = delivery(&task, "d", r#"{"id":"a"}"#, now_ms());
+    rig.enqueue(&event);
+    rig.consume();
+    eventually("the run", || rig.outbox().is_empty()).await;
+    // The host stopped after the run was recorded and before the row was removed.
+    rig.enqueue(&event);
+    eventually("the leftover row", || rig.outbox().is_empty()).await;
+    assert_eq!(rig.outcome(&task, "d").as_deref(), Some("accepted"));
+    let task = rig.host.scheduled_tasks().get_task(&task).unwrap().unwrap();
+    assert_eq!(task.run_count, 1);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn an_owner_test_or_replay_ignores_dedupe_and_runs_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let mut dedupe = replay("{{body.id}}").unwrap();
+    dedupe.coalesce_key = Some("{{body.id}}".into());
+    dedupe.coalesce_window_seconds = Some(3600);
+    let task = rig.task("Run", schedule(None, Some(dedupe), None), false);
+    let at = now_ms();
+    for (n, id) in ["whtest-1", "whreplay-2"].into_iter().enumerate() {
+        rig.enqueue(&delivery(&task, id, r#"{"id":"a"}"#, at + n as u64));
+    }
+    rig.consume();
+    eventually("both owner requests", || rig.outbox().is_empty()).await;
+    for id in ["whtest-1", "whreplay-2"] {
+        assert_eq!(rig.outcome(&task, id).as_deref(), Some("accepted"), "{id}");
+    }
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_window_that_closed_long_before_the_host_came_back_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task(
+        "Run",
+        schedule(Some(1), coalesce("{{body.pr}}"), None),
+        false,
+    );
+    let at = now_ms();
+    rig.enqueue(&delivery(&task, "w", r#"{"pr":1}"#, at));
+    rig.consume();
+    eventually("the event to be held", || {
+        rig.outcome(&task, "w").as_deref() == Some("pending")
+    })
+    .await;
+    rig.close().await;
+    // As if the host had been down for two hours: the window closed back then.
+    let state = std::fs::read_dir(dir.path().join("webhook-intake"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let window = json["windows"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    window["dueAtMs"] = serde_json::json!(at - 2 * 60 * 60_000);
+    std::fs::write(&state, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let rig = Rig::open(dir.path()).await;
+    rig.consume();
+    eventually("the window to settle", || rig.outbox().is_empty()).await;
+    let row = rig.row(&task, "w");
+    assert_eq!(row.outcome, "dispatch_failed");
+    let error = row.error.unwrap();
+    assert!(
+        error.starts_with("delivery exceeded maxDeliveryAgeMinutes (1)"),
+        "{error}"
+    );
+    assert_eq!(rig.prompt("w"), None);
+    rig.close().await;
+}

@@ -548,3 +548,115 @@ impl Runner {
         host.track(&handle);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::webhook_ledger::BurstEvent;
+    use super::*;
+
+    fn row(id: &str, at: u64) -> PendingWebhook {
+        PendingWebhook {
+            delivery_id: id.into(),
+            webhook_id: "t".into(),
+            body: Vec::new(),
+            headers: std::collections::BTreeMap::new(),
+            path: String::new(),
+            query: String::new(),
+            received_at_ms: at,
+        }
+    }
+
+    fn event(id: &str, at: i64) -> BurstEvent {
+        BurstEvent {
+            id: id.into(),
+            received_at_ms: at,
+            summary: String::new(),
+        }
+    }
+
+    /// A window opened at 1000 for 10 s, joined by b, in a throw-away folder.
+    fn burst(dir: &std::path::Path) -> Ledger {
+        let mut ledger = Ledger::load(dir, "t");
+        let window = Window::open(event("a", 1_000), 10_000);
+        ledger.open_window("k", window).unwrap();
+        ledger.join_window("k", event("b", 2_000)).unwrap();
+        ledger
+    }
+
+    fn next(rows: &[PendingWebhook], ledger: &Ledger, horizon: i64, now: i64) -> String {
+        match plan(&rows.iter().collect::<Vec<_>>(), ledger, horizon, now) {
+            Plan::Now(Work::Deliver(d)) => format!("deliver {}", d.delivery_id),
+            Plan::Now(Work::Fire { latest, .. }) => {
+                format!(
+                    "fire {}",
+                    latest.map_or("holder".into(), |row| row.delivery_id)
+                )
+            }
+            Plan::Now(Work::GiveUp { delivery, .. }) => format!("give up {}", delivery.delivery_id),
+            Plan::Now(Work::Drop(id)) => format!("drop {id}"),
+            Plan::Now(Work::Forget(key)) => format!("forget {key}"),
+            Plan::At(at) => format!("at {at}"),
+            Plan::Idle => "idle".into(),
+        }
+    }
+
+    #[test]
+    fn a_window_fires_after_every_earlier_arrival_and_before_every_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = burst(dir.path());
+        let held = [row("a", 1_000), row("b", 2_000)];
+        assert_eq!(next(&held, &ledger, i64::MAX, 5_000), "at 11000");
+        assert_eq!(next(&held, &ledger, i64::MAX, 11_000), "fire b");
+        let with = |at| [held[0].clone(), held[1].clone(), row("c", at)];
+        assert_eq!(next(&with(10_999), &ledger, i64::MAX, 20_000), "deliver c");
+        assert_eq!(next(&with(11_000), &ledger, i64::MAX, 20_000), "fire b");
+        // The page ends inside the window: an unread row may still belong to it.
+        assert_eq!(next(&held, &ledger, 2_000, 20_000), "idle");
+        assert_eq!(next(&held, &ledger, i64::MAX, 0), "at 11000");
+    }
+
+    #[test]
+    fn a_clock_set_back_far_fires_the_window_instead_of_holding_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::load(dir.path(), "t");
+        let start = 1_000_000_000;
+        ledger
+            .open_window("k", Window::open(event("a", start), 10_000))
+            .unwrap();
+        let rows = [row("a", 1_000_000_000)];
+        assert_eq!(
+            next(&rows, &ledger, i64::MAX, start - 600_000),
+            "fire holder"
+        );
+    }
+
+    #[test]
+    fn a_window_without_its_holder_is_forgotten_and_a_replaced_row_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = burst(dir.path());
+        assert_eq!(
+            next(&[row("b", 2_000)], &ledger, i64::MAX, 3_000),
+            "forget k"
+        );
+        ledger.join_window("k", event("c", 3_000)).unwrap();
+        let rows = [row("a", 1_000), row("b", 2_000), row("c", 3_000)];
+        assert_eq!(next(&rows, &ledger, i64::MAX, 20_000), "drop b");
+    }
+
+    #[test]
+    fn a_failing_delivery_blocks_its_own_task_until_it_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::load(dir.path(), "t");
+        let rows = [row("a", 1), row("b", 2)];
+        ledger.note_failure("a", "down", false, DEFAULT_RETRY_WINDOW_MS, 100);
+        let at = ledger.retry("a").unwrap().next_at_ms;
+        assert_eq!(next(&rows, &ledger, i64::MAX, 100), format!("at {at}"));
+        assert_eq!(next(&rows, &ledger, i64::MAX, at), "deliver a");
+        assert_eq!(
+            next(&rows, &ledger, i64::MAX, 100 + DEFAULT_RETRY_WINDOW_MS),
+            "give up a"
+        );
+        ledger.clear_retry("a");
+        assert_eq!(next(&rows[1..], &ledger, i64::MAX, 100), "deliver b");
+    }
+}
