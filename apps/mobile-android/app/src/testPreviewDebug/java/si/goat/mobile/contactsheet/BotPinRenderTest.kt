@@ -205,7 +205,8 @@ class BotPinRenderTest {
     private val menus: @Composable () -> Unit = {
         listOf(BotPinOffer(pins = true), BotPinOffer(pins = false), BotPinOffer(pins = true, fullAt = 6)).forEach { offer ->
             Surface(Modifier.width(280.dp), RoundedCornerShape(14.dp), GoatTheme.colors.card, border = BorderStroke(1.dp, GoatTheme.colors.border)) {
-                GoatMenuPanel(botPinMenuItems(offer) {}, onDismissRequest = {}, title = null)
+                // The popup, which is not drawn here, adds this room above and below its items.
+                Column(Modifier.padding(vertical = 8.dp)) { GoatMenuPanel(botPinMenuItems(offer) {}, onDismissRequest = {}, title = null) }
             }
         }
     }
