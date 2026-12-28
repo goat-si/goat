@@ -398,6 +398,7 @@ fn an_endpoint_that_did_not_open_at_the_start_is_tried_again() {
         project_id: "default".into(),
         title: "Hook".into(),
         prompt: "Handle it".into(),
+        bound_thread_id: Some("thr-1".into()),
         schedule: StoredSchedule::Webhook {
             signature: None,
             max_delivery_age_minutes: None,
@@ -421,4 +422,11 @@ fn an_endpoint_that_did_not_open_at_the_start_is_tried_again() {
     assert_eq!(svc.open_started().unwrap(), 1);
     assert_eq!(svc.open_started().unwrap(), 0);
     assert_eq!(sync.calls.load(SeqCst), 3);
+
+    // Archiving and restoring its bot between two passes may leave the endpoint held as well.
+    let paused = svc.pause_tasks_for_thread("thr-1").unwrap();
+    sync.broken.store(true, SeqCst);
+    assert_eq!(svc.resume_tasks_by_ids(&paused, "thr-1").unwrap(), paused);
+    sync.broken.store(false, SeqCst);
+    assert_eq!(svc.open_started().unwrap(), 1);
 }

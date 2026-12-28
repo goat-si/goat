@@ -38,6 +38,11 @@ the claim and the dispatch, a start set between the claim and its release, an en
 that failed to open and was not tried again, and a run by hand before the start that hid a one-time routine as completed. The
 sixth, a webhook test request before the start, is refused on purpose and now says why.
 
+Round 2 (same model, on `a4c7ebffc1`) reported one P1 and three P2 findings. Fixed with tests: a start set while a run waits for
+the first provider list, and an endpoint left held when restoring a bot could not open it. Left as they are: a routine saved in
+the very millisecond of its start waits for the next slot, and a run asked for in the terminal is dropped when its start is moved
+later in the moment before it begins.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |

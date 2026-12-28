@@ -477,6 +477,8 @@ impl ScheduledTaskService {
     pub(super) fn sync_webhook_endpoints_logged(&self, ids: &[String]) {
         for id in ids {
             if let Err(err) = self.sync_webhook_endpoints(std::slice::from_ref(id), None) {
+                // A started routine may be left held: the ticker opens it again.
+                (self.opened_starts.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
                 tracing::warn!(task_id = %id, %err, "webhook endpoint sync after a bulk routine change failed");
             }
         }

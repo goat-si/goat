@@ -1820,11 +1820,23 @@ async fn a_claimed_run_does_not_start_before_a_start_set_since() {
         .unwrap();
         svc.get_task(&id).unwrap().unwrap()
     };
+    // The first run on a fresh host waits for the provider list, and the start is moved meanwhile.
+    let runner = svc.runner();
+    let mut waiting = std::pin::pin!(runner.dispatch_task(&host, claimed.clone(), now));
+    tokio::select! {
+        biased;
+        early = &mut waiting => panic!("the run did not wait: {early:?}"),
+        () = std::future::ready(()) => {}
+    }
     let moved = start_at(now + 24 * HOUR);
-    let refused = svc.runner().dispatch_task(&host, claimed, now).await;
-    assert!(matches!(refused, Err(ScheduleError::PermissionDenied(_))));
+    for refused in [
+        waiting.await,
+        runner.dispatch_task(&host, claimed, now).await,
+    ] {
+        assert!(matches!(refused, Err(ScheduleError::PermissionDenied(_))));
+    }
     assert_eq!(svc.get_task(&id).unwrap().unwrap().run_count, 0);
     // A run by hand from the terminal is claimed with that start on it, and runs.
-    assert!(svc.runner().dispatch_task(&host, moved, now).await.is_ok());
+    assert!(runner.dispatch_task(&host, moved, now).await.is_ok());
     host.shutdown().await;
 }

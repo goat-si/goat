@@ -747,6 +747,12 @@ impl Runner {
                     let _ = host
                         .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
                         .await;
+                    // The wait is long enough for the end to come or a later start to be set.
+                    self.check_still_runs(
+                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                        &task,
+                        automatic,
+                    )?;
                 }
                 let (cwd, selection, runtime_mode, project_id) =
                     match resolve_new_thread_defaults(host, &task) {
