@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use axum::extract::Path as AxumPath;
 use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
@@ -77,6 +78,9 @@ fn all(answers: &[(u64, &str)]) -> Vec<(u64, String)> {
     answers.iter().map(own).collect()
 }
 
+/// A status the scripted Remote Control has no answer for.
+const UNKNOWN: &str = "unknown";
+
 /// A Remote Control whose WebSocket the test plays.
 struct Remote {
     received: mpsc::UnboundedReceiver<Value>,
@@ -104,14 +108,17 @@ impl Remote {
                 let status = *status.lock().expect("status");
                 calls.lock().expect("calls").push((name.clone(), body));
                 async move {
-                    Json(match name.as_str() {
+                    if name == "sessions.get" && status == UNKNOWN {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({})));
+                    }
+                    let reply = match name.as_str() {
                         "models.listAvailable" => json!({ "result": [{
                             "id": "normal", "name": "Normal", "provider": "aside", "reasoning": true
                         }] }),
                         "projects.list" => json!({ "result": [] }),
-                        "sessions.get" if status.is_empty() => json!({ "result": {} }),
                         _ => json!({ "result": { "id": "ses_rc", "status": status } }),
-                    })
+                    };
+                    (StatusCode::OK, Json(reply))
                 }
             }
         };
@@ -126,7 +133,10 @@ impl Remote {
                         loop {
                             tokio::select! {
                                 frame = to_send.recv() => {
-                                    let Some(frame) = frame else { return };
+                                    // Null closes the socket.
+                                    let Some(frame) = frame.filter(|frame| !frame.is_null()) else {
+                                        return;
+                                    };
                                     let text = Message::Text(frame.to_string().into());
                                     if socket.send(text).await.is_err() {
                                         return;
@@ -314,9 +324,10 @@ async fn two_quick_steers_and_the_ends_of_what_they_interrupt_do_not_end_the_tur
         let (answered, _) = answers(&mut client, &[first, second]).await;
         assert_eq!(answered, all(&[(first, "end_turn"), (second, "end_turn")]));
         // Aside works on in silence for longer than it is first asked about.
-        // discipline-allow: test-fixed-sleep the silence itself is under test
-        tokio::time::sleep(Duration::from_millis(2500)).await;
-        assert!(remote.called("sessions.get") >= 1);
+        while remote.called("sessions.get") == 0 {
+            // discipline-allow: test-fixed-sleep poll until the bridge asked, bounded by the next read
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         remote.draft("three");
         remote.now("idle");
         remote.turn_end("completed");
@@ -329,6 +340,59 @@ async fn two_quick_steers_and_the_ends_of_what_they_interrupt_do_not_end_the_tur
     }
 }
 
+/// The connection drops before Aside says whether it took the steer.
+#[tokio::test]
+async fn a_socket_lost_before_the_acknowledgement_fails_the_turn_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let steer = prompt(&mut client, &session, "say two").await;
+    assert_eq!(remote.submitted().await["mode"], "steer");
+    remote.frame(Value::Null);
+    let (answered, _) = answers(&mut client, &[first, steer]).await;
+    assert_eq!(answered, all(&[(steer, "-32603"), (first, "-32603")]));
+    assert_eq!(remote.called("sessions.interrupt"), 1);
+    client.shutdown().await;
+    remote.server.abort();
+}
+
+/// The answer is complete when the connection drops, which Aside confirms by being idle.
+#[tokio::test]
+async fn a_socket_lost_after_the_last_end_does_not_fail_a_steered_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let steer = prompt(&mut client, &session, "say two").await;
+    let submit = remote.submitted().await;
+    remote.ack(&submit);
+    remote.draft("two");
+    remote.now("idle");
+    remote.turn_end("completed");
+    remote.frame(Value::Null);
+    let (answered, text) = answers(&mut client, &[first, steer]).await;
+    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+    assert_eq!(text, "two");
+    assert_eq!(remote.called("sessions.interrupt"), 0);
+    client.shutdown().await;
+    remote.server.abort();
+}
+
+/// Output after the last end does not keep the turn open.
+#[tokio::test]
+async fn a_steered_turn_ends_without_an_end_of_its_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let steer = prompt(&mut client, &session, "say two").await;
+    let submit = remote.submitted().await;
+    remote.ack(&submit);
+    remote.turn_end("stopped");
+    remote.draft("two");
+    remote.now("idle");
+    let (answered, text) = answers(&mut client, &[first, steer]).await;
+    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+    assert_eq!(text, "two");
+    client.shutdown().await;
+    remote.server.abort();
+}
+
 /// Aside does not say whether it still works: the session is interrupted, never taken for idle.
 #[tokio::test]
 async fn a_steered_turn_without_a_status_fails_and_interrupts_the_session() {
@@ -337,7 +401,7 @@ async fn a_steered_turn_without_a_status_fails_and_interrupts_the_session() {
     let steer = prompt(&mut client, &session, "say two").await;
     let submit = remote.submitted().await;
     remote.ack(&submit);
-    remote.now("");
+    remote.now(UNKNOWN);
     remote.turn_end("stopped");
     let (answered, _) = answers(&mut client, &[first, steer]).await;
     assert_eq!(answered, all(&[(first, "end_turn"), (steer, "-32603")]));

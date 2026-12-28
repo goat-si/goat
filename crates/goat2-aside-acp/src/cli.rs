@@ -486,12 +486,10 @@ pub async fn run_streaming_turn(
         });
     }
 
-    // A steer is confirmed on an idle session too. One that has to run again is stopped before that.
+    // Aside takes a steer on an idle session too, and works on it with nobody following.
     let left_nothing = match &session_id {
-        Some(id) if steering.reached && !(steering.unconfirmed && status.success()) => {
-            stop_session(cfg, id).await.is_ok()
-        }
-        _ => !steering.unconfirmed,
+        Some(id) if steering.reached => stop_session(cfg, id).await.is_ok(),
+        _ => true,
     };
 
     if !status.success() {
@@ -515,10 +513,8 @@ pub async fn run_streaming_turn(
 struct Steering {
     /// The files lent to the steers stay until the turn is over.
     _lent: Vec<CliPrompt>,
-    /// Aside may have taken a steer. One that came after the end of the run works with nobody following.
+    /// Aside may have taken a steer.
     reached: bool,
-    /// The CLI exited before a steer showed any effect.
-    unconfirmed: bool,
 }
 
 /// Sends the steers of a running turn with `aside session steer`. The CLI that runs the turn stays
@@ -598,7 +594,6 @@ async fn steer_while_running(
     Steering {
         _lent: lent,
         reached,
-        unconfirmed,
     }
 }
 
