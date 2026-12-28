@@ -237,7 +237,7 @@ mod tests {
     async fn a_frozen_rotation_retry_is_never_recorded_and_completes_after_the_thaw() {
         use goat2_host_ports::scheduled_tasks::{
             CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
-            pending_rotations,
+            pending_rotations::rotate_webhook_token,
         };
         let (host, dir) = make_host().await;
         let bot = host.bot(&BotId::new("goat")).unwrap();
@@ -271,13 +271,13 @@ mod tests {
             })
             .unwrap()
             .scheduled_task_id;
-        let data_dir = host.inner.opts.data_dir.clone();
-        pending_rotations::rotate_webhook_token(&data_dir, &svc, "rot-f", &id).unwrap();
+        rotate_webhook_token(&host.inner.opts.data_dir, &svc, "rot-f", &id).unwrap();
         let digest = svc.get_task(&id).unwrap().unwrap().webhook_secret_digest;
         let rotate = || Command::RotateScheduledTaskWebhookToken {
             req_id: "rot-f".into(),
             client_request_id: "rot-f".into(),
             scheduled_task_id: id.clone(),
+            grace_period_seconds: None,
         };
         host.bot_admission().freeze(dir.path()).unwrap();
         let error = host.command(rotate()).await.unwrap_err();

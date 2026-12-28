@@ -12,7 +12,7 @@ pub(super) use goat2_host_ports::scheduled_tasks::edit::{
 pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
     use goat2_host_ports::mcp::schedule::{MAX_ID_UTF16, validate_nonblank_bounded};
     let svc = host.inner.bot.scheduled_tasks();
-    match frame {
+    match crate::scheduled_tasks::ws_support::accept(frame).map_err(Refused::from)? {
         Command::ListScheduledTasks { project_id, .. } => {
             let filter = ws_project_filter(project_id.as_deref()).map_err(Refused::from)?;
             let tasks = svc

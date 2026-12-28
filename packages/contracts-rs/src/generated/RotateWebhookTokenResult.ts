@@ -11,4 +11,8 @@ import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
  * `secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers
  * without the secret and never mints a second one.
  */
-export type RotateWebhookTokenResult = { task: ScheduledTaskView, webhookSecretOnce?: string, secretAlreadyRevealed: boolean, };
+export type RotateWebhookTokenResult = { task: ScheduledTaskView, webhookSecretOnce?: string, secretAlreadyRevealed: boolean,
+/**
+ * Until when (RFC 3339) the previous secret still works; absent when it stopped at once.
+ */
+graceUntil?: string, };
