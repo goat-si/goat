@@ -60,6 +60,19 @@ On `05b005bc9b`, Linux x86_64, observed:
 NOT RUN: tests on macOS and Windows; `pnpm check:ratchets` (`node_modules` is not installed on this worker); builds of the crates that depend on
 `goat2-host-cua`; a packaged app. No UI changed.
 
+### Follow-up on PR #7702 (2026-12-28)
+
+The coordinator's cross-model review of `e06481a7d3` reported one P1 and one P2, both confirmed in the code and fixed in `423a04427b`:
+
+- **P1:** the zone check read only `modifiers`, while `desktop/guards/keys.rs:215` and `input_log.rs:145` also read `modifier`. A shortcut under
+  that name was judged as in scope. No call got through, because `app_excluded` still refused it. Both names are checked now.
+- Same cause, found while fixing it: `dispatch: "foreground"`, `deliveryMode` and nested foreground flags were missed. The check now shares
+  `leases::foreground`.
+- **P2:** a refused bind with an empty `bundle_id` beside `bundleId`, or with an app mention, could be taken for GOAT's.
+
+The tests for the P1 and the P2 failed before their fixes. The foreground cases sit in the P1 test, which stopped at its first
+case, so they were not seen failing on their own. On `423a04427b`: crate tests 1321 passed, 0 failed, 10 ignored; Clippy with `-D warnings` exit 0.
+
 ## Open Gaps
 
 1. **Nothing turns this on.** No issuer, no window source and no switch exist, so the lease API has no caller outside tests and an agent still hears
