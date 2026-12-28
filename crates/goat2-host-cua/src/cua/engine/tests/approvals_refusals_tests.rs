@@ -892,13 +892,13 @@ async fn textedit_through_the_engine() {
             .expect("type_text");
         eprintln!("typed: {} ({:?})", typed.value, typed.effect);
         assert_ne!(typed.effect, Effect::NotSent, "{:?}", typed.value);
-        // verify_state is the same read as get_window_state.
+        // app.verifyState without a condition is the same read as app.observe.
         let verified = engine
             .call(at(4), AppMethod::VerifyState, json!({}))
             .await
             .expect("verify_state");
         assert!(verified.value["observationId"].is_string(), "{}", verified.value);
-        // app.waitFor: the text area exists, read through verify_state (nothing sent).
+        // app.waitFor: the text area exists (nothing sent).
         let waited = engine
             .call(
                 at(4),

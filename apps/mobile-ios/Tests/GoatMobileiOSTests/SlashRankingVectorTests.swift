@@ -8,28 +8,25 @@ import GoatClientCore
 /// The vectors of `crates/goat2-client-core/tests/slash_ranking_golden.rs`, against the Rust core or its stand-in.
 final class SlashRankingVectorTests: XCTestCase {
     private struct Fixture: Decodable {
-        struct Row: Decodable { let name, description: String; var displayName: String?; var aliases: [String]? }
-        struct Input: Decodable { let query: String; let commands, skills: [Row] }
+        struct Row: Decodable { let name, description: String }
+        struct Input: Decodable { let query: String; let commands: [Row]; let skills: [RankingFixture.Skill]; var context: RankingFixture.Context? }
         struct Order: Decodable { let commands, skills: [UInt32] }
         struct Case: Decodable { let name: String; let input: Input; let expect: Order }
         let sections: [String: [Case]]
     }
 
     func testTheSlashMenuHasTheOrderOfTheSharedCore() throws {
-        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
-        let file = root.appendingPathComponent("crates/goat2-client-core/tests/fixtures/slash-ranking.json")
-        let cases = try XCTUnwrap(JSONDecoder().decode(Fixture.self, from: Data(contentsOf: file)).sections["menus"])
+        let cases = try XCTUnwrap(RankingFixture.load("slash-ranking.json", as: Fixture.self).sections["menus"])
         XCTAssertGreaterThan(cases.count, 20)
         for item in cases {
             let order = composerRankSlashMenu(
                 query: item.input.query,
                 commands: item.input.commands.map { FfiProviderSlashCommandInput(name: $0.name, description: $0.description) },
-                skills: item.input.skills.map {
-                    FfiSlashSkillInput(name: $0.name, displayName: $0.displayName, description: $0.description, aliases: $0.aliases ?? [])
-                }
+                skills: item.input.skills.map(\.input),
+                context: RankingFixture.context(item.input.context)
             )
             XCTAssertEqual(order.commands, item.expect.commands, item.name)
-            XCTAssertEqual(order.skills, item.expect.skills, item.name)
+            XCTAssertEqual(order.skills.map(\.index), item.expect.skills, item.name)
         }
     }
 

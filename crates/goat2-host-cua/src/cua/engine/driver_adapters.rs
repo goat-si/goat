@@ -317,6 +317,26 @@ impl UnlockedWaitVia<'_> {
         }
         still_listed
     }
+
+    /// Asked right before every window read that is sent, because the person may turn screen capture off while a wait
+    /// runs: then only a read that is known to leave the screen's pixels alone may go out.
+    async fn keep_off_pixels(
+        &self,
+        driver: &CuaDriver,
+        args: &mut Value,
+    ) -> Result<(), Box<ScreenRunError>> {
+        match driver.tree_read_without_ocr().await {
+            crate::cua::driver::TreeReadOcr::TurnOff => args["include_ocr"] = json!(false),
+            crate::cua::driver::TreeReadOcr::Unproven if !self.engine.screen_capture_enabled() => {
+                return Err(Box::new(fail(
+                    crate::cua::desktop::wait::SCREEN_CAPTURE_DISABLED,
+                    "Screen capture is off and this driver may read pixels.",
+                )));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -391,20 +411,22 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "Paused, you used the screen.",
             )));
         }
-        let session = host_cursor_session_for_generation(
-            self.generation.load(std::sync::atomic::Ordering::Acquire),
-        );
-        let forwarded = if tool == "list_windows" {
-            args
-        } else {
-            with_cursor_session_for(args, &session)
-        };
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Box::new(fail(
                 "unavailable",
                 "The computer use driver stopped during waitFor.",
             )));
         };
+        let mut forwarded = args;
+        if tool == "get_window_state" {
+            self.keep_off_pixels(driver, &mut forwarded).await?;
+            // A read gives the window new element tokens and retires the ones the same session had before. The agent
+            // still holds refs to those, so a wait reads in a session of its own.
+            let session = host_cursor_session_for_generation(
+                self.generation.load(std::sync::atomic::Ordering::Acquire),
+            );
+            forwarded = with_cursor_session_for(forwarded, &format!("{session}-wait"));
+        }
         if driver.is_connection_lost() {
             self.engine.handle_driver_drop_locked(&mut inner).await;
             return Err(Box::new(fail(
@@ -439,6 +461,9 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 == SessionRecoveryOutcome::RevivedOnExistingTransport
             && let Some(live_driver) = inner.driver.as_ref()
         {
+            if tool == "get_window_state" {
+                self.keep_off_pixels(live_driver, &mut forwarded).await?;
+            }
             reply = live_driver
                 .call_envelope(tool, forwarded.clone(), self.deadline)
                 .await;

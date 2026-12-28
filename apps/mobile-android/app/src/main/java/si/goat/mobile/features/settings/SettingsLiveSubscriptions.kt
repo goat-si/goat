@@ -119,15 +119,6 @@ data class ComputerUseControlStateResult(
     val stoppedAt: Long? = null,
 )
 
-data class GlobalSkillEntry(
-    val name: String,
-    val description: String? = null,
-    val path: String? = null,
-    val builtIn: Boolean = false,
-)
-
-data class GlobalSkillsInventoryResult(val skills: List<GlobalSkillEntry>)
-
 data class BotNotesWriteResult(val revision: String?, val noteCount: Int, val truncated: Boolean)
 
 data class AppearanceSettingsResult(val theme: String?, val colorScheme: String?, val raw: JSONObject)

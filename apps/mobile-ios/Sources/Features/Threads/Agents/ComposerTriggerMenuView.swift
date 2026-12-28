@@ -246,6 +246,7 @@ public struct ComposerTriggerMenuView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .layoutPriority(1)
+                        .accessibilityLabel(row.spokenBadge ?? badge)
                 }
             }
             .padding(.horizontal, 14)

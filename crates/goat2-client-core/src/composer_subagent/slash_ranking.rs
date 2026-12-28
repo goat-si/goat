@@ -6,23 +6,28 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::composer_scoring::{normalize_query, score_composer_text};
-use super::composer_triggers::{ProviderSlashCommandInput, SlashSkillInput};
+use super::composer_triggers::ProviderSlashCommandInput;
+use super::skill_ranking::{
+    RankedSkill, SkillRankContext, SkillRankInput, SkillZone, rank_skill_menu,
+};
 
 const DESCRIPTION_WEIGHT: f64 = 0.45;
 
-/// The rows to show, as places in the input. Skills come after the commands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The rows to show. Commands are places in the input. Skills come after them, zone by zone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashMenuRanking {
     pub commands: Vec<u32>,
-    pub skills: Vec<u32>,
+    pub skills: Vec<RankedSkill>,
 }
 
-/// Orders the commands and skills that match what was typed after `/`. An empty query keeps everything as it came.
+/// Orders the commands and skills that match what was typed after `/`. An empty query keeps every command as it came
+/// and lists the skills of this thread only.
 pub fn rank_slash_menu(
     query: &str,
     commands: &[ProviderSlashCommandInput],
-    skills: &[SlashSkillInput],
+    skills: &[SkillRankInput],
+    context: &SkillRankContext,
 ) -> SlashMenuRanking {
     let query = normalize_query(query, true);
     let rows = commands
@@ -30,7 +35,7 @@ pub fn rank_slash_menu(
         .map(|c| (c.name.as_str(), c.description.as_str()));
     SlashMenuRanking {
         commands: rank_commands(&query, rows, true),
-        skills: rank_skills(&query, skills),
+        skills: rank_skills(&query, skills, context),
     }
 }
 
@@ -59,59 +64,27 @@ pub(super) fn rank_commands<'a>(
     scored.into_iter().map(|(_, at)| at).collect()
 }
 
-/// Skills by every name they have and by description. Equal scores go by name. Of two skills with one name the first counts.
-fn rank_skills(query: &str, skills: &[SlashSkillInput]) -> Vec<u32> {
-    let mut seen = HashSet::new();
-    let named: Vec<(u32, &SlashSkillInput)> = (0u32..)
-        .zip(skills)
-        .filter(|(_, skill)| {
-            let key = skill.name.trim().to_ascii_lowercase();
-            !key.is_empty() && seen.insert(key)
-        })
-        .collect();
-    let skill_query = if query == "skill" {
+fn rank_skills(
+    query: &str,
+    skills: &[SkillRankInput],
+    context: &SkillRankContext,
+) -> Vec<RankedSkill> {
+    let wanted = if query == "skill" {
         ""
     } else {
         query.strip_prefix("skill:").map_or(query, str::trim)
     };
-    if skill_query.is_empty() {
-        return named.into_iter().map(|(at, _)| at).collect();
+    let mut rows = rank_skill_menu(wanted, skills, context);
+    if query.is_empty() {
+        rows.retain(|row| row.zone == SkillZone::Available);
+    } else if !wanted.is_empty() && "skill".starts_with(query) {
+        // The start of the word "skill" also lists the skills of this thread that do not match.
+        let matched: HashSet<u32> = rows.iter().map(|row| row.index).collect();
+        let others = rank_skill_menu("", skills, context)
+            .into_iter()
+            .filter(|row| row.zone == SkillZone::Available && !matched.contains(&row.index));
+        let at = rows.partition_point(|row| row.zone == SkillZone::Available);
+        rows.splice(at..at, others);
     }
-
-    let mut scored: Vec<(f64, &str, u32)> = named
-        .iter()
-        .filter_map(|(at, skill)| Some((score_skill(skill_query, skill)?, skill.name.trim(), *at)))
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    let mut order: Vec<u32> = scored.into_iter().map(|(_, _, at)| at).collect();
-
-    // The start of the word "skill" also lists the skills that do not match (RN `use-composer-command-menu.ts:729-737`).
-    if "skill".starts_with(query) {
-        let matched: HashSet<u32> = order.iter().copied().collect();
-        order.extend(
-            named
-                .iter()
-                .map(|(at, _)| *at)
-                .filter(|at| !matched.contains(at)),
-        );
-    }
-    order
-}
-
-fn score_skill(query: &str, skill: &SlashSkillInput) -> Option<f64> {
-    let primary = skill
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(skill.name.as_str());
-    let mut aliases = skill.aliases.clone();
-    if primary != skill.name {
-        aliases.push(skill.name.clone());
-    }
-    if let Some(short) = skill.name.strip_prefix("goat:") {
-        aliases.push(short.to_owned());
-    }
-    let description = Some(skill.description.as_str());
-    score_composer_text(query, primary, &aliases, description, DESCRIPTION_WEIGHT)
+    rows
 }

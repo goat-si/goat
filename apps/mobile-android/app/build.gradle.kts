@@ -402,11 +402,17 @@ val quotedReplyRequiredUniFfiExports = listOf(
 val replyArtifactsRequiredUniFfiExports = listOf("func_place_reply_artifacts")
 // The approval link and web origin checks (approval_qr ffi).
 val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
+// The two zones of the skill menus and the recent picks (skill_types ffi). composer_rank_slash_menu takes the same skills.
+val skillRankingRequiredUniFfiExports = listOf(
+    "func_composer_rank_skill_menu",
+    "func_composer_rank_recent_mentions",
+    "func_composer_record_mention_pick",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
-    replyArtifactsRequiredUniFfiExports
+    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

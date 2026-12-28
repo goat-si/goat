@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">Disponibles dans ce fil</string>
+    <string name="skill_zones_other">Autres harnais</string>
+    <string name="skill_zones_recent">Récents</string>
+    <string name="skill_zones_windows">Fenêtres</string>
+    <string name="skill_zones_open_tabs">Onglets ouverts</string>
+    <string name="skill_zones_tabs">Onglets</string>
+    <string name="skill_zones_tabs_hint">Faire référence à un onglet ouvert du navigateur</string>
+    <string name="skill_zones_built_in">Intégrée</string>
+    <string name="skill_zones_project">Projet</string>
+    <string name="skill_zones_global">Global</string>
+    <string name="skill_zones_also_in">aussi à %1$d autres endroits</string>
+</resources>

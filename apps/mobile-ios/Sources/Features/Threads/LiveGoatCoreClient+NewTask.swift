@@ -545,7 +545,7 @@ extension LiveGoatCoreClient: NewTaskMentionAppsClientProtocol {
             guard let id = (item["id"] as? String)?.trimmedNonEmpty else { return nil }
             let name = (item["name"] as? String)?.trimmedNonEmpty ?? id
             let aliases = ((item["aliases"] as? [String]) ?? []).compactMap(\.trimmedNonEmpty)
-            return NewTaskMentionApp(bundleID: id, name: name, aliases: aliases)
+            return NewTaskMentionApp(bundleID: id, name: name, aliases: aliases, windows: ComposerDesktopWindow.list(item["windows"]))
         }
         return NewTaskDesktopAppsListing(
             apps: apps,

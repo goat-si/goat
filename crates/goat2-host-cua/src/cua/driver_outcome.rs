@@ -112,10 +112,6 @@ fn str_of(value: Option<&Value>) -> Option<&str> {
 fn record(value: Option<&Value>) -> Option<&Map<String, Value>> {
     value.and_then(Value::as_object)
 }
-/// v1 "x == null": absent or JSON null.
-fn nullish(value: Option<&Value>) -> bool {
-    value.is_none_or(Value::is_null)
-}
 fn is_true(value: Option<&Value>) -> bool {
     value == Some(&Value::Bool(true))
 }
@@ -214,49 +210,14 @@ const POSSIBLE_COMMIT_DRIVER_CODES: &[&str] = &[
     "tool_call_timeout",
 ];
 
-// A script's call log names tools without their arguments, so menu_bar_extras there may have acted.
-fn read_tool(tool: Option<&Value>) -> bool {
-    is_read_only_call(str_of(tool), None)
-}
-
-/// Whether a run_script reply's call log shows it sent no input: every driver call it lists is a
-/// read. A call cut off by the script's wall time ("timeout") or a log that left calls out may
-/// have sent some, and a reply without a log says nothing.
-fn script_sent_nothing(structured: &Map<String, Value>) -> bool {
-    let Some(calls) = structured.get("calls").and_then(Value::as_array) else {
-        return false;
-    };
-    calls.iter().all(|call| {
-        let Some(call) = call.as_object() else {
-            return false;
-        };
-        str_of(call.get("code")) != Some("timeout")
-            && nullish(call.get("driver_calls_omitted"))
-            && (nullish(call.get("tool")) || read_tool(call.get("tool")))
-            && call
-                .get("driver_calls")
-                .and_then(Value::as_array)
-                .is_some_and(|each| {
-                    each.iter()
-                        .all(|e| e.is_object() && read_tool(e.get("tool")))
-                })
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DriverReplyEvidence {
     pub terminal: Option<Terminal>,
     pub read: bool,
-    pub empty_script_log: bool,
-    pub script_may_have_input: bool,
     pub successful_read: bool,
     pub prior_commit: bool,
     pub refused_before_dispatch: bool,
     pub effect_started: bool,
-}
-
-fn calls_len(value: &Map<String, Value>) -> Option<usize> {
-    value.get("calls").and_then(Value::as_array).map(Vec::len)
 }
 
 pub fn driver_reply_evidence(
@@ -275,16 +236,7 @@ pub fn driver_reply_evidence(
     .into_iter()
     .flatten()
     .collect();
-    let logs: Vec<&Map<String, Value>> = fields
-        .iter()
-        .copied()
-        .filter(|v| v.contains_key("calls"))
-        .collect();
-    let read = is_read_only_call(tool, args)
-        || (tool == Some("run_script")
-            && status != Some("unknown_outcome")
-            && logs.iter().any(|v| calls_len(v).is_some_and(|n| n > 0))
-            && logs.iter().all(|v| script_sent_nothing(v)));
+    let read = is_read_only_call(tool, args);
     let has_code = |code: &str| {
         fields.iter().any(|v| {
             str_of(v.get("code")) == Some(code)
@@ -326,11 +278,6 @@ pub fn driver_reply_evidence(
     DriverReplyEvidence {
         terminal,
         read,
-        empty_script_log: tool == Some("run_script")
-            && !logs.is_empty()
-            && logs.iter().all(|v| calls_len(v) == Some(0)),
-        script_may_have_input: tool == Some("run_script")
-            && logs.iter().any(|v| !script_sent_nothing(v)),
         successful_read,
         prior_commit: marked && !successful_read,
         refused_before_dispatch,
@@ -434,22 +381,13 @@ fn classified_safety(
             )
         };
     }
-    let effect =
-        if evidence.read || (evidence.empty_script_log && status != Some("unknown_outcome")) {
-            EffectKind::Read
-        } else {
-            EffectKind::Write
-        };
+    let effect = if evidence.read {
+        EffectKind::Read
+    } else {
+        EffectKind::Write
+    };
     if status == Some("unknown_outcome") && effect == EffectKind::Write {
         return classify(effect, OutcomeStatus::Indeterminate, Some(true), None);
-    }
-    if evidence.script_may_have_input {
-        return classify(
-            EffectKind::Write,
-            OutcomeStatus::Indeterminate,
-            Some(true),
-            None,
-        );
     }
     if effect == EffectKind::Write
         && (str_of(structured.get("effect")) == Some("unverifiable")

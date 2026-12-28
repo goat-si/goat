@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.settings.optTextList
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 
 /**
@@ -21,7 +22,18 @@ data class ParsedProviderSkill(
     val scope: String? = null,
     val enabled: Boolean = true,
     val userInvocable: Boolean = true,
-)
+    /** The driver of the provider that lists the skill. */
+    val providerDriver: String = "",
+    val source: String? = null,
+    val harnessId: String? = null,
+    val alsoIn: List<String> = emptyList(),
+    val alsoInHarnesses: List<String> = emptyList(),
+    val pluginName: String? = null,
+    val aliases: List<String> = emptyList(),
+) {
+    /** Two providers can each have a skill of one name. */
+    internal val key: Pair<String, String> get() = providerDriver.lowercase(Locale.ROOT) to name.lowercase(Locale.ROOT)
+}
 
 data class ParsedProviderWorkspaceSnapshot(
     val cwd: String,
@@ -114,10 +126,10 @@ object ProviderSlashCommandParser {
                 parseSlashCommands(probe?.optJSONArray("slashCommands")),
             )
             val baseSkills = mergeSkills(
-                parseSkills(provider.optJSONArray("skills")),
-                parseSkills(probe?.optJSONArray("skills")),
+                parseSkills(provider.optJSONArray("skills"), driver),
+                parseSkills(probe?.optJSONArray("skills"), driver),
             )
-            val snapshots = parseWorkspaceSnapshots(provider.optJSONArray("workspaceSnapshots"))
+            val snapshots = parseWorkspaceSnapshots(provider.optJSONArray("workspaceSnapshots"), driver)
 
             add(
                 ParsedProviderCatalogEntry(
@@ -196,7 +208,7 @@ object ProviderSlashCommandParser {
         val entries = synchronized(lock) { entriesByEnv[environmentId.trim()].orEmpty() }
         if (entries.isEmpty()) return emptyList()
         val normalizedCwd = normalizePath(cwd)
-        val out = LinkedHashMap<String, ParsedProviderSkill>()
+        val out = LinkedHashMap<Pair<String, String>, ParsedProviderSkill>()
         for (entry in entries) {
             if (normalizedCwd.isNotEmpty()) {
                 entry.workspaceSnapshots
@@ -212,13 +224,12 @@ object ProviderSlashCommandParser {
     private fun collectAllEnvSkillsLocked(entries: List<ParsedProviderCatalogEntry>): List<ParsedProviderSkill> =
         entries.flatMap { it.skills }
 
-    private fun putSkillIfInvocable(out: LinkedHashMap<String, ParsedProviderSkill>, skill: ParsedProviderSkill) {
+    private fun putSkillIfInvocable(out: LinkedHashMap<Pair<String, String>, ParsedProviderSkill>, skill: ParsedProviderSkill) {
         if (!skill.enabled || !skill.userInvocable) return
-        val key = skill.name.lowercase(Locale.ROOT)
-        out.putIfAbsent(key, skill)
+        out.putIfAbsent(skill.key, skill)
     }
 
-    private fun parseWorkspaceSnapshots(arr: JSONArray?): List<ParsedProviderWorkspaceSnapshot> {
+    private fun parseWorkspaceSnapshots(arr: JSONArray?, driver: String): List<ParsedProviderWorkspaceSnapshot> {
         if (arr == null) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
@@ -230,7 +241,7 @@ object ProviderSlashCommandParser {
                         cwd = cwd,
                         slashCommands = parseSlashCommands(obj.optJSONArray("slashCommands")),
                         slashCommandsPending = obj.optBoolean("slashCommandsPending", false),
-                        skills = parseSkills(obj.optJSONArray("skills")),
+                        skills = parseSkills(obj.optJSONArray("skills"), driver),
                     ),
                 )
             }
@@ -251,7 +262,7 @@ object ProviderSlashCommandParser {
         }
     }
 
-    private fun parseSkills(arr: JSONArray?): List<ParsedProviderSkill> {
+    private fun parseSkills(arr: JSONArray?, driver: String): List<ParsedProviderSkill> {
         if (arr == null) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
@@ -271,6 +282,13 @@ object ProviderSlashCommandParser {
                         scope = obj.optCleanString("scope").ifEmpty { null },
                         enabled = enabled,
                         userInvocable = userInvocable,
+                        providerDriver = driver,
+                        source = obj.optCleanString("source").ifEmpty { null },
+                        harnessId = obj.optCleanString("harnessId").ifEmpty { null },
+                        alsoIn = obj.optTextList("alsoIn"),
+                        alsoInHarnesses = obj.optTextList("alsoInHarnesses"),
+                        pluginName = obj.optCleanString("pluginName").ifEmpty { null },
+                        aliases = obj.optTextList("aliases"),
                     ),
                 )
             }
@@ -292,10 +310,10 @@ object ProviderSlashCommandParser {
     }
 
     private fun mergeSkills(vararg lists: List<ParsedProviderSkill>): List<ParsedProviderSkill> {
-        val out = LinkedHashMap<String, ParsedProviderSkill>()
+        val out = LinkedHashMap<Pair<String, String>, ParsedProviderSkill>()
         for (list in lists) {
             for (skill in list) {
-                val key = skill.name.lowercase(Locale.ROOT)
+                val key = skill.key
                 val existing = out[key]
                 if (existing == null || (existing.description.isBlank() && skill.description.isNotBlank())) {
                     out[key] = skill

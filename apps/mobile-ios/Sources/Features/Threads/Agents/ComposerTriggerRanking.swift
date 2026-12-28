@@ -4,12 +4,12 @@ import GoatClientCore
 #endif
 
 private let clearTokenCommands: Set<String> = ["model","status","board","usage-limits","plan","default","clear","fork"]
-private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["bot":.bot,"bots":.bot,"capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
-private let kindPrior: [ComposerTriggerRowKind: Int] = [.bot:7,.capability:7,.skill:6,.app:4,.thread:3,.file:2,.model:1]
+private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["bot":.bot,"bots":.bot,"capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"window":.window,"windows":.window,"tab":.tab,"tabs":.tab,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
+private let kindPrior: [ComposerTriggerRowKind: Int] = [.bot:7,.capability:7,.skill:6,.app:4,.window:3,.tab:3,.thread:3,.file:2,.model:1]
 
 /// The headers of the ranked menus. The ones the bot chat has too (`GoatBotSuggestTray`) use its words.
 enum ComposerTriggerHeader: CaseIterable {
-    case bots, capabilities, skills, apps, threads, files, models, categories, commands, mentions, pullRequests, suggestions
+    case recent, available, otherHarnesses, bots, capabilities, skills, apps, windows, tabs, threads, files, models, categories, commands, mentions, pullRequests, suggestions
 
     /// The section of a ranked row. A category row and a command have none of their own.
     init?(_ kind: ComposerTriggerRowKind) {
@@ -18,6 +18,8 @@ enum ComposerTriggerHeader: CaseIterable {
         case .capability: self = .capabilities
         case .skill: self = .skills
         case .app: self = .apps
+        case .window: self = .windows
+        case .tab: self = .tabs
         case .thread: self = .threads
         case .file: self = .files
         case .model: self = .models
@@ -35,6 +37,11 @@ enum ComposerTriggerHeader: CaseIterable {
         case .pullRequests: GoatL10n.string(.prTitle, locale: locale)
         case .capabilities: GoatL10n.sourceText("Capabilities", ko: "기능", locale: locale)
         case .apps: GoatL10n.sourceText("Apps", ko: "앱", locale: locale)
+        case .windows: GoatL10n.sourceText("Windows", locale: locale)
+        case .tabs: GoatL10n.sourceText("Open tabs", locale: locale)
+        case .recent: GoatL10n.sourceText("Recent", locale: locale)
+        case .available: GoatL10n.sourceText("Available in this thread", locale: locale)
+        case .otherHarnesses: GoatL10n.sourceText("Other harnesses", locale: locale)
         case .files: GoatL10n.sourceText("Files & folders", ko: "파일 및 폴더", locale: locale)
         case .models: GoatL10n.sourceText("Models", ko: "모델", locale: locale)
         case .categories: GoatL10n.sourceText("Categories", ko: "카테고리", locale: locale)
@@ -54,13 +61,6 @@ public func scoreTriggerCandidate(query: String, primary: String, aliases: [Stri
     scoreText(query, primary: primary, aliases: aliases, secondary: secondary)
 }
 
-extension ComposerTriggerCandidate {
-    /// A skill as the `/` menu ranks it: by its own name, and by its other names as aliases.
-    var rankedSkill: FfiSlashSkillInput {
-        FfiSlashSkillInput(name: title, displayName: nil, description: subtitle ?? "", aliases: aliases)
-    }
-}
-
 public func parseMentionQuery(_ rawQuery: String) -> ParsedComposerMentionQuery {
     let trimmed = trimStart(rawQuery)
     if let token = regexFirst(#"^([A-Za-z]+):(.*)$"#, trimmed, group: 1)?.lowercased(with: posix), let prefix = mentionPrefixMap[token] {
@@ -70,7 +70,7 @@ public func parseMentionQuery(_ rawQuery: String) -> ParsedComposerMentionQuery 
     return ParsedComposerMentionQuery(prefix: nil, query: trimmed, rawQuery: rawQuery)
 }
 
-private func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?, title: String? = nil, action: ComposerTriggerAction? = nil) -> ComposerTriggerRow {
+func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?, title: String? = nil, action: ComposerTriggerAction? = nil) -> ComposerTriggerRow {
     var row = ComposerTriggerRow(
         id: candidate.id,
         section: section,
@@ -83,6 +83,8 @@ private func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?,
         trailingBadge: candidate.trailingBadge
     )
     row.bot = candidate.bot
+    row.pickID = candidate.pickID
+    row.spokenBadge = candidate.spokenBadge
     return row
 }
 private func secondaryWeight(_ kind: ComposerTriggerRowKind) -> Double {
@@ -97,37 +99,52 @@ public var composerBareMentionCategories: [ComposerTriggerCandidate] { [
     ComposerTriggerCandidate(id: "category:thread", kind: .category, title: GoatL10n.sourceText("Threads"), subtitle: GoatL10n.sourceText("Reference another conversation thread"), symbol: "text.bubble", aliases: [], action: .insertPrefix("@thread:")),
 ] }
 
+/// Offered where a thread has tabs open.
+private var tabCategory: ComposerTriggerCandidate {
+    ComposerTriggerCandidate(
+        id: "category:tab", kind: .category, title: GoatL10n.sourceText("Tabs"), subtitle: GoatL10n.sourceText("Reference an open browser tab"),
+        symbol: "globe", aliases: [], action: .insertPrefix("@tab:")
+    )
+}
+
+/// Only what can be offered now is recent: a closed window or a skill that was turned off is not.
+private func recentCandidates(_ candidates: [ComposerTriggerCandidate], place: FfiSkillRankContext) -> [ComposerTriggerCandidate] {
+    guard !place.usage.isEmpty else { return [] }
+    let skills = ComposerSkillZones.ranked(query: "", candidates: candidates.filter { $0.kind == .skill }, place: place).map(\.candidate)
+    let offered = Dictionary(
+        (candidates.filter { $0.kind != .skill && !$0.isInactive } + skills).map { ($0.pickID ?? $0.id, $0) }, uniquingKeysWith: { first, _ in first }
+    )
+    return Array(composerRankRecentMentions(usage: place.usage, nowMs: place.nowMs).compactMap { offered[$0] }.prefix(5))
+}
+
 public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [ComposerTriggerCandidate]) -> [ComposerTriggerRow] {
+    rankComposerTriggerRows(trigger: trigger, candidates: candidates, place: .none)
+}
+
+/// `place` is the provider of the thread and what was picked before.
+func rankComposerTriggerRows(
+    trigger: ComposerTrigger, candidates: [ComposerTriggerCandidate], place: FfiSkillRankContext
+) -> [ComposerTriggerRow] {
     switch trigger.kind {
     case .pullRequest:
         let section = ComposerTriggerHeader.pullRequests.title()
         return candidates.filter { $0.kind == .pullRequest }.map { mentionRow($0, section: section) }
     case .skill:
-        let query = trigger.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let skills = candidates.filter { $0.kind == .skill }
-        let section = ComposerTriggerHeader.skills.title()
-        if query.isEmpty { return skills.map { mentionRow($0, section: section) } }
-        return skills.compactMap { candidate -> (ComposerTriggerRow, Double, String)? in
-            guard let match = scoreText(query, primary: candidate.title, aliases: candidate.aliases, secondary: candidate.subtitle.map { [($0, 0.6)] } ?? []) else { return nil }
-            return (mentionRow(candidate, section: section), 100 * match + 6, candidate.title)
-        }.sorted { $0.1 == $1.1 ? $0.2 < $1.2 : $0.1 > $1.1 }.map(\.0)
+        return ComposerSkillZones.rows(query: trigger.query, candidates: candidates.filter { $0.kind == .skill }, place: place)
     case .slashCommand:
         let commands = candidates.filter { $0.kind == .slashCommand }, skills = candidates.filter { $0.kind == .skill }
         let names = commands.map { $0.title.replacingOccurrences(of: #"^/+"#, with: "", options: .regularExpression) }
         let order = composerRankSlashMenu(
             query: trigger.query,
             commands: zip(names, commands).map { FfiProviderSlashCommandInput(name: $0, description: $1.subtitle ?? "") },
-            skills: skills.map(\.rankedSkill)
+            skills: skills.map(\.skillInput),
+            context: place
         )
-        let section = ComposerTriggerHeader.skills.title()
         return order.commands.map { at in
             let name = names[Int(at)]
             let action: ComposerTriggerAction = clearTokenCommands.contains(name) ? .clearToken(command: name) : .insert("/" + name)
             return mentionRow(commands[Int(at)], section: nil, title: "/" + name, action: action)
-        } + order.skills.map { at in
-            let skill = skills[Int(at)]
-            return mentionRow(skill, section: section, title: "/skill:" + skill.title, action: .insert("$" + skill.title))
-        }
+        } + ComposerSkillZones.slashRows(order.skills, skills)
     case .path:
         let parsed = parseMentionQuery(trigger.query)
         func row(_ candidate: ComposerTriggerCandidate) -> ComposerTriggerRow {
@@ -139,17 +156,28 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
             return mentionRow(candidate, section: section, action: .insert(link + particle))
         }
         if parsed.prefix == nil, parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let recent = recentCandidates(candidates, place: place), recentIDs = Set(recent.map(\.id))
             let capabilities = candidates.filter { $0.kind == .capability }.map(row)
-            let bots = candidates.filter { $0.kind == .bot }.prefix(5).map(row)
-            let categories = ComposerTriggerHeader.categories.title()
-            return bots + capabilities + composerBareMentionCategories.map { mentionRow($0, section: categories) }
+            let bots = candidates.filter { $0.kind == .bot && !recentIDs.contains($0.id) }.prefix(5).map(row)
+            let categories = composerBareMentionCategories + (candidates.contains { $0.kind == .tab } ? [tabCategory] : [])
+            return recent.map { mentionRow($0, section: ComposerTriggerHeader.recent.title()) } + bots + capabilities
+                + categories.map { mentionRow($0, section: ComposerTriggerHeader.categories.title()) }
         }
+        let skills = candidates.filter { $0.kind == .skill }
+        if parsed.prefix == .skill { return ComposerSkillZones.rows(query: parsed.query, candidates: skills, place: place) }
         let allowModels = parsed.prefix == nil && parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >= 2
+        let hasText = !parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let pool = candidates.filter { candidate in
-            if candidate.kind == .model { return allowModels }
-            return kindPrior[candidate.kind] != nil && (parsed.prefix == nil || candidate.kind.rawValue == parsed.prefix?.rawValue || (parsed.prefix == .file && candidate.kind == .file) || (parsed.prefix == .capability && candidate.kind == .capability))
-        }.filter { parsed.prefix == nil || $0.kind.rawValue == parsed.prefix?.rawValue }
-        let scored = pool.compactMap { candidate -> (ComposerTriggerCandidate, Double)? in
+            switch candidate.kind {
+            case .skill: false
+            case .model: allowModels
+            // The windows of an app are found with it, as on the web.
+            case .window where parsed.prefix == .app: hasText
+            default: kindPrior[candidate.kind] != nil && (parsed.prefix == nil || candidate.kind.rawValue == parsed.prefix?.rawValue)
+            }
+        }
+        let found = parsed.prefix == nil ? ComposerSkillZones.ranked(query: parsed.query, candidates: skills, place: place).prefix(3) : []
+        let scored = (pool.compactMap { candidate -> (ComposerTriggerCandidate, Double)? in
             let secondary = candidate.subtitle.map { [($0, secondaryWeight(candidate.kind))] } ?? []
             // A model mention splits words on `:`, `/` and `-` (RN `composerModelMentions.ts`).
             let query = candidate.kind == .model ? regexReplace(#"[:/\-]+"#, parsed.query, " ") : parsed.query
@@ -158,9 +186,11 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
                 ? botMentionAliases(query: query, name: candidate.title, botId: candidate.bot?.botID ?? "") : candidate.aliases
             guard let match = scoreText(query, primary: candidate.title, aliases: aliases, secondary: secondary) else { return nil }
             return (candidate, 100 * match + Double(kindPrior[candidate.kind] ?? 0))
-        }.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }
+        } + found.map { ($0.candidate, 100 * $0.score + Double(kindPrior[.skill] ?? 0)) })
+            .sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }
         if parsed.prefix != nil {
-            return scored.prefix(20).map { row($0.0) }
+            let own = scored.filter { $0.0.kind.rawValue == parsed.prefix?.rawValue }, others = scored.filter { $0.0.kind.rawValue != parsed.prefix?.rawValue }
+            return (own + others).prefix(20).map { row($0.0) }
         }
         var counts: [ComposerTriggerRowKind: Int] = [:], kept: [ComposerTriggerCandidate] = []
         for item in scored {
@@ -247,7 +277,7 @@ public func composerSlashCommandCandidates(
         }
     }
     let ordered = composerRankSlashMenu(
-        query: query, commands: entries.map { FfiProviderSlashCommandInput(name: $0.name, description: $0.description) }, skills: []
+        query: query, commands: entries.map { FfiProviderSlashCommandInput(name: $0.name, description: $0.description) }, skills: [], context: .none
     ).commands.map { entries[Int($0)] }
     return ordered.map { entry in
         let action: ComposerTriggerAction = clearTokenCommands.contains(entry.name)
