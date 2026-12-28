@@ -1,21 +1,28 @@
 //! Page-made text in console and exception events is cut before the event waits for its handler.
 
 use super::stability::WsInstanceGuard;
-use super::transport::CdpConnection;
+use super::transport::{CdpConnection, MAX_FRAME_BYTES};
+use futures_util::SinkExt;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 const CAP: usize = 64 * 1024;
 
 /// The params of one event as they leave the connection's reader.
 async fn received(method: &str, params: Value) -> Value {
-    let (ours, mut browser) = tokio::io::duplex(1 << 20);
-    let (from, to) = tokio::io::split(ours);
-    let (_connection, mut events) =
-        CdpConnection::over_pipe_guarded(from, to, WsInstanceGuard::new());
-    let frame = format!("{}\0", json!({"method": method, "params": params}));
+    let (ours, browser) = tokio::io::duplex(1 << 20);
+    // The limits of a real connection (CdpConnection::connect_ws_guarded).
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES));
+    let ours = WebSocketStream::from_raw_socket(ours, Role::Client, Some(config)).await;
+    let mut browser = WebSocketStream::from_raw_socket(browser, Role::Server, None).await;
+    let (_connection, mut events) = CdpConnection::over_ws_guarded(ours, WsInstanceGuard::new());
+    let frame = json!({"method": method, "params": params}).to_string();
     let sent = tokio::spawn(async move {
-        browser.write_all(frame.as_bytes()).await.unwrap();
+        browser.send(Message::Text(frame.into())).await.unwrap();
         browser
     });
     let event = events.recv().await.unwrap();
