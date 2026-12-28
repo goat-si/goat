@@ -65,20 +65,21 @@ struct AgentApprovalsText {
     var leaseDurationLabel: String { copy("Lease duration", ko: "허용 기간") }
 
     func waiting(_ count: Int) -> String {
-        isKorean ? "답을 기다리는 요청: \(count)개" : "Requests waiting for you: \(count)"
+        copy("Requests waiting for you: \(count)", ko: "답을 기다리는 요청: \(count)개")
     }
 
     func riskLabel(_ risk: ApprovalRiskClass) -> String {
         switch risk {
-        case .r1: isKorean ? "R1 · 낮은 위험" : "R1 · Low risk"
-        case .r2: isKorean ? "R2 · 중간 위험" : "R2 · Medium risk"
-        case .r3: isKorean ? "R3 · 높은 위험" : "R3 · High risk"
-        case .r4: isKorean ? "R4 · 매우 높은 위험" : "R4 · Critical risk"
+        case .r1: "R1 · \(copy("Low risk", ko: "낮은 위험"))"
+        case .r2: "R2 · \(copy("Medium risk", ko: "중간 위험"))"
+        case .r3: "R3 · \(copy("High risk", ko: "높은 위험"))"
+        case .r4: "R4 · \(copy("Critical risk", ko: "매우 높은 위험"))"
         }
     }
 
     func timeLeft(_ compact: String) -> String {
-        isKorean ? "\(localizeDuration(compact)) 남음" : "\(compact) left"
+        let shown = isKorean ? localizeDuration(compact) : compact
+        return copy("\(shown) left", ko: "\(shown) 남음")
     }
 
     func leaseDurationValue(_ compact: String) -> String {
@@ -86,7 +87,7 @@ struct AgentApprovalsText {
     }
 
     func onlyBot(_ bot: String) -> String {
-        isKorean ? "\(bot)만 해당" : "Only for \(bot)"
+        copy("Only for \(bot)", ko: "\(bot)만 해당")
     }
 
     func since(_ ms: Int64) -> String {
@@ -95,7 +96,7 @@ struct AgentApprovalsText {
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
         let date = formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000.0))
-        return isKorean ? "\(date)부터 허용" : "Allowed since \(date)"
+        return copy("Allowed since \(date)", ko: "\(date)부터 허용")
     }
 
     func decidedAt(_ ms: Int64) -> String {
@@ -107,36 +108,38 @@ struct AgentApprovalsText {
     }
 
     func statusLabel(_ status: ApprovalReceiptStatus, undo: ApprovalReceiptUndoState?) -> String {
-        if undo == .undone { return isKorean ? "실행 취소됨" : "Undone" }
+        if undo == .undone { return copy("Undone", ko: "실행 취소됨") }
         switch status {
-        case .accepted: return isKorean ? "수락됨" : "Accepted"
-        case .rejected: return isKorean ? "거부됨" : "Rejected"
-        case .unknownOutcome: return isKorean ? "결과 알 수 없음" : "Outcome unknown"
+        case .accepted: return copy("Accepted", ko: "수락됨")
+        case .rejected: return copy("Rejected", ko: "거부됨")
+        case .unknownOutcome: return copy("Outcome unknown", ko: "결과 알 수 없음")
         }
     }
 
     func revokeForA11y(_ target: String) -> String {
-        isKorean ? "승인 철회: \(target)" : "Revoke approval: \(target)"
+        copy("Revoke approval: \(target)", ko: "승인 철회: \(target)")
     }
 
     func undoForA11y(_ target: String) -> String {
-        isKorean ? "실행 취소: \(target)" : "Undo on \(target)"
+        copy("Undo on \(target)", ko: "실행 취소: \(target)")
     }
 
     func undoFailed(_ machine: String) -> String {
-        isKorean
-            ? "실행을 취소하지 못했습니다. 다시 시도하기 전에 \(machine)의 상태를 확인하세요."
-            : "This could not be undone. Check \(machine) before you try again."
+        copy(
+            "This could not be undone. Check \(machine) before you try again.",
+            ko: "실행을 취소하지 못했습니다. 다시 시도하기 전에 \(machine)의 상태를 확인하세요."
+        )
     }
 
     func unknownHint(_ machine: String) -> String {
-        isKorean
-            ? "\(machine)에서 결과를 확인해 주지 않았습니다. 다시 시도하기 전에 그 컴퓨터에서 확인하세요."
-            : "\(machine) did not confirm the result. Check it there before you try again."
+        copy(
+            "\(machine) did not confirm the result. Check it there before you try again.",
+            ko: "\(machine)에서 결과를 확인해 주지 않았습니다. 다시 시도하기 전에 그 컴퓨터에서 확인하세요."
+        )
     }
 
     func showAll(_ count: Int) -> String {
-        isKorean ? "\(count)개 모두 보기" : "Show all \(count)"
+        copy("Show all \(count)", ko: "\(count)개 모두 보기")
     }
 
     private func localizeDuration(_ compact: String) -> String {

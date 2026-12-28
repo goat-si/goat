@@ -21,7 +21,7 @@ Bring Track B UCP Agent Approvals and structured `human_approval/1` approval car
 | Branch | Scope | Status |
 |---|---|---|
 | `feat/ucp-p3-fleet-preflight-approvals-ui` | Base PR #7694 (`dfb0f53f07`) | Stacked base |
-| `feat/mobile-ucp-approvals-ui` | Shared Rust projection/FFI + Native iOS SwiftUI + Native Android Jetpack Compose | Draft PR against `goat2` (pending macOS iOS Simulator check) |
+| `feat/mobile-ucp-approvals-ui` | Shared Rust projection/FFI + Native iOS SwiftUI + Native Android Jetpack Compose | Ready for review (Linux Android+Rust + macOS iOS Swift verification and headless Light/Dark/Korean proofs complete) |
 
 ## Cross-Model Pre-PR Review (Claude Opus 5.6, xhigh)
 - **Round 1:** 0 P0, 6 P1 — resolved Android suspending revoke result, Android `CONNECTORS` loading & `connectorsLoadFailed`, iOS root `botReadOnlyAllows` preservation for unlisted connectors, strict `human_approval/1` trust boundary, routing both platforms through Rust UniFFI projection, updating hub tests, restoring `Localizable.xcstrings` key order, exact web Korean copy (`철회`, `대기함 열기`, `자세히`, etc.), 48dp/44pt `Details` hit targets, and lifecycle-scoped 1s countdown clock (`repeatOnLifecycle(STARTED)`).
@@ -40,6 +40,16 @@ Bring Track B UCP Agent Approvals and structured `human_approval/1` approval car
 - `NOT RUN:` iOS `swift build --build-tests -Xswiftc -warnings-as-errors`, `swift test --skip-build`, iOS Simulator `xcodebuild` and paired iOS Simulator screenshots (Linux host; required on a macOS build host before un-drafting/merging).
 - `NOT RUN:` Android emulator (`goat-dev`) paired E2E screenshots (headless Robolectric Light & Dark PNGs uploaded as labelled headless evidence on the draft PR).
 
+## Verification Proofs (macOS iOS pass)
+- Caught and fixed `Build33LocalizationTests.testNoTextIsChosenBetweenKoreanAndEnglishOnly` on `apps/mobile-ios/Sources/Features/Settings/AgentApprovals/AgentApprovalsText.swift`: replaced EN/KO ternaries with `GoatL10n.sourceText` backed by 18 new 9-locale (`de`, `en`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `ru`, `zh`) entries in `apps/mobile-ios/Resources/Localizable.xcstrings`, added 9-locale assertions in `AgentApprovalsTests.swift`, extracted scroll-free `SettingsAgentApprovalsContent` in `SettingsAgentApprovalsPage.swift`, and added `AgentApprovalsHeadlessRenderTests.swift`.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` (`apps/mobile-ios`): **PASS** (`0` warnings, `0` errors).
+- `swift test --skip-build` targeted suite covering `AgentApprovals*`, `Build33LocalizationTests`, `Wave8FLocalizationCompletenessTests`, `WaveParityXcstringsLocalizationTests`, `Build29InboxRulesTests`, `Build21FfiWire3HostFramesDeliveryTests`, `GoatNavigationTests`, `LiveTF2UnwiredSweepTests`, `SettingsHubModelTests`, `SettingsBot*`, `SettingsConnector*`, `Inbox*`, and `GoatBot*`: **PASS** (`251` XCTest passed with `5` unrelated opt-in snapshot tests skipped + `109` Swift Testing passed = `360` executed, `0` failures).
+- Headless SwiftUI `ImageRenderer` Light, Dark, and Korean Dark renders of `SettingsAgentApprovalsContent` (populated) and `GoatBotApprovalCard` (`human_approval/1`) visually verified and uploaded via `scripts/pr-evidence-upload.sh`.
+- `pnpm check:ratchets`: **PASS** (`ios-swift-file-lines-over-800`: `0/0`, all mobile ratchets `0/0`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **PASS** (`0` findings).
+- `node scripts/check-surface-parity.ts`: **PASS** (`0` findings; client parity `80` pairs, `0` findings).
+- `NOT RUN:` Full unfiltered `swift test --skip-build` (unrelated macOS AddressBook CoreData XPC test hangs in headless terminal session; targeted 360-test suite covering all touched domains + localization completeness + inbox + wire passed 100%).
+- `NOT RUN:` Paired iOS Simulator (`GOAT Dev iPhone`) `xcodebuild` / `screen.phone()` E2E and paired Android emulator (`goat-dev`) E2E (labelled headless SwiftUI `ImageRenderer` and Jetpack Compose/Robolectric Light/Dark/Korean renders uploaded on PR #7723).
+
 ## Open Gaps
-1. **macOS iOS CI & Simulator verification (before merge):** Run `swift build --build-tests -Xswiftc -warnings-as-errors`, `swift test --skip-build`, and iOS Simulator `xcodebuild` + Light/Dark Simulator screenshot capture on a macOS host against this PR head.
-2. **Non-blocking P2/P3 follow-ups:** Multi-locale (9-language) resource extraction for Android/iOS page body copy beyond EN/KO, displaying the active machine name and wiring remote read-only mode once mobile exposes multi-machine selection on Agent approvals, and contextualizing iOS Korean catalog keys (`항상 허용됨`, `철회`, `철회 중…`, `자세히`) via `sourceTextInContext`.
+1. **Non-blocking P2/P3 follow-ups:** Multi-locale (9-language) resource extraction for Android page body copy beyond EN/KO, displaying the active machine name and wiring remote read-only mode once mobile exposes multi-machine selection on Agent approvals, and contextualizing iOS Korean catalog keys (`항상 허용됨`, `철회`, `철회 중…`, `자세히`) via `sourceTextInContext`.

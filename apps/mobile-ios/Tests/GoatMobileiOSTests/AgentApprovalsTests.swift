@@ -212,4 +212,20 @@ final class AgentApprovalsTests: XCTestCase {
             }
         }
     }
+
+    func testAgentApprovalsTextTranslatesAcrossSupportedLocales() {
+        let en = AgentApprovalsText(locale: Locale(identifier: "en"))
+        for code in ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
+            let loc = AgentApprovalsText(locale: Locale(identifier: code))
+            XCTAssertNotEqual(loc.title, en.title, "title in \(code)")
+            XCTAssertNotEqual(loc.waiting(3), en.waiting(3), "waiting in \(code)")
+            XCTAssertNotEqual(loc.riskLabel(.r4), en.riskLabel(.r4), "riskLabel in \(code)")
+            XCTAssertNotEqual(loc.timeLeft("1m 30s"), en.timeLeft("1m 30s"), "timeLeft in \(code)")
+            XCTAssertNotEqual(loc.onlyBot("Reviewer"), en.onlyBot("Reviewer"), "onlyBot in \(code)")
+            XCTAssertNotEqual(loc.statusLabel(.accepted, undo: nil), en.statusLabel(.accepted, undo: nil), "accepted in \(code)")
+            XCTAssertNotEqual(loc.undoFailed("Studio"), en.undoFailed("Studio"), "undoFailed in \(code)")
+            XCTAssertNotEqual(loc.unknownHint("Studio"), en.unknownHint("Studio"), "unknownHint in \(code)")
+            XCTAssertNotEqual(loc.showAll(7), en.showAll(7), "showAll in \(code)")
+        }
+    }
 }

@@ -20,97 +20,8 @@ public struct SettingsAgentApprovalsPage: View {
     private var hasActiveLeases: Bool { !model.activeLeases.isEmpty }
 
     public var body: some View {
-        let projection = model.projection(nowMs: nowMs)
-        let shownReceipts = model.showAllReceipts
-            ? projection.receipts
-            : Array(projection.receipts.prefix(projection.defaultReceiptsShown))
-
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(text.description)
-                    .goatScaledFont(size: 14, weight: .regular)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 4)
-
-                if projection.waitingCount > 0 {
-                    WaitingApprovalsBanner(
-                        count: projection.waitingCount,
-                        text: text,
-                        onOpenInbox: model.openInbox
-                    )
-                }
-
-                if !projection.activeLeases.isEmpty {
-                    ApprovalsSectionCard {
-                        Text(text.leasesTitle)
-                            .goatScaledFont(size: 15, weight: .semibold)
-                            .foregroundStyle(palette.foreground.color)
-                        ForEach(Array(projection.activeLeases.enumerated()), id: \.element.id) { index, lease in
-                            if index > 0 { ApprovalsRowDivider() }
-                            ScopedTaskLeaseRow(
-                                lease: lease,
-                                actionStatus: model.leaseActions[lease.leaseId],
-                                text: text,
-                                onRevoke: lease.canRevoke ? { Task { await model.revokeLease(lease.leaseId) } } : nil
-                            )
-                        }
-                    }
-                }
-
-                if !projection.standing.isEmpty {
-                    ApprovalsSectionCard {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(text.standingTitle)
-                                .goatScaledFont(size: 15, weight: .semibold)
-                                .foregroundStyle(palette.foreground.color)
-                            Text(projection.isRemoteReadOnly ? text.remoteNote : text.standingDescription)
-                                .goatScaledFont(size: 12, weight: .regular)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(Array(projection.standing.enumerated()), id: \.element.id) { index, grant in
-                            if index > 0 { ApprovalsRowDivider() }
-                            StandingPermissionRow(
-                                grant: grant,
-                                actionStatus: model.standingActions[grant.grantId],
-                                text: text,
-                                onRevoke: (!projection.isRemoteReadOnly && grant.canRevoke)
-                                    ? { Task { await model.revokeStanding(grant) } }
-                                    : nil
-                            )
-                        }
-                    }
-                }
-
-                statusOrEmptyCard(projection: projection)
-
-                if !projection.receipts.isEmpty {
-                    ApprovalsSectionCard {
-                        Text(text.receiptsTitle)
-                            .goatScaledFont(size: 15, weight: .semibold)
-                            .foregroundStyle(palette.foreground.color)
-                        ForEach(Array(shownReceipts.enumerated()), id: \.element.id) { index, receipt in
-                            if index > 0 { ApprovalsRowDivider() }
-                            ApprovalReceiptRow(
-                                receipt: receipt,
-                                actionStatus: model.undoActions[receipt.receiptId],
-                                text: text,
-                                onUndo: receipt.canUndo ? { Task { await model.undoReceipt(receipt.receiptId) } } : nil
-                            )
-                        }
-                        if projection.receipts.count > shownReceipts.count {
-                            ApprovalOutlineButton(
-                                label: text.showAll(projection.receipts.count),
-                                isDisabled: false,
-                                action: { model.showAllReceipts = true }
-                            )
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 32)
+            SettingsAgentApprovalsContent(model: model, nowMs: nowMs)
         }
         .background(palette.screen.color)
         .navigationTitle(text.title)
@@ -131,6 +42,112 @@ public struct SettingsAgentApprovalsPage: View {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
+    }
+}
+
+/// Scroll-free content view shared between `SettingsAgentApprovalsPage` and headless snapshot tests.
+struct SettingsAgentApprovalsContent: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    let model: AgentApprovalsModel
+    let nowMs: Int64
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private var text: AgentApprovalsText { AgentApprovalsText(locale: effectiveLocale) }
+
+    var body: some View {
+        let projection = model.projection(nowMs: nowMs)
+        let shownReceipts = model.showAllReceipts
+            ? projection.receipts
+            : Array(projection.receipts.prefix(projection.defaultReceiptsShown))
+
+        VStack(alignment: .leading, spacing: 18) {
+            Text(text.description)
+                .goatScaledFont(size: 14, weight: .regular)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+
+            if projection.waitingCount > 0 {
+                WaitingApprovalsBanner(
+                    count: projection.waitingCount,
+                    text: text,
+                    onOpenInbox: model.openInbox
+                )
+            }
+
+            if !projection.activeLeases.isEmpty {
+                ApprovalsSectionCard {
+                    Text(text.leasesTitle)
+                        .goatScaledFont(size: 15, weight: .semibold)
+                        .foregroundStyle(palette.foreground.color)
+                    ForEach(Array(projection.activeLeases.enumerated()), id: \.element.id) { index, lease in
+                        if index > 0 { ApprovalsRowDivider() }
+                        ScopedTaskLeaseRow(
+                            lease: lease,
+                            actionStatus: model.leaseActions[lease.leaseId],
+                            text: text,
+                            onRevoke: lease.canRevoke ? { Task { await model.revokeLease(lease.leaseId) } } : nil
+                        )
+                    }
+                }
+            }
+
+            if !projection.standing.isEmpty {
+                ApprovalsSectionCard {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(text.standingTitle)
+                            .goatScaledFont(size: 15, weight: .semibold)
+                            .foregroundStyle(palette.foreground.color)
+                        Text(projection.isRemoteReadOnly ? text.remoteNote : text.standingDescription)
+                            .goatScaledFont(size: 12, weight: .regular)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(projection.standing.enumerated()), id: \.element.id) { index, grant in
+                        if index > 0 { ApprovalsRowDivider() }
+                        StandingPermissionRow(
+                            grant: grant,
+                            actionStatus: model.standingActions[grant.grantId],
+                            text: text,
+                            onRevoke: (!projection.isRemoteReadOnly && grant.canRevoke)
+                                ? { Task { await model.revokeStanding(grant) } }
+                                : nil
+                        )
+                    }
+                }
+            }
+
+            statusOrEmptyCard(projection: projection)
+
+            if !projection.receipts.isEmpty {
+                ApprovalsSectionCard {
+                    Text(text.receiptsTitle)
+                        .goatScaledFont(size: 15, weight: .semibold)
+                        .foregroundStyle(palette.foreground.color)
+                    ForEach(Array(shownReceipts.enumerated()), id: \.element.id) { index, receipt in
+                        if index > 0 { ApprovalsRowDivider() }
+                        ApprovalReceiptRow(
+                            receipt: receipt,
+                            actionStatus: model.undoActions[receipt.receiptId],
+                            text: text,
+                            onUndo: receipt.canUndo ? { Task { await model.undoReceipt(receipt.receiptId) } } : nil
+                        )
+                    }
+                    if projection.receipts.count > shownReceipts.count {
+                        ApprovalOutlineButton(
+                            label: text.showAll(projection.receipts.count),
+                            isDisabled: false,
+                            action: { model.showAllReceipts = true }
+                        )
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 32)
     }
 
     @ViewBuilder
