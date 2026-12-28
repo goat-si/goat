@@ -32,6 +32,7 @@ import si.goat.mobile.features.settings.DirectoryBrowseResult
 import si.goat.mobile.features.settings.ForgeProviderStatusRecord
 import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.parseGlobalSkill
 import si.goat.mobile.features.settings.PublishRepositoryResult
 import si.goat.mobile.features.settings.VcsPatchResult
 import si.goat.mobile.features.settings.WebhookDeliveryRecord

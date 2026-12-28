@@ -25,6 +25,7 @@ import si.goat.mobile.features.liveview.overlay.LiveBrowserTabs
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.parseGlobalSkills
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService

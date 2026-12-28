@@ -119,29 +119,6 @@ data class ComputerUseControlStateResult(
     val stoppedAt: Long? = null,
 )
 
-data class GlobalSkillEntry(
-    val name: String,
-    val description: String? = null,
-    val path: String? = null,
-    val builtIn: Boolean = false,
-    /** False when the skill is turned off on the computer. Such a skill is in no menu. */
-    val enabled: Boolean = true,
-    /** False for a skill that only the model may load. */
-    val userInvocable: Boolean = true,
-    val displayName: String? = null,
-    /** What stands after `$`, when it is not the name. */
-    val slug: String? = null,
-    val scope: String? = null,
-    val source: String? = null,
-    val harnessId: String? = null,
-    val alsoIn: List<String> = emptyList(),
-    val alsoInHarnesses: List<String> = emptyList(),
-    val pluginName: String? = null,
-    val aliases: List<String> = emptyList(),
-)
-
-data class GlobalSkillsInventoryResult(val skills: List<GlobalSkillEntry>)
-
 data class BotNotesWriteResult(val revision: String?, val noteCount: Int, val truncated: Boolean)
 
 data class AppearanceSettingsResult(val theme: String?, val colorScheme: String?, val raw: JSONObject)

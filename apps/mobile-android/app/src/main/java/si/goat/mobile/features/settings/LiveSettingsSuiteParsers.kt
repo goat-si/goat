@@ -65,11 +65,6 @@ internal fun JSONArray?.toNonBlankStrings(): List<String> {
 internal fun JSONObject.optNonBlank(vararg keys: String): String =
     keys.firstNotNullOfOrNull { k -> optString(k).takeIf { it.isNotBlank() } }.orEmpty()
 
-/** The texts of a list. Anything else in it is left out. */
-internal fun JSONObject.optTextList(key: String): List<String> = optJSONArray(key)?.let { list ->
-    (0 until list.length()).mapNotNull { (list.opt(it) as? String)?.trim()?.ifEmpty { null } }
-}.orEmpty()
-
 internal fun JSONObject.optNullableString(key: String): String? =
     if (isNull(key)) null else optString(key).trim().ifBlank { null }
 
@@ -626,34 +621,6 @@ internal object LiveSettingsSuiteParsers {
             emergencyStopped = obj.optBoolean("emergencyStopped", defaultStopped),
             reason = obj.optNullableString("reason"),
             stoppedAt = if (obj.has("stoppedAt") && !obj.isNull("stoppedAt")) obj.optLong("stoppedAt") else null,
-        )
-    }
-
-    fun parseGlobalSkills(raw: String): GlobalSkillsInventoryResult {
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val payload = root.optJSONObject("globalSkills") ?: root
-        return GlobalSkillsInventoryResult(payload.optJSONArray("skills").mapObjects(::parseGlobalSkill))
-    }
-
-    fun parseGlobalSkill(skill: JSONObject): GlobalSkillEntry? {
-        val name = skill.optNullableString("name")?.trim()?.ifEmpty { null } ?: return null
-        val scope = skill.optNullableString("scope")?.trim()
-        return GlobalSkillEntry(
-            name = name,
-            description = skill.optNullableString("description"),
-            path = skill.optNullableString("path"),
-            builtIn = scope.equals("builtin", ignoreCase = true) || skill.optBoolean("builtIn", false),
-            enabled = skill.optBoolean("enabled", true),
-            userInvocable = skill.optBoolean("userInvocable", true),
-            displayName = skill.optNullableString("displayName"),
-            slug = skill.optNullableString("slug"),
-            scope = scope,
-            source = skill.optNullableString("source"),
-            harnessId = skill.optNullableString("harnessId"),
-            alsoIn = skill.optTextList("alsoIn"),
-            alsoInHarnesses = skill.optTextList("alsoInHarnesses"),
-            pluginName = skill.optNullableString("pluginName"),
-            aliases = skill.optTextList("aliases"),
         )
     }
 

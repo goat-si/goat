@@ -8,6 +8,7 @@ import si.goat.mobile.features.threads.detail.ComposerDesktopTargets
 import si.goat.mobile.features.threads.agents.ComposerSkillZones
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.parseGlobalSkills
 import si.goat.mobile.core.ffi.RustSkillContext
 import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListState

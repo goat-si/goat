@@ -16,6 +16,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.bots.chat.loadBotSkillsCached
 import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.parseGlobalSkills
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
