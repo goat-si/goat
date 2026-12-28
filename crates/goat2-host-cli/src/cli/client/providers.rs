@@ -66,6 +66,7 @@ pub(super) async fn execute_provider_toggle(
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
 
@@ -141,6 +142,7 @@ pub(super) async fn execute_provider_update(
         display_name: entry.display_name,
         config,
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
 
@@ -205,6 +207,7 @@ pub(super) async fn execute_provider_default(
         display_name: entry.display_name,
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
 

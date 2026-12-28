@@ -116,6 +116,11 @@ pub(super) fn classify_driver_error(
     }
     // GOAT refused before the driver: keep its reason so the receipt says why.
     if status == Some("not_started") {
+        if driver_code == Some(NOT_RESPONDING) {
+            let mut error = with_refusal(fail_said(NOT_RESPONDING, &said), structured);
+            error.detail = Some(NOT_RESPONDING.to_owned());
+            return Some(error);
+        }
         return Some(with_refusal(fail_said("unavailable", &said), structured));
     }
     // The bound window closed before the call ran: binding again is the way on. An input the

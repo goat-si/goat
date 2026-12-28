@@ -2,6 +2,10 @@ use super::*;
 #[cfg(any(target_os = "linux", windows))]
 use serde_json::json;
 
+#[cfg(windows)]
+#[path = "startup_windows_tests.rs"]
+mod startup_windows;
+
 fn spec(executable: PathBuf) -> LaunchSpec {
     LaunchSpec {
         executable,

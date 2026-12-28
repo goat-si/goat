@@ -512,14 +512,6 @@ pub struct HostSettings {
     #[ts(optional)]
     #[schemars(with = "DirectMode")]
     pub direct_mode: Option<DirectMode>,
-    /// Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
-    /// 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
-    /// written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
-    /// change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
-    /// by the local UI's `update_settings`; no agent surface and no phone sets it.
-    #[serde(default, skip_serializing_if = "crate::PenImplChoice::is_rust")]
-    #[ts(as = "Option<crate::PenImplChoice>", optional)]
-    pub pen_impl: crate::PenImplChoice,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
     /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
     /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
@@ -1038,7 +1030,6 @@ impl Default for HostSettings {
             lan_connections: None,
             public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             automatic_update_window: None,
@@ -1189,8 +1180,9 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         lan_connections: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         direct_mode: Option<DirectMode>,
-        #[serde(default)]
-        pen_impl: crate::PenImplChoice,
+        /// Retired with the Go Pen node: read from an older settings.json and dropped at the next write.
+        #[serde(default, rename = "penImpl")]
+        _pen_impl: Option<serde::de::IgnoredAny>,
         #[serde(default = "default_true")]
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
@@ -1340,7 +1332,6 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         hub_standby_machines: f.hub_standby_machines,
         lan_connections: f.lan_connections,
         direct_mode: f.direct_mode,
-        pen_impl: f.pen_impl,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         automatic_update_window: f.automatic_update_window,
@@ -1831,6 +1822,19 @@ mod tests {
         // Left out while empty, so the boot settings frame keeps its size.
         let written = serde_json::to_value(HostSettings::default()).expect("serializes");
         assert!(written.get("modelFavorites").is_none(), "{written}");
+    }
+
+    /// The switch between the Go and the Rust Pen node is gone. A file that still has its choice opens, and drops it.
+    #[test]
+    fn a_retired_pen_choice_is_read_and_dropped() {
+        for choice in ["\"go\"", "\"rust\"", "null"] {
+            let raw = format!(r#"{{"version":1,"settings":{{"penImpl":{choice}}}}}"#);
+            let file: HostSettingsFile =
+                serde_json::from_str(&raw).expect("an older settings.json");
+            assert_eq!(file.settings, HostSettings::default(), "{choice}");
+            let written = serde_json::to_string(&file).unwrap();
+            assert!(!written.contains("penImpl"), "{written}");
+        }
     }
 
     #[test]

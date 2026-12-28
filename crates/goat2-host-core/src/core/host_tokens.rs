@@ -31,7 +31,6 @@ impl Host {
                             | "antigravity"
                             | "acpRegistry"
                             | "grok"
-                            | "cursor"
                             | "fx"
                             | "aside"
                     )

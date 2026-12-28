@@ -552,7 +552,8 @@ public struct SettingsMachineProviderStatusRow: Identifiable, Equatable, Sendabl
             SettingsMachineProviderStatusRow(
                 id: provider.instanceID,
                 name: SettingsProviderAccountsSelection.displayName(
-                    driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: provider.modelRoute
+                    driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName,
+                    accountName: provider.accountName, modelRoute: provider.modelRoute
                 ),
                 state: state(provider)
             )

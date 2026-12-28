@@ -102,6 +102,24 @@ pub struct ProviderAccounts {
 /// One instance id per driver.
 pub type AccountDefaults = BTreeMap<String, String>;
 
+/// How many ids somebody else took first an add goes past before it gives up.
+pub const MAX_TAKEN_ACCOUNT_IDS: usize = 16;
+
+/// The id of the next account of a driver: codex-2, codex-3 and so on, the first that is not taken. Ids name
+/// folders, so letter case does not tell two apart.
+pub fn next_account_id<'a>(driver: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<String> =
+        taken.into_iter().map(str::to_lowercase).collect();
+    let mut slot = 2_usize;
+    loop {
+        let id = format!("{driver}-{slot}");
+        if !taken.contains(&id.to_lowercase()) {
+            return id;
+        }
+        slot += 1;
+    }
+}
+
 /// Instance ids per driver.
 pub type AccountLists = BTreeMap<String, Vec<String>>;
 

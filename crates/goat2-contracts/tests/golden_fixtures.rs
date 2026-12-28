@@ -1,6 +1,6 @@
 //! Golden wire and policy fixtures shared with @goat2/client and Go Pen (packages/goat2-client/fixtures/golden/): the
 //! host's serde rules read the same JSON vectors the phone's decoder (packages/goat2-client/src/goldenFixtures.test.ts)
-//! and Pen's node id rule (pen/internal/ident/golden_test.go) read. A vector one runtime accepts and another refuses is
+//! and Pen's node id rule (crates/goat2-pen-proto/tests/proto_protocol_vectors.rs) read. A vector one runtime accepts and another refuses is
 //! drift between the surfaces.
 
 use goat2_contracts::HostFrame;

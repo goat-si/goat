@@ -500,6 +500,8 @@ struct State {
     request_counter: u64,
     ordinal: u32,
     pending: HashMap<String, Pending>,
+    /// The keys of the questions this turn asked, answered ones included.
+    question_keys: HashSet<String>,
     url_completions: url_completion::UrlCompletions,
     modes: Option<ModeState>,
     config_options: Vec<Value>,
@@ -774,6 +776,8 @@ mod outliving_tests;
 mod prompt_usage_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
+#[cfg(test)]
+mod question_handoff_tests;
 #[cfg(test)]
 mod url_completion_tests;
 #[cfg(test)]

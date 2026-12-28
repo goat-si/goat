@@ -296,6 +296,21 @@ mod tests {
                 .unwrap()
                 .git_text_generation
         );
+        // A retired one says so, and its text goes to no other provider.
+        (host.inner.settings)
+            .update(|s| s.text_generation_model_selection.instance_id = "cursor".into())
+            .unwrap();
+        assert!(text_generation_route(&host.inner.providers, &host.inner.settings).is_none());
+        std::fs::write(work.join("file"), "later").unwrap();
+        let forge = host.inner.forge.host();
+        let refused = forge.git_run_action(blank_commit(), None).await.err();
+        let refused = format!("{refused:?}");
+        assert!(
+            refused
+                .contains("GOAT no longer supports Cursor. Choose another text generation model"),
+            "{refused}"
+        );
+        assert_eq!(factory.requests.lock().unwrap().len(), 1);
     }
 
     /// Review R1 P1 (wiring): the PR thread context passes handoff's redaction (live approval

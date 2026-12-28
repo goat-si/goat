@@ -10,6 +10,7 @@ import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeReleaseTarGz } from "./release-tar.ts";
 import {
   asarDistChunks,
   describePreparedCompileCache,
@@ -480,15 +481,14 @@ async function buildPlatformHostArchive(
         await chmod(destPath, 0o755);
       }
     }
-    // The Pen 2 nodes (scripts/release/build-pen.sh and build-pen-rust.sh write them into --bin-dir beside the Rust
-    // binaries); goat2-host finds the selected one beside itself before PATH, so a server install runs the nodes this
-    // release was built with.
+    // The Pen 2 node (scripts/release/build-pen-rust.sh writes it into --bin-dir) under both its names; goat2-host finds
+    // goat2-pen-rust beside itself before PATH, so a server install runs the node this release was built with.
+    const penRustRel = rt.serverPenRustRelPath(options.platform);
+    const penSrc = join(options.binDir, penRustRel);
+    await assertRegularFile(penSrc, `Pen 2 node ${penRustRel} (build it with scripts/release/build-pen-rust.sh)`);
+    await assertPlatformBinaryArch(penSrc, options.platform, options.arch, `Pen 2 node ${penRustRel}`);
     const penRels = rt.serverPenRelPaths(options.platform);
     for (const penRel of penRels) {
-      const penSrc = join(options.binDir, penRel);
-      const builder = penRel === rt.serverPenRelPath(options.platform) ? "build-pen.sh" : "build-pen-rust.sh";
-      await assertRegularFile(penSrc, `Pen 2 node ${penRel} (build it with scripts/release/${builder})`);
-      await assertPlatformBinaryArch(penSrc, options.platform, options.arch, `Pen 2 node ${penRel}`);
       await copyFile(penSrc, join(stageDir, penRel));
       if (options.platform === "linux") await chmod(join(stageDir, penRel), 0o755);
     }
@@ -546,9 +546,7 @@ async function buildPlatformHostArchive(
     await mkdir(options.outputDir, { recursive: true });
     await rm(archivePath, { force: true });
     if (options.platform === "linux") {
-      await rt.requireCommand(runner, "tar", ["-czf", archivePath, "-C", tempParent, stem, ...LINUX_TAR_OWNER_ARGS], {
-        env: { COPYFILE_DISABLE: "1" },
-      });
+      await writeReleaseTarGz(runner, archivePath, tempParent, stem, LINUX_TAR_OWNER_ARGS);
     } else {
       await rt.requireCommand(
         runner,
@@ -713,13 +711,12 @@ export async function packagePlatformRelease(
     await copyFile(hcSrc, hcDest);
     await assertPlatformBinaryArch(hcDest, platform, platform === "windows" ? "x64" : arch, `desktop resource ${hcRel}`);
     if (platform === "linux") await chmod(hcDest, 0o755);
-    // The Pen 2 nodes (Go goat2-pen and Rust goat2-pen-rust), in the folder of the goat2-host the app launches
-    // (apps/desktop/src/main.ts resolves <resources>/bin/goat2-host), where goat2-host looks for the selected one first.
-    // scripts/release/build-pen.sh and build-pen-rust.sh write them into --bin-dir beside the Rust binaries. The NSIS
-    // uninstall list is built from this staged tree, so they are removed too.
+    // The Pen 2 node under both its names, in the folder of the goat2-host the app launches (apps/desktop/src/main.ts
+    // resolves <resources>/bin/goat2-host), where goat2-host looks for goat2-pen-rust first. The NSIS uninstall list is
+    // built from this staged tree, so both are removed too.
+    const penSrc = join(binDir, rt.serverPenRustRelPath(platform));
+    await assertRegularFile(penSrc, `desktop resource ${rt.serverPenRustRelPath(platform)}`);
     for (const penName of rt.serverPenRelPaths(platform)) {
-      const penSrc = join(binDir, penName);
-      await assertRegularFile(penSrc, `desktop resource ${penName}`);
       const penDest = join(resBinDir, penName);
       await copyFile(penSrc, penDest);
       await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
@@ -818,9 +815,7 @@ export async function packagePlatformRelease(
         buildLinuxDesktopEntry({ appName, exeName: linuxExe, channel: options.channel }),
         "utf8",
       );
-      await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem, ...LINUX_TAR_OWNER_ARGS], {
-        env: { COPYFILE_DISABLE: "1" },
-      });
+      await writeReleaseTarGz(runner, desktopPackagePath, join(workDir, "stage"), desktopStem, LINUX_TAR_OWNER_ARGS);
     } else {
       const winExe = `${appName}.exe`;
       const electronExe = join(appDir, "electron.exe");

@@ -290,7 +290,7 @@ pub fn is_checking_status(entry: &ServerProviderEntry) -> bool {
         && entry.probe.message.as_deref() == Some(CHECKING_STATUS_MESSAGE)
 }
 
-/// v1 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex and Cursor rows; Claude and OpenCode have none).
+/// v1 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex rows; Claude and OpenCode have none).
 fn static_alias(driver: &str, slug: &str) -> Option<&'static str> {
     Some(match (driver, slug) {
         ("codex", "gpt-5-codex") => "gpt-5.4",
@@ -299,15 +299,6 @@ fn static_alias(driver: &str, slug: &str) -> Option<&'static str> {
         ("codex", "gpt-5.3") => "gpt-5.3-codex",
         ("codex", "5.3-spark") => "gpt-5.3-codex-spark",
         ("codex", "gpt-5.3-spark") => "gpt-5.3-codex-spark",
-        ("cursor", "composer") => "composer-2",
-        ("cursor", "composer-1.5") => "composer-1.5",
-        ("cursor", "composer-1") => "composer-1.5",
-        ("cursor", "opus-4.6-thinking") => "claude-opus-4-6",
-        ("cursor", "opus-4.6") => "claude-opus-4-6",
-        ("cursor", "sonnet-4.6-thinking") => "claude-sonnet-4-6",
-        ("cursor", "sonnet-4.6") => "claude-sonnet-4-6",
-        ("cursor", "opus-4.5-thinking") => "claude-opus-4-5",
-        ("cursor", "opus-4.5") => "claude-opus-4-5",
         _ => return None,
     })
 }

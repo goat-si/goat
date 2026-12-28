@@ -749,7 +749,6 @@ public struct GoatSVGVectorAsset: Sendable, Equatable {
 public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashable {
     case codex
     case claude
-    case cursor
     case grok
     case antigravity
     case gemini
@@ -768,7 +767,6 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
         switch self {
         case .codex: return "OpenAI"
         case .claude: return "Claude"
-        case .cursor: return "Cursor"
         case .grok: return "Grok"
         case .antigravity: return "Antigravity"
         case .gemini: return "Gemini"
@@ -794,6 +792,7 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
 
         let lowered = trimmed.lowercased()
         let compact = lowered.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
+        if ["geminicli", "acpregistrygemini"].contains(compact) { return .generic }
         if let exact = Self.exactAliasMap[compact] {
             return exact
         }
@@ -826,16 +825,12 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
         "claudecloud": .claude,
         "claudecode": .claude,
         "anthropic": .claude,
-        "cursor": .cursor,
-        "cursorcloud": .cursor,
-        "cursoragent": .cursor,
         "grok": .grok,
         "grokbuild": .grok,
         "xai": .grok,
         "antigravity": .antigravity,
         "agy": .antigravity,
         "gemini": .gemini,
-        "geminicli": .gemini,
         "geminiagent": .gemini,
         "google": .gemini,
         "googleai": .gemini,
@@ -864,7 +859,6 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
         "gpt": .codex,
         "claude": .claude,
         "anthropic": .claude,
-        "cursor": .cursor,
         "grok": .grok,
         "xai": .grok,
         "antigravity": .antigravity,
@@ -1328,17 +1322,6 @@ private enum GoatProviderVectorCatalog {
         ]
     )
 
-    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (cursorIcon)
-    static let cursor = GoatSVGVectorAsset(
-        viewBox: CGRect(x: 0, y: 0, width: 466.73, height: 532.09),
-        layers: [
-            GoatVectorLayer(
-                d: "M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z",
-                brandFill: .adaptive(lightHex: 0x26251E, darkHex: 0xEDECEC)
-            ),
-        ]
-    )
-
     // Ground truth: packages/provider-icons/src/providerIconDefs.ts (grokIcon)
     static let grok = GoatSVGVectorAsset(
         viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
@@ -1403,7 +1386,7 @@ private enum GoatProviderVectorCatalog {
         )
     }()
 
-    // Ground truth: apps/web/src/components/chat/ProviderInstanceIcon.tsx (GeminiGlyph)
+    // Only the phones draw this mark (the web's went with Gemini CLI). Keep it the same as GoatProviderGlyph.kt.
     static let gemini = GoatSVGVectorAsset(
         viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
         layers: [
@@ -1584,7 +1567,6 @@ private enum GoatProviderVectorCatalog {
         switch kind {
         case .codex: return codex
         case .claude: return claude
-        case .cursor: return cursor
         case .grok: return grok
         case .antigravity: return antigravity
         case .gemini: return gemini

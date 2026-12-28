@@ -1,10 +1,11 @@
-//! P3-A Go parity: each scenario runs against the Go relay (`goat2-pen relay serve --plain` built from this checkout's
-//! `pen/`) and against the Rust relay with the same settings, and both must answer the same: HTTP statuses, headers
+//! P3-A Go parity: each scenario ran against the Go relay (`goat2-pen relay serve --plain`, recorded in
+//! `go_recorded/p3a_go_parity.json`) and runs against the Rust relay with the same settings, and both must answer the same: HTTP statuses, headers
 //! and bodies, close codes and reasons, frames, session ids and byte counts. The scenarios are Go's own relay tests
 //! (`pen/internal/relayserver/relayserver_test.go`, `part83_internal_test.go`) seen from outside, plus the refusals Go
 //! gives with no entitlement verifier, admin token, push service or tunnel.
 
 mod p3a_support;
+mod recorded;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -18,15 +19,23 @@ use tokio::io::AsyncWriteExt as _;
 
 use wire::close_code::{CAPS, OFFLINE, RELAY_AUTH, RELAY_PROTOCOL, REPLACED, TIMEOUT};
 
-/// Runs `scenario` on the Go relay with `flags` and on the Rust relay with `config`; both transcripts must match.
-async fn both<F, Fut>(flags: &[&str], config: Config, scenario: F) -> Vec<String>
+/// The digest of the test that names this scenario.
+fn scenario_code(name: &str) -> String {
+    let source = include_str!("p3a_go_parity.rs");
+    let named = source.find(&format!("\"{name}\"")).expect("a scenario");
+    let test = source[..named].rfind("async fn p3a_").expect("its test");
+    let start = source[test..].lines().next().unwrap();
+    recorded::code_of(source, start)
+}
+
+/// Runs `scenario` on the Rust relay with `config`; its transcript must be the Go relay's, started with `flags`.
+async fn both<F, Fut>(name: &str, flags: &[&str], config: Config, scenario: F) -> Vec<String>
 where
     F: Fn(Target) -> Fut,
     Fut: Future<Output = Vec<String>>,
 {
-    let go = start_go(flags);
-    let want = scenario(go.target.clone()).await;
-    drop(go);
+    let code = scenario_code(name);
+    let want = recorded::go_lines("p3a_go_parity", name, flags, &code);
     let rs = start_rust(config, Wiring::default()).await;
     let got = scenario(rs.target.clone()).await;
     assert_eq!(
@@ -44,7 +53,7 @@ fn line(s: impl Into<String>) -> String {
 async fn p3a_http_answers_match_go_byte_for_byte() {
     let id = identity().node_id();
     let upper = id.to_uppercase();
-    let transcript = both(&[], Config::default(), |t| {
+    let transcript = both("http answers", &[], Config::default(), |t| {
         let id = id.clone();
         let upper = upper.clone();
         async move {
@@ -127,7 +136,7 @@ async fn p3a_http_answers_match_go_byte_for_byte() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_sessions_carry_data_both_ways_and_close_codes() {
     // relayserver_test.go:267-291.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("sessions", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let mut n = ready(&t, NodeOpts::default()).await;
         let mut first = open(&t, &mut n, true).await;
@@ -168,7 +177,7 @@ async fn p3a_sessions_carry_data_both_ways_and_close_codes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_bad_answers_close_4403_and_offline_clients_4404() {
     // relayserver_test.go:293-328, 691-698.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("bad answers", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let other = identity().node_id();
         let flip: fn(Vec<u8>) -> Vec<u8> = |mut a| {
@@ -222,7 +231,7 @@ async fn p3a_bad_answers_close_4403_and_offline_clients_4404() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_a_newer_uplink_replaces_4409_and_never_reuses_a_sid() {
     // relayserver_test.go:330-348.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("newer uplink", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let id = identity();
         let mut old = ready_with(&t, Arc::clone(&id), NodeOpts::default()).await;
@@ -252,6 +261,7 @@ async fn p3a_pending_and_active_caps_end_sessions_4429() {
         ..Config::default()
     };
     let t = both(
+        "caps",
         &["--max-active-per-node", "4", "--max-pending-per-node", "8"],
         config,
         |t| async move {
@@ -289,7 +299,7 @@ async fn p3a_pending_and_active_caps_end_sessions_4429() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_bad_frames_and_acks_close_4402() {
     // relayserver_test.go:442-489.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("bad frames", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         for typ in [wire::FRAME_OPEN, 4, 5, 6, 7, 9] {
             let mut n = ready(&t, NodeOpts::default()).await;
@@ -375,7 +385,7 @@ async fn p3a_bad_frames_and_acks_close_4402() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_windows_and_message_limits() {
     // relayserver_test.go:418-440, 491-526, 528-555.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("windows", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let mut n = ready(&t, NodeOpts::default()).await;
         // Exactly 4 MiB reaches a client that never ACKs, then its session ends 4408.
@@ -471,7 +481,7 @@ async fn p3a_windows_and_message_limits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_a_heavy_session_ends_4408_while_a_light_one_flows() {
     // relayserver_test.go:418-440 and 700-719.
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("heavy session", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let mut n = ready(
             &t,
@@ -563,7 +573,7 @@ async fn p3a_malformed_websocket_frames_end_the_socket_as_go_does() {
         ),
     ];
     let cases = Arc::new(cases);
-    let t = both(&[], Config::default(), |t| {
+    let t = both("malformed frames", &[], Config::default(), |t| {
         let cases = Arc::clone(&cases);
         async move {
             let mut out = Vec::new();
@@ -605,42 +615,47 @@ async fn p3a_malformed_websocket_frames_end_the_socket_as_go_does() {
 async fn p3a_an_empty_frame_flood_ends_only_its_own_session() {
     // relayserver_test.go:700-719: once the node stops reading, an answered session's empty DATA frames pile up toward
     // it, and only that session ends (its fair share of the uplink's queue), never the uplink.
-    let t = both(&[], Config::default(), |t| async move {
-        let mut n = ready(&t, NodeOpts::default()).await;
-        let mut s = active(&t, &mut n, true).await;
-        n.pause_reading();
-        let mut sent = 0u64;
-        while !s.c.has_ended() && sent < 2_000_000 {
-            s.c.send(&[]).await;
-            sent += 1;
-        }
-        let end = s.c.ended().await;
-        n.resume_reading();
-        // The empty frames that reached the node before the session's CLOSE.
-        let mut delivered = 0u64;
-        let close = loop {
-            let (typ, sid, p) = n.frame().await;
-            assert_eq!(sid, s.sid, "only the flooding session has frames");
-            if typ == wire::FRAME_CLOSE {
-                break u16::from_le_bytes([p[0], p[1]]);
+    let t = both(
+        "empty frame flood",
+        &[],
+        Config::default(),
+        |t| async move {
+            let mut n = ready(&t, NodeOpts::default()).await;
+            let mut s = active(&t, &mut n, true).await;
+            n.pause_reading();
+            let mut sent = 0u64;
+            while !s.c.has_ended() && sent < 2_000_000 {
+                s.c.send(&[]).await;
+                sent += 1;
             }
-            assert!(typ == wire::FRAME_DATA && p.is_empty(), "frame {typ}");
-            delivered += 1;
-        };
-        // Still online: the uplink answers a ping, and a new client gets its OPEN through.
-        n.wait_online().await;
-        let _again = client(&t, &n.node_id, true).await;
-        let open = n.frame().await.0;
-        vec![
-            format!("flood {end:?}"),
-            format!("CLOSE {close}"),
-            format!("then OPEN {}", open == wire::FRAME_OPEN),
-            format!(
-                "several empty frames passed: {}",
-                delivered > 1 && delivered < sent
-            ),
-        ]
-    })
+            let end = s.c.ended().await;
+            n.resume_reading();
+            // The empty frames that reached the node before the session's CLOSE.
+            let mut delivered = 0u64;
+            let close = loop {
+                let (typ, sid, p) = n.frame().await;
+                assert_eq!(sid, s.sid, "only the flooding session has frames");
+                if typ == wire::FRAME_CLOSE {
+                    break u16::from_le_bytes([p[0], p[1]]);
+                }
+                assert!(typ == wire::FRAME_DATA && p.is_empty(), "frame {typ}");
+                delivered += 1;
+            };
+            // Still online: the uplink answers a ping, and a new client gets its OPEN through.
+            n.wait_online().await;
+            let _again = client(&t, &n.node_id, true).await;
+            let open = n.frame().await.0;
+            vec![
+                format!("flood {end:?}"),
+                format!("CLOSE {close}"),
+                format!("then OPEN {}", open == wire::FRAME_OPEN),
+                format!(
+                    "several empty frames passed: {}",
+                    delivered > 1 && delivered < sent
+                ),
+            ]
+        },
+    )
     .await;
     assert!(t[0].contains(&format!("code: {TIMEOUT}")));
     assert_eq!(t[1], format!("CLOSE {TIMEOUT}"));
@@ -673,7 +688,7 @@ async fn p3a_listener_caps_close_at_accept_and_the_real_node_evicts_a_squatter()
             },
         ),
     ] {
-        let t = both(&[flag, "2"], config, |t| async move {
+        let t = both(flag, &[flag, "2"], config, |t| async move {
             let _a = node(
                 &t,
                 NodeOpts {
@@ -700,7 +715,7 @@ async fn p3a_listener_caps_close_at_accept_and_the_real_node_evicts_a_squatter()
             "the listener closes a connection past its caps at accept"
         );
     }
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("squatter", &[], Config::default(), |t| async move {
         let id = identity();
         let mut squatters = Vec::new();
         for _ in 0..4 {
@@ -726,7 +741,7 @@ async fn p3a_listener_caps_close_at_accept_and_the_real_node_evicts_a_squatter()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p3a_clients_are_refused_as_go_refuses_them_without_a_verifier() {
-    let t = both(&[], Config::default(), |t| async move {
+    let t = both("no verifier", &[], Config::default(), |t| async move {
         let mut out = Vec::new();
         let n = ready(&t, NodeOpts::default()).await;
         let mut q = WsPeer::dial(&t, &format!("/v1/client/{}?token=x", n.node_id), &[])

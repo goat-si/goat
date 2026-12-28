@@ -366,7 +366,7 @@ fn crates() -> PathBuf {
 }
 
 static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"/(tests?|[a-z0-9_]*_tests?|test_[a-z_]+)(\.rs$|/)|/bin/fake_|mock_agent|^goat2-(host-testkit|parity)/").unwrap()
+    Regex::new(r"/(tests?|[a-z0-9_]*_tests?|test_[a-z_]+)(\.rs$|/)|/bin/fake_|mock_agent|^goat2-(host-testkit|pen-testkit|parity)/").unwrap()
 });
 static TEST_MODULE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(

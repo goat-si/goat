@@ -170,57 +170,6 @@ fn is_claude_native_app_bundle(runtime: &str, real: &str) -> bool {
     under_native_versions && is_claude_app && !before_app.contains("/node_modules/")
 }
 
-fn is_grok_path(command: &str, real: &str) -> bool {
-    let norm_real = real.replace('\\', "/").to_ascii_lowercase();
-    let norm_cmd = command.replace('\\', "/").to_ascii_lowercase();
-    let basename = norm_real.rsplit('/').next().unwrap_or("");
-    norm_real.contains("/.grok/")
-        || norm_cmd.contains("/.grok/")
-        || norm_real.contains("/node_modules/@xai-official/grok/")
-        || norm_real
-            .split('/')
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|parts| parts[0] == "caskroom" && parts[1].starts_with("grok"))
-        || basename.starts_with("grok")
-        || basename == "agent-host"
-        || basename == "agent-host.exe"
-        || basename.starts_with("agent-host-")
-}
-
-/// Whether `cand` is Grok's CLI (or its unified `agent-host`) answering to `agent` or
-/// `cursor-agent` rather than Cursor Agent.
-#[must_use]
-pub fn is_grok_cli(cand: &Candidate) -> bool {
-    if is_grok_path(&cand.command, &cand.real) {
-        return true;
-    }
-    let lower_ver = cand.version_text.to_ascii_lowercase();
-    let first_line = lower_ver
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .unwrap_or("");
-    first_line.starts_with("grok ")
-        || first_line == "grok"
-        || first_line.contains("[unified]")
-        || first_line.contains("grok-cli")
-        || lower_ver.contains("xai-official/grok")
-}
-
-/// Whether a PATH copy `(command, real)` for Cursor belongs to Grok or the Cursor IDE launcher
-/// rather than the standalone Cursor Agent CLI.
-pub(super) fn is_non_cursor_path(command: &str, real: &str) -> bool {
-    let base = command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let stem = base.split('.').next().unwrap_or("");
-    let norm_real = real.replace('\\', "/").to_ascii_lowercase();
-    stem == "cursor" || norm_real.contains("/resources/app/bin/") || is_grok_path(command, real)
-}
-
 /// A manager that owns the install even where its layout looks like a global npm prefix (Homebrew
 /// formulae under `Cellar/<f>/<v>/libexec/lib/node_modules`, Nix's `buildNpmPackage`, Volta's
 /// package images, an app's bundled `lib/node_modules`), so it is checked before the npm kinds.
@@ -432,26 +381,6 @@ fn bun_kind(name: &str, cand: &Candidate, package: &'static str) -> Option<Insta
     })
 }
 
-/// The Cursor IDE's `cursor` launcher (a shell script or `cursor.cmd` in the IDE's
-/// `resources/app/bin`, or `~/.local/bin/cursor` left without an IDE) is not the standalone Cursor
-/// Agent CLI GOAT's Cursor provider runs, so it never becomes a runtime row (#4749).
-#[must_use]
-pub fn is_cursor_ide_launcher(cand: &Candidate) -> bool {
-    let base = cand
-        .command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let stem = base.split('.').next().unwrap_or("");
-    let real = cand.real.replace('\\', "/").to_ascii_lowercase();
-    stem == "cursor"
-        || real.contains("/resources/app/bin/")
-        || cand
-            .version_text
-            .contains("No Cursor IDE installation found")
-}
-
 /// The install kind of one candidate binary, decided from its resolved real path.
 #[must_use]
 pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
@@ -473,12 +402,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         return InstallKind::Refused(
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
-    }
-    if runtime == "cursor" && is_grok_cli(cand) {
-        return InstallKind::OtherProgram(format!(
-            "agent at {} is Grok's CLI, not Cursor Agent.",
-            cand.command
-        ));
     }
     if let Some(kind) = vite_plus_kind(runtime, name, cand) {
         return kind;
@@ -542,10 +465,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         }
         // Google's installer puts agy in ~/.local/bin and replaces it on `agy update`.
         "agy" if base == "agy" && real.contains("/.local/bin/") => InstallKind::native(&["update"]),
-        // Cursor's installer (https://cursor.com/install) unpacks into
-        // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
-        // `agent update` installs the latest release the same way (#4749).
-        "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
         // xAI's installer keeps grok under ~/.grok/ and supports built-in `grok update`.
         "grok" if real.contains("/.grok/") => InstallKind::native(&["update"]),
         // Standalone OmO binaries in ~/.local/bin support built-in `omo update`.

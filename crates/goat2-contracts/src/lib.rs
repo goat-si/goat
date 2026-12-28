@@ -144,7 +144,6 @@ pub use account_health::{
 pub use account_settings::{ProviderAccountEdit, ProviderAccounts, RunningSessionSwitchPolicy};
 pub use serde_util::is_ecmascript_whitespace;
 pub mod forge_pr;
-mod pen_impl;
 pub mod push;
 pub mod quoted_message;
 pub mod read_marks;
@@ -177,6 +176,13 @@ pub mod turn_item;
 pub mod untrusted;
 pub mod update_window;
 pub mod usage;
+/// The types of [usage] once more, for their TypeScript and JSON Schema only. goat2-usage may not depend on
+/// ts-rs or schemars, and their traits cannot be implemented here for its types, so build.rs sets
+/// `goat2_contract_schema` and this compiles the same source file with the derives. A field of a moved type
+/// names its schema type with `ts(as = ..)` and `schemars(with = ..)`.
+#[doc(hidden)]
+#[path = "../../goat2-usage/src/usage.rs"]
+pub mod usage_schema;
 pub mod vcs;
 pub use pr_checkout::*;
 pub mod vcs_refs;
@@ -285,7 +291,6 @@ pub use model_policy::*;
 pub use notifications::*;
 pub use panel::*;
 pub use peer::*;
-pub use pen_impl::*;
 pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
     PhoneInviteEndReason, PhonePairingOutcome, PhoneRow, PhoneTrustLevel,

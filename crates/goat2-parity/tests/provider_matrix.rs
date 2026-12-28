@@ -27,7 +27,7 @@ const SCENARIOS: &[&str] = &[
 /// here yet: its driver talks HTTP and SSE to an `opencode serve` process
 /// (goat2-engine-opencode runtime/server.rs), which needs a replay server of its own rather than a
 /// stdio replay like the others; it follows in its own change.
-const PROVIDERS: &[&str] = &["claude", "cursor", "antigravity", "grok", "pi"];
+const PROVIDERS: &[&str] = &["claude", "antigravity", "grok", "pi"];
 
 /// Known gaps: cells this matrix does not cover, and nothing else proves either. Antigravity and
 /// Grok restart the agent right after an interrupt (`restart_after_interrupt`), and whether

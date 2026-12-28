@@ -1,17 +1,16 @@
-//! G2b for lane P2-H with the Go reference phone: Go's own session initiator (P1-A's `cmd/initiator`, built with a
-//! `go build -overlay` file that fixes the phone's Noise key through `phoneoracle.IdentityFromNoiseKey` and adds
-//! `phoneoracle.ExchangeAccountPhoneAdmit`) against the Rust node: a listed phone, the explained `unlisted`, both
-//! credentials refused plainly, a same-account browser with a Go-encoded assertion, a pairing whose identity line
-//! carries the SAS of Go's own handshake hash, and the account phone exchange, where the Go phone checks the node's
-//! six-digit code against its own handshake in constant time.
+//! Phone admission, account verification and pairing against the live Rust daemon. Result lines from
+//! the Go phone and its account exchange at `2b747c0bf5` are compared alongside the live assertions.
 #![cfg(unix)]
 
 #[path = "p2h_support.rs"]
 mod support;
 
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
-use goat2_pen_proto::noise::{KIND_JOIN, KIND_SESSION, pair_sas};
+use goat2_pen_proto::noise::{KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, SessionPayload};
+// computed apart from the node's own code
+use goat2_pen_testkit::pairing::{pair_code, pair_sas};
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
 use support::*;
 
 fn phone() -> ([u8; 32], PenIdentity) {
@@ -19,9 +18,16 @@ fn phone() -> ([u8; 32], PenIdentity) {
     (priv_, PenIdentity::from_phone_noise_key(priv_).unwrap())
 }
 
-async fn run(h: &H, p: GoPhone) -> Value {
+fn recording() -> Vec<Value> {
+    serde_json::from_str::<Value>(include_str!("go_recorded/p2h_go_phone.json")).unwrap()["results"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+async fn run(h: &H, p: p2d::TestInitiator, index: usize) -> Value {
     assert!(h.node.sessions.accept_queue().put(p.conn.clone()).await);
-    p.result().await
+    p.result_as_go(&recording()[index]).await
 }
 
 fn goat2() -> Value {
@@ -29,18 +35,26 @@ fn goat2() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn go_phones_are_admitted_and_refused_as_go_does() {
+async fn phones_are_admitted_and_refused_as_recorded_by_go() {
     let h = H::start().await;
-    let (k, me) = phone();
+    let k = [13; 32];
+    let me = PenIdentity::from_phone_noise_key(k).unwrap();
     h.regs
         .list(vec![H::entry(&PenIdentity::generate().unwrap())]);
-    let p = GoPhone::spawn("client", &k, &case(&h, KIND_SESSION, goat2(), None), &[]);
+    let recorded: Value =
+        serde_json::from_str(include_str!("go_recorded/p2h_go_phone.json")).unwrap();
+    assert_eq!(me.noise_pub_b64(), recorded["fixedPhoneNoisePub"]);
+    let p = p2d::TestInitiator::start(
+        &case(&h, KIND_SESSION, goat2(), None),
+        PenIdentity::from_phone_noise_key(k).unwrap(),
+        None,
+    );
     assert_eq!(
         p.noise_pub,
         *me.noise_pub(),
         "the phone identity rule matches Go's"
     );
-    let r = run(&h, p).await;
+    let r = run(&h, p, 2).await;
     assert_eq!(
         (r["code"].as_u64(), r["refused"].as_str()),
         (Some(4401), Some("unlisted")),
@@ -50,7 +64,12 @@ async fn go_phones_are_admitted_and_refused_as_go_does() {
     h.regs.list(vec![H::entry(&me)]);
     let r = run(
         &h,
-        GoPhone::spawn("client", &k, &case(&h, KIND_SESSION, goat2(), None), &[]),
+        p2d::TestInitiator::start(
+            &case(&h, KIND_SESSION, goat2(), None),
+            PenIdentity::from_phone_noise_key(k).unwrap(),
+            None,
+        ),
+        3,
     )
     .await;
     assert_eq!(r["ok"], true, "{r}");
@@ -64,7 +83,12 @@ async fn go_phones_are_admitted_and_refused_as_go_does() {
     both["tempWebGrant"] = json!({"v": 1});
     let r = run(
         &h,
-        GoPhone::spawn("client", &k, &case(&h, KIND_SESSION, both, None), &[]),
+        p2d::TestInitiator::start(
+            &case(&h, KIND_SESSION, both, None),
+            PenIdentity::from_phone_noise_key(k).unwrap(),
+            None,
+        ),
+        4,
     )
     .await;
     assert_eq!(
@@ -76,7 +100,7 @@ async fn go_phones_are_admitted_and_refused_as_go_does() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_go_browser_with_an_assertion_is_account_verified() {
+async fn a_browser_with_an_assertion_is_account_verified() {
     let h = H::start().await;
     h.regs.list(vec![]);
     let (k, me) = phone();
@@ -85,7 +109,12 @@ async fn a_go_browser_with_an_assertion_is_account_verified() {
         serde_json::from_str(&h.login.assertion_json(me.noise_pub(), &me.sign_pub_b64())).unwrap();
     let r = run(
         &h,
-        GoPhone::spawn("client", &k, &case(&h, KIND_SESSION, p, None), &[]),
+        p2d::TestInitiator::start(
+            &case(&h, KIND_SESSION, p, None),
+            PenIdentity::from_phone_noise_key(k).unwrap(),
+            None,
+        ),
+        0,
     )
     .await;
     assert_eq!(r["ok"], true, "{r}");
@@ -99,7 +128,7 @@ async fn a_go_browser_with_an_assertion_is_account_verified() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_go_pairing_carries_the_sas_of_gos_handshake() {
+async fn a_pairing_carries_the_initiators_handshake_sas() {
     let h = H::start().await;
     let psk: [u8; 32] = rand::random();
     let id = encode_b64url(&[9u8; 12]);
@@ -115,7 +144,12 @@ async fn a_go_pairing_carries_the_sas_of_gos_handshake() {
     let payload = json!({"v": 1, "stream": "service-pair", "invite": id, "name": "goat2"});
     let r = run(
         &h,
-        GoPhone::spawn("client", &k, &case(&h, KIND_JOIN, payload, Some(psk)), &[]),
+        p2d::TestInitiator::start(
+            &case(&h, KIND_JOIN, payload, Some(psk)),
+            PenIdentity::from_phone_noise_key(k).unwrap(),
+            None,
+        ),
+        1,
     )
     .await;
     assert_eq!(r["ok"], true, "{r}");
@@ -140,28 +174,71 @@ async fn a_go_pairing_carries_the_sas_of_gos_handshake() {
     h.node.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_go_phone_oracle_completes_an_account_phone_admission() {
-    let h = H::start().await;
-    let (k, me) = phone();
-    let assertion = h.login.assertion_json(me.noise_pub(), &me.sign_pub_b64());
-    let env = [
-        ("P2H_ASSERTION", assertion.as_str()),
-        ("P2H_LABEL", " Go Phone "),
-        ("P2H_PLATFORM", "iOS"),
-    ];
-    let r = run(
-        &h,
-        GoPhone::spawn("admit", &k, &case(&h, 4, json!({}), None), &env),
-    )
-    .await;
-    assert_eq!(
-        r["ok"], true,
-        "the Go phone verified the node's code against its own handshake: {r}"
+/// The live version of Go's account phone exchange, including the constant-time SAS check.
+async fn account_phone(
+    h: &H,
+    phone: &PenIdentity,
+    assertion: &str,
+    label: &str,
+    platform: &str,
+) -> Value {
+    let label = label.trim();
+    let platform = platform.trim().to_ascii_lowercase();
+    let mut payload = SessionPayload::service(label, false);
+    payload.stream = "account-phone".into();
+    let connection = h.open(phone, KIND_ACCOUNT, &payload, None).await.unwrap();
+    let assertion: Value = serde_json::from_str(assertion).unwrap();
+    let request = format!(
+        r#"{{"t":"phone-admit","assertion":{assertion},"deviceName":{},"platform":{}}}"#,
+        json!(label),
+        json!(platform)
     );
+    connection.send_raw(request.as_bytes()).await.unwrap();
+    let response = connection.recv_raw().await;
+    connection.conn.close(1000).await;
+    let bytes = match response {
+        Ok(bytes) => bytes,
+        Err(e) => return json!({"code": e.code()}),
+    };
+    assert!(bytes.len() <= 4096);
+    let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["t"], "queued");
+    assert!(!reply["id"].as_str().unwrap().is_empty());
+    let expected = pair_code(&pair_sas(&connection.handshake_hash));
+    assert!(bool::from(
+        reply["code"]
+            .as_str()
+            .unwrap()
+            .as_bytes()
+            .ct_eq(expected.as_bytes())
+    ));
+    reply["ok"] = json!(true);
+    reply["requestId"] = reply["id"].clone();
+    reply["pairCode"] = reply["code"].clone();
+    reply
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_phone_completes_an_account_phone_admission() {
+    let h = H::start().await;
+    let (_, me) = phone();
+    let assertion = h.login.assertion_json(me.noise_pub(), &me.sign_pub_b64());
+    let (label, platform) = (" Go Phone ", "iOS");
+    let r = account_phone(&h, &me, &assertion, label, platform).await;
+    let recording = recording();
+    for asked in recording[5..].iter().map(|r| &r["asked"]) {
+        assert_eq!(asked["kind"], KIND_ACCOUNT);
+        assert_eq!(asked["P2H_LABEL"], label);
+        assert_eq!(asked["P2H_PLATFORM"], platform);
+    }
+    assert_eq!(recording.len(), 7);
+    let (admitted, refused) = (&recording[5]["answer"], &recording[6]["answer"]);
+    assert_eq!(r["ok"], admitted["ok"]);
+    assert_eq!(r["machineName"], admitted["machineName"]);
     assert_eq!(r["machineName"], "node-a");
     assert_eq!(r["nodeId"], h.node.core.keys().node_id.as_str());
     assert_eq!(r["noisePub"], h.node.core.keys().noise_pub.as_str());
+    assert!(!r["expiresAt"].as_str().unwrap().is_empty());
     let pending = h.op(json!({"op": "phone.account.pending"})).await;
     let req = &pending["requests"][0];
     assert_eq!(req["id"], r["requestId"]);
@@ -173,13 +250,10 @@ async fn the_go_phone_oracle_completes_an_account_phone_admission() {
         .await;
     assert_eq!(ans["noisePub"], me.noise_pub_b64().as_str());
 
-    // An assertion bound to another phone's key: the node closes 4401 and the Go phone reports it.
-    let (k2, _) = phone();
-    let r = run(
-        &h,
-        GoPhone::spawn("admit", &k2, &case(&h, 4, json!({}), None), &env),
-    )
-    .await;
+    // An assertion for a different Noise key is still refused on the wire.
+    let (_, other) = phone();
+    let r = account_phone(&h, &other, &assertion, label, platform).await;
+    assert_eq!(r["code"], refused["code"], "{r}");
     assert_eq!(r["code"], 4401, "{r}");
     h.node.stop().await;
 }

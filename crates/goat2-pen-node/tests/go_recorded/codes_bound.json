@@ -1,0 +1,267 @@
+{
+  "answers": [
+    [
+      "{\"op\":\"invite\",\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":0,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"ttl\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":{\"signPub\":\"x\",\"noisePub\":\"y\",\"name\":\"j\"}}\n",
+      "{\"error\":\"subject keys must be canonical base64url 32-byte keys\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\",\"extra\":1}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"},\"mintid\":\"m\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"Not A Name\"}}\n",
+      "{\"error\":\"subject name is not a valid node name\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":{\"signPub\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"noisePub\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"j\"}}\n",
+      "{\"error\":\"subject keys must be canonical base64url 32-byte keys\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":null}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"subject\":\"x\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"ttlMs\":60000,\"subject\":\"\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798331302509,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m1\",\"mintId\":\"m1\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"this mintId already made an invite\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798331302509}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"inviteId\":\"ID\"}\n",
+      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798331302509}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n",
+      "{\"error\":\"the invite is live; cancel it first\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-cancel\",\"mintId\":\"m1\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n",
+      "{\"t\":\"invite-cancel\",\"inviteId\":\"m1\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-ack\",\"mintId\":\"m1\",\"state\":\"acked\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-ack\",\"mintId\":\"m1\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m1\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"inviteId\":\"AAAAAAAAAAAAAAAA\"}\n",
+      "{\"t\":\"invite-cancel\",\"inviteId\":\"AAAAAAAAAAAAAAAA\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"inviteId\":\"AAAAAAAAAAAAAAAA\"}\n",
+      "{\"t\":\"invite-status\",\"inviteId\":\"AAAAAAAAAAAAAAAA\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"mintId\":\"m2\"}\n",
+      "{\"t\":\"invite-cancel\",\"mintId\":\"m2\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"mintId\":\"m2\"}\n",
+      "{\"t\":\"invite-cancel\",\"mintId\":\"m2\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m2\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m2\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"this mintId was cancelled before its invite was made\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":\"m2\"}\n",
+      "{\"t\":\"invite-ack\",\"mintId\":\"m2\",\"state\":\"acked\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798331302509,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m2\",\"mintId\":\"m2\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m3\",\"expiresAt\":1798331242509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"the invite would expire before it is made\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m4\",\"expiresAt\":1798421242509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"expiresAt is more than 24 hours ahead\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m5\",\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"mintId and expiresAt go together\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m6\",\"expiresAt\":1798331302509,\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"expiresAt replaces ttlMs; send one of them\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m7\",\"expiresAt\":1798331302509}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m8\",\"expiresAt\":1798331302509,\"ttlMs\":0,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"expiresAt replaces ttlMs; send one of them\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m9\",\"expiresAt\":1798331302509,\"ttlMs\":null,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m10\",\"expiresAt\":null,\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m11\",\"expiresAt\":0,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"expiresAt\":null,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"expiresAt\":0,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"mintId and expiresAt go together\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"bad mint\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"mintId\":\"m12\",\"expiresAt\":\"soon\",\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"inviteId\":\"short\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"inviteId\":\"AAAAAAAAAAAAAAAA\",\"mintId\":\"m3\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"mintId\":\"fresh\",\"inviteId\":\"\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"inviteId\":\"\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":\"\"}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.ack\",\"mintId\":null}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m2\",\"extra\":true}\n",
+      "{\"error\":\"bad request\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m3\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m3\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m4\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m4\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m5\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m5\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m6\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m6\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m7\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m7\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m8\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m8\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m9\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m9\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m10\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m10\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"m11\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"m11\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.status\",\"mintId\":\"fresh\"}\n",
+      "{\"t\":\"invite-status\",\"mintId\":\"fresh\",\"state\":\"absent\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"wait\":true,\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":0,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"w\"}\n"
+    ],
+    [
+      "{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n",
+      "{\"t\":\"invite-cancel\",\"inviteId\":\"w\",\"state\":\"cancelled\"}\n"
+    ],
+    [
+      "cancelled wait",
+      "{\"t\":\"cancelled\"}\n"
+    ],
+    [
+      "{\"op\":\"invite\",\"wait\":true,\"ttlMs\":1500,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"t\":\"expired\"}\n"
+    ]
+  ],
+  "at": 1798331242509,
+  "home": {
+    "channel": "release\n",
+    "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"node-a\"\n}\n",
+    "identity.json": "{\n  \"signSeed\": \"un80RYNHb5vChYzkmNrjiX_ii4jtKZtpO2M2x1_Ctsw\",\n  \"noisePriv\": \"VlxGHzfXrOvIeLoXyOHbg4FOa4M_6eHG2xi1CzjxlD8\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"gsgeecryzqbosdvgn6xfnmwjsa\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiWUhZLVJLeWpEdmlTYXBQZ1JCUUREYUxMZHJ4TlF4Rl9HUjVXS0taNEZ1TSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMzMTI0MjM5NSwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSktZVWR3VURaYVEyOTJhMDV5VURRMVNsbFNZMFpuSWl3aWJtOWtaVWxrSWpvaWEzSjBkSHBzYVRSa2FHTnJaRzVuYW5rM05IUm9kVGQwYTNraUxDSnphV2R1VUhWaUlqb2lXVWhaTFZKTGVXcEVkbWxUWVhCUVoxSkNVVVJFWVV4TVpISjRUbEY0Umw5SFVqVlhTMHRhTkVaMVRTSXNJbTV2YVhObFVIVmlJam9pVEdnelJGQkNSeTAzUkVkSFkxQkxSVzFtY1daUWJYbzVSVlpYUTFoelYwWlFNR3hsUjI1Uk1WOVVZeUlzSW01aGJXVWlPaUp1YjJSbExXRWlmUSIsInNpZyI6InNLTlFCVWl0RjdIREluSGpIbkRIYjJRMFNrcjkybDlwcGZRVl9KY01IRmpvRUFTUzdZUFBacHlfTmFuaVFKUjFPdDVaV3lsc3IzZGc2SktNeF92SUJRIn19\",\n      \"sig\": \"of4j4g2vjceXIz5qdD7a8D6qLO9qSgfBpdpklWiWv25_GwGQIzz8GOk2DcY2KcI-Qb601YjiiCZFqtEdAThuDQ\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"NIxCCjjMAukOpm-uVrLJkNpo63Mm9d5QO6lisAAjLcI\",\n  \"shares\": true\n}\n"
+  }
+}

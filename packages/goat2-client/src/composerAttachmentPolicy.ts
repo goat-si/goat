@@ -190,6 +190,15 @@ const SENSITIVE_FILE_NAMES = new Set([
   "shadow",
   "gshadow",
   "master.passwd",
+  ".enpassdb",
+  ".keychain-db",
+  ".macaroon",
+  ".psafe3",
+  ".enpassdb",
+  ".macaroon",
+  ".psafe3",
+  "1password-credentials",
+  ".sops.yaml",
 ]);
 
 const SENSITIVE_EXTENSIONS = new Set([
@@ -221,7 +230,7 @@ function normalizePolicySegment(rawSegment: string): string {
  */
 export function isSensitiveLocalFilePath(filePath: string): boolean {
   const trimmed = filePath.trim();
-  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed)) return true;
+  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed) || INVISIBLE_OR_BIDI_PATH_RE.test(trimmed)) return true;
   if (isUncOrNetworkPath(trimmed)) return true;
   const replaced = trimmed.replaceAll("\\", "/");
   const isWindows = WINDOWS_DRIVE_ABS_RE.test(replaced);
@@ -270,7 +279,17 @@ export function isSensitiveLocalFilePath(filePath: string): boolean {
   }
 
   const fileName = segments[segments.length - 1] ?? "";
+  if (segments.some((segment) =>
+    segment.endsWith(".macaroon") || segment.endsWith(".psafe3") || segment.endsWith(".enpassdb")
+  )) return true;
   if (SENSITIVE_FILE_NAMES.has(fileName)) return true;
+  if (
+    fileName.includes("-firebase-adminsdk-") ||
+    fileName.includes("-recovery-codes") ||
+    fileName.endsWith(".macaroon") ||
+    fileName.endsWith(".psafe3") ||
+    fileName.endsWith(".enpassdb")
+  ) return true;
   if (
     (fileName === ".env" || fileName.startsWith(".env.")) &&
     !ALLOWED_ENV_TEMPLATES.has(fileName)
@@ -293,6 +312,7 @@ export function isSensitiveLocalFilePath(filePath: string): boolean {
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const INVISIBLE_OR_BIDI_PATH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:\//;
 
 function normalizeSafeAbsolutePath(rawPath: string): string | null {

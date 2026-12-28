@@ -49,7 +49,7 @@ export function collectLimitNotices(presentations: LimitPresentations): readonly
       )
         continue;
       const notice = limits ? limitsNotice(limits) : null;
-      const name = provider.displayName?.trim() || String(provider.driver);
+      const name = provider.displayName?.trim() || provider.accountName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {

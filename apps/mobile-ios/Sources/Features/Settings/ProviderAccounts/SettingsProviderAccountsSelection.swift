@@ -37,14 +37,15 @@ enum SettingsProviderAccountsSelection {
     }
     /// Provider names from packages/contracts/src/model.ts:214-225.
     static func label(driver: String?, instanceID: String?) -> String? {
-        let names = ["antigravity": "Antigravity", "codex": "Codex", "claudeAgent": "Claude", "cursor": "Cursor",
+        let names = ["antigravity": "Antigravity", "codex": "Codex", "claudeAgent": "Claude", "cursor": "Cursor", "cursorCloud": "Cursor", "gemini-cli": "Gemini CLI", "geminiCli": "Gemini CLI",
                      "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode", "aside": "Aside"]
         guard let driver, !driver.isEmpty else { return instanceID }
         return names[driver] ?? driver
     }
 
-    /// packages/client-runtime/src/state/providerInstanceDisplay.ts:12-35, origin/goat2.
-    static func displayName(driver: String, instanceID: String, displayName: String?, modelRoute: String?) -> String {
+    /// The name the person typed, else `accountName`, what the sign-in says the account is, else the slot. An extra account
+    /// called like its provider still reads "Codex 3", never a second "Codex" (providerInstanceDisplay.ts, packages/goat2-client).
+    static func displayName(driver: String, instanceID: String, displayName: String?, accountName: String? = nil, modelRoute: String?) -> String {
         func humanize(_ value: String) -> String {
             let separated = value.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
                 .replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
@@ -56,14 +57,18 @@ enum SettingsProviderAccountsSelection {
         }
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicit = trimmed.flatMap { $0.isEmpty ? nil : $0 }
-        let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode", "aside"]
+        let compactID = instanceID.lowercased().filter { $0.isLetter || $0.isNumber }
+        if driver == "acpRegistry", ["gemini", "acpregistrygemini"].contains(compactID), explicit == nil || explicit == "Gemini" { return "Gemini CLI" }
+        let automatic = ProviderAccountIdentity.maskedText(accountName)
+        let known = ["antigravity", "codex", "claudeAgent", "cursor", "cursorCloud", "gemini-cli", "geminiCli", "grok", "fx", "muse", "acpRegistry", "pi", "opencode", "aside"]
         let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
         let value: String
         if let explicit, explicit != kind { value = explicit }
-        else if instanceID != driver {
+        else if let automatic, driver != ProviderAccountIdentity.registryDriver { value = automatic }
+        else if instanceID.caseInsensitiveCompare(driver) != .orderedSame {
             let humanized = humanize(instanceID)
-            value = humanized.isEmpty ? (explicit ?? kind) : humanized
-        } else { value = explicit ?? kind }
+            value = humanized.isEmpty ? kind : humanized
+        } else { value = kind }
         if driver == "codex", modelRoute == "opencodex", !value.hasSuffix("OpenCodex Home") { return value + " · OpenCodex Home" }
         return value
     }

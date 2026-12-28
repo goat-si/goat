@@ -1,16 +1,12 @@
-//! Shared by the P3-A tests: a Rust relay served on loopback, the Go relay (`pen relay serve --plain`, built from
-//! this checkout) as the oracle, a raw HTTP/1.1 client, and WebSocket peers that act as Go's relay tests' `peer`,
+//! Shared by the P3-A tests: a Rust relay served on loopback, a raw HTTP/1.1 client, and WebSocket peers that act as Go's relay tests' `peer`,
 //! `fakeNode` and `client` (`pen/internal/relayserver/relayserver_test.go:48-236`).
 
 #![allow(dead_code)]
 
 use std::convert::Infallible;
-use std::io::{BufRead as _, BufReader};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::stream::SplitSink;
@@ -147,109 +143,6 @@ pub async fn start_rust(config: Config, wiring: Wiring) -> RustRelay {
 /// A connection the test server serves.
 pub trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> Io for T {}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
-/// The Go relay, built once per test binary from this checkout's `pen/`.
-pub fn go_binary() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("p3a-go-relay{}", std::env::consts::EXE_SUFFIX));
-        let status = Command::new("go")
-            .current_dir(repo_root().join("pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .status()
-            .expect("go is required for the Go relay oracle");
-        assert!(status.success(), "building the Go relay failed");
-        out
-    })
-}
-
-/// A running Go relay (`goat2-pen relay serve --plain --listen 127.0.0.1:0` and `flags`).
-pub struct GoRelay {
-    child: Child,
-    pub target: Target,
-    _home: tempfile::TempDir,
-}
-
-impl Drop for GoRelay {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-pub fn start_go(flags: &[&str]) -> GoRelay {
-    let home = tempfile::tempdir().unwrap();
-    let stderr_path = home.path().join("stderr.log");
-    let stderr_file = std::fs::File::create(&stderr_path).unwrap();
-    let mut cmd = Command::new(go_binary());
-    cmd.args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
-        .args(flags)
-        .env_clear()
-        .env("HOME", home.path());
-    #[cfg(windows)]
-    {
-        // Windows Winsock (WSAStartup) and Go's os.UserHomeDir/os.TempDir require SystemRoot/WINDIR,
-        // USERPROFILE, TEMP/TMP, and PATH; clearing them causes immediate startup failure.
-        cmd.env("USERPROFILE", home.path())
-            .env("TEMP", home.path())
-            .env("TMP", home.path());
-        for var in ["SystemRoot", "WINDIR", "PATH"] {
-            if let Some(val) = std::env::var_os(var) {
-                cmd.env(var, val);
-            }
-        }
-    }
-    let child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(stderr_file))
-        .spawn()
-        .expect("start the Go relay");
-    // Drop `cmd` immediately so the parent releases its `stderr.log` handle before `relay` is built;
-    // on Windows, holding the file open across an unwind would block `TempDir::drop` from cleaning `home`.
-    drop(cmd);
-    // The guard owns the child from here on: whatever happens next, it is killed and reaped.
-    let mut relay = GoRelay {
-        child,
-        target: Target { url: String::new() },
-        _home: home,
-    };
-    let stdout = relay.child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
-        let status = relay.child.try_wait().ok().flatten();
-        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-        panic!(
-            "the Go relay did not say where it listens within 60 s ({e}; status: {status:?}, stderr: {stderr:?})"
-        )
-    });
-    // "goat2-pen relay listening on 127.0.0.1:PORT (mode)"
-    let addr = line
-        .split_whitespace()
-        .find(|w| w.starts_with("127.0.0.1:"))
-        .unwrap_or_else(|| {
-            let status = relay.child.try_wait().ok().flatten();
-            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-            panic!("Go relay said {line:?} (status: {status:?}, stderr: {stderr:?})")
-        })
-        .to_owned();
-    relay.target.url = format!("http://{addr}");
-    relay
-}
 
 /// One HTTP answer as both relays must give it: status, the headers that carry meaning, and the body.
 #[derive(Debug, Clone, PartialEq, Eq)]

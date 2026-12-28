@@ -186,6 +186,11 @@ fn sensitive_policy_blocks_credentials_and_ntfs_suffix_tricks() {
         "/tmp/.SSH /config",
         "/Users/u/.netrc",
         "/Users/u/.npmrc",
+        "/Users/u/service.macaroon",
+        "/Users/u/vault.psafe3",
+        "/Users/u/vault.enpassdb",
+        "/Users/u/service-firebase-adminsdk-prod.json",
+        "/Users/u/account-recovery-codes.txt",
     ] {
         assert!(
             is_sensitive_path(Path::new(path), AccessPurpose::ExternalDocumentRead),

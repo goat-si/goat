@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::policy::{ChangedPaths, changed_paths_of_tool_call, merge_changed_paths};
 
-pub(crate) use goat2_engine_api::{normalize_rfc3339, now_ms, parse_rfc3339_ms, rfc3339_ms};
+pub(crate) use goat2_engine_api::{now_ms, parse_rfc3339_ms, rfc3339_ms};
 
 mod body;
 mod diff;

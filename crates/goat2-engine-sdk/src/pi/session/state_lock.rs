@@ -18,10 +18,15 @@ pub(super) struct SessionFlags {
     pub(super) wake_due: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 impl SessionFlags {
-    /// The work that is known, or the wake of work that just ended.
+    /// The work that is known. None from the start of a stop: the state hears of the end only when
+    /// the pump reads it, which can be after the stop returned.
+    pub(super) fn holds_work(&self) -> bool {
+        !self.exited.load(Ordering::SeqCst) && self.background_busy.load(Ordering::SeqCst)
+    }
+    /// [Self::holds_work], or the wake of work that just ended.
     pub(super) fn needs_process(&self) -> bool {
         let due = *self.wake_due.lock().unwrap_or_else(|e| e.into_inner());
-        self.background_busy.load(Ordering::SeqCst)
+        self.holds_work()
             || (!self.exited.load(Ordering::SeqCst)
                 && due.is_some_and(|due| tokio::time::Instant::now() < due))
     }

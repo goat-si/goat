@@ -196,6 +196,77 @@ fn read_item_text(
     fallback.to_owned()
 }
 
+/// Keep only structured evidence of successful reads on the active branch.
+/// Tool output, shell text and skill bodies never enter the manifest.
+fn read_skills(
+    lines: &[LogLine],
+    approval_values: &ApprovalValues,
+    sorted_secrets: &[&str],
+) -> Option<String> {
+    let mut entries = Vec::new();
+    let mut remaining = 1024usize;
+    let mut remember = |raw: &str, is_path: bool| {
+        if entries.len() >= MAX_ITEMS_PER_SECTION
+            || raw.is_empty()
+            || raw.len() > MAX_ENTRY_CHARS
+            || raw.chars().any(char::is_control)
+            || (is_path && raw.rsplit(['/', '\\']).next() != Some("SKILL.md"))
+        {
+            return;
+        }
+        let entry = scrub(raw, approval_values, sorted_secrets)
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let cost = entry.len() + 3;
+        if !entry.is_empty() && cost <= remaining && !entries.contains(&entry) {
+            remaining -= cost;
+            entries.push(entry);
+        }
+    };
+    for line in lines.iter().rev() {
+        let LogEvent::ItemCompleted(done) = &line.event else {
+            continue;
+        };
+        if done.item.status != TurnItemStatus::Completed {
+            continue;
+        }
+        match &done.item.body {
+            TurnItemBody::CommandExecution {
+                command_actions: Some(actions),
+                exit_code: None | Some(0),
+                output_indicates_failure: None | Some(false),
+                ..
+            } => {
+                for action in actions {
+                    if let goat2_contracts::CommandAction::Read { path } = action {
+                        remember(path, true);
+                    }
+                }
+            }
+            TurnItemBody::DynamicTool {
+                tool_name: Some(name),
+                input,
+                ..
+            } => {
+                let (keys, is_path): (&[&str], _) = match name.as_str() {
+                    "Read" | "read_file" | "workspace.read" | "goat_workspace_read" => {
+                        (&["path", "file_path", "filePath"], true)
+                    }
+                    "Skill" => (&["skill"], false),
+                    _ => continue,
+                };
+                if let Some(value) = keys.iter().find_map(|key| input.get(*key)?.as_str()) {
+                    remember(value, is_path);
+                }
+            }
+            _ => {}
+        }
+    }
+    (!entries.is_empty())
+        .then(|| format!("<read_skills>\n- {}\n</read_skills>", entries.join("\n- ")))
+}
+
 /// Build a deterministic, redacted 9-section structured checkpoint summary for `thread_id`.
 ///
 /// If `thread_id` is a pre-compaction fork with no prior delivered conversation of its own
@@ -510,6 +581,12 @@ pub fn build_structured_checkpoint_summary(
             })
     });
 
+    // Keep the reminder early so the handoff's byte limit trims older detail first.
+    if let Some(manifest) = read_skills(lines, approval_values, &sorted) {
+        concepts.insert(0, manifest);
+        concepts.truncate(MAX_ITEMS_PER_SECTION);
+    }
+
     Ok(StructuredCheckpointSummary {
         primary_request_and_intent,
         key_technical_concepts: concepts,
@@ -705,5 +782,78 @@ mod tests {
             assert!(rendered.contains(heading), "missing {heading}");
         }
         assert!(!rendered.contains("secret-provider-token-999"));
+    }
+
+    #[test]
+    fn checkpoint_remembers_only_successful_skill_reads() {
+        use goat2_host_store::LaneAStore;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = LaneAStore::open(dir.path()).unwrap().0;
+        let id = ThreadId::new("t");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store.create(&id, serde_json::from_value(json!({
+            "kind":"user", "title":"checkpoint", "engine":card.engine, "followUpMode":"steer"
+        })).unwrap()).unwrap();
+        let read = |ordinal: usize, path: &str, code: i32| {
+            serde_json::from_value(json!({
+                "type":"item.completed", "runId":"r", "engineLocator":null,
+                "item": {
+                    "id":format!("item-{ordinal}"), "threadId":"t", "runId":"r",
+                    "ordinal":ordinal, "status":"completed", "updatedAt":"2026-12-27T00:00:00Z",
+                    "type":"command_execution", "input":"read", "exitCode":code,
+                    "commandActions":[{"type":"read","path":path}]
+                }
+            }))
+            .unwrap()
+        };
+        store
+            .append(
+                &id,
+                vec![
+                    read(1, "skills/a b/SKILL.md", 0),
+                    read(2, "skills/a b/SKILL.md", 0),
+                    read(3, "skills/failed/SKILL.md", 1),
+                    read(4, "src/other.md", 0),
+                    read(6, "skills/secret-provider-token-999/SKILL.md", 0),
+                    serde_json::from_value(json!({
+                        "type":"item.completed", "runId":"r",
+                        "item": {
+                            "id":"skill", "threadId":"t", "runId":"r",
+                            "ordinal":7, "status":"completed", "updatedAt":"2026-12-27T00:00:00Z",
+                            "type":"dynamic_tool", "toolName":"Skill",
+                            "input":{"skill":"review&verify", "args":"private input"}
+                        }
+                    }))
+                    .unwrap(),
+                    read(5, r"skills\second\SKILL.md", 0),
+                ],
+            )
+            .unwrap();
+        let (_, text) = build_and_render_checkpoint_summary(
+            &store,
+            &id,
+            &ApprovalValues::default(),
+            &["secret-provider-token-999".into()],
+        )
+        .unwrap();
+        let manifest = text
+            .split_once("<read_skills>")
+            .unwrap()
+            .1
+            .split_once("</read_skills>")
+            .unwrap()
+            .0;
+        assert_eq!(manifest.matches("a b").count(), 1);
+        assert!(manifest.contains("second"));
+        assert!(manifest.contains("review&amp;verify"));
+        assert!(
+            !manifest.contains("secret-provider-token-999") && !manifest.contains("private input")
+        );
+        assert!(!manifest.contains("failed") && !manifest.contains("other.md"));
     }
 }

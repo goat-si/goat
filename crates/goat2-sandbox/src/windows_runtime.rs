@@ -169,6 +169,15 @@ impl Drop for IsolatedWindowsProcess {
     }
 }
 
+/// The program a command line starts, as CreateProcessW reads it: up to the closing quote, or up to the first blank.
+fn program_of_command_line(line: &str) -> &str {
+    let line = line.trim_start_matches([' ', '\t']);
+    match line.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or(quoted),
+        None => line.split([' ', '\t']).next().unwrap_or(line),
+    }
+}
+
 /// Spawn a Windows process suspended (`CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT`),
 /// attach it to a fail-closed JobObject BEFORE its main thread runs, and resume it.
 ///
@@ -198,6 +207,10 @@ pub fn spawn_isolated_windows_process(
                 .to_string(),
         });
     }
+    crate::windows_paths::validate_windows_file_link_target(
+        "program",
+        program_of_command_line(command_line),
+    )?;
     if let Some(dir) = cwd {
         if dir.as_os_str().encode_wide().any(|u| u == 0) {
             return Err(SandboxError::InvalidPath {

@@ -43,7 +43,7 @@ impl DirectCdpConfig {
             allow_loopback: true,
             max_tabs_per_thread: DEFAULT_MAX_TABS_PER_THREAD,
             max_tabs_total: DEFAULT_MAX_TABS_TOTAL,
-            launch_timeout: Duration::from_secs(30),
+            launch_timeout: process::STARTUP_TIMEOUT,
         }
     }
 }

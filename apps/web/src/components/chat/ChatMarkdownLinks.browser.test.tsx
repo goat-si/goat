@@ -27,7 +27,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-async function mountBotReply(threadId: string) {
+async function mountBotReply(threadId: string, reply?: string) {
   await page.viewport(800, 600);
   const openExternal = vi.fn(async (_url: string) => true);
   window.goat2Desktop = {
@@ -51,7 +51,7 @@ async function mountBotReply(threadId: string) {
     host.remove();
   });
 
-  const markdown = [
+  const markdown = reply ?? [
     "EARLIER_PARAGRAPH_SENTINEL should never be included when dragging a link.",
     "",
     `PREFIX_SENTINEL before ${ISSUE_URL} and SUFFIX_SENTINEL after.`,
@@ -70,6 +70,15 @@ async function mountBotReply(threadId: string) {
   expect(anchor).not.toBeNull();
   return { anchor: anchor!, openExternal };
 }
+
+it("renders a reversed PR link as a clickable number on desktop", async () => {
+  const url = "https://github.com/goat-si/goat/pull/7600";
+  const { anchor, openExternal } = await mountBotReply("thr_pr_link", `**[${url}](#7600)** 머지 완료했습니다.`);
+  expect(anchor.textContent).toBe("#7600");
+  expect(anchor.href).toBe(url);
+  await userEvent.click(anchor);
+  expect(openExternal).toHaveBeenCalledWith(url);
+});
 
 function textRangeRect(node: Text, start: number, end: number): DOMRect {
   const range = document.createRange();

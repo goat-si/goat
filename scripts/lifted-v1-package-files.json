@@ -543,8 +543,6 @@
       "src/composerContextClipboard.test.ts",
       "src/composerContextClipboard.ts",
       "src/composerTrigger.test.ts",
-      "src/cursorUsagePool.test.ts",
-      "src/cursorUsagePool.ts",
       "src/markdownMath.test.ts",
       "src/markdownMath.ts",
       "src/markdownTaskList.test.ts",

@@ -16,11 +16,31 @@ use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
 use crate::catalog::{
-    AsideCatalog, AsideUsageSummary, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD,
-    SPEED_STANDARD, SessionSelection, split_provider_model,
+    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SPEED_STANDARD,
+    SessionSelection, split_provider_model,
 };
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
+use crate::usage::AsideUsageSummary;
+
+/// Longest wait of the catalog probe for Remote Control and for its billing reply, which can take 15 s. The
+/// CLI's turn comes after it (cli.rs), inside the host's check (goat2-engine-acp probe_aside.rs).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(17);
+
+/// The host procedures this bridge may call; [RemoteControlClient::trpc_call] refuses every other one.
+const ALLOWED_PROCEDURES: &[&str] = &[
+    "models.listAvailable",
+    "projects.list",
+    "sessions.archive",
+    "sessions.create",
+    "sessions.get",
+    "sessions.interrupt",
+    "sessions.rejectSuspension",
+    "sessions.resolveSuspension",
+    "sessions.update",
+    "settings.listFolderGrants",
+    "settings.revokeFolderGrant",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,10 +101,7 @@ pub struct RemoteControlClient {
 
 impl RemoteControlClient {
     pub fn from_config(cfg: &AsideAcpConfig) -> Option<Self> {
-        let token = cfg.api_token.as_ref()?.trim();
-        if token.is_empty() {
-            return None;
-        }
+        let token = cfg.active_token()?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
@@ -111,26 +128,7 @@ impl RemoteControlClient {
             return None;
         }
         let body: Value = resp.json().await.ok()?;
-        let plan = body.pointer("/subscription/plan");
-        let credit = body.get("credit");
-        Some(AsideUsageSummary {
-            plan_slug: plan
-                .and_then(|p| p.get("slug"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            plan_name: plan
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            remaining_percent: credit
-                .and_then(|c| c.get("remaining_percent"))
-                .and_then(Value::as_u64)
-                .map(|v| v.min(100) as u8),
-            resets_at: credit
-                .and_then(|c| c.get("refresh_at"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
+        Some(AsideUsageSummary::from_subscription(&body))
     }
 
     /// Discover the target online Remote Control host ID.
@@ -209,13 +207,19 @@ impl RemoteControlClient {
         ))
     }
 
-    /// Invoke an allowlisted Remote Control tRPC procedure.
+    /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
     pub async fn trpc_call(
         &self,
         host_id: &str,
         procedure: &str,
         input: Value,
     ) -> Result<Value, AsideError> {
+        if !ALLOWED_PROCEDURES.contains(&procedure) {
+            return Err(AsideError::remote_unavailable(
+                "PROCEDURE_NOT_ALLOWED",
+                "This Remote Control procedure is not allowed.",
+            ));
+        }
         let url = format!("{}/remote/hosts/{host_id}/trpc/{procedure}", self.api_url);
         let resp = self
             .http
@@ -254,12 +258,31 @@ impl RemoteControlClient {
 
     /// Probe live dynamic models and billing usage over official Remote Control.
     pub async fn probe_catalog(&self) -> Result<(String, AsideCatalog), AsideError> {
-        let host_id = self.discover_host_id().await?;
-        let (models_res, usage) = tokio::join!(
-            self.trpc_call(&host_id, "models.listAvailable", json!({})),
-            self.fetch_usage()
-        );
-        let models_val = models_res?;
+        let models = async {
+            let read = async {
+                let host_id = self.discover_host_id().await?;
+                let models = self
+                    .trpc_call(&host_id, "models.listAvailable", json!({}))
+                    .await?;
+                Ok((host_id, models))
+            };
+            tokio::time::timeout(PROBE_TIMEOUT, read)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AsideError::remote_unavailable(
+                        "NETWORK",
+                        "Aside Remote Control did not answer in time.",
+                    ))
+                })
+        };
+        // Billing needs no host, so it is read beside the models; without it the catalog still stands.
+        let usage = async {
+            Ok(tokio::time::timeout(PROBE_TIMEOUT, self.fetch_usage())
+                .await
+                .ok()
+                .flatten())
+        };
+        let ((host_id, models_val), usage) = tokio::try_join!(models, usage)?;
         let Some(models_slice) = models_val.as_array().map(Vec::as_slice) else {
             return Err(AsideError::remote_unavailable(
                 "INVALID_MODELS",

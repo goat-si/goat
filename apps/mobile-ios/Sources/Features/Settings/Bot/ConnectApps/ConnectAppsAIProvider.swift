@@ -2,14 +2,14 @@ import Foundation
 
 /// The AI that gets the data: its name, its company, and its own page about training. The computer sends only an id.
 enum ConnectAppsAIProvider: String, CaseIterable {
-    case openAI, anthropic, antigravity, gemini, xAI, cursor
+    case openAI, anthropic, antigravity, gemini, xAI
 
     /// Nil for a provider this version does not know. The words then say "the AI you chose".
     init?(providerID: String?) {
         guard let id = providerID?.lowercased() else { return nil }
         let marks: [(String, Self)] = [
             ("antigravity", .antigravity), ("claude", .anthropic), ("anthropic", .anthropic), ("codex", .openAI), ("openai", .openAI),
-            ("chatgpt", .openAI), ("gemini", .gemini), ("google", .gemini), ("grok", .xAI), ("xai", .xAI), ("cursor", .cursor),
+            ("chatgpt", .openAI), ("gemini", .gemini), ("google", .gemini), ("grok", .xAI), ("xai", .xAI),
         ]
         guard let found = marks.first(where: { id.contains($0.0) }) else { return nil }
         self = found.1
@@ -22,7 +22,6 @@ enum ConnectAppsAIProvider: String, CaseIterable {
         case .antigravity: "Antigravity"
         case .gemini: "Gemini"
         case .xAI: "Grok"
-        case .cursor: "Cursor"
         }
     }
 
@@ -32,7 +31,6 @@ enum ConnectAppsAIProvider: String, CaseIterable {
         case .anthropic: "Anthropic"
         case .antigravity, .gemini: "Google"
         case .xAI: "xAI"
-        case .cursor: "Cursor"
         }
     }
 
@@ -44,7 +42,6 @@ enum ConnectAppsAIProvider: String, CaseIterable {
         case .antigravity: "https://antigravity.google/docs/settings/"
         case .gemini: "https://support.google.com/gemini/answer/13594961"
         case .xAI: "https://help.x.com/en/using-x/about-grok"
-        case .cursor: "https://cursor.com/data-use"
         }
         return URL(string: page)!
     }

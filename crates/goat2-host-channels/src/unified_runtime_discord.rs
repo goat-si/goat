@@ -151,6 +151,26 @@ pub(super) fn spawn_discord_byob_worker(
                             .evict_edited_for_thread(&conv.thread_id);
                     }
                     let has_attachments = !atts.is_empty();
+                    let text = msg.quoted_reference.as_ref().map_or_else(
+                        || msg.content.clone(),
+                        |quote| {
+                            let quote_text = quote
+                                .content
+                                .chars()
+                                .take(goat2_contracts::QUOTE_EXCERPT_MAX_CHARS)
+                                .collect::<String>();
+                            let quoted = quote_text
+                                .lines()
+                                .map(|line| format!("> {line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if msg.content.is_empty() {
+                                quoted
+                            } else {
+                                format!("{quoted}\n\n{}", msg.content)
+                            }
+                        },
+                    );
                     let inbound = DiscordInboundEvent {
                         connection_id: c_in.clone(),
                         holder_machine_id: d_in.holder_id.clone(),
@@ -164,7 +184,7 @@ pub(super) fn spawn_discord_byob_worker(
                         user_id: msg.author_id,
                         username: Some(msg.author_username),
                         author_is_bot: msg.author_is_bot,
-                        text: msg.content,
+                        text,
                         has_attachments,
                         requested_runtime_mode: None,
                     };

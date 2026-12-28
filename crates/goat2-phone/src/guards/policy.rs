@@ -44,6 +44,9 @@ pub struct PrivacyCurtainGate {
     transitions: Mutex<()>,
     /// How often everything, and each device (in lowercase), was paused or stopped.
     stops: Mutex<(u64, BTreeMap<String, u64>)>,
+    /// How often each device was found paused with nobody known to have paused it. Kept apart from [Self::stops]: such a pause
+    /// may be lifted automatically, and only a stop somebody made may end that.
+    unexplained: Mutex<BTreeMap<String, u64>>,
     /// Shared by every adapter on one sidecar, as the curtain is.
     pub(crate) pauses: crate::adapter::SharedPauses,
 }
@@ -154,6 +157,18 @@ impl PrivacyCurtainGate {
         let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
         let one = stops.1.get(&curtain_key(device_id));
         (stops.0, one.copied().unwrap_or(0))
+    }
+
+    pub(crate) fn count_unexplained_pause(&self, device_id: &str) {
+        let mut pauses = self.unexplained.lock().unwrap_or_else(|e| e.into_inner());
+        *pauses.entry(curtain_key(device_id)).or_default() += 1;
+    }
+
+    /// Grows with every pause and stop that concerns this device, and never shrinks. See [PauseFence].
+    pub fn pause_epoch(&self, device_id: &str) -> u64 {
+        let (all, one) = self.stops_of(device_id);
+        let pauses = self.unexplained.lock().unwrap_or_else(|e| e.into_inner());
+        all + one + pauses.get(&curtain_key(device_id)).copied().unwrap_or(0)
     }
 
     /// Every device's stops so far, by its id in lowercase.

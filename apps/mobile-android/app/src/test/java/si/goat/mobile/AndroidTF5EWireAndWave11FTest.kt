@@ -1332,9 +1332,6 @@ class AndroidTF5EWireAndWave11FTest {
         val queryParams = recorded.last { it.first == "query_usage" }.second
         assertFalse("Direct host query_usage must omit machine", queryParams.has("machine"))
 
-        // P1 #2: enableCursorKeychainUsage returns Unavailable rather than sending a non-existent update_settings field.
-        val cursorRes = liveClient.enableCursorKeychainUsage("env-1")
-        assertTrue("enableCursorKeychainUsage must return Unavailable", cursorRes is CoreActionResult.Unavailable)
         assertTrue(recorded.none { it.first == "update_settings" })
 
         // S9-07: loadManagedProjectThreads filters by project, not all threads on the host.

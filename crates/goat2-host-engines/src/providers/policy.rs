@@ -166,6 +166,9 @@ impl Providers {
         &self,
         instance_id: &str,
     ) -> Result<(), (bool, String)> {
+        if let Some(refusal) = self.retired_refusal(instance_id) {
+            return Err((false, refusal));
+        }
         match self.instance(instance_id) {
             None => Err((false, format!("No provider instance {instance_id}."))),
             Some(instance) if !instance.enabled => Err((

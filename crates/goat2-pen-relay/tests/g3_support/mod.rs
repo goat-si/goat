@@ -1,11 +1,8 @@
 //! Shared harness helpers for Gate G3 full-stack Go-vs-Rust differential parity tests.
 #![allow(dead_code)]
 
-use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::SigningKey;
@@ -21,12 +18,11 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use crate::p3a_support::{WAIT, within};
+use crate::p3a_support::within;
 
 pub struct FullRelay {
     pub pub_addr: String,
     pub admin_addr: Option<String>,
-    _child: Option<Child>,
     _stop: Option<oneshot::Sender<()>>,
     _task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -39,52 +35,7 @@ impl Drop for FullRelay {
         if let Some(t) = self._task.take() {
             t.abort();
         }
-        if let Some(mut c) = self._child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
     }
-}
-
-pub fn free_loopback_addr() -> String {
-    let ln = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    ln.local_addr().unwrap().to_string()
-}
-
-pub fn spawn_go_relay(bin: &Path, extra_args: &[String], admin_addr: Option<String>) -> FullRelay {
-    let mut cmd = Command::new(bin);
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
-        .args(extra_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().expect("spawn go relay serve");
-    let stdout = child.stdout.take().unwrap();
-    // Wrap child in FullRelay immediately so any panic before listening-line receipt kills and reaps it.
-    let mut guard = FullRelay {
-        pub_addr: String::new(),
-        admin_addr,
-        _child: Some(child),
-        _stop: None,
-        _task: None,
-    };
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut r = BufReader::new(stdout);
-        let mut line = String::new();
-        if r.read_line(&mut line).is_ok() {
-            let _ = tx.send(line);
-        }
-    });
-    let line = rx.recv_timeout(WAIT).expect("go relay listening line");
-    guard.pub_addr = line
-        .strip_prefix("goat2-pen relay listening on ")
-        .and_then(|s| s.split_whitespace().next())
-        .unwrap_or_else(|| panic!("unexpected go relay line: {line:?}"))
-        .to_owned();
-    guard
 }
 
 pub async fn spawn_rust_relay(mut opts: ServeOptions) -> FullRelay {
@@ -129,7 +80,6 @@ pub async fn spawn_rust_relay(mut opts: ServeOptions) -> FullRelay {
     FullRelay {
         pub_addr,
         admin_addr,
-        _child: None,
         _stop: Some(stop_tx),
         _task: Some(task),
     }

@@ -84,6 +84,42 @@ Linux x64, Chrome 157, on the final code:
 - After merging `goat2` at `de19dfc1d1` (#7540 changed the same function in `events.rs`), merge commit `b77cc790cb`: 1345 passed,
   0 failed, 1 ignored. Clippy, fmt, discipline and ratchets pass. The repeated runs and the 20 changes were not run again.
 
+## 2026-12-27: the real-browser test depended on the browser it found
+
+`a_public_page_shown_again_reaches_nothing_on_this_computer` failed in CI run 52130350581 (`655ed95c9d`, Rust tests, host-crates) with
+"the browser never kept the public page alive". Base for this note: `96b908b6a4`. The guard is not at fault and did not change.
+
+- Observed: the test fails every time with Playwright's `chrome-headless-shell` 161, on an idle machine too. It passes with Chrome 157
+  and with the full Chrome for Testing 161.
+- Observed: the shell answers all 24 returns of a run with `BackForwardCacheDisabledForDelegate` (`Page.backForwardCacheNotUsed`). It
+  never keeps a page alive, so `kept_alive > 0` cannot hold there.
+- Inferred: the CI runner used that shell. The Rust test job installs no browser itself, but its comment in `.github/workflows/ci.yml`
+  says the direct_cdp tests run the Playwright headless shell kept in the runner's cache (the web browser job puts it there with
+  `playwright install --only-shell chromium`). The tests take a Playwright browser before an installed Chrome. The job's log does not
+  name the browser.
+- Decision: the 12 returns and the checks for requests that reach this computer run with every browser. When the browser found is the
+  shell, they run a second time in the installed full browser, which must keep the page alive. Any other browser is held to that as
+  before. `GOAT2_DIRECT_CDP_TEST_BROWSER` still means that one browser only, so naming the shell there skips the second run.
+- Observed: with `frame_leaves` taken out of `events.rs`, the test fails 3 of 3 runs (`/stolen-socket` arrives). With the shell alone it
+  passes, so the second run is what covers a page kept alive in a real browser.
+- Observed: the same break fails two tests that need no such browser, also with the shell alone:
+  `a_public_pages_early_socket_is_not_the_local_pages` and `a_public_page_never_asks_as_the_local_page_the_frame_shows`.
+- Open: on a machine with only the shell, or with the shell named, no real browser covers a page kept alive. The test then prints a `NOT
+  RUN` line, also when it passes. A full Playwright Chromium next to the shell is not looked for, and an installed browser that cannot
+  start fails the test.
+- Review by `gpt-6.1-terra` (xhigh), read-only: one P1, that a machine with only the shell passes without the restored page. Answered
+  with the two tests above and the visible line. The shell is now recognised behind a symlink too. Round 2: no P0 or P1. Its P2s stay
+  open: the browser choice above, and that the shell is known by its file name.
+
+Proofs, Linux x64, 4 cores, the target test alone:
+
+| Browser | Load | Result |
+|---|---|---|
+| shell 161, then Chrome 157 (the default there) | none | 20 of 20 |
+| shell 161, then Chrome 157 (the default there) | 8 busy loops | 20 of 20 |
+| shell 161 alone | none | 10 of 10 |
+| Chrome 157 alone | 8 busy loops | 20 of 20 |
+
 ## Open Gaps
 
 - **P1, did not start here:** the proxy's grants belong to the whole context and stay. A public page can open a WebSocket to an origin the

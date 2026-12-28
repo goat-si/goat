@@ -522,20 +522,20 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     expect(document.activeElement).toBe(rows[0]);
 
     // ArrowDown from a rail button also moves focus cleanly to the active tab's first pickable model row.
-    const cursorRail = document.querySelector<HTMLButtonElement>('button[aria-label="Cursor"]');
-    expect(cursorRail).not.toBeNull();
+    const openCodeRail = document.querySelector<HTMLButtonElement>('button[aria-label="OpenCode"]');
+    expect(openCodeRail).not.toBeNull();
     act(() => {
-      cursorRail?.click();
-      cursorRail?.focus();
+      openCodeRail?.click();
+      openCodeRail?.focus();
     });
-    const cursorRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
-    expect(cursorRows.length).toBeGreaterThanOrEqual(1);
+    const openCodeRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
+    expect(openCodeRows.length).toBeGreaterThanOrEqual(1);
     const downFromRail = keyDownEvent("ArrowDown");
     act(() => {
-      cursorRail?.dispatchEvent(downFromRail);
+      openCodeRail?.dispatchEvent(downFromRail);
     });
     expect(downFromRail.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(cursorRows[0]);
+    expect(document.activeElement).toBe(openCodeRows[0]);
   });
 
   it("ignores Shift+ArrowUp and Shift+ArrowDown in Search models and on the trigger so text selection is not hijacked", () => {
@@ -602,7 +602,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
           entries={entries}
-          selection={{ instanceId: "cursor", model: "auto" }}
+          selection={{ instanceId: "opencode", model: "openai/gpt-5" }}
           width={406}
           onPick={vi.fn()}
           onClose={vi.fn()}
@@ -613,8 +613,8 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     const sections = [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
       el.getAttribute("data-model-section"),
     );
-    expect(sections).toEqual(["cursor"]);
-    expect(document.querySelector('button[aria-label="Cursor"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(sections).toEqual(["opencode"]);
+    expect(document.querySelector('button[aria-label="OpenCode"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector("[data-needs-you]")).toBeNull();
 
     // Switching to a needs-you provider renders ONLY that provider's section + its setup strip (no Pi/Codex below it).
@@ -659,7 +659,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
           entries={entries}
-          selection={{ instanceId: "cursor", model: "auto" }}
+          selection={{ instanceId: "opencode", model: "openai/gpt-5" }}
           width={406}
           onPick={vi.fn()}
           onClose={vi.fn()}
@@ -679,10 +679,10 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     );
     expect(matchedSections).toContain("pi");
     expect(matchedSections).toContain("acp-kimi-code");
-    expect(matchedSections).not.toContain("cursor");
+    expect(matchedSections).not.toContain("opencode");
     expect(matchedSections).not.toContain("codex");
 
-    // Clearing search returns cleanly to the previously active single-provider tab (Cursor).
+    // Clearing search returns cleanly to the previously active single-provider tab (OpenCode).
     act(() => {
       setInputValue(search!, "");
     });
@@ -690,7 +690,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
         el.getAttribute("data-model-section"),
       ),
-    ).toEqual(["cursor"]);
+    ).toEqual(["opencode"]);
 
     // Clicking a provider rail icon while searching clears search and switches cleanly to that provider tab.
     act(() => {
@@ -739,12 +739,12 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       "Star a model to keep it here.",
     );
 
-    // Switch to Cursor, star "Composer 2", switch to Codex, star "GPT-6.1 Terra".
+    // Switch to OpenCode, star "Big Pickle", switch to Codex, star "GPT-6.1 Terra".
     act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Cursor"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="OpenCode"]')?.click();
     });
     act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Add Composer 2 to favorites"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="Add Big Pickle to favorites"]')?.click();
     });
     act(() => {
       document.querySelector<HTMLButtonElement>('button[aria-label="Codex"]')?.click();
@@ -754,7 +754,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     });
 
     const persisted = JSON.parse(localStorage.getItem("goat2.favoriteModels") ?? "[]") as string[];
-    expect(persisted).toContain(favoriteKey("cursor", "composer-2"));
+    expect(persisted).toContain(favoriteKey("opencode", "opencode/big-pickle"));
     expect(persisted).toContain(favoriteKey("codex", "gpt-6.1-terra"));
 
     // Click ★ Favorites -> renders ONLY starred models with their provider names.
@@ -769,11 +769,11 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     const favRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((b) =>
       b.textContent?.trim(),
     );
-    expect(favRows).toEqual(["GPT-6.1 Terra · Codex · Personal", "Composer 2 · Cursor"]);
+    expect(favRows).toEqual(["GPT-6.1 Terra · Codex · Personal", "Big Pickle · OpenCode"]);
 
     // Unstarring right inside Favorites removes the row immediately and persists.
     act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Remove Composer 2 from favorites"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="Remove Big Pickle from favorites"]')?.click();
     });
     expect(
       [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((b) =>
@@ -797,7 +797,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
   it("filters locked-out providers out of Favorites and cross-provider search", () => {
     localStorage.setItem(
       "goat2.favoriteModels",
-      JSON.stringify([favoriteKey("codex", "gpt-6.1-terra"), favoriteKey("cursor", "composer-2")]),
+      JSON.stringify([favoriteKey("codex", "gpt-6.1-terra"), favoriteKey("opencode", "opencode/big-pickle")]),
     );
     __resetFavoritesCacheForTests();
 
@@ -814,7 +814,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       </ProvidersProvider>,
     );
 
-    // Favorites shows only unlocked Codex favorite, never locked-out Cursor favorite.
+    // Favorites shows only unlocked Codex favorite, never locked-out OpenCode favorite.
     act(() => {
       document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')?.click();
     });
@@ -823,7 +823,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     );
     expect(favRows).toEqual(["GPT-6.1 Terra · Codex · Personal"]);
 
-    // Cross-provider search never returns locked-out Cursor models.
+    // Cross-provider search never returns locked-out OpenCode models.
     const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
     act(() => {
       setInputValue(search!, "Composer");

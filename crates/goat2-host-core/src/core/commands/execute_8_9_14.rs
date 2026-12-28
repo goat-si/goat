@@ -331,7 +331,6 @@ pub(super) async fn execute_9(
             lan_connections,
             public_webhook_base_url,
             direct_mode,
-            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             automatic_update_window,
@@ -515,7 +514,6 @@ pub(super) async fn execute_9(
                         hub_standby_replication,
                         hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
-                        pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
                         automatic_update_window,

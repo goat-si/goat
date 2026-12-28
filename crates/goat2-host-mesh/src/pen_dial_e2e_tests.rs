@@ -1,9 +1,10 @@
-//! End to end against real Pen nodes (run by hand: it needs a built goat2-pen):
+//! End to end against real Pen nodes (run by hand: it needs a built goat2-pen-rust):
 //!
-//!     (cd pen && go build -o /tmp/goat2-pen-e2e .)
-//!     GOAT2_PEN_E2E_BIN=/tmp/goat2-pen-e2e cargo test -p goat2-host-mesh pen_dial::e2e -- --ignored
+//!     cargo build -p goat2-pen-cli --bin goat2-pen-rust
+//!     GOAT2_PEN_E2E_BIN=$PWD/target/debug/goat2-pen-rust \
+//!         cargo test -p goat2-host-mesh pen_dial::e2e -- --ignored
 //!
-//! On Windows the same with a goat2-pen.exe (the nodes listen on AF_UNIX control sockets there too).
+//! On Windows the same with a goat2-pen-rust.exe (the nodes listen on AF_UNIX control sockets there too).
 //!
 //! A local plain relay, node a with service goat2 registered by goat2-mesh (the host's own registration and delivery
 //! proof), and node b joined to it. b's host opens the stream through b's node with op service.dial: the bytes echo,
@@ -80,7 +81,7 @@ fn ls(nodes: &Nodes, n: &str) -> serde_json::Value {
     serde_json::from_str(&nodes.pen(n, &["ls", "--json"])).unwrap()
 }
 
-/// An empty environment (AGENTS.md self-hosting isolation); Windows keeps SystemRoot, which Go's networking needs.
+/// An empty environment (AGENTS.md self-hosting isolation); Windows keeps SystemRoot, which networking needs.
 fn scrubbed(mut cmd: Command) -> Command {
     cmd.env_clear();
     #[cfg(windows)]
@@ -113,7 +114,7 @@ fn fake_pen(dir: &Path) -> PathBuf {
 }
 
 #[tokio::test]
-#[ignore = "needs GOAT2_PEN_E2E_BIN, a built goat2-pen"]
+#[ignore = "needs GOAT2_PEN_E2E_BIN, a built goat2-pen-rust"]
 async fn a_real_node_carries_the_hosts_service_stream_with_no_pipe() {
     let bin = PathBuf::from(std::env::var("GOAT2_PEN_E2E_BIN").expect("GOAT2_PEN_E2E_BIN"));
     // Short: control sockets live under it.
@@ -143,6 +144,7 @@ async fn a_real_node_carries_the_hosts_service_stream_with_no_pipe() {
     let nodes = Nodes { bin, root, relay };
     nodes.pen("a", &["up", "--relay", &relay_url, "--name", "a"]);
     let invite = nodes.pen("a", &["invite", "--auto"]);
+    nodes.pen("b", &["up", "--relay", &relay_url, "--name", "b"]);
     nodes.pen("b", &["join", invite.trim(), "--name", "b"]);
 
     let a_ls = ls(&nodes, "a");

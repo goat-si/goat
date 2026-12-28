@@ -198,8 +198,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<AgentCursorSnapshot>(&mut files, "AgentCursorSnapshot");
     schema_file::<DiffScope>(&mut files, "DiffScope");
     schema_file::<EngineDiagnosis>(&mut files, "EngineDiagnosis");
-    schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
-    schema_file::<UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
+    schema_file::<usage_schema::ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
+    schema_file::<usage_schema::UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
     schema_file::<PullRequestListState>(&mut files, "PullRequestListState");
     schema_file::<PullRequestInvolvement>(&mut files, "PullRequestInvolvement");

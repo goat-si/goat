@@ -16,13 +16,6 @@
       ]
     },
     {
-      "name": "Go standard library",
-      "bundles": ["desktop"],
-      "license": "BSD-3-Clause",
-      "sourceUrl": "https://go.dev/LICENSE",
-      "generatedNotices": [{ "licenseId": "BSD-3-Clause", "copyrights": ["Copyright 2009 The Go Authors."] }]
-    },
-    {
       "name": "Rust standard library",
       "bundles": ["desktop"],
       "license": "MIT OR Apache-2.0",

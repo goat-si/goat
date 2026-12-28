@@ -55,7 +55,6 @@ GOAT talks directly to the official CLIs and SDKs on the execution machine. You 
 |---|---|---|
 | Codex | `codex app-server` over JSON-RPC | [`goat2-engine-codex`](./crates/goat2-engine-codex) |
 | Claude Code | `claude` with `stream-json` | [`goat2-engine-claude`](./crates/goat2-engine-claude) |
-| Cursor | `cursor-agent acp` | [`goat2-engine-cursor`](./crates/goat2-engine-cursor) |
 | OpenCode | 1.x and 2.x over HTTP and server-sent events (SSE) | [`goat2-engine-opencode`](./crates/goat2-engine-opencode) |
 | Antigravity, Grok, fx and registry agents | Agent Client Protocol (ACP) | [`goat2-engine-acp`](./crates/goat2-engine-acp) |
 | Muse, Pi, OmO and mhc | SDK drivers | [`goat2-engine-sdk`](./crates/goat2-engine-sdk) |
@@ -84,7 +83,7 @@ The earlier React Native app (`apps/mobile`) was retired on 2026-12-23. Its sour
 
 ### Connect machines with Pen 2
 
-[Pen 2](./pen) is a zero-hub, end-to-end encrypted mesh written in Go. Each machine derives its `nodeId` from its Ed25519 public key. Peers can connect directly or use a self-hosted relay that forwards only encrypted session traffic.
+[Pen 2](./pen) is a zero-hub, end-to-end encrypted mesh written in Rust. Each machine derives its `nodeId` from its Ed25519 public key. Peers can connect directly or use a self-hosted relay that forwards only encrypted session traffic.
 
 The [Pen 2 protocol](./pen/protocol/CONTRACT.md) uses Noise IK with X25519. When peers negotiate hybrid post-quantum key exchange, they combine **X25519 + ML-KEM-768**. Release signatures follow a [separate policy](#release-channels--isolation).
 
@@ -162,7 +161,6 @@ See [`native/`](./native) for terminal integration, [`scripts/`](./scripts) for 
 - **Node.js** `26.12.1` (see [`package.json`](./package.json))
 - **pnpm** `12.14.0`
 - **Rust** `1.95` (edition 2024, see [`rust-toolchain.toml`](./rust-toolchain.toml) and [`Cargo.toml`](./Cargo.toml))
-- **Go** `1.26.0` (only when building [`pen/`](./pen), see [`pen/go.mod`](./pen/go.mod))
 
 Install dependencies with `pnpm install`. For web development, run the host and React UI in separate terminals. The host package has multiple binaries, so select `--bin goat2-host` when using `cargo run`.
 

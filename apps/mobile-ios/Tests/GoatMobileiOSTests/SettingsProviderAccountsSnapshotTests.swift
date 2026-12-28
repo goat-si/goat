@@ -43,11 +43,33 @@ final class SettingsProviderAccountsSnapshotTests: XCTestCase {
         _ = try await signedInClient.respondProviderAuth(environmentID: "studio", instanceID: "codex",
             flowID: try XCTUnwrap(flow.flowID), interactionID: "preview", response: .credentials([:]))
         let signedIn = try await signedInClient.loadProviderAccounts(environmentID: "studio")
+        // Cursor and Gemini CLI are retired. An updated computer lists neither; an older one still lists the accounts it runs.
+        func account(_ id: String, _ driver: String, _ name: String, signsIn: Bool = true) -> SettingsProviderAccount {
+            SettingsProviderAccount(instanceID: id, driver: driver, displayName: name, enabled: true, installed: true,
+                authStatus: "authenticated", authType: nil, email: nil, canLogout: signsIn, canAuthenticate: signsIn,
+                documentationURL: nil, modelRoute: nil)
+        }
+        func computer(_ providers: [SettingsProviderAccount]) -> SettingsProviderEnvironment {
+            SettingsProviderEnvironment(id: full.id, label: full.label, canManageProviders: true, canMutateProviderInstance: true,
+                canRefreshProviders: true, canRemoveAuthMethod: true, supportsProviderInstancePreconditions: true,
+                providerInstances: Dictionary(uniqueKeysWithValues: providers.map {
+                    ($0.instanceID, .object(["driver": .string($0.driver), "config": .object([:])]))
+                }), providers: providers)
+        }
+        let updated = computer([account("codex", "codex", "Codex"), account("claudeAgent", "claudeAgent", "Claude"),
+                                account("antigravity", "antigravity", "Antigravity"), account("grok", "grok", "Grok")])
+        let older = computer([account("cursor", "cursor", "Cursor"),
+                              account("acpRegistry_gemini", "acpRegistry", "Gemini CLI", signsIn: false),
+                              account("codex", "codex", "Codex")])
+        XCTAssertEqual(SettingsProviderAccountPlan.drivers(in: updated), ["codex", "claudeAgent", "antigravity", "grok"])
+        XCTAssertEqual(SettingsProviderAccountPlan.drivers(in: older), ["codex"])
         let fixtures: [(String, PreviewGoatCoreClient, SettingsProviderEnvironment?, [String], String?)] = [
             ("populated", client, full, ["studio"], nil), ("limited", client, limited, ["studio"], nil),
             ("empty", client, nil, [], nil), ("error", client, nil, ["studio"], nil),
             ("sign-in", waitingClient, waiting, ["studio"], nil), ("signed-in", signedInClient, signedIn, ["studio"], nil),
             ("requested", client, full, ["studio"], "studio"),
+            ("retired-updated-computer", client, updated, ["studio"], nil),
+            ("retired-older-computer", client, older, ["studio"], nil),
         ]
         for (name, fixtureClient, environment, ids, requested) in fixtures {
             let model = SettingsProviderAccountsPageModel(available: ids, selected: ids, requested: requested,

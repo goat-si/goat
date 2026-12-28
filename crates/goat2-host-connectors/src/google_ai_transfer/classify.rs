@@ -65,6 +65,11 @@ pub fn classify(subject: &TransferSubject<'_>) -> Classification {
     let kind = kind.as_str();
     let antigravity = subject.driver == "antigravity";
 
+    // 0. Cursor is retired. An account saved with it stays blocked, whatever key it holds.
+    if subject.driver == "cursor" {
+        return Classification::blocked(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY);
+    }
+
     // 1. A Gemini key anywhere in the instance.
     let key = match subject.gemini_key {
         GeminiKeyUse::None if antigravity && kind == "gemini-api-key" => GeminiKeyUse::Present {
@@ -106,7 +111,7 @@ pub fn classify(subject: &TransferSubject<'_>) -> Classification {
     }
 
     // 3. No official terms or opt-out guide yet.
-    if subject.driver == "cursor" || (subject.driver == "grok" && kind != "api_key") {
+    if subject.driver == "grok" && kind != "api_key" {
         return Classification::blocked(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY);
     }
 

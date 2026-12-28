@@ -34,7 +34,7 @@ Rules: `AGENTS.md` "Landing and review (owner 2026-12-07)"; template: `.github/P
 
 PRs run the fast Linux subset by default. Draft PRs run only `Repo Hygiene`, `Detect changed areas` and
 `PR Fast Gate` until marked ready. Maintainer labels opt into slices: `ci:run` (fast checks on a draft),
-`ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:render`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, `ci:full`,
+`ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:render`, `ci:mobile`, `ci:login`, `ci:mesh`, `ci:full`,
 `ci:windows`. Ready PRs touching Pen or login paths run Pen critical or Login critical automatically. PR slices do
 not certify a release: full CI is dispatched on an exact `goat2` SHA with `scripts/ci-full.sh <sha>`. Do not request
 labels or merge without authorization.

@@ -1,8 +1,7 @@
-//! T4 for lane P2-D: Go's own initiator (P1-A's `pen/conformance-vectors/host/cmd/initiator`, which runs
-//! `session.InitiateHandshake` and `Confirm` from `pen/internal/session`) against a Rust daemon that installed
-//! `SessionsLane` (`Daemon::install`), with every link handed to the lane's accept queue as an uplink would.
+//! Live initiator cases against a Rust daemon with the sessions lane installed, paired with the
+//! requests and result lines from Go `pen/` at `2b747c0bf5`. Go wire sessions are replayed by goat2-pen-proto.
 //!
-//! Covered: a member's session established and served through a desk, metered under Go's own handshake hash; the PQ
+//! Covered: a member's session established and served through a desk, metered under the initiator's handshake hash; the PQ
 //! policies of both ends (prefer, require, off: hybrid, classical, 4400 refusals both ways); a join with the desk's PSK
 //! and with a wrong one; the refusals (explained `unregistered` with no service registration, explained `unlisted`
 //! from a client desk, plain 4401 for a non-member and for a join nobody serves, 4404 for a member stream nobody
@@ -68,7 +67,7 @@ impl Rust {
     }
 
     /// Makes the initiator's Noise key a member of the view.
-    fn admit(&self, i: &GoInitiator, name: &str) -> String {
+    fn admit(&self, i: &TestInitiator, name: &str) -> String {
         let (c, signer) = forged_card(
             &self.node.mesh_id(),
             &self.node.core.keys().node_id,
@@ -80,10 +79,17 @@ impl Rust {
     }
 
     /// Runs one initiator to its result.
-    async fn run(&self, i: GoInitiator) -> Value {
+    async fn run(&self, i: TestInitiator, answers: &mut impl Iterator<Item = Value>) -> Value {
         assert!(self.node.sessions.accept_queue().put(i.conn.clone()).await);
-        i.result().await
+        i.result_as_go(&answers.next().expect("Go result")).await
     }
+}
+
+fn recorded(range: std::ops::Range<usize>) -> impl Iterator<Item = Value> {
+    let answers: Vec<Value> =
+        serde_json::from_str(include_str!("go_recorded/p2d_go_initiator.json")).unwrap();
+    assert!(range.end <= answers.len(), "incomplete Go recording");
+    answers.into_iter().skip(range.start).take(range.len())
 }
 
 fn service(name: &str, refusal: bool) -> Value {
@@ -96,10 +102,11 @@ fn service(name: &str, refusal: bool) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_member_session_is_served_and_metered_under_the_handshake_hash() {
+    let mut answers = recorded(0..1);
     let r = rust(PqMode::Prefer).await;
     let (desk, _held) = EchoDesk::new(usize::MAX);
     r.node.sessions.set_desk(DeskPath::Service, desk.clone());
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 3, None));
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("echo", false), 3, None));
     r.admit(&i, "go-member");
     let member = r
         .node
@@ -109,12 +116,12 @@ async fn a_member_session_is_served_and_metered_under_the_handshake_hash() {
         .unwrap()
         .node_id
         .clone();
-    let res = r.run(i).await;
+    let res = r.run(i, &mut answers).await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["hybrid"], true, "{res}");
     assert_eq!(res["records"], 3);
     let hash = res["handshakeHash"].as_str().unwrap().to_owned();
-    // Go closes 1000 after its last pong: the meter keeps the closed session with Go's handshake hash as its id
+    // The initiator closes 1000 after its last pong: the meter keeps the closed session with the initiator's handshake hash as its id
     let sessions = r.node.sessions.clone();
     until("the session is flushed", || {
         sessions.meters().meters().iter().any(|m| m.closed)
@@ -147,20 +154,27 @@ async fn a_member_session_is_served_and_metered_under_the_handshake_hash() {
         .clone();
     assert!(r.node.core.seen(&signer_seen).is_some_and(|s| s.online));
     r.node.stop().await;
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_prefer_require_and_off_on_both_ends() {
+    let mut answers = recorded(7..16);
     for rust_mode in [PqMode::Prefer, PqMode::Require, PqMode::Off] {
         let r = rust(rust_mode).await;
         let (desk, _held) = EchoDesk::new(usize::MAX);
         r.node.sessions.set_desk(DeskPath::Service, desk);
-        for go_mode in [PqMode::Prefer, PqMode::Require, PqMode::Off] {
-            let i = GoInitiator::spawn(&r.case(1, mode(go_mode), service("echo", false), 1, None));
+        for peer_mode in [PqMode::Prefer, PqMode::Require, PqMode::Off] {
+            let i =
+                TestInitiator::spawn(&r.case(1, mode(peer_mode), service("echo", false), 1, None));
             r.admit(&i, "go-member");
-            let res = r.run(i).await;
-            let what = format!("rust {} go {}: {res}", mode(rust_mode), mode(go_mode));
-            match (rust_mode, go_mode) {
+            let res = r.run(i, &mut answers).await;
+            let what = format!(
+                "responder {} initiator {}: {res}",
+                mode(rust_mode),
+                mode(peer_mode)
+            );
+            match (rust_mode, peer_mode) {
                 // a classical initiator under require is refused before admission, 4400
                 (PqMode::Require, PqMode::Off) => {
                     assert_eq!(res["ok"], false, "{what}");
@@ -185,40 +199,42 @@ async fn pq_prefer_require_and_off_on_both_ends() {
         }
         r.node.stop().await;
     }
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn refusals_follow_go() {
+async fn refusals_match_recorded_go() {
+    let mut answers = recorded(16..24);
     let r = rust(PqMode::Prefer).await;
     // a non-member asking for goat2 with no registration: explained unregistered (and 4401 without the ask)
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("goat2", true), 0, None));
-    let res = r.run(i).await;
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("goat2", true), 0, None));
+    let res = r.run(i, &mut answers).await;
     assert_eq!(res["refused"], "unregistered", "{res}");
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("goat2", false), 0, None));
-    assert_eq!(r.run(i).await["code"], 4401);
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("goat2", false), 0, None));
+    assert_eq!(r.run(i, &mut answers).await["code"], 4401);
     // a non-member on tcp, and a join nobody serves: 4401
-    let i = GoInitiator::spawn(&r.case(
+    let i = TestInitiator::spawn(&r.case(
         1,
         "prefer",
         json!({"v": 1, "stream": "tcp", "port": 22}),
         0,
         None,
     ));
-    assert_eq!(r.run(i).await["code"], 4401);
+    assert_eq!(r.run(i, &mut answers).await["code"], 4401);
     let join = json!({"v": 1, "stream": "join", "invite": "MMv8Icxx-3wWxIZs", "name": "joiner"});
-    let i = GoInitiator::spawn(&r.case(3, "prefer", join.clone(), 0, Some([3; 32])));
-    assert_eq!(r.run(i).await["code"], 4401);
+    let i = TestInitiator::spawn(&r.case(3, "prefer", join.clone(), 0, Some([3; 32])));
+    assert_eq!(r.run(i, &mut answers).await["code"], 4401);
     // a member stream nobody serves yet: 4404 before message 2, never a 4401 the member could read as a revoke
-    let i = GoInitiator::spawn(&r.case(1, "prefer", json!({"v": 1, "stream": "mesh"}), 0, None));
+    let i = TestInitiator::spawn(&r.case(1, "prefer", json!({"v": 1, "stream": "mesh"}), 0, None));
     r.admit(&i, "go-member");
-    assert_eq!(r.run(i).await["code"], 4404);
+    assert_eq!(r.run(i, &mut answers).await["code"], 4404);
     // a client desk's explained refusal reaches a phone that asks
     r.node.sessions.set_desk(
         DeskPath::Client,
         std::sync::Arc::new(ExplainDesk("unlisted")),
     );
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("goat2", true), 0, None));
-    assert_eq!(r.run(i).await["refused"], "unlisted");
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("goat2", true), 0, None));
+    assert_eq!(r.run(i, &mut answers).await["refused"], "unlisted");
     // a join desk's PSK admits the joiner; a wrong PSK fails message 2
     let (desk, _held) = EchoDesk::new(usize::MAX);
     let desk = std::sync::Arc::new(EchoDesk {
@@ -230,27 +246,29 @@ async fn refusals_follow_go() {
         last: desk.last.clone(),
     });
     r.node.sessions.set_desk(DeskPath::Join, desk.clone());
-    let i = GoInitiator::spawn(&r.case(3, "prefer", join.clone(), 2, Some([3; 32])));
-    let res = r.run(i).await;
+    let i = TestInitiator::spawn(&r.case(3, "prefer", join.clone(), 2, Some([3; 32])));
+    let res = r.run(i, &mut answers).await;
     assert_eq!(
         (res["ok"].clone(), res["hybrid"].clone()),
         (json!(true), json!(true)),
         "{res}"
     );
-    let i = GoInitiator::spawn(&r.case(3, "prefer", join, 0, Some([4; 32])));
-    let res = r.run(i).await;
+    let i = TestInitiator::spawn(&r.case(3, "prefer", join, 0, Some([4; 32])));
+    let res = r.run(i, &mut answers).await;
     assert_eq!(res["badMessage2"], true, "{res}");
     assert_eq!(desk.served.load(std::sync::atomic::Ordering::SeqCst), 1);
     r.node.stop().await;
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revoke_closes_the_live_session_4401_at_once() {
+    let mut answers = recorded(6..7);
     let r = rust(PqMode::Prefer).await;
     let (desk, mut held) = EchoDesk::new(1);
     let desk_last = std::sync::Arc::clone(&desk.last);
     r.node.sessions.set_desk(DeskPath::Service, desk);
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 2, None));
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("echo", false), 2, None));
     let signer = r.admit(&i, "go-member");
     assert!(r.node.sessions.accept_queue().put(i.conn.clone()).await);
     // pong 0 went back; ping 1 waits for an answer that never comes
@@ -268,24 +286,31 @@ async fn a_revoke_closes_the_live_session_4401_at_once() {
     // cut before the commit returned: the desk's next send fails at once, before the wire close went out
     assert_eq!(served.cut().code(), Some(4401));
     assert_eq!(served.send(b"pong 1").await.unwrap_err().code(), 4401);
-    let res = i.result().await;
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
     assert_eq!(res["code"], 4401, "{res}");
     r.node.stop().await;
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_non_canonical_payload_is_never_admitted() {
+    let mut answers = recorded(1..6);
     let r = rust(PqMode::Prefer).await;
     let (desk, _held) = EchoDesk::new(usize::MAX);
     r.node.sessions.set_desk(DeskPath::Service, desk.clone());
     // The payload text goes to the fixture as written (a serde_json Value would sort its members). Go re-marshals it
     // compactly, keeping the order and escaping <, > and &.
+    let case = r.case(1, "prefer", service("echo", false), 1, None);
     let raw = |payload: &str| {
-        let mut c = r
-            .case(1, "prefer", service("echo", false), 1, None)
-            .to_string();
-        assert_eq!(c.pop(), Some('}'));
-        format!("{c},\"rawPayload\":{payload}}}")
+        let line = payload
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026");
+        TestInitiator::start(
+            &case,
+            goat2_pen_proto::identity::PenIdentity::generate().unwrap(),
+            Some(&format!("{line}\n")),
+        )
     };
     // Go reads the last case-variant member (v 2: 4400); a malformed assertion fails Go's decoding (4400); an unused
     // name of two '<' that Go writes 10 bytes longer, then a case-variant V of 10 more bytes (4400 in Go). The phone's
@@ -295,9 +320,9 @@ async fn a_members_non_canonical_payload_is_never_admitted() {
         r#"{"v":1,"stream":"service","name":"echo","assertion":7}"#,
         r#"{"v":1,"stream":"tcp","port":22,"name":"<<","V":12345}"#,
     ] {
-        let i = GoInitiator::spawn_text(&raw(payload));
+        let i = raw(payload);
         r.admit(&i, "go-member");
-        let res = r.run(i).await;
+        let res = r.run(i, &mut answers).await;
         assert_eq!(res["code"], 4400, "{payload}: {res}");
     }
     // the same payload written canonically (reordered members included) is admitted
@@ -305,21 +330,23 @@ async fn a_members_non_canonical_payload_is_never_admitted() {
         r#"{"v":1,"stream":"service","name":"echo"}"#,
         r#"{"name":"echo","stream":"service","v":1}"#,
     ] {
-        let i = GoInitiator::spawn_text(&raw(payload));
+        let i = raw(payload);
         r.admit(&i, "go-member");
-        let res = r.run(i).await;
+        let res = r.run(i, &mut answers).await;
         assert_eq!(res["ok"], true, "{payload}: {res}");
     }
     assert_eq!(desk.served.load(std::sync::atomic::Ordering::SeqCst), 2);
     r.node.stop().await;
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fail_closed_state_closes_sessions_and_admits_none() {
+    let mut answers = recorded(25..27);
     let r = rust(PqMode::Prefer).await;
     let (desk, mut held) = EchoDesk::new(0);
     r.node.sessions.set_desk(DeskPath::Service, desk);
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 1, None));
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("echo", false), 1, None));
     r.admit(&i, "go-member");
     assert!(r.node.sessions.accept_queue().put(i.conn.clone()).await);
     assert_eq!(
@@ -327,21 +354,23 @@ async fn the_fail_closed_state_closes_sessions_and_admits_none() {
         Some(0)
     );
     std::fs::write(r.node.s.home.path("signout.pending"), b"1\n").unwrap();
-    let res = i.result().await;
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
     assert_eq!(res["code"], 4404, "{res}");
     assert!(r.node.core.fail_closed().is_some());
     // nothing is admitted any more: the link closes before message 1 is read
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 0, None));
-    assert_eq!(r.run(i).await["code"], 4404);
+    let i = TestInitiator::spawn(&r.case(1, "prefer", service("echo", false), 0, None));
+    assert_eq!(r.run(i, &mut answers).await["code"], 4404);
     r.node.stop().await;
+    assert!(answers.next().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_stop_closes_live_sessions_4404() {
+    let mut answers = recorded(24..25);
     let r = rust(PqMode::Prefer).await;
     let (desk, mut held) = EchoDesk::new(0);
     r.node.sessions.set_desk(DeskPath::Service, desk);
-    let i = GoInitiator::spawn(&r.case(1, "off", service("echo", false), 1, None));
+    let i = TestInitiator::spawn(&r.case(1, "off", service("echo", false), 1, None));
     r.admit(&i, "go-member");
     assert!(r.node.sessions.accept_queue().put(i.conn.clone()).await);
     assert_eq!(
@@ -350,7 +379,8 @@ async fn the_daemon_stop_closes_live_sessions_4404() {
     );
     let core = r.node.core.clone();
     let stop = tokio::spawn(r.node.stop());
-    assert_eq!(i.result().await["code"], 4404);
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
+    assert_eq!(res["code"], 4404);
     tokio::time::timeout(WAIT, stop).await.unwrap().unwrap();
     assert!(
         core.ports()
@@ -360,4 +390,5 @@ async fn the_daemon_stop_closes_live_sessions_4404() {
             .iter()
             .all(|m| m.closed)
     );
+    assert!(answers.next().is_none());
 }

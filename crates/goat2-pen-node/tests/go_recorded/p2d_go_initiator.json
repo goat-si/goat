@@ -1,0 +1,483 @@
+[
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 3
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 3
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": "{\"v\":1,\"stream\":\"service\",\"name\":\"echo\",\"V\":2}",
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "error": "closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": "{\"v\":1,\"stream\":\"service\",\"name\":\"echo\",\"assertion\":7}",
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "error": "closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": "{\"v\":1,\"stream\":\"tcp\",\"port\":22,\"name\":\"\\u003c\\u003c\",\"V\":12345}",
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "error": "closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": "{\"v\":1,\"stream\":\"service\",\"name\":\"echo\"}",
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": "{\"name\":\"echo\",\"stream\":\"service\",\"v\":1}",
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 2
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "error": "closed 4401"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "require",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "off",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "require",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "off",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "error": "closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "require",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "pqRequired": true,
+      "badMessage2": true,
+      "error": "PQ_REQUIRED: session: message 2 did not verify: closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "off",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 1
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "goat2",
+        "refusal": 1,
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "refused": "unregistered",
+      "error": "session: the node refused this key (4401): unregistered"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "goat2",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "error": "closed 4401"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "port": 22,
+        "stream": "tcp",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "error": "closed 4401"
+    }
+  },
+  {
+    "asked": {
+      "kind": 3,
+      "payload": {
+        "invite": "MMv8Icxx-3wWxIZs",
+        "name": "joiner",
+        "stream": "join",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "0303030303030303030303030303030303030303030303030303030303030303",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "error": "closed 4401"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "stream": "mesh",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4404,
+      "error": "closed 4404"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "goat2",
+        "refusal": 1,
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4401,
+      "refused": "unlisted",
+      "error": "session: the node refused this key (4401): unlisted"
+    }
+  },
+  {
+    "asked": {
+      "kind": 3,
+      "payload": {
+        "invite": "MMv8Icxx-3wWxIZs",
+        "name": "joiner",
+        "stream": "join",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "0303030303030303030303030303030303030303030303030303030303030303",
+      "records": 2
+    },
+    "answer": {
+      "ok": true,
+      "hybrid": true,
+      "handshakeHash": "<handshake hash>",
+      "records": 2
+    }
+  },
+  {
+    "asked": {
+      "kind": 3,
+      "payload": {
+        "invite": "MMv8Icxx-3wWxIZs",
+        "name": "joiner",
+        "stream": "join",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "0404040404040404040404040404040404040404040404040404040404040404",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4400,
+      "badMessage2": true,
+      "error": "session: message 2 did not verify: closed 4400"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "off",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4404,
+      "error": "closed 4404"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 1
+    },
+    "answer": {
+      "ok": false,
+      "code": 4404,
+      "error": "closed 4404"
+    }
+  },
+  {
+    "asked": {
+      "kind": 1,
+      "payload": {
+        "name": "echo",
+        "stream": "service",
+        "v": 1
+      },
+      "pq": "prefer",
+      "psk": "",
+      "records": 0
+    },
+    "answer": {
+      "ok": false,
+      "code": 4404,
+      "error": "closed 4404"
+    }
+  }
+]

@@ -104,11 +104,7 @@ pub fn yield_daemon(channel: Channel) -> Result<(), String> {
         .map_err(|e| format!("daemon implementation check failed: {e}"))?;
     let status = object(&status).map_err(|e| format!("daemon implementation check failed: {e}"))?;
     if status.get("impl").and_then(|v| v.as_str()) != Some("rust") {
-        return Err(format!(
-            "the daemon at {} is Go {} (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon",
-            path.display(),
-            channel.text_name()
-        ));
+        return Err(go_daemon(&path, channel.text_name()));
     }
     stream.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut extra = [0u8; 1];
@@ -136,4 +132,18 @@ pub fn yield_daemon(channel: Channel) -> Result<(), String> {
         return Err(err.as_str().map_or_else(|| err.to_string(), str::to_owned));
     }
     Ok(())
+}
+
+/// The refusal of a Go daemon (`name`) from an earlier GOAT version, and how to move its node to this program.
+pub(crate) fn go_daemon(path: &std::path::Path, name: &str) -> String {
+    // releases ship this program as goat2-pen too; a Dev build has only its own name
+    let command = if name == "goat2-pen" {
+        name.to_owned()
+    } else {
+        format!("{name}-rust")
+    };
+    format!(
+        "the daemon at {} is Go {name} (no \"impl\":\"rust\" in its status), from an earlier GOAT version: run {command} down and then {command} up to replace it; goat2-pen-rust drives only a Rust daemon",
+        path.display()
+    )
 }

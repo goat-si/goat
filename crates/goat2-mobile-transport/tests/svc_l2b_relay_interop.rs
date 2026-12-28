@@ -1,12 +1,14 @@
-//! Real-server gate for the svc core (L2-B): a real `goat2-pen relay serve` with `--enable-v2-tunnel` ON and OFF, a
+//! Real-server gate for the svc core (L2-B): a real `goat2-pen-rust relay serve` with `--enable-v2-tunnel` ON and OFF, a
 //! Rust test node holding a real uplink (Ed25519 challenge, mux frames, acks) that serves HTTP/1.1 with Range on every
 //! relay session, and the phone side under test: [Tunnels] (v2 tunnel and the 404 fallback to v1), [HttpPool] over
 //! relay sessions (2 live / 1 idle / idle age and sleep), owner generations, and the [MediaProxy] streaming Range
 //! requests.
 //!
-//! The sessions carry raw HTTP (no Noise): Noise over relay sessions is proven by the Rust-to-Go harnesses; this gate
+//! The sessions carry raw HTTP (no Noise): Noise over relay sessions is proven by the responder and daemon harnesses; this gate
 //! proves tunnel, fallback, pool and proxy against the real relay.
 #![cfg(unix)]
+
+mod svc_l2b_relay;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_mobile_transport::pen::identity::PenIdentity;
@@ -31,12 +33,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use svc_l2b_relay::Relay;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -45,96 +45,6 @@ const FILE_LEN: usize = 300_000;
 
 fn file_bytes() -> Vec<u8> {
     (0..FILE_LEN).map(|i| (i * 31 % 251) as u8).collect()
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-/// Builds `goat2-pen` from this checkout once per test binary.
-fn goat2_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goat2-pen-l2b");
-        let status = Command::new("go")
-            .current_dir(repo_root().join("pen"))
-            .args(["build", "-o", out.to_str().expect("utf8 path"), "."])
-            .status()
-            .expect("invoke go build for goat2-pen");
-        assert!(status.success(), "go build goat2-pen failed");
-        out
-    })
-    .clone()
-}
-
-/// One `goat2-pen relay serve --plain` process, killed on drop.
-struct Relay {
-    child: Child,
-    addr: String,
-}
-
-impl Relay {
-    fn spawn(v2: bool) -> Self {
-        Self::spawn_at("127.0.0.1:0", v2)
-    }
-
-    fn spawn_at(listen: &str, v2: bool) -> Self {
-        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("l2b-relay-home");
-        std::fs::create_dir_all(&home).expect("relay scratch home");
-        let mut args = vec!["relay", "serve", "--plain", "--listen", listen];
-        if v2 {
-            args.push("--enable-v2-tunnel");
-        }
-        // A scrubbed environment: the relay never sees this process's host identity.
-        let mut child = Command::new(goat2_pen())
-            .args(&args)
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", &home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn goat2-pen relay serve");
-        let stdout = child.stdout.take().expect("relay stdout");
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                let _ = tx.send(line);
-            }
-            let mut rest = String::new();
-            while matches!(reader.read_line(&mut rest), Ok(n) if n > 0) {
-                rest.clear();
-            }
-        });
-        // The relay proves it started (its listening line) before any scenario deadline is armed.
-        let line = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("relay did not report its address within 10 s");
-        let addr = line
-            .strip_prefix("goat2-pen relay listening on ")
-            .and_then(|r| r.split_whitespace().next())
-            .unwrap_or_else(|| panic!("unexpected relay line {line:?}"))
-            .to_owned();
-        Self { child, addr }
-    }
-
-    fn url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-}
-
-impl Drop for Relay {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[derive(Default)]

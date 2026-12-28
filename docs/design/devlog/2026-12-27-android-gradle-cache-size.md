@@ -1,5 +1,8 @@
 # Android Gradle cache size (P2)
 
+Superseded the same day: Android builds moved to lidge with a local disk cache and left the Actions cache
+([Fast Rust checks under 10 minutes](./2026-12-27-ci-fast-rust-under-10m.md), "Native app runners").
+
 ## Goal
 
 The Android Gradle entry stops filling the repository's 10 GB Actions cache, so the entries other workflows need survive.

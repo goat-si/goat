@@ -105,9 +105,11 @@ fn launch_arg_settings(args: &[String], cwd: &Path) -> Result<Map<String, Value>
             None
         } else {
             let path = resolve_path(cwd, trimmed);
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
+            crate::project_mcp::read_regular_file_capped(
+                &path,
+                crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+            )
+            .and_then(|text| serde_json::from_str(&text).ok())
         };
         match parsed {
             Some(Value::Object(map)) => merged.extend(map),

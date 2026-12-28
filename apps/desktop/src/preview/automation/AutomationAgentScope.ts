@@ -4,7 +4,7 @@
 import { createAgentEmulationKeeper, type AgentEmulationFields } from "./AutomationEmulation.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
-import { createAgentRouteKeeper, type AgentRouteFields } from "./AutomationRoutes.ts";
+import { createAgentRouteKeeper, type AgentRouteFields, type RoutePrivacy } from "./AutomationRoutes.ts";
 import type { AgentEgressOptions } from "./egressGuard.ts";
 
 /** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the latest step and lastEffectStartedAt marks the latest page action's start for download waits. */
@@ -22,12 +22,11 @@ interface ScopedTab extends AgentScopeFields {
   readonly authorizedLoopbackOrigin?: string | null;
 }
 
-export function createAgentScopeKeeper(deps: {
+export function createAgentScopeKeeper(deps: RoutePrivacy & {
   readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog" | "waitForDialogClosed">;
   readonly tabOf: (runtimeTabId: string) => ScopedTab | undefined;
   readonly tabIds: () => Iterable<string>;
   readonly egress?: AgentEgressOptions | undefined;
-  readonly maskUrl?: (runtimeTabId: string, url: string) => string | null;
 }) {
   const emulation = createAgentEmulationKeeper(deps);
   const routes = createAgentRouteKeeper(deps);

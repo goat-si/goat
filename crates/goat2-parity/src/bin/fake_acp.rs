@@ -59,18 +59,6 @@ fn log_frame(dir: &std::path::Path, claim: usize, message: &Value) {
 /// Some(exit code) when answered.
 fn probe(args: &[String]) -> Option<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if std::env::var("GOAT2_PARITY_ACP_FLAVOR").as_deref() == Ok("cursor") {
-        // goat2-engine-cursor probe.rs: `--version`, `status` and `--list-models` text.
-        let answer = match words.as_slice() {
-            ["--version"] => VERSION.to_owned(),
-            ["status"] => "Logged in as parity-replay".to_owned(),
-            ["--list-models"] => format!("{MODEL} - Parity replay (default)"),
-            _ => return None,
-        };
-        log_side(args, "probe");
-        println!("{answer}");
-        return Some(0);
-    }
     let answer = match words.as_slice() {
         ["--version"] | ["version"] => format!("fx {VERSION}"),
         // fx 0.0.13 status.ts: signed in, the default model, its modes (full access offered).
@@ -113,12 +101,6 @@ fn serves_acp(args: &[String]) -> bool {
             words.as_slice(),
             ["agent", "--always-approve", "stdio"]
                 | ["--permission-mode", "auto" | "default", "agent", "stdio"]
-        ),
-        // Cursor: `cursor-agent --disable-auto-update [--trust] acp`, with `--trust` only under Full
-        // Access (goat2-engine-cursor args.rs `acp_args`).
-        Ok("cursor") => matches!(
-            words.as_slice(),
-            ["--disable-auto-update", "acp"] | ["--disable-auto-update", "--trust", "acp"]
         ),
         _ => words == ["acp"],
     }

@@ -5049,6 +5049,16 @@ export const client_frame__set_provider_instance_config = {
   "type": "set_provider_instance"
 } satisfies ClientFrame;
 
+export const client_frame__set_provider_instance_create_only = {
+  "clientRequestId": "c",
+  "createOnly": true,
+  "driver": "codex",
+  "enabled": true,
+  "instanceId": "codex-2",
+  "reqId": "r",
+  "type": "set_provider_instance"
+} satisfies ClientFrame;
+
 export const client_frame__set_push = {
   "coalesceMs": 300,
   "type": "set_push"
@@ -6287,11 +6297,6 @@ export const cloud_agent_result__overview = {
         "vmPresets": []
       },
       "providerId": "grokCloud"
-    },
-    {
-      "accounts": [],
-      "available": false,
-      "providerId": "cursorCloud"
     }
   ]
 } satisfies CloudAgentResult;

@@ -92,8 +92,9 @@ pub(super) fn spawn_telegram_byob_worker(
                 return;
             }
             let api = d_p.telegram.api().clone();
+            let reconnect_notify = d_p.outbox_notify.clone();
             let res = api
-                .run_polling_loop(
+                .run_polling_loop_with_reconnect(
                     &token,
                     offset,
                     d_p.telegram_poll_timeout_secs,
@@ -217,6 +218,7 @@ pub(super) fn spawn_telegram_byob_worker(
                             .map(|_| ())
                             .map_err(|e| e.to_string())
                     },
+                    move || reconnect_notify.notify_waiters(),
                 )
                 .await;
             match res {

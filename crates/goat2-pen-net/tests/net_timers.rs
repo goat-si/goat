@@ -1,12 +1,12 @@
 //! P1-D timers under the injected clock: every wait below fires only when the test moves a [`ManualClock`], so each
 //! assertion pins one Go constant (see `src/limits.rs` for the `path:line` of each). The relays here are a scripted
-//! Rust fake (uplink backoff and watchdog), the crate's own direct listener, and a Go `relay serve --plain` child
+//! Rust fake (uplink backoff and watchdog), the crate's own direct listener, and a `goat2-pen-rust relay serve --plain` child
 //! (tunnel idle and sleep detection).
 #![cfg(unix)]
 
 mod common;
 
-use common::{GoRelay, Node, eventually, first_message, identity, recv};
+use common::{Node, PenRelay, eventually, first_message, identity, recv};
 use futures_util::{SinkExt, StreamExt};
 use goat2_pen_net::clock::{Cancel, ManualClock, fixed_jitter};
 use goat2_pen_net::conn::{LinkError, close_code};
@@ -581,7 +581,7 @@ async fn a_direct_client_that_stops_answering_pings_is_closed_4408_after_the_pon
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tunnel_without_sessions_closes_after_30_s_and_a_device_sleep_takes_a_fresh_one() {
-    let relay = GoRelay::spawn(&["--enable-v2-tunnel"]);
+    let relay = PenRelay::spawn(&["--enable-v2-tunnel"]);
     // The tunnels run on the injected clock; client sockets (the first dial) on the system clock, so every timer on the
     // injected clock is a tunnel's.
     let clock = ManualClock::new();

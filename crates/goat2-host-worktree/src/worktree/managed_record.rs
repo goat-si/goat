@@ -198,8 +198,20 @@ pub fn moved_check(record: &ManagedRecord) -> Option<super::removal::MovedFolder
 }
 
 pub fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
-    record.worktree_path == path
-        || super::inventory_core::real(&record.worktree_path) == super::inventory_core::real(path)
+    if record.worktree_path == path {
+        return std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+    }
+    let canonical = |candidate: &Path| {
+        std::fs::symlink_metadata(candidate)
+            .ok()
+            .filter(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+            .and_then(|_| std::fs::canonicalize(candidate).ok())
+    };
+    matches!(
+        (canonical(&record.worktree_path), canonical(path)),
+        (Some(recorded), Some(actual)) if recorded == actual
+    )
 }
 
 /// Resolve ancestors consistently, but check the recorded folder itself without following a symlink.

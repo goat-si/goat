@@ -24,7 +24,7 @@ import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
 import { BORDER, BotCard, FieldLabel, InlineError, Note, SUBTLE, fieldStyle, useCardCommand } from "./ui.tsx";
 
 const providerLabel = (entries: ReadonlyArray<ServerProviderEntry> | null, id: string) =>
-  entries?.find((e) => e.instanceId === id)?.displayName?.trim() || id;
+  entries?.find((e) => e.instanceId === id)?.displayName?.trim() || entries?.find((e) => e.instanceId === id)?.accountName?.trim() || id;
 const modelLabel = (entries: ReadonlyArray<ServerProviderEntry> | null, s: ModelSelection) =>
   entries?.find((e) => e.instanceId === s.instanceId)?.probe.models.find((m) => m.slug === s.model)?.name?.trim() || s.model;
 

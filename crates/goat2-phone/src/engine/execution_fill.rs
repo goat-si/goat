@@ -38,13 +38,7 @@ impl CommandEngine {
         // resolving/spending any one-use secret handle.
         let pre_live = match driver.peek_observation(device_id).await {
             Ok(live) => live,
-            Err(_) => {
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
-            }
+            Err(err) => return screen_unknown(active_snapshot, method, &err),
         };
         if pre_live.secure_screen_detected {
             return refused(
@@ -177,13 +171,9 @@ impl CommandEngine {
         // types a secret into the wrong screen.
         let post_live = match driver.peek_observation(device_id).await {
             Ok(live) => live,
-            Err(_) => {
+            Err(err) => {
                 drop(secret);
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
+                return screen_unknown(active_snapshot, method, &err);
             }
         };
         if post_live.secure_screen_detected {
@@ -375,11 +365,7 @@ impl CommandEngine {
                 .await;
                 unverifiable(active_snapshot, "transport_error", method)
             }
-            Err(err) => refused(
-                active_snapshot,
-                error_code_for(&err),
-                json!({ "method": method, "reason": err.to_string() }),
-            ),
+            Err(err) => refused_by(active_snapshot, method, &err),
         }
     }
 

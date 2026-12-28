@@ -161,13 +161,13 @@ async fn two_sign_in_starts_of_one_instance_reach_the_driver_once() {
 #[tokio::test]
 async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn() {
     let dir = tempfile::tempdir().unwrap();
-    let cursor = FakeEngine::new(manual());
+    let antigravity = FakeEngine::new(manual());
     let mut factories: std::collections::BTreeMap<
         String,
         Arc<dyn goat2_host::engine::EngineFactory>,
     > = std::collections::BTreeMap::new();
     factories.insert("codex".into(), Arc::new(FakeEngine::new(manual())));
-    factories.insert("cursor".into(), Arc::new(cursor.clone()));
+    factories.insert("antigravity".into(), Arc::new(antigravity.clone()));
     let (store, report) = LaneAStore::open(dir.path()).unwrap();
     let settled: Vec<ThreadId> = report
         .settled
@@ -182,12 +182,12 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
 
     let mut probe_a = ready_probe("2026.04.01");
     probe_a.auth.email = Some("account-a@example.com".into());
-    cursor.set_probe(Ok(probe_a));
-    host.command(refresh("cursor-switch-0", Some("cursor")))
+    antigravity.set_probe(Ok(probe_a));
+    host.command(refresh("antigravity-switch-0", Some("antigravity")))
         .await
         .unwrap();
 
-    // Start a Cursor thread under Account A and complete turn 1 so the ACP session stays warm/idle.
+    // Start an Antigravity thread under Account A and complete turn 1 so the ACP session stays warm/idle.
     let id = host
         .command(ClientFrame::StartThread {
             additional_workspace_roots: None,
@@ -198,12 +198,12 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
             req_id: "r-cur-start".into(),
             client_request_id: "cur-start".into(),
             kind: ThreadKind::User,
-            title: Some("Cursor A to B".into()),
+            title: Some("Antigravity A to B".into()),
             bot_id: None,
             parent: None,
             side_chat_of: None,
             model_selection: Some(goat2_contracts::ModelSelection {
-                instance_id: "cursor".into(),
+                instance_id: "antigravity".into(),
                 model: "m1".into(),
                 options: None,
             }),
@@ -218,57 +218,63 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
         .unwrap()
         .thread_id
         .unwrap();
-    eventually("cursor turn 1 active", || cursor.active_turn(&id).is_some()).await;
-    assert!(cursor.finish_turn(&id, "reply as A"));
-    eventually("cursor turn 1 idle", || {
+    eventually("antigravity turn 1 active", || {
+        antigravity.active_turn(&id).is_some()
+    })
+    .await;
+    assert!(antigravity.finish_turn(&id, "reply as A"));
+    eventually("antigravity turn 1 idle", || {
         host.store().fold(&id).unwrap().active_run_id.is_none()
     })
     .await;
 
-    let cursor_starts = || {
-        cursor
+    let antigravity_starts = || {
+        antigravity
             .calls()
             .iter()
             .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &id))
             .count()
     };
-    let cursor_shutdowns = || {
-        cursor
+    let antigravity_shutdowns = || {
+        antigravity
             .calls()
             .iter()
             .filter(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == &id))
             .count()
     };
-    assert_eq!(cursor_starts(), 1);
-    assert_eq!(cursor_shutdowns(), 0);
+    assert_eq!(antigravity_starts(), 1);
+    assert_eq!(antigravity_shutdowns(), 0);
 
     // User clicks Change account -> browser login completes asynchronously with Succeeded (Account B).
     let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
         "id": "browser", "name": "Sign in in browser", "description": null, "type": "agent"
     }))
     .unwrap();
-    cursor.set_provider_setup(
-        Some((vec![method], auth_state("cursor", "waiting", None))),
+    antigravity.set_provider_setup(
+        Some((vec![method], auth_state("antigravity", "waiting", None))),
         None,
     );
     host.providers()
-        .auth_start(&host, "cursor", Some("browser".into()))
+        .auth_start(&host, "antigravity", Some("browser".into()))
         .await
         .unwrap();
 
     let mut probe_b = ready_probe("2026.04.01");
     probe_b.auth.email = Some("account-b@example.com".into());
-    cursor.set_probe(Ok(probe_b));
-    cursor
+    antigravity.set_probe(Ok(probe_b));
+    antigravity
         .auth_updates()
         .unwrap()
-        .send(auth_state("cursor", "succeeded", None))
+        .send(auth_state("antigravity", "succeeded", None))
         .unwrap();
 
     // The warm Account A process must be shut down and the admission barrier released.
     eventually(
-        "cursor warm session from account A is recycled after account B sign-in",
-        || cursor_shutdowns() == 1 && !host.providers().is_auth_transition_active("cursor"),
+        "antigravity warm session from account A is recycled after account B sign-in",
+        || {
+            antigravity_shutdowns() == 1
+                && !host.providers().is_auth_transition_active("antigravity")
+        },
     )
     .await;
 
@@ -289,8 +295,8 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
     })
     .await
     .unwrap();
-    eventually("cursor turn 2 starts on fresh session", || {
-        cursor_starts() == 2 && cursor.active_turn(&id).is_some()
+    eventually("antigravity turn 2 starts on fresh session", || {
+        antigravity_starts() == 2 && antigravity.active_turn(&id).is_some()
     })
     .await;
 }

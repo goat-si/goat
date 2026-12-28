@@ -119,6 +119,11 @@ impl Goat2PhoneAdapter {
             drop(secret);
             return crate::input_budget::deadline_exceeded_receipt(method);
         }
+        // Resolving can wait for a person. An error of the commit itself counts as an unknown effect, so this comes before it.
+        if let Err(err) = target.check_pause() {
+            drop(secret);
+            return sidecar_error_receipt(method, &err, true);
+        }
         let commit_res = self
             .sidecar
             .commit_fill_secret_bound(

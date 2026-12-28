@@ -611,25 +611,13 @@ fn every_program_that_goat_looks_for_by_name_is_known() {
     let claude = goat2_engine_claude::ClaudeEngineOptions::default()
         .launch
         .binary;
-    for program in [
-        codex,
-        claude,
-        goat2_engine_cursor::args::DEFAULT_PROGRAM.into(),
-    ] {
+    for program in [codex, claude] {
         assert!(
             names.iter().any(|known| Path::new(known) == program),
             "{program:?}"
         );
     }
-    for name in [
-        "agent",
-        "agy_acp_server",
-        "omp",
-        "mcode",
-        "npx",
-        "uv",
-        "uvx",
-    ] {
+    for name in ["agy_acp_server", "omp", "mcode", "npx", "uv", "uvx"] {
         assert!(names.iter().any(|known| known == name), "{name}");
     }
 }

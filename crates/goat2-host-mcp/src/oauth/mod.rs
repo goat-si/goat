@@ -169,6 +169,9 @@ pub struct McpOAuthBroker {
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
     /// timed retries run even without a settings change (#5822).
     revoke_wake: Arc<tokio::sync::Notify>,
+    /// Bounded negative cache for unreachable OAuth discovery endpoints so offline servers do not
+    /// stall repeated turns. Cleared on explicit retry, reconnect, or sign-out.
+    discovery_cooldown: discovery::DiscoveryCooldownCache,
     /// Pending revocations whose newest state could not be written, by id: what the file still says
     /// about them (due now, tokens not revoked) must not start another request at once.
     unsaved_revocations: Mutex<HashMap<String, UnsavedRevocation>>,
@@ -215,6 +218,7 @@ impl McpOAuthBroker {
             shared: std::sync::OnceLock::new(),
             reconcile_again: std::sync::atomic::AtomicBool::new(false),
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
+            discovery_cooldown: discovery::DiscoveryCooldownCache::default(),
             unsaved_revocations: Mutex::new(HashMap::new()),
         }
     }
@@ -524,6 +528,20 @@ impl McpOAuthBroker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove_server_all(server);
+    }
+
+    /// Clears any unreachable-endpoint discovery cooldown for `server`'s currently configured URL
+    /// so an explicit retry or reconnect probes immediately.
+    pub fn clear_discovery_cooldown(&self, server: &str) {
+        let settings = self.settings.get();
+        if let Some(url) = Self::http_url(&settings, server) {
+            self.discovery_cooldown.clear(&url);
+        }
+    }
+
+    /// Clears any unreachable-endpoint discovery cooldown for a specific `server_url`.
+    pub fn clear_discovery_cooldown_for_url(&self, server_url: &str) {
+        self.discovery_cooldown.clear(server_url);
     }
 
     /// Whether server is on, is reached over HTTP and has no Authorization header of its own.

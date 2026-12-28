@@ -222,6 +222,12 @@ impl ContainerLifecycleGate {
 }
 
 fn validate_basic_path(path: &Path) -> Result<(), ContainerMountError> {
+    if let Some(reason) = (path.to_str()).and_then(crate::windows_paths::remote_or_drive_reason) {
+        return Err(ContainerMountError::InvalidPath {
+            path: path.to_path_buf(),
+            reason,
+        });
+    }
     validate_path_text(path, path.is_absolute())
 }
 

@@ -68,3 +68,4 @@ include!("tests/action_batch_tests.rs");
 include!("tests/foreground_mark_tests.rs");
 include!("tests/stage_placement_tests.rs");
 include!("tests/final_frame_tests.rs");
+include!("tests/hung_window_tests.rs");

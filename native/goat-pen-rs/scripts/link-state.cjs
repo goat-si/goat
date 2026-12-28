@@ -33,14 +33,13 @@ const FINGERPRINT_CRATES = [
   "crates/goat2-mobile-transport",
   "crates/goat2-pen-proto",
   "crates/goat2-secret-redaction",
+  "crates/goat2-usage",
 ];
 const FINGERPRINT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
   "packages/bot-face/rig/face-rig.json",
   "packages/contracts-rs/dict/goat2-hostframe-v1.dict",
-  "pen/internal/relays/dev.txt",
-  "pen/internal/relays/release.txt",
   "rust-toolchain.toml",
   "native/goat-pen-rs/scripts/build-goat-pen-rs.sh",
   "native/goat-pen-rs/scripts/generate-bindings.sh",

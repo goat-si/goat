@@ -550,14 +550,24 @@ async fn batch_retires_stale_element_refs_after_mutating_step_and_allows_leaving
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
     let ctx = direct_ctx(65_536, &policy, None);
 
+    let (observed, _) = super::call(
+        Some(r.as_ref()),
+        &ctx,
+        TabMethod::Observe,
+        &json!({"targetRef":target_ref,"args":[{"targetRef":target_ref}]}),
+        &bindings,
+        &images,
+    )
+    .await;
+    let rows = &observed["result"]["v"]["elements"];
     let stale_frame = json!({
         "callId": 1,
         "method": "tab_batch",
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": [
-            {"method": "click", "args": {"ref": {"observationId": "obs_old", "frameId": "f", "backendNodeId": 1}}},
+            {"method": "click", "args": {"ref": rows[0]["ref"]}},
             {"method": "observe", "args": {}},
-            {"method": "click", "args": {"ref": {"observationId": "obs_old", "frameId": "f", "backendNodeId": 2}}}
+            {"method": "click", "args": {"ref": rows[1]["ref"]}}
         ]}]
     });
     let (res, landed) = super::call(

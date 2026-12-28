@@ -321,12 +321,10 @@ pub mod remove_host {
 }
 
 pub mod restore {
-    use std::path::PathBuf;
-
     use goat2_contracts::storage_cleanup::{
         ThreadWorkspaceRestoreResult, ThreadWorkspaceStatus, WorkspaceRestoreMode,
     };
-    use goat2_contracts::{CommandError, ThreadCard, ThreadId, ThreadStatus, WorktreePreparation};
+    use goat2_contracts::{ThreadCard, ThreadId, ThreadStatus, WorktreePreparation};
 
     pub use super::restore_core::{
         RestoreError, RestoreErrorKind, restore_notice, verify_restore_setup_script,
@@ -391,22 +389,6 @@ pub mod restore {
                     setup_incomplete: None,
                     recreatable: None,
                 }
-            }
-        }
-    }
-
-    pub(crate) async fn validate_peer_restore_workspace(
-        host: &crate::core::Host,
-        card: &ThreadCard,
-    ) -> Result<PathBuf, CommandError> {
-        match &host.inner.opts.worktree_runtime {
-            Some(rt) => rt.validate_peer_restore_workspace(host, card).await,
-            None => {
-                tracing::warn!("worktree runtime is not installed on this host");
-                Err(crate::api::command_error(
-                    crate::api::Reason::NotAvailable,
-                    "worktree runtime is not installed on this host",
-                ))
             }
         }
     }

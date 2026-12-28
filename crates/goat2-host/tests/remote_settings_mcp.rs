@@ -553,7 +553,6 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             lan_connections: None,
             public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
             automatic_update_window: None,
@@ -891,6 +890,7 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-b".into(),
             client_request_id: "add-b".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-b"),
             driver: "codex".into(),
@@ -1341,6 +1341,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-secret-b".into(),
             client_request_id: "add-secret-b".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-b"),
             driver: "codex".into(),
@@ -1412,7 +1413,6 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             lan_connections: None,
             public_webhook_base_url: None,
             direct_mode: None,
-            pen_impl: None,
             automatic_runtime_updates: None,
             automatic_server_updates: None,
             automatic_update_window: None,
@@ -1601,6 +1601,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-part".into(),
             client_request_id: "add-part".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-part"),
             driver: "codex".into(),
@@ -1700,6 +1701,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-ref-drop".into(),
             client_request_id: "add-ref-drop".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-refresh-drop"),
             driver: "codex".into(),
@@ -1761,6 +1763,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-empty".into(),
             client_request_id: "add-empty".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-empty"),
             driver: "codex".into(),
@@ -1828,6 +1831,7 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .command(ClientFrame::SetProviderInstance {
             req_id: "add-drop-upd".into(),
             client_request_id: "add-drop-upd".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-drop-upd"),
             driver: "codex".into(),
@@ -2060,6 +2064,42 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
     .await;
     assert_eq!(dup["status"], "error", "{dup}");
     assert_eq!(dup["error"]["reason"], "already_exists", "{dup}");
+
+    // Neither an id nor a name is needed: the next free slot of that machine is used and answered.
+    let unnamed = json!({"host": "device-b", "driver": "codex", "clientRequestId": "add-b-next"});
+    let next = goat_call(&mesh.mcp_url, &token, "provider.add", unnamed.clone()).await;
+    assert_eq!(next["status"], "ok", "{next}");
+    assert_eq!(next["value"]["instanceId"], "codex-3");
+    assert_eq!(next["value"]["displayName"], Value::Null);
+    // The same request again is the same account.
+    let again = goat_call(&mesh.mcp_url, &token, "provider.add", unnamed).await;
+    assert_eq!(again["value"]["instanceId"], "codex-3", "{again}");
+    // The first one of this machine.
+    let here = json!({"driver": "codex", "clientRequestId": "add-a-next"});
+    let here = goat_call(&mesh.mcp_url, &token, "provider.add", here).await;
+    assert_eq!(here["value"]["instanceId"], "codex-2", "{here}");
+    // Two agents that add at the same moment read the same list and still get an account each.
+    let (_, other) = mesh
+        .start_thread("provider-lifecycle-other", RuntimeMode::FullAccess)
+        .await;
+    let add = |key: &str| json!({"host": "device-b", "driver": "codex", "displayName": key, "clientRequestId": key});
+    let (one, two) = tokio::join!(
+        goat_call(&mesh.mcp_url, &token, "provider.add", add("race-one")),
+        goat_call(&mesh.mcp_url, &other, "provider.add", add("race-two")),
+    );
+    let mut ids = [&one, &two].map(|added| {
+        added["value"]["instanceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{added}"))
+            .to_owned()
+    });
+    ids.sort();
+    assert_eq!(ids, ["codex-4", "codex-5"]);
+    // Registry agents are separate programs, so an id is asked for.
+    let agent =
+        json!({"driver": "acpRegistry", "acpAgentId": "goose", "clientRequestId": "add-agent"});
+    let agent = goat_call(&mesh.mcp_url, &token, "provider.add", agent).await;
+    assert_eq!(agent["status"], "error", "{agent}");
 
     // 4. provider.install status works locally and on remote Mac B.
     let inst_status = goat_call(

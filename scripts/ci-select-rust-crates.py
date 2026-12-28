@@ -41,7 +41,7 @@ RUST_FREE_RE = re.compile(
 WORKSPACE_FALLBACK_RE = re.compile(
     r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
     r"\.cargo/.*|\.github/workflows/ci\.yml|"
-    r"scripts/ci-select-rust-crates\.py|scripts/ci-rust-tests\.sh)$"
+    r"scripts/ci-select-rust-crates\.py|scripts/ci-rust-tests\.sh|scripts/ci-fast-check\.sh|scripts/ci-rustc-wrapper\.sh)$"
 )
 
 # Files whose modification warrants refreshing the hosted `ubuntu-latest` rust-cache
@@ -53,20 +53,10 @@ RUST_DEPS_CHANGED_RE = re.compile(
 
 # Non-crate paths embedded or consumed by specific workspace crates (`include_str!`
 # or `CARGO_MANIFEST_DIR` contract checks). Order: specific prefixes/files first.
-# The host consumers of the Go Pen binary (goat2-pen).
+# The crates that read pen/: the host's Pen client, the phone's transport, and the goat2-pen-* crates. The vectors there were
+# written by the Go node GOAT shipped until Phase 4c and are frozen.
 PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
-# The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
-# Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
-# and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
-# goat2-pen-proto has the relay lists of its own (src/pen/relays/), which the phone transport re-exports since gate X-1; a
-# change of Go's copies still selects the crates that must agree with them.
 PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
-# The Rust Pen host port (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture"):
-# each Go package maps to the goat2-pen-* crate that ports it. goat2-pen-cli's differential harness (D8) runs the Go
-# goat2-pen built from this checkout, so every Go package compiled into it also selects goat2-pen-cli; the tests of
-# goat2-pen-net and goat2-pen-node (the daemon port, P2-0) also run a Go relay and daemon. goat2-pen-relay (P3-0) ports
-# pen/internal/relayserver. pen/conformance-vectors/host is the test-only Go package that writes the port's vectors;
-# the phone and host crates read none of them.
 PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_RELAY, PEN_CLI = (
     "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-relay",
     "goat2-pen-cli",
@@ -85,41 +75,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pen/conformance-vectors/", (*PEN_PHONE, PEN_PROTO, PEN_NET)),
     # mesh.json and owner.json pin the mesh store, stream.json the splice.
     ("pen/protocol/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET)),
-    ("pen/internal/session/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/wire/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/relays/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/stream/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
-    # The uplink challenge answer (relay/uplink.go) is ported in goat2-pen-proto.
-    ("pen/internal/relay/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
-    ("pen/internal/relayserver/", (*PEN_PHONE, PEN_NET, PEN_NODE, PEN_RELAY, PEN_CLI)),
-    # Control-op types and admission dispatch (proto); pending, forgets and versions files (store); the daemon itself
-    # (node, whose src/dashboard/assets/ has a copy of daemon/dashboard/*).
-    ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_NODE, PEN_CLI)),
-    # The relay serve files whose library half goat2-pen-relay ports (serve/, P3-0 devlog); relaycheck.go is a client
-    # of a relay, ported in goat2-pen-cli, and stays with the CLI entry below.
-    *(
-        (f"pen/internal/cli/{name}", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_RELAY, PEN_CLI))
-        for name in (
-            "relaycmd.go", "relaycmd_security.go", "relaypush.go", "relaycmd_sighup_unix.go",
-            "relaycmd_sighup_other.go",
-        )
-    ),
-    # The PQ policy and its saved pq-require marker (cli/pqflag.go: proto and store).
-    ("pen/internal/cli/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_CLI)),
-    ("pen/internal/phoneoracle/", PEN_PHONE),
-    ("pen/internal/interoptest/", PEN_PHONE),
-    ("pen/internal/ident/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/login/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/strictjson/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
-    ("pen/internal/mesh/", (*PEN_HOST, PEN_PROTO, PEN_STORE, PEN_CLI)),
-    ("pen/internal/state/", (*PEN_HOST, PEN_STORE, PEN_CLI)),
-    ("pen/internal/traffic/", (*PEN_HOST, PEN_NET, PEN_CLI)),
-    ("pen/internal/pathrace/", (*PEN_HOST, PEN_NET, PEN_CLI)),
-    ("pen/internal/mdns/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
-    ("pen/internal/magicdns/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
-    ("pen/internal/directaddrs/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
-    # main.go, go.mod and every other Go package are part of the oracle binary too.
-    ("pen/", (*PEN_HOST, PEN_CLI)),
+    # The Windows installer tests run pen/install/install.ps1.
+    ("pen/install/", ("goat2-host-service",)),
     ("scripts/fetch-cua-driver.sh", ("goat2-host-cua",)),
     ("scripts/install-goat2-server.sh", ("goat2-host-service",)),
     ("scripts/install-goat2-server.ps1", ("goat2-host-service",)),
@@ -130,10 +87,19 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # harness lives in goat2-client-ffi.
 PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("goat2-mobile-transport", ("goat2-client-ffi",)),
-    # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness against Go (D8).
-    ("goat2-pen-node", ("goat2-pen-cli",)),
-    # So is the Rust relay (relay serve, and the P3-E load harness in goat2-pen-cli's tests).
-    ("goat2-pen-relay", ("goat2-pen-cli",)),
+    # The tests of these crates run goat2-pen-rust as the live relay or daemon (goat2_pen_testkit::pen_binary, which
+    # cargo metadata cannot show). goat2-pen-cli comes first: a crate added below for its harness does not pull its own.
+    (PEN_CLI, ("goat2-mobile-transport", "goat2-client-ffi")),
+    # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness (D8) and by the phone's.
+    (PEN_NODE, (PEN_CLI, "goat2-mobile-transport", "goat2-client-ffi")),
+    # So is the Rust relay (relay serve, and the P3-E load harness in goat2-pen-cli's tests); goat2-pen-net and
+    # goat2-pen-node dial it.
+    (PEN_RELAY, (PEN_CLI, PEN_NET, PEN_NODE, "goat2-mobile-transport", "goat2-client-ffi")),
+    # The test peers themselves.
+    (
+        "goat2-pen-testkit",
+        (PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_CLI, "goat2-mobile-transport", "goat2-client-ffi"),
+    ),
 )
 
 # The same for one source folder: since gate X-1 goat2-pen-proto's src/pen/ holds the phone's identity, noise, wire,
@@ -175,9 +141,9 @@ def load_metadata(repo_root: pathlib.Path, metadata_path: str | None) -> dict[st
 
 
 def load_toml_workspace(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Workspace packages from the Cargo.toml files alone, in the shape of cargo metadata's name/manifest_path.
+    """Workspace packages and declared dependencies from Cargo.toml alone, without invoking cargo.
 
-    The changes job plans PR test shards with this: it installs no Rust toolchain. The live test in
+    The changes job plans PR check parts and test shards with this: it installs no Rust toolchain. The live test in
     scripts/ci-select-rust-crates.test.py checks it against cargo metadata.
     """
     root_manifest = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -192,9 +158,29 @@ def load_toml_workspace(repo_root: pathlib.Path) -> dict[str, Any]:
             if resolved in excluded or resolved in seen or not manifest.is_file():
                 continue
             seen.add(resolved)
-            name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+            parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            name = parsed.get("package", {}).get("name")
             if name:
-                packages.append({"name": name, "manifest_path": str(manifest.resolve()), "dependencies": []})
+                dep_names: set[str] = set()
+
+                def collect(table: Any) -> None:
+                    if not isinstance(table, dict):
+                        return
+                    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                        deps = table.get(section)
+                        if isinstance(deps, dict):
+                            for key, spec in deps.items():
+                                pkg_name = spec.get("package", key) if isinstance(spec, dict) else key
+                                dep_names.add(pkg_name)
+
+                collect(parsed)
+                for target_table in (parsed.get("target") or {}).values():
+                    collect(target_table)
+                packages.append({
+                    "name": name,
+                    "manifest_path": str(manifest.resolve()),
+                    "dependencies": [{"name": dep} for dep in sorted(dep_names)],
+                })
     return {"packages": packages, "workspace_root": str(repo_root.resolve())}
 
 
@@ -545,6 +531,95 @@ def plan_pr_rust_tests(
     return plan
 
 
+# Fast Rust check and Fast Windows Rust check split their targets over parallel jobs (ci.yml fast-rust, fast-rust-more and
+# the Windows pair). goat2-contracts, goat2-host-core, goat2-host-mcp-dispatch and goat2-host build one after the other, so
+# a job that needs goat2-host has idle cores for most of its time and starts its tests late.
+# - "crates": the goat2-host-* crates up to goat2-host-core, and the client, phone and Pen crates goat2-host does not use.
+# - "other": the crates built on goat2-host-core, and the crates below goat2-host outside goat2-host-*.
+# - "host-1" and "host-2": goat2-host, each with half of its integration tests.
+# - "contracts": the tests of goat2-contracts, only when that crate is selected (--check-parts).
+# A part is up to two cargo check commands, one after the other. The library and the unit tests of goat2-contracts take
+# about 7 GB of memory each, and checking both at once got the compiler killed on a 16 GB machine. So the first command of
+# "contracts" checks one small test, which builds the library, and the second one the rest.
+# Together the parts check exactly the targets of cargo check --all-targets (scripts/ci-fast-check.test.py).
+# Timings: docs/design/devlog/2026-12-27-ci-fast-rust-under-10m.md.
+CHECK_HOST_PARTS = ("host-1", "host-2")
+CHECK_PARTS = ("crates", "other", *CHECK_HOST_PARTS, "contracts")
+HOST_CORE_CRATE = "goat2-host-core"
+CONTRACTS_CRATE = "goat2-contracts"
+LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+# Source bytes that take about as long to check as starting one more test target.
+CHECK_TARGET_BASE_WEIGHT = 8000
+
+
+def rust_source_bytes(path: pathlib.Path) -> int:
+    files = path.rglob("*.rs") if path.is_dir() else [path]
+    return sum(f.stat().st_size for f in files if f.is_file())
+
+
+def other_part_crates(meta: dict[str, Any]) -> set[str]:
+    """Crates of the part "other", from the real dependencies only (not IMPLICIT_REVERSE_DEPS)."""
+    deps: dict[str, set[str]] = {pkg["name"]: set() for pkg in meta["packages"]}
+    rdeps: dict[str, set[str]] = {name: set() for name in deps}
+    for pkg in meta["packages"]:
+        for dep in pkg.get("dependencies", []):
+            # A dev-dependency delays only the tests of its crate.
+            if dep.get("name") in deps and dep.get("kind") != "dev":
+                deps[pkg["name"]].add(dep["name"])
+                rdeps[dep["name"]].add(pkg["name"])
+    above_core = set(expand_rdeps({HOST_CORE_CRATE}, rdeps)) if HOST_CORE_CRATE in deps else set()
+    below_host = set(expand_rdeps({HOST_CRATE}, deps)) if HOST_CRATE in deps else set()
+    other = above_core | {name for name in below_host if not name.startswith(f"{HOST_CRATE}-")}
+    return other - {HOST_CORE_CRATE, HOST_CRATE, CONTRACTS_CRATE}
+
+
+def needed_check_parts(crates: list[str]) -> list[str]:
+    """The parts ci.yml starts beside "crates". Only changes reaching goat2-contracts select "contracts"."""
+    return [part for part in CHECK_PARTS[1:] if part != "contracts" or CONTRACTS_CRATE in crates]
+
+
+def plan_check_parts(crates: list[str], meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Arguments of the two cargo check commands of each part, first_args and second_args. An empty one runs nothing.
+
+    The host parts name their integration tests, because --all-targets cannot be split. --profile test checks the library
+    and the binaries of goat2-host with cfg(test), and the second command checks them without it.
+    """
+    packages = {pkg["name"]: pkg for pkg in meta["packages"]}
+    in_other = other_part_crates(meta)
+    parts = {name: {"first_args": "", "second_args": ""} for name in CHECK_PARTS}
+    for name in ("crates", "other"):
+        group = [c for c in crates if c not in (HOST_CRATE, CONTRACTS_CRATE) and (c in in_other) == (name == "other")]
+        if group:
+            parts[name]["first_args"] = "--all-targets " + " ".join(f"-p {c}" for c in group)
+    if CONTRACTS_CRATE in crates:
+        small_test = min(t["name"] for t in packages[CONTRACTS_CRATE]["targets"] if "test" in t["kind"])
+        parts["contracts"]["first_args"] = f"-p {CONTRACTS_CRATE} --test {small_test}"
+        parts["contracts"]["second_args"] = f"--all-targets -p {CONTRACTS_CRATE}"
+    if HOST_CRATE not in crates:
+        return parts
+
+    # Heaviest test first into the lighter part.
+    weighted: list[tuple[int, str]] = []
+    for target in packages[HOST_CRATE]["targets"]:
+        if "test" in target["kind"]:
+            source = pathlib.Path(target["src_path"])
+            source = source.parent if source.name == "main.rs" else source
+            weighted.append((CHECK_TARGET_BASE_WEIGHT + rust_source_bytes(source), target["name"]))
+    loads = {name: 0 for name in CHECK_HOST_PARTS}
+    tests: dict[str, list[str]] = {name: [] for name in CHECK_HOST_PARTS}
+    for weight, test in sorted(weighted, key=lambda item: (-item[0], item[1])):
+        part = min(CHECK_HOST_PARTS, key=lambda name: loads[name])
+        loads[part] += weight
+        tests[part].append(test)
+    for name in CHECK_HOST_PARTS:
+        flags = [f"--test {t}" for t in sorted(tests[name])]
+        parts[name]["first_args"] = " ".join(["--profile test", f"-p {HOST_CRATE}", *flags])
+    # The library and the binaries of goat2-host themselves are small, so one part checks them.
+    parts[CHECK_HOST_PARTS[0]]["first_args"] += " --lib --bins"
+    parts[CHECK_HOST_PARTS[0]]["second_args"] = f"-p {HOST_CRATE} --lib --bins --examples --benches"
+    return parts
+
+
 def format_output(result: dict[str, Any], fmt: str) -> str:
     if fmt == "json":
         return json.dumps(result, sort_keys=True)
@@ -558,6 +633,7 @@ def format_output(result: dict[str, Any], fmt: str) -> str:
             f"rust_deps_changed={'true' if result['rust_deps_changed'] else 'false'}",
             f"reason={result['reason']}",
         ]
+        lines += [f"{key}={result[key]}" for key in ("first_args", "second_args") if key in result]
         return "\n".join(lines)
     raise ValueError(f"unsupported format: {fmt}")
 
@@ -576,6 +652,16 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--include-rdeps", dest="include_rdeps", action="store_true", default=None)
     parser.add_argument("--no-rdeps", dest="include_rdeps", action="store_false")
     parser.add_argument("--format", choices=("json", "github-output"), default="json")
+    parser.add_argument(
+        "--check-part",
+        choices=CHECK_PARTS,
+        help="Also print the cargo check arguments of one part of the Fast Rust checks (first_args and second_args)",
+    )
+    parser.add_argument(
+        "--check-parts",
+        action="store_true",
+        help="Print the parts of the Fast Rust checks to start beside crates (JSON array); reads Cargo.toml, no cargo",
+    )
     parser.add_argument(
         "--pr-shards",
         action="store_true",
@@ -598,10 +684,12 @@ def main(argv: list[str]) -> int:
     if args.pr_shards or args.pr_shard is not None:
         return pr_main(args, repo_root)
     try:
-        meta = load_metadata(repo_root, args.metadata)
+        # The changes job plans the parts with --check-parts and installs no Rust.
+        meta = load_toml_workspace(repo_root) if args.check_parts else load_metadata(repo_root, args.metadata)
         crate_dirs, rdeps = build_workspace_graph(meta)
     except Exception as exc:
-        if args.crates is not None:
+        # A part cannot be planned without the crate list, and an empty one must not pass as a green check.
+        if args.crates is not None or args.check_part is not None or args.check_parts:
             print(f"ci-select-rust-crates: metadata error: {exc}", file=sys.stderr)
             return 2
         fallback = {
@@ -616,6 +704,14 @@ def main(argv: list[str]) -> int:
         print(format_output(fallback, args.format))
         return 0
 
+    def show(result: dict[str, Any]) -> None:
+        if args.check_part is not None:
+            result = {**result, **plan_check_parts(result["crates"], meta)[args.check_part]}
+        if args.check_parts:
+            print(json.dumps(needed_check_parts(result["crates"]), separators=(",", ":")))
+        else:
+            print(format_output(result, args.format))
+
     if args.crates is not None:
         include_rdeps = False if args.include_rdeps is None else args.include_rdeps
         try:
@@ -625,7 +721,7 @@ def main(argv: list[str]) -> int:
         except ValueError as exc:
             print(f"ci-select-rust-crates: {exc}", file=sys.stderr)
             return 2
-        print(format_output(result, args.format))
+        show(result)
         return 0
 
     changed: list[str] = list(args.changed_file)
@@ -643,7 +739,7 @@ def main(argv: list[str]) -> int:
                 "rust_deps_changed": False,
                 "reason": diff_err or "diff-error",
             }
-            print(format_output(result, args.format))
+            show(result)
             return 0
         changed.extend(diff_paths)
 
@@ -655,7 +751,7 @@ def main(argv: list[str]) -> int:
         force_workspace=args.force_workspace,
         include_rdeps=include_rdeps,
     )
-    print(format_output(result, args.format))
+    show(result)
     return 0
 
 

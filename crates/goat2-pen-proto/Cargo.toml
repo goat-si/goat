@@ -11,10 +11,9 @@ publish = false
 workspace = true
 
 # Layer 0 since gate X-1 (D3): it holds the shared protocol modules, and goat2-mobile-transport (layer 0) lists it in
-# same_layer_deps and re-exports them. goat2-engine-api (layer 0) is a dev-dependency of the live Go initiator tests.
+# same_layer_deps and re-exports them.
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-engine-api"]
 
 # Every dependency lanes P1-A and P1-B need is declared here by P1-0, so Cargo.lock changes once; a later one is a
 # coordinator-approved exception (blueprint "P1-0 scaffold").
@@ -45,7 +44,5 @@ zeroize.workspace = true
 test-support = []
 
 [dev-dependencies]
-# Live tests against Go children (the cmd/initiator fixture): scrub_host_runtime_env (AGENTS.md self-hosting rule).
-goat2-engine-api.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

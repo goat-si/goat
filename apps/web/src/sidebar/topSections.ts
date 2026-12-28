@@ -10,6 +10,8 @@ export interface TopSection {
   readonly title: string;
   readonly collapsed: boolean;
   readonly members: readonly string[];
+  /** Lists every thread past the Threads per section limit (#7555). Never saved; folding the section ends it. */
+  readonly showAll: boolean;
 }
 export interface TopSections {
   readonly sections: readonly TopSection[];
@@ -38,7 +40,9 @@ function decode(raw: string | null): TopSections {
         seen.add(member);
         members.push(member);
       }
-      sections.push({ id: section.id, title: section.title, collapsed: section.collapsed === true, members });
+      const collapsed = section.collapsed === true;
+      const showAll = !collapsed && current.sections.some(item => item.id === section.id && item.showAll);
+      sections.push({ id: section.id, title: section.title, collapsed, members, showAll });
     }
     return { sections, hideInProjects: parsed.hideInProjects === true, compact: parsed.compact === true };
   } catch {
@@ -81,7 +85,7 @@ type Action =
   | { type: "create"; title: string; member?: string | undefined }
   | { type: "rename"; id: string; title: string }
   | { type: "move"; id: string; delta: -1 | 1 }
-  | { type: "collapse" | "delete"; id: string }
+  | { type: "collapse" | "delete" | "showAll"; id: string }
   | { type: "collapseAll"; collapsed: boolean }
   | { type: "add" | "remove"; id: string; member: string }
   | { type: "visibility" | "compact" };
@@ -100,14 +104,15 @@ export function changeTopSections(action: Action) {
   } else if (action.type === "collapseAll") {
     const { collapsed } = action;
     if (sections.every(item => item.collapsed === collapsed)) return;
-    current = { ...state, sections: sections.map(item => ({ ...item, collapsed })) };
+    current = { ...state, sections: sections.map(item => ({ ...item, collapsed, showAll: !collapsed && item.showAll })) };
   } else {
     if (action.type === "create") {
-      sections.push({ id: newId(), title: action.title.trim(), collapsed: false, members: [] });
+      sections.push({ id: newId(), title: action.title.trim(), collapsed: false, members: [], showAll: false });
     } else if (section) {
       switch (action.type) {
         case "rename": sections[at] = { ...section, title: action.title.trim() }; break;
-        case "collapse": sections[at] = { ...section, collapsed: !section.collapsed }; break;
+        case "collapse": sections[at] = { ...section, collapsed: !section.collapsed, showAll: false }; break;
+        case "showAll": sections[at] = { ...section, showAll: !section.showAll }; break;
         case "delete": sections.splice(at, 1); break;
         case "move": {
           if (!sections[at + action.delta]) return;
@@ -130,7 +135,7 @@ export function changeTopSections(action: Action) {
   }
   try {
     const { compact, ...stored } = current;
-    const raw = JSON.stringify(compact ? current : stored);
+    const raw = JSON.stringify(compact ? current : stored, (name, value) => name === "showAll" ? undefined : value);
     globalThis.localStorage.setItem(storageKey, raw);
     lastRaw = raw;
   } catch {

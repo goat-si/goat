@@ -6,18 +6,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
-import { ActiveRunQuitDialog, FirstCloseResidencyNotice } from "./MenuBarResidencyPrompts.tsx";
-import { FIRST_CLOSE_NOTICE_DISMISSED_KEY, MENU_BAR_RESIDENCY_STORAGE_KEY, readFirstCloseNoticeDismissed, readMenuBarResidencyEnabled, resetResidencyPreferences, writeFirstCloseNoticeDismissed, writeMenuBarResidencyEnabled } from "./residencyStore.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
-import { HomeOfflineDockPrompt } from "./HomeOfflineDockPrompt.tsx";
 import { OnboardingJoinPeer, type DiscoveredPeer } from "./OnboardingJoinPeer.tsx";
 import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
 import { formatSasCode } from "./onboardingStyles.ts";
-import {
-  isMenuBarResidencySupported,
-  setMenuBarResidencyEnabled,
-  setMenuBarResidencySupportedForTest,
-} from "./residencyStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,68 +61,19 @@ beforeEach(() => {
   localStorage.clear();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
-  resetResidencyPreferences();
 });
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     cleanup();
   }
-  resetResidencyPreferences();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   setWebLocaleForTest(null);
   localStorage.clear();
   document.body.innerHTML = "";
 });
 
-describe("residencyStore & formatSasCode", () => {
-  it("defaults menu-bar residency ON and syncs writes, resets, and storage events", () => {
-    expect(readMenuBarResidencyEnabled()).toBe(true);
-    expect(readFirstCloseNoticeDismissed()).toBe(false);
-
-    writeMenuBarResidencyEnabled(false);
-    expect(readMenuBarResidencyEnabled()).toBe(false);
-    expect(localStorage.getItem(MENU_BAR_RESIDENCY_STORAGE_KEY)).toBe("false");
-
-    writeFirstCloseNoticeDismissed(true);
-    expect(readFirstCloseNoticeDismissed()).toBe(true);
-    expect(localStorage.getItem(FIRST_CLOSE_NOTICE_DISMISSED_KEY)).toBe("true");
-
-    resetResidencyPreferences();
-    expect(readMenuBarResidencyEnabled()).toBe(true);
-    expect(readFirstCloseNoticeDismissed()).toBe(false);
-  });
-
-  it("detects desktop residency capability and forwards setMenuBarResidencyEnabled to desktop bridge", () => {
-    expect(isMenuBarResidencySupported()).toBe(false);
-
-    setMenuBarResidencySupportedForTest(true);
-    expect(isMenuBarResidencySupported()).toBe(true);
-    setMenuBarResidencySupportedForTest(null);
-    expect(isMenuBarResidencySupported()).toBe(false);
-
-    // A desktop preload exposing only platform without setMenuBarResidency stays hidden (no dead toggle).
-    (window as { goat2Desktop?: unknown }).goat2Desktop = {
-      platform: "darwin",
-    };
-    expect(isMenuBarResidencySupported()).toBe(false);
-
-    const setMenuBarResidency = vi.fn<(enabled: boolean) => void>();
-    (window as { goat2Desktop?: unknown }).goat2Desktop = {
-      platform: "darwin",
-      setMenuBarResidency,
-    };
-    expect(isMenuBarResidencySupported()).toBe(true);
-
-    setMenuBarResidencyEnabled(false);
-    expect(readMenuBarResidencyEnabled()).toBe(false);
-    expect(setMenuBarResidency).toHaveBeenCalledWith(false);
-
-    setMenuBarResidencyEnabled(true);
-    expect(readMenuBarResidencyEnabled()).toBe(true);
-    expect(setMenuBarResidency).toHaveBeenLastCalledWith(true);
-  });
-
+describe("formatSasCode", () => {
   it("formats 6-digit SAS codes into spaced 3-digit groups", () => {
     expect(formatSasCode("123456")).toBe("123 456");
     expect(formatSasCode(" 908 712 ")).toBe("908 712");
@@ -139,15 +82,6 @@ describe("residencyStore & formatSasCode", () => {
 });
 
 describe("onboarding copy", () => {
-  it("names the system tray on Windows and Linux instead of the macOS menu bar (P2-I18N-01)", () => {
-    for (const platform of ["win32", "linux"]) {
-      (window as { goat2Desktop?: unknown }).goat2Desktop = { platform };
-      const notice = mount(<FirstCloseResidencyNotice ignorePersistedDismissal />).container;
-      expect(notice.textContent).toContain("GOAT is still running in the system tray");
-      expect(notice.textContent).not.toContain("menu bar");
-    }
-  });
-
   it("keeps onboarding Korean in one polite register: ~해요, never ~습니다 (P2-I18N)", () => {
     const catalog = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../i18n/translations/ko/onboarding.json"), "utf8")) as Record<string, string>;
     const formal = Object.entries(catalog).filter(([, value]) => /(습니다|입니다)/.test(value)).map(([key]) => key);
@@ -359,170 +293,6 @@ describe("J4 HomeAdmissionCard", () => {
   });
 });
 
-describe("J5 HomeOfflineDockPrompt", () => {
-  it("renders offline Home status, last-seen label, wake guidance, and all three actions", () => {
-    const onRetry = vi.fn();
-    const onPromoteToHome = vi.fn();
-    const onContinueOffline = vi.fn();
-    const { container, rerender } = mount(
-      <HomeOfflineDockPrompt
-        homeName="studio-a"
-        lastSeenLabel="10 minutes ago"
-        onRetry={onRetry}
-        onPromoteToHome={onPromoteToHome}
-        onContinueOffline={onContinueOffline}
-      />,
-    );
-
-    expect(container.textContent).toContain("studio-a is currently offline");
-    expect(container.textContent).toContain("Last reachable 10 minutes ago");
-    expect(container.textContent).toContain("Wake studio-a");
-
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-home-offline-action="retry"]',
-      ).click();
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-home-offline-action="promote"]',
-      ).click();
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-home-offline-action="continue-offline"]',
-      ).click();
-    });
-    expect(onRetry).toHaveBeenCalledTimes(1);
-    expect(onPromoteToHome).toHaveBeenCalledTimes(1);
-    expect(onContinueOffline).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <HomeOfflineDockPrompt
-        homeName="studio-a"
-        checking={true}
-        onRetry={onRetry}
-        onPromoteToHome={onPromoteToHome}
-      />,
-    );
-    const retryBtn = requireEl<HTMLButtonElement>(
-      container,
-      'button[data-home-offline-action="retry"]',
-    );
-    expect(retryBtn.disabled).toBe(true);
-    expect(retryBtn.textContent).toBe("Checking…");
-  });
-});
-
-describe("MenuBarResidencyPrompts", () => {
-  it("shows first-close notice once, opens Settings, and persists dismissal", () => {
-    const onOpenSettings = vi.fn();
-    const onDismiss = vi.fn();
-    const { container } = mount(
-      <FirstCloseResidencyNotice onOpenSettings={onOpenSettings} onDismiss={onDismiss} />,
-    );
-
-    const notice = requireEl<HTMLElement>(container, '[data-residency-first-close-notice="true"]');
-    expect(notice.textContent).toContain(
-      "GOAT is still running in the menu bar · Change in Settings",
-    );
-
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-residency-action="open-settings"]',
-      ).click();
-    });
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-residency-action="dismiss-notice"]',
-      ).click();
-    });
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(readFirstCloseNoticeDismissed()).toBe(true);
-    expect(container.querySelector('[data-residency-first-close-notice="true"]')).toBeNull();
-  });
-
-  it("renders ActiveRunQuitDialog strictly while runs are active or unknown, never for 0", () => {
-    const onKeepBackground = vi.fn();
-    const onConfirmQuit = vi.fn();
-    const onCancel = vi.fn();
-    const { container, rerender } = mount(
-      <ActiveRunQuitDialog
-        open={true}
-        activeRunCount={0}
-        onKeepBackground={onKeepBackground}
-        onConfirmQuit={onConfirmQuit}
-        onCancel={onCancel}
-      />,
-    );
-
-    expect(container.querySelector('[data-residency-quit-dialog="true"]')).toBeNull();
-
-    rerender(
-      <ActiveRunQuitDialog
-        open={true}
-        activeRunCount={1}
-        onKeepBackground={onKeepBackground}
-        onConfirmQuit={onConfirmQuit}
-        onCancel={onCancel}
-      />,
-    );
-    expect(container.textContent).toContain("1 run will stop");
-    expect(container.textContent).toContain("Keep running in background");
-    expect(container.textContent).toContain("Quit");
-
-    rerender(
-      <ActiveRunQuitDialog
-        open={true}
-        activeRunCount={3}
-        onKeepBackground={onKeepBackground}
-        onConfirmQuit={onConfirmQuit}
-        onCancel={onCancel}
-      />,
-    );
-    expect(container.textContent).toContain("3 runs will stop");
-
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-residency-action="keep-background"]',
-      ).click();
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-residency-action="confirm-quit"]',
-      ).click();
-    });
-    expect(onKeepBackground).toHaveBeenCalledTimes(1);
-    expect(onConfirmQuit).toHaveBeenCalledTimes(1);
-
-    // Escape key dismisses cleanly
-    const backdrop = requireEl<HTMLElement>(
-      container,
-      '[data-residency-quit-backdrop="true"]',
-    );
-    act(() => {
-      backdrop.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
-    expect(onCancel).toHaveBeenCalledTimes(1);
-
-    // Unknown count fails safe
-    rerender(
-      <ActiveRunQuitDialog
-        open={true}
-        activeRunCount={null}
-        onKeepBackground={onKeepBackground}
-        onConfirmQuit={onConfirmQuit}
-      />,
-    );
-    expect(container.textContent).toContain("Active runs may stop");
-  });
-});
-
 describe("onboarding quiet-chrome design guard", () => {
   it("contains zero raw hex literals and zero CSS gradients across onboarding files", () => {
     const dir = import.meta.dirname;
@@ -536,21 +306,5 @@ describe("onboarding quiet-chrome design guard", () => {
       expect(rawHexes, `${file} contains raw hex literal(s): ${rawHexes?.join(", ")}`).toBeNull();
       expect(source).not.toMatch(/(?:linear|radial|conic)-gradient\(/i);
     }
-  });
-});
-
-describe("quit dialog and IME composition (issue 5566)", () => {
-  it("an IME composition's Escape leaves the quit dialog open; a plain Escape cancels it", () => {
-    const onCancel = vi.fn();
-    const onKeepBackground = vi.fn();
-    const { container } = mount(
-      <ActiveRunQuitDialog open={true} activeRunCount={2} onKeepBackground={onKeepBackground} onConfirmQuit={vi.fn()} onCancel={onCancel} />,
-    );
-    const backdrop = requireEl<HTMLElement>(container, '[data-residency-quit-backdrop="true"]');
-    for (const shape of IME_ESCAPE_SHAPES) act(() => backdrop.dispatchEvent(imeEscape(shape)));
-    expect(onCancel).not.toHaveBeenCalled();
-    expect(onKeepBackground).not.toHaveBeenCalled();
-    act(() => backdrop.dispatchEvent(plainEscape()));
-    expect(onCancel).toHaveBeenCalledOnce();
   });
 });

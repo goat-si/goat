@@ -5,9 +5,10 @@ import Testing
 @Suite("Live provider accounts")
 struct LiveProviderAccountsTests: Sendable {
     fileprivate let snapshot = """
-    {"type":"providers","subId":"p","providers":[{"instanceId":"work","driver":"codex","displayName":"Work",
+    {"type":"providers","subId":"p","providers":[{"instanceId":"work","driver":"codex","displayName":"Work","accountName":"bob@example.org",
       "enabled":true,"setup":{"canAuthenticate":true},"probe":{"installed":true,"status":"ready",
       "catalogFreshness":"live","auth":{"status":"authenticated","email":"user@example.org","canLogout":true}},
+      "usage":{"providerInstanceId":"work","accountLabel":"user@example.org","status":"ready","windows":[{"id":"weekly","label":"Weekly","usedPercent":12}]},
       "authFlow":{"instanceId":"work","phase":"waiting","flowId":"f",
       "interaction":{"type":"credentials","id":"i","fields":[{"name":"key","label":"Key","secret":true}]}}}]}
     """
@@ -51,9 +52,12 @@ struct LiveProviderAccountsTests: Sendable {
         #expect(value.isOutdated == nil)
         #expect(value.canManageProviders)
         #expect(value.providers.first?.email == "user@example.org")
+        #expect(value.providers.first?.accountName == "bob@example.org")
         #expect(value.providers.first?.status == "ready")
         #expect(value.providers.first?.freshness == "live")
         #expect(value.providers.first?.authSourceInstanceID == nil)
+        let usage = live.frames.providerAccountsStore.usageLimits(for: "mac", machineLabel: "Mac")
+        #expect(usage.first?.name == "Work", "a typed displayName wins over accountName")
         var accounts = try await client.subscribeProviderAccounts(environmentID: "mac").makeAsyncIterator()
         #expect(try await accounts.next() == value)
         var auth = try await client.subscribeProviderAuth(environmentID: "mac", instanceID: "work").makeAsyncIterator()

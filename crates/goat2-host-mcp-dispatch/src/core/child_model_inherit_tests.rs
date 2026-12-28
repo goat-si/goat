@@ -279,3 +279,133 @@ async fn a_launch_naming_the_parents_model_without_options_keeps_its_options() {
         Some(Vec::new())
     );
 }
+
+#[tokio::test]
+async fn local_nesting_allows_five_and_refuses_six_on_all_three_routes() {
+    let (host, dir, mut caller) = host_and_parent().await;
+    let launch_args = || {
+        let mut args = launch("nested", dir.path(), None);
+        args.message = None;
+        args
+    };
+    let task = || serde_json::from_value(serde_json::json!({"task":"work"})).unwrap();
+    for depth in 1..=5 {
+        if depth == 5 {
+            let result = host.mcp().task_create(&caller, task()).await;
+            let worker = started_card(&host, &result);
+            assert_eq!(worker.kind, ThreadKind::Worker);
+            assert_eq!(worker.parent.unwrap().thread_id, caller.thread_id);
+        }
+        let result = host.mcp().thread_launch(&caller, launch_args()).await;
+        let card = started_card(&host, &result);
+        assert_eq!(
+            card.launched_by.unwrap().thread_id.as_str(),
+            caller.thread_id.as_str()
+        );
+        caller = active(&host, &card.id, ThreadKind::User);
+    }
+    let before = host.store().cards().len();
+    for result in [
+        host.mcp()
+            .thread_start(&caller, thread_start_input("work"))
+            .await,
+        host.mcp().task_create(&caller, task()).await,
+        host.mcp().thread_launch(&caller, launch_args()).await,
+    ] {
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("nesting_depth_exceeded")
+        );
+    }
+    assert_eq!(host.store().cards().len(), before);
+}
+
+#[tokio::test]
+async fn local_nesting_stops_at_peer_boundaries_and_fails_closed_for_lost_ancestors() {
+    use crate::mcp::remote_dispatch::local_depth::child_depth;
+    let (host, dir, caller) = host_and_parent().await;
+    let result = host
+        .mcp()
+        .thread_launch(&caller, launch("nested", dir.path(), None))
+        .await;
+    let mut card = started_card(&host, &result);
+    card.launched_by.as_mut().unwrap().thread_id =
+        goat2_contracts::ProjectText::parse("missing").unwrap();
+    assert!(child_depth(&host, &card).is_none());
+    card.launched_by.as_mut().unwrap().environment_id =
+        Some(goat2_contracts::ProjectText::parse("peer").unwrap());
+    assert!(child_depth(&host, &card).is_some());
+}
+
+#[tokio::test]
+async fn unlinked_launches_stay_independent_without_resetting_depth() {
+    let (host, dir, mut caller) = host_and_parent().await;
+    let args = || {
+        let mut args = launch("independent", dir.path(), None);
+        args.message = None;
+        args.linked = Some(false);
+        args
+    };
+    for _ in 1..=5 {
+        let result = host.mcp().thread_launch(&caller, args()).await;
+        let card = started_card(&host, &result);
+        assert!(card.launched_by.is_none() && card.parent.is_none());
+        caller = active(&host, &card.id, ThreadKind::User);
+    }
+    let before = host.store().cards().len();
+    let result = host.mcp().thread_launch(&caller, args()).await;
+    assert_eq!(
+        result.error().map(|error| error.reason.as_str()),
+        Some("nesting_depth_exceeded")
+    );
+    assert_eq!(host.store().cards().len(), before);
+}
+
+#[tokio::test]
+async fn detached_workers_keep_their_depth_on_both_local_start_routes() {
+    use crate::mcp::remote_dispatch::{RemoteDispatchService, local_depth};
+    for via_task in [true, false] {
+        let (host, dir, _) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut caller =
+            crate::core::bot_work_kind_tests::person_caller(&host, dir.path(), "root", false);
+        for _ in 1..=4 {
+            let mut args = launch("linked", dir.path(), None);
+            args.message = None;
+            let launched = host.mcp().thread_launch(&caller, args).await;
+            caller = active(&host, &started_card(&host, &launched).id, ThreadKind::User);
+        }
+        let result = if via_task {
+            let args =
+                serde_json::from_value(serde_json::json!({"task":"work","mode":"wait"})).unwrap();
+            host.mcp().task_create(&caller, args).await
+        } else {
+            let mut args = thread_start_input("work");
+            args.mode = Some(goat2_contracts::StartMode::Wait);
+            host.mcp().thread_start(&caller, args).await
+        };
+        let worker = started_card(&host, &result);
+        assert_eq!(worker.kind, ThreadKind::Worker);
+        let detached = host.detach_thread(&worker.id, None).await.unwrap();
+        assert_eq!(detached.kind, ThreadKind::User);
+        assert_eq!(local_depth::child_depth(&host, &detached), None);
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert_eq!(
+            reopened
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .local_launch_depths
+                .get(worker.id.as_str()),
+            Some(&5)
+        );
+        host.shutdown().await;
+    }
+}

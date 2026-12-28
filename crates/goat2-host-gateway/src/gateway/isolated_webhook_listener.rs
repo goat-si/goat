@@ -21,7 +21,7 @@ use crate::gateway::edge::{edge_ack_for, edge_error_code, edge_response};
 use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
     InboundWebhookRequest, MAX_PAYLOAD_BYTES_CAP, WebhookGatewayError, WebhookIngressGateway,
-    inbound_request,
+    has_valid_percent_encoding, inbound_request,
 };
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as HookId, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -260,7 +260,13 @@ async fn healthz() -> Response {
         .into_response()
 }
 
-async fn not_found() -> StatusCode {
+async fn not_found(uri: axum::http::Uri) -> StatusCode {
+    if uri.path().starts_with("/v1/hooks/")
+        && (!has_valid_percent_encoding(uri.path())
+            || uri.query().is_some_and(|q| !has_valid_percent_encoding(q)))
+    {
+        return StatusCode::BAD_REQUEST;
+    }
     StatusCode::NOT_FOUND
 }
 
@@ -270,6 +276,14 @@ async fn ingress(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     request: Request,
 ) -> Response {
+    if !has_valid_percent_encoding(request.uri().path())
+        || request
+            .uri()
+            .query()
+            .is_some_and(|q| !has_valid_percent_encoding(q))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let source_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip().to_string());
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);

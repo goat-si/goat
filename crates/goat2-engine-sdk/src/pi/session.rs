@@ -461,6 +461,9 @@ impl Shared {
         self.custom.clear();
         self.barriers.clear();
         self.turn = None;
+        for event in self.translator.end_omo_work() {
+            let _ = tx.send(event);
+        }
         let _ = tx.send(EngineEvent::Exited {
             reason: reason.into(),
         });

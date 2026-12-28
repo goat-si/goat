@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::agents::{Agent, Outliving};
+use super::goal::KnownGoal;
 use super::tasks::{BackgroundTasks, FinishedItems};
 use crate::muse::approvals::ShownQuestion;
 use crate::muse::items::BoundedDelta;
@@ -136,6 +137,7 @@ pub(super) struct State {
     /// The model Muse last confirmed. Blank: unknown.
     pub(super) model: String,
     pub(super) delta_kinds: HashMap<String, &'static str>,
+    pub(super) goal: KnownGoal,
 }
 
 impl State {
@@ -163,6 +165,7 @@ impl State {
             preamble_sent: false,
             model,
             delta_kinds: HashMap::new(),
+            goal: watch::channel(None).0,
         }
     }
 

@@ -5,15 +5,15 @@
 > state `~/.goat2/pen` (`GOAT2_PEN_HOME`), `~/.ssh/goat2-pen`, services `si.goat.goat2.pen` / `goat2-pen.service` /
 > task `goat2-pen-<user>-<hash>`, every `PEN_*` variable read as `GOAT2_PEN_*`, protocol names `goat2-pen/1`,
 > `goat2-pen-mesh/1`, `goat2-pen-svc/1`, invites `goat2pen1_`, download relay `goat2-pen-relay.pos090001.workers.dev`.
-> A build linked with `-X .../internal/state.Channel=dev` (`GOAT2_PEN_CHANNEL=dev GOAT2_PEN_PUBLIC=<own folder> scripts/build.sh`) is the GOAT 2 (Dev)
-> node `goat2-dev-pen`: `~/.goat2-dev/pen`, aliases `goat2-dev-pen-<name>`, `~/.ssh/goat2-dev-pen`, `si.goat.goat2.dev.pen`, `goat2-dev-pen.service`. `--login`
+> The Dev program `goat2-dev-pen-rust` (`cargo build -p goat2-pen-cli --bin goat2-dev-pen-rust`) is the GOAT 2 (Dev)
+> node: `~/.goat2-dev/pen`, aliases `goat2-dev-pen-<name>`, `~/.ssh/goat2-dev-pen`, `si.goat.goat2.dev.pen`, `goat2-dev-pen.service`. `--login`
 > and `goat2-pen login` sign in through the GOAT login service (`https://auth.trygoat.ai`); `--login-url` or `GOAT2_PEN_LOGIN` names another.
 > Below, v1's text with its commands renamed `goat2-pen`; never run the bare `pen` for Pen 2, which is v1 Pen.
 > Each state folder records its channel in a `channel` file; a node folder without one is taken over only as the
 > build's own default folder (`~/.goat2/pen` or `~/.goat2-dev/pen`), and neither build opens the other's default.
 > A Dev build reads every setting as `GOAT2_DEV_PEN_*` instead of `GOAT2_PEN_*` and signs under its own protocol
 > tag (`goat2-dev-pen/1`), so a Dev node made by an earlier, unreleased build of this branch is not carried over:
-> start the Dev node afresh (`goat2-dev-pen up` or `join`).
+> start the Dev node afresh (`goat2-dev-pen-rust up` or `join`).
 
 `pen` gives each machine a key-derived name and an end-to-end encrypted byte pipe to every other member of its mesh,
 through relays that see only ciphertext. The wire rules are in [CONTRACT.md](protocol/CONTRACT.md).
@@ -136,40 +136,23 @@ works without DNS). `install/goat2-pen-relay.service` runs it as a hardened syst
 `--plain --public-origin wss://<host>`. `goat2-pen relay check <url>` checks any relay end to end and fails when its
 certificate expires within 14 days.
 
-## Build
+## Code
 
-`scripts/build.sh <version> <download relay URL> [extra relay URL]...` cross-compiles the binaries into
-`infra/pen-relay/public/dl/<version>/` with `SHA256SUMS`, `NOTICE` and `install.sh`; deploying the Worker serves them.
-Releases pass the Worker, then the Seoul relay:
-`scripts/build.sh <version> https://goat2-pen-relay.pos090001.workers.dev`. `go test ./...` runs the tests;
-`scripts/threenode.sh` checks three nodes end to end against local relays.
+The node, the relay and the command line are the Rust crates `crates/goat2-pen-*`, built as `goat2-pen-rust`
+(`cargo build -p goat2-pen-cli --bin goat2-pen-rust`). Releases ship it under that name and as `goat2-pen`, the command in
+this guide. The phone's client is `crates/goat2-mobile-transport` through `crates/goat2-client-ffi`. Tests need no other
+language: `cargo test -p goat2-pen-cli -p goat2-pen-node -p goat2-pen-relay -p goat2-pen-net`.
 
-## Relay test mode
+This folder holds what those crates and the installers are checked against:
 
-`internal/relaytest/cmd/relaytest` is a local relay; with `-members N` (up to 304) it also runs N fake devices, members
-of one signed mesh with their own keys and uplinks, that only answer: mesh sync, and service streams (piped raw to the
-address `-service-map` names, one `<nodeId|#i|*> <host:port or /unix/path>` per line, where `#i` is the i-th fake member and
-`-members-out FILE` lists `<i> <nodeId>` before `members_ready`; or ended). `-home-out DIR` writes
-the state folder of a node under test admitted in that mesh, and `-events FILE` one flushed JSON line per relay and
-fake-member event (`ts_ms` from one monotonic clock; `members_ready` once every fake uplink is up; `summary` last, on
-SIGINT, SIGTERM or SIGHUP, after an `aborted` line when the fleet never came up):
+- `protocol/`: the contract and its vectors. `conformance-vectors/`: frozen vectors and state folders.
+- `install/`: the Pen-only installers and the relay's systemd unit. `scripts/build.sh` publishes a release for the download
+  relay. It needs the release's own binaries and signing key (the comment at its top names the variables).
 
-```sh
-go build -o relaytest ./internal/relaytest/cmd/relaytest && go build -o goat2-pen .
-./relaytest -members 200 -home-out "$PWD/box" -name box -events "$PWD/events.jsonl" &   # prints url, then mesh/observed
-GOAT2_PEN_HOME="$PWD/box" GOAT2_PEN_SERVICE=none GOAT2_PEN_HOSTKEYS=none GOAT2_PEN_SSH_DIR="$PWD/box/ssh" ./goat2-pen up
-```
-
-## Phone client
-
-The phone's Pen client is Rust: `crates/goat2-mobile-transport` (transport and services) through
-`crates/goat2-client-ffi` and the app's `goat-pen-rs` module. The Go phone bindings that used to live here (`mobile`,
-bound with gomobile) were deleted in mobile Pen L3-B. `internal/phoneoracle` is the Go reference phone the Rust
-transport is checked against: the phone identity, direct-hint rules, account phone admission, device sign-in, offline
-trust and sleep envelopes, a reference dialer, and the responder the Rust interop tests start (`internal/interoptest`).
+GOAT shipped a Go node from this folder until Phase 4c. Comments that cite `pen/internal/...` mean that code, in the repository
+history at `7ec6721dc39cb0ce1a1beba62518e0583594abd4`.
 
 On a relay that offers the multiplexed tunnel (contract "Multiplexed tunnel (v2)"), the phone's relay sessions share
 one `/v2/tunnel/<nodeId>` socket per relay, node and channel instead of a socket each. The phone learns it without
 slowing a dial: the first dial to a relay takes its own socket and starts one background probe (a tunnel whose ping
-must be answered); a relay that refuses it (404 while `relayserver.Server.EnableV2Tunnel` is off, the default) is
-probed again after an hour. `RetireTunnels` makes the open tunnels take no new session after a network change.
+must be answered). A relay that refuses it (404 without `relay serve --enable-v2-tunnel`) is probed again after an hour.

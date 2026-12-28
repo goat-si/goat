@@ -114,10 +114,6 @@ impl DisplayMaskPolicy {
         self.excluded_bundle_ids.extend(bundles);
         self
     }
-    pub fn with_redact_rects(mut self, rects: Vec<RedactRect>) -> Self {
-        self.redact_rects = rects;
-        self
-    }
     pub fn should_mask_window(&self, pid: u64, bundle_id: Option<&str>) -> bool {
         let excluded_by_manifest = bundle_id.is_some_and(super::manifest::is_excluded_application);
         let bundle = bundle_id.and_then(normalize_bundle);

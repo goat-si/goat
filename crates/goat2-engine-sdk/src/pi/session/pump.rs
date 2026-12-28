@@ -288,8 +288,22 @@ pub(super) async fn pump(
                 }
                 let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
                 match record_type {
-                    // Nothing here reads them, and a background wake must not buffer them.
-                    "extension_event" | "question_updated" => continue,
+                    // A background wake must not buffer them.
+                    "extension_event" => {
+                        let turn = state.turn.clone().or_else(|| state.last_turn.clone());
+                        for event in state.translator.omo_event(&record, turn.as_deref()) {
+                            let _ = tx.send(event);
+                        }
+                        continue;
+                    }
+                    "subscription_limits" => {
+                        if let Some(event) = state.translator.omo_limits(&record) {
+                            let _ = tx.send(event);
+                        }
+                        continue;
+                    }
+                    // Nothing here reads it.
+                    "question_updated" => continue,
                     // The whole set each time, empty once nothing runs past its turn any more.
                     "background_set" => {
                         let listed = record["items"].as_array().map_or(0, |i| i.len() as u64);

@@ -233,6 +233,8 @@ impl Inner {
         if recovery.ended {
             return false;
         }
+        // A change of the goal may have been lost with the stream.
+        self.refresh_goal();
         let mut st = self.st();
         st.recovering = false;
         if let Some(turn) = st.active.as_ref().filter(|turn| turn.held.is_some()) {
@@ -296,6 +298,36 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// The running sessions of ours that session `ancestor` started, however deep.
+    pub(super) async fn running_under(
+        &self,
+        ancestor: &str,
+        active: &Value,
+    ) -> Result<Vec<String>, ApiError> {
+        let running: Vec<String> = (self.st().children.iter())
+            .filter(|id| *id != ancestor && is_in(active, id))
+            .cloned()
+            .collect();
+        let mut under = Vec::new();
+        for id in running {
+            let mut current = id.clone();
+            for _ in 0..MAX_ANCESTRY {
+                let native = self
+                    .call(5 * SECOND, self.api.session_get(&current))
+                    .await?;
+                match native.get("parentID").and_then(Value::as_str) {
+                    Some(parent) if parent == ancestor => {
+                        under.push(id);
+                        break;
+                    }
+                    Some(parent) if parent != self.engine_ref => current = parent.to_owned(),
+                    _ => break,
+                }
+            }
+        }
+        Ok(under)
     }
 
     /// Our session and its children that are running.

@@ -9,7 +9,7 @@
 //! in, per driver ([MANAGED_FILE]), and only for a fresh install on a machine that had no copy of the CLI
 //! (a repair or update of an existing install never becomes GOAT's). A removal runs `npm uninstall -g` in
 //! that prefix, only while the CLI the check finds is still in it and no instance's program (`binaryPath`,
-//! GOAT 1's protected paths) points into the package. A vendor-script install (Claude Code, Cursor,
+//! GOAT 1's protected paths) points into the package. A vendor-script install (Claude Code,
 //! OpenCode) has no uninstaller to run and is never removed here. An install and a removal of one
 //! driver's CLI are admitted one at a time, and an install is refused while a removal runs.
 
@@ -590,15 +590,8 @@ fn uses_package(path: &str, prefix: &Path, recipe: &install_recipes::Recipe) -> 
         ("lib/node_modules", "bin")
     };
     let package_root = prefix.join(modules).join(package);
-    let links: Vec<PathBuf> = std::iter::once(recipe.binary)
-        .chain(recipe.aliases.iter().copied())
-        .map(|name| prefix.join(bin).join(name))
-        .collect();
-    let link = |p: &Path| {
-        links
-            .iter()
-            .any(|l| l == p || (cfg!(windows) && *l == p.with_extension("")))
-    };
+    let link = prefix.join(bin).join(recipe.binary);
+    let link = |p: &Path| link == p || (cfg!(windows) && link == p.with_extension(""));
     let inside = |p: &Path| p.starts_with(&package_root) || link(p);
     let real = std::fs::canonicalize(path);
     inside(path) || real.is_ok_and(|real| inside(&goat2_engine_api::verbatim::plain_path(&real)))

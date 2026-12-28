@@ -4,6 +4,8 @@ import android.text.InputType
 import ai.trygoat.bridge.FakeNode
 import ai.trygoat.bridge.SCREEN
 import ai.trygoat.bridge.notify.ProtectedTextMatcher
+import ai.trygoat.bridge.rpc.BridgeException
+import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.window
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,9 +17,11 @@ class ScreenTreeExtractorTest {
     private val policy = ScreenPolicy(SensitivePackageGuard("ai.trygoat.bridge") { emptySet() })
     private val extractor = ScreenTreeExtractor(policy, ProtectedTextMatcher(ByteArray(32)))
 
+    private val unhurried = PassDeadline(1) { 0 }
+
     private fun extract(vararg nodes: UiNode, above: List<UiWindow> = emptyList()): ScreenTree {
         val root = FakeNode(className = "android.widget.FrameLayout", kids = nodes.toList())
-        return extractor.extract(ScreenRead(SCREEN, above + window("com.example.notes", root), null))
+        return extractor.extract(ScreenRead(SCREEN, above + window("com.example.notes", root), null), unhurried)
     }
 
     @Test
@@ -130,6 +134,35 @@ class ScreenTreeExtractorTest {
         assertEquals("starts in the middle", PillEdge.BOTTOM, placement.edgeFor(PillEdge.TOP, TouchPath(540, 1500, 540, 100)))
         assertNull(placement.edgeFor(PillEdge.TOP, TouchPath(540, 10, 540, 2390)))
         assertNull(placement.edgeFor(PillEdge.TOP, TouchPath(300, 10, 800, 2390)))
+    }
+
+    @Test
+    fun aPassThatIsOutOfTimeThrowsInsteadOfReturningAPart() {
+        var now = 0L
+        var asked = 0
+        class Slow(val depth: Int) : UiNode by FakeNode(text = "Row $depth") {
+            override fun children(deadline: PassDeadline): List<UiNode> {
+                asked++
+                now += 100
+                return listOf(Slow(depth + 1))
+            }
+        }
+        val read = ScreenRead(SCREEN, listOf(window("com.example.notes", Slow(0))), null)
+        val error = runCatching { extractor.extract(read, PassDeadline(1_000) { now }) }.exceptionOrNull()
+        assertEquals(ErrorCode.DEADLINE_EXCEEDED, (error as BridgeException).code)
+        assertEquals("nothing is asked after the end", 10, asked)
+    }
+
+    @Test
+    fun manyWindowsCannotOutlastThePass() {
+        var now = 0L
+        val slow = object : UiNode by FakeNode(text = "x") {
+            override fun children(deadline: PassDeadline): List<UiNode> = emptyList<UiNode>().also { now += 400 }
+        }
+        val read = ScreenRead(SCREEN, (1..50).map { window("com.example.notes", slow, id = it) }, null)
+        val error = runCatching { extractor.extract(read, PassDeadline(1_000) { now }) }.exceptionOrNull()
+        assertEquals(ErrorCode.DEADLINE_EXCEEDED, (error as BridgeException).code)
+        assertEquals(1_200, now)
     }
 
     @Test

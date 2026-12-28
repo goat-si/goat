@@ -531,9 +531,9 @@ impl TelegramBotApiClient {
         bot_token: &str,
         initial_offset: i64,
         timeout_secs: Option<u32>,
-        mut shutdown: watch::Receiver<bool>,
-        mut on_update: F,
-        mut on_commit_offset: C,
+        shutdown: watch::Receiver<bool>,
+        on_update: F,
+        on_commit_offset: C,
     ) -> Result<i64, TelegramApiError>
     where
         F: FnMut(TelegramUpdate) -> Fut,
@@ -541,11 +541,46 @@ impl TelegramBotApiClient {
         C: FnMut(i64) -> Result<(), E>,
         E: std::fmt::Display,
     {
+        self.run_polling_loop_with_reconnect(
+            bot_token,
+            initial_offset,
+            timeout_secs,
+            shutdown,
+            on_update,
+            on_commit_offset,
+            || {},
+        )
+        .await
+    }
+
+    /// Like run_polling_loop, and calls on_reconnected after the transport
+    /// successfully reaches Telegram. The callback also runs after a transient
+    /// polling failure once the next poll succeeds.
+    #[allow(clippy::too_many_arguments)] // discipline-allow: preserves the existing polling seams while adding one reconnect notifier
+    pub async fn run_polling_loop_with_reconnect<F, Fut, C, E, R>(
+        &self,
+        bot_token: &str,
+        initial_offset: i64,
+        timeout_secs: Option<u32>,
+        mut shutdown: watch::Receiver<bool>,
+        mut on_update: F,
+        mut on_commit_offset: C,
+        mut on_reconnected: R,
+    ) -> Result<i64, TelegramApiError>
+    where
+        F: FnMut(TelegramUpdate) -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+        C: FnMut(i64) -> Result<(), E>,
+        E: std::fmt::Display,
+        R: FnMut(),
+    {
         let token = validate_non_empty_token(bot_token)?;
         self.delete_webhook(token, false).await?;
+        on_reconnected();
         let poll_timeout = timeout_secs.unwrap_or(DEFAULT_POLLING_TIMEOUT_SECS);
         let mut offset = initial_offset.max(0);
         let mut albums = AlbumCoalescer::default();
+        let mut recovering = false;
 
         loop {
             if *shutdown.borrow() {
@@ -565,6 +600,10 @@ impl TelegramBotApiClient {
             };
             match updates {
                 Ok(batch) => {
+                    if recovering {
+                        on_reconnected();
+                        recovering = false;
+                    }
                     let now = tokio::time::Instant::now();
                     for update in batch {
                         albums.push(update, now);
@@ -593,13 +632,16 @@ impl TelegramBotApiClient {
                 Err(TelegramApiError::RateLimited {
                     retry_after_secs, ..
                 }) => {
+                    recovering = true;
                     let delay = Duration::from_secs(retry_after_secs.clamp(1, 300));
                     tokio::select! {
                         () = tokio::time::sleep(delay) => {}
                         _ = shutdown.wait_for(|v| *v) => return Ok(offset),
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    return Err(err);
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 //! sign-in, running its install recipe, and recording the states the drivers report.
 
 use super::fence_install::FencedInstall;
+use super::instances::refuse_taken;
 use super::*;
 
 impl Providers {
@@ -339,14 +340,19 @@ impl Providers {
         instance: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
+        create_only: bool,
     ) -> Result<Option<String>, ProviderRefusal> {
         let id = instance.instance_id.clone();
+        // Before the barrier: it would stop the sessions of the account that has this id.
+        if create_only {
+            refuse_taken(&self.locked().instances, &id)?;
+        }
         let needs_barrier =
             crate::providers::settings::is_antigravity_auth_patch(&instance.driver, config);
         if needs_barrier {
             self.acquire_auth_barrier(host, &id).await?;
         }
-        let result = self.set_instance(host, instance, config, environment);
+        let result = self.write_instance(host, instance, config, environment, create_only);
         if needs_barrier {
             self.release_auth_barrier(host, &id).await;
         }
@@ -1040,7 +1046,7 @@ pub(super) fn signed_out(answer: &Result<ProviderAuthState, ProviderRefusal>) ->
 /// Puts a driver's sign-in state in place. A finished sign-in makes the old probe (signed out, or
 /// another account) and its limits stale in the same step: the list that carries the success shows
 /// the row as checking, never "signed out", for as long as the re-probe runs. For drivers that hold
-/// credentials in long-lived sessions (Antigravity, Cursor), also fence session admission before
+/// credentials in long-lived sessions (Antigravity), also fence session admission before
 /// publishing Succeeded whenever no flow barrier is already held, so no follow-up turn can sneak
 /// onto an old account's live process before recycle runs.
 pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthState) {
@@ -1192,7 +1198,7 @@ pub(super) async fn watch_install(
 /// Whether a provider's long-lived engine sessions hold in-memory credentials that must be
 /// stopped and recycled across account switches and auth config changes.
 pub(super) fn recycles_sessions_on_auth_change(driver: &str) -> bool {
-    driver == crate::engine::acp::ANTIGRAVITY || driver == "cursor"
+    driver == crate::engine::acp::ANTIGRAVITY
 }
 
 pub(super) fn auth_running(phase: &ProviderAuthPhase) -> bool {

@@ -119,7 +119,6 @@ import ns_rail_hostPressureAgents from "./fr/rail.hostPressureAgents.json";
 import ns_relay from "./fr/relay.json";
 import ns_remote from "./fr/remote.json";
 import ns_remoteVault from "./fr/remoteVault.json";
-import ns_residency from "./fr/residency.json";
 import ns_rightPanel from "./fr/rightPanel.json";
 import ns_rollback from "./fr/rollback.json";
 import ns_routines from "./fr/routines.json";
@@ -319,7 +318,6 @@ const catalog = {
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,
-  ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
   ...ns_routines,
