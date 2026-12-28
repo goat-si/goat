@@ -12,8 +12,10 @@ use futures_util::FutureExt as _;
 use goat2_contracts::{ProviderAuthFailure, ProviderAuthFailureReason};
 use tokio::sync::Notify;
 
-use super::account_health::{SignIn, same_account};
-use super::account_select::same_provider;
+use super::account_health::{
+    AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, same_account,
+};
+use super::account_select::{match_instance, match_sign_in, same_provider};
 use super::auth::{
     DRIVER_CALL_DEADLINE, auth_running, clean_auth, recycles_sessions_on_auth_change, signed_out,
     store_auth,
@@ -33,6 +35,8 @@ const CHECKING_ACCOUNT: &str = "Checking which account signed in.";
 const CHECK_CANCELLED: &str = "Sign-in cancelled. The account it saved stays signed in.";
 const CHECK_BROKE: &str = "GOAT could not check this sign-in. Try again.";
 const ALREADY_CHECKING: &str = "This sign-in is already being checked.";
+/// The producer of the readings a check takes ([Providers::record_probe_usage]).
+const PROBE_PRODUCER: &str = "__probe__";
 
 /// The sign-in checks of all entries, part of [State].
 #[derive(Default)]
@@ -42,8 +46,22 @@ pub(super) struct SignInChecks {
     /// Per instance, the account its last checked sign-in ended on and the usage epoch that sign-in began: known
     /// before the row is, and void as soon as the epoch moves.
     accepted: HashMap<String, (u64, Account)>,
+    /// Per instance, the last usage reading before its last conclusive check. Absent from the moment a sign-in opens
+    /// until the next such check, so a row left from before it confirms nobody.
+    checked: HashMap<String, u64>,
+    /// Per instance, the sibling a refused sign-in was compared with, when the host had to ask who that is.
+    refused: HashMap<String, Refused>,
     /// Per provider, held while one check compares and ends.
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+}
+
+/// What a sibling without a usable row said during the check that refused a sign-in.
+struct Refused {
+    flow_id: Option<String>,
+    sibling: String,
+    /// The sibling's usage epoch then.
+    epoch: u64,
+    account: Account,
 }
 
 struct Running {
@@ -173,6 +191,69 @@ pub(super) fn accepted_auth<'a>(
     (*epoch == epoch_of(state, instance_id)).then_some(&account.auth)
 }
 
+fn has_open_flow(state: &State, instance_id: &str) -> bool {
+    let flow = state.auth.get(instance_id);
+    flow.is_some_and(|flow| auth_running(&flow.phase))
+}
+
+/// Whether a sign-in of the instance is open or being checked. The driver can have saved the new account already.
+pub(super) fn is_signing_in(state: &State, instance_id: &str) -> bool {
+    state.sign_in_checks.running.contains_key(instance_id) || has_open_flow(state, instance_id)
+}
+
+/// A sign-in of the instance opened or succeeded: what the last check read may be over.
+pub(super) fn forget_check(state: &mut State, instance_id: &str) {
+    state.sign_in_checks.checked.remove(instance_id);
+}
+
+/// A check read who the instance is signed in as. The usage it read is recorded after this.
+pub(super) fn note_check(state: &mut State, instance_id: &str, auth: &ServerProviderAuth) {
+    if auth.status != ServerProviderAuthStatus::Unknown && !has_open_flow(state, instance_id) {
+        let seen = state.usage_seq;
+        let checked = &mut state.sign_in_checks.checked;
+        checked.insert(instance_id.to_owned(), seen);
+    }
+}
+
+/// The account id that the check after the usage reading seen reported. A session can repeat the id of the account
+/// before, and a failed limits read keeps the old one, so neither counts.
+fn checked_account_id<'a>(state: &'a State, instance_id: &str, seen: u64) -> Option<&'a str> {
+    state
+        .usage
+        .iter()
+        .filter(|((instance, _), (seq, producer, _))| {
+            instance == instance_id && *seq > seen && producer.thread.as_str() == PROBE_PRODUCER
+        })
+        .max_by_key(|(_, (seq, _, _))| *seq)
+        .and_then(|((_, account), _)| account.as_deref())
+}
+
+/// The account the instance is certainly signed in to: from its last check, or from its last sign-in while no check
+/// has read it since.
+pub(super) fn confirmed_sign_in<'a>(
+    state: &'a State,
+    instance_id: &str,
+) -> Result<SignIn<'a>, UnconfirmedReason> {
+    if is_signing_in(state, instance_id) {
+        return Err(UnconfirmedReason::SigningIn);
+    }
+    let sign_in = match state.sign_in_checks.checked.get(instance_id) {
+        Some(seen) => state.probes.get(instance_id).map(|row| SignIn {
+            auth: &row.auth,
+            account_id: checked_account_id(state, instance_id, *seen),
+        }),
+        None => state
+            .sign_in_checks
+            .accepted
+            .get(instance_id)
+            .filter(|(epoch, _)| *epoch == epoch_of(state, instance_id))
+            .map(|(_, account)| account.sign_in()),
+    };
+    sign_in
+        .filter(|sign_in| sign_in.auth.status != ServerProviderAuthStatus::Unknown)
+        .ok_or(UnconfirmedReason::NotChecked)
+}
+
 fn siblings<'a>(
     state: &'a State,
     own: &'a ProviderInstance,
@@ -290,6 +371,7 @@ impl Providers {
                 });
             }
             s.auth.insert(instance_id.to_owned(), verifying.clone());
+            forget_check(&mut s, instance_id);
             s.sign_in_checks.running.insert(
                 instance_id.to_owned(),
                 Running {
@@ -328,6 +410,54 @@ impl Providers {
             })
             .cloned()
             .unwrap_or(reported)
+    }
+
+    /// Whether the ended sign-in leaves the person with the expected account. One refused as a duplicate does so only
+    /// when the entry it names is confirmed as that account; the refused entry itself stays without it.
+    pub fn sign_in_outcome(
+        &self,
+        expected: &AccountExpectation,
+        ended: &ProviderAuthState,
+    ) -> AccountMatchOutcome {
+        let state = self.locked();
+        let own = ended.instance_id.as_str();
+        let duplicate = ended.failure.as_ref().filter(|failure| {
+            ended.phase == ProviderAuthPhase::Failed
+                && failure.reason == ProviderAuthFailureReason::DuplicateAccount
+        });
+        let id = duplicate.map_or(own, |failure| failure.instance_id.as_str());
+        let unconfirmed = |reason| AccountMatchOutcome::IdentityUnconfirmed {
+            instance_id: id.to_owned(),
+            reason,
+        };
+        if duplicate.is_none() && ended.phase != ProviderAuthPhase::Succeeded {
+            return unconfirmed(if auth_running(&ended.phase) {
+                UnconfirmedReason::SigningIn
+            } else {
+                UnconfirmedReason::NotSignedIn
+            });
+        }
+        let Some(instance) = state.instances.iter().find(|i| i.instance_id == id) else {
+            return unconfirmed(UnconfirmedReason::NotSignedIn);
+        };
+        let mut outcome = match_instance(&state, instance, expected);
+        if duplicate.is_none() {
+            return outcome;
+        }
+        if outcome == unconfirmed(UnconfirmedReason::NotChecked)
+            && let Some(refused) = state.sign_in_checks.refused.get(own)
+            && refused.flow_id == ended.flow_id
+            && refused.sibling == id
+            && refused.epoch == epoch_of(&state, id)
+        {
+            outcome = match_sign_in(&state, instance, expected, refused.account.sign_in());
+        }
+        match outcome {
+            AccountMatchOutcome::Matched { instance_id } => {
+                AccountMatchOutcome::AlreadySatisfied { instance_id }
+            }
+            other => other,
+        }
     }
 
     /// The state of the flow being checked for the instance, while it is still open.
@@ -615,7 +745,7 @@ impl Providers {
         host: &dyn ProvidersHost,
         id: &str,
         succeeded: &ProviderAuthState,
-        reading: Reading,
+        mut reading: Reading,
         last: bool,
     ) -> bool {
         let (own, sibling) = {
@@ -639,6 +769,16 @@ impl Providers {
                 Some(sibling) => {
                     if let Some(check) = s.sign_in_checks.running.get_mut(id) {
                         check.deciding = true;
+                    }
+                    s.sign_in_checks.refused.remove(id);
+                    if let Some((epoch, account)) = reading.siblings.remove(&sibling.instance_id) {
+                        let refused = Refused {
+                            flow_id: succeeded.flow_id.clone(),
+                            sibling: sibling.instance_id.clone(),
+                            epoch,
+                            account,
+                        };
+                        s.sign_in_checks.refused.insert(id.to_owned(), refused);
                     }
                     (own, sibling)
                 }
