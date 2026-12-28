@@ -23,7 +23,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadChildKindBadge
@@ -171,7 +170,6 @@ internal fun Modifier.describeHiddenSlots(
 ): Modifier {
     if (slots == null) return this
     val facts = listOfNotNull(
-        if (entry.autoReviewActive) appCopy().phrase("Auto review") else null,
         entry.folderAndOriginLabel.takeIf { !slots.draws(ThreadRowSlots.Item.PROJECT_NAME) },
         entry.machineLabel.takeIf { !slots.draws(ThreadRowSlots.Item.ENVIRONMENT) },
         entry.timeLabel.takeIf { !slots.draws(ThreadRowSlots.Item.TIME) && entry.statusWord == null && !entry.isWoke },
