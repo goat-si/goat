@@ -127,6 +127,10 @@ describe("the harness of a registry thread", () => {
   it("is the agent of the instance the thread uses", () => {
     expect(available({ cardsOverride: { t: card("acp-omp", "omp") } })).toEqual(["o"]);
   });
+  it("is read from the list of the machine the thread runs on, before its first session too", () => {
+    const remote = { ...card("acp-omp", "omp"), machine: { nodeId: "n1", name: "mini" }, engineRef: null } as unknown as ThreadCard;
+    expect(available({ cardsOverride: { t: remote } })).toEqual(["o"]);
+  });
   it("is the agent the thread last ran when its instance is not in the list", () => {
     expect(available({ cardsOverride: { t: card("acp-gone", "kimi-code") } })).toEqual(["k"]);
   });

@@ -231,6 +231,9 @@ function mergeSkillCatalog(
     if (place === "goat" && disabledGlobal.has(trimmedName)) continue;
     if (place === "builtIn" && disabledBuiltIn.has(trimmedName)) continue;
 
+    // Two harnesses can each have a workspace skill of one name.
+    const harnessId = place === "workspace" ? canonicalHarnessId(rawSkill.harnessId) : null;
+    const origin = harnessId ? { source: "workspace" as const, harnessId } : placeFields(place);
     const displayName = rawSkill.displayName?.trim();
     const description = rawSkill.shortDescription?.trim() || rawSkill.description?.trim();
     const pluginName = rawSkill.pluginName?.trim();
@@ -240,12 +243,12 @@ function mergeSkillCatalog(
         name: trimmedName,
         ...(displayName ? { displayName } : {}),
         ...(description ? { description } : {}),
-        ...placeFields(place),
+        ...origin,
         path: rawSkill.path,
         ...(pluginName ? { pluginName } : {}),
         ...(rawSkill.aliases?.length ? { aliases: rawSkill.aliases } : {}),
       },
-      skillAlternates({ ...placeFields(place), alsoIn: rawSkill.alsoIn?.flatMap((source) => sourceOfWire(source) ?? []), alsoInHarnesses: rawSkill.alsoInHarnesses }),
+      skillAlternates({ ...origin, alsoIn: rawSkill.alsoIn?.flatMap((source) => sourceOfWire(source) ?? []), alsoInHarnesses: rawSkill.alsoInHarnesses }),
     );
     // The catalog can hold this name and this file as two rows. The provider says they are one skill.
     const matches = new Set([indexByScopeName.get(scopeNameKey(entry)), indexByPath.get(normalizeSkillPathKey(rawSkill.path))]);

@@ -19,15 +19,14 @@ function threadEngineKey(cards: Cards | null | undefined, threadId: string): str
   if (!card) return null;
   const driver = card.engineRef?.driver;
   const lastAgent = typeof driver === "object" ? driver.acpRegistry.agentId : null;
-  return JSON.stringify([card.engine?.modelSelection?.instanceId || card.engine?.providerInstanceId || null, lastAgent, card.machine != null]);
+  return JSON.stringify([card.engine?.modelSelection?.instanceId || card.engine?.providerInstanceId || null, lastAgent]);
 }
 
-export function registryAgentOf(engineKey: string | null, providers: ReadonlyArray<ServerProviderEntry> | null | undefined): string | null {
+/** `providers` is the list the thread's driver was read from, so it is the right machine's. */
+function registryAgentOf(engineKey: string | null, providers: ReadonlyArray<ServerProviderEntry> | null | undefined): string | null {
   if (engineKey !== null) {
-    const [instanceId, lastAgent, remote] = JSON.parse(engineKey) as [string | null, string | null, boolean];
-    // The provider list is this machine's: on another one the same instance id can be another agent.
-    const listed = remote ? null : providers?.find((entry) => entry.instanceId === instanceId)?.acpAgentId;
-    return listed ?? lastAgent;
+    const [instanceId, lastAgent] = JSON.parse(engineKey) as [string | null, string | null];
+    return providers?.find((entry) => entry.instanceId === instanceId)?.acpAgentId ?? lastAgent;
   }
   const agents = new Set((providers ?? []).flatMap((entry) => (entry.driver === REGISTRY_DRIVER && entry.enabled && entry.acpAgentId ? [entry.acpAgentId] : [])));
   return agents.size === 1 ? ([...agents][0] ?? null) : null;

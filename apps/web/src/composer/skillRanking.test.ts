@@ -608,6 +608,14 @@ describe("skillRanking — every harness, by harnessId", () => {
     expect(zone2).toMatchObject([{ name: "borrowed", harnessId: "aside", pluginName: "aside-kit" }]);
   });
 
+  it("keeps same-named workspace skills of two harnesses apart when the provider lists them", () => {
+    const review = (harnessId: string) => ({ name: "review", path: "/repo/." + harnessId + "/skills/review", enabled: true, scope: "repo", harnessId });
+    const merged = mergeCatalogAndProviderSkills({ catalogSkills: [], providerSkills: [review("grok"), review("claude")], providerDriver: "grok" });
+    const { zone1 } = prepareSkillsForActiveHarness(merged, "grok");
+    expect(zone1.map((skill) => [skill.source, skill.harnessId])).toEqual([["workspace", "grok"], ["workspace", "claude"]]);
+    expect(new Set(zone1.map(skillItemIdForCatalogEntry)).size).toBe(2);
+  });
+
   it("folds the rows a provider entry joins, and still finds them under every path they had", () => {
     const merged = mergeCatalogAndProviderSkills({
       catalogSkills: [
