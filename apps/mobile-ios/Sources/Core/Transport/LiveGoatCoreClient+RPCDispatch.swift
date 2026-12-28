@@ -486,6 +486,7 @@ extension LiveGoatCoreClient {
     }
 
     public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
+        defer { if isArchived { lastSideChats.forget(threadID) } }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteDeleteArchive)
         var params: [String: Any] = ["threadId": target.rawThreadID, "archived": isArchived]
         if let machine = target.remoteMachineWire { params["machine"] = machine }

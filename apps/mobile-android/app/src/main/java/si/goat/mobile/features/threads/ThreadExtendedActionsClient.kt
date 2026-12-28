@@ -24,6 +24,9 @@ interface ThreadExtendedActionsClient {
     suspend fun createSideChat(threadId: String, prompt: String? = null): Pair<CoreActionResult, String?> =
         CoreActionResult.Unavailable("Side chat is not supported.") to null
 
+    /** Null for a client that keeps no side chat in mind. */
+    val lastSideChats: LastSideChats? get() = null
+
     suspend fun rewindThreadBranch(
         threadId: String,
         targetRunId: String,

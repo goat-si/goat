@@ -2,11 +2,10 @@ package si.goat.mobile.features.inbox
 
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
-import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.detail.ThreadComposerTriggerCoordinator
+import si.goat.mobile.features.threads.resumableSideChat
 
 /** "/side ..." or "/btw ..." typed as the answer to [question] (RN `sideChatAnswer`, answer-side-chat.ts:35-56). */
 internal data class InboxSideChatCommand(val question: InboxQuestion, val prompt: String?)
@@ -40,27 +39,16 @@ internal class InboxSideChats private constructor(
     }
 
     suspend fun open(item: InboxQueueItem, prompt: String?): InboxSideChatResult {
-        val environmentId = item.environmentId.orEmpty()
-        val existing = newestSideChat(environmentId, item.threadId)
+        val key = core.threadKey(item.environmentId.orEmpty(), item.threadId)
+        val existing = actions.resumableSideChat(key)
         if (existing != null) {
             val sent = if (prompt == null) CoreActionResult.Accepted else core.sendMessage(existing, prompt)
             return refusal(sent)?.let { InboxSideChatResult.Refused(it, reasonOf(sent)) } ?: InboxSideChatResult.Opened(existing)
         }
-        val (result, created) = actions.createSideChat(core.threadKey(environmentId, item.threadId), prompt)
+        val (result, created) = actions.createSideChat(key, prompt)
         val message = refusal(result) ?: if (created.isNullOrBlank()) "Could not open side chat." else null
         return if (message == null) InboxSideChatResult.Opened(requireNotNull(created)) else InboxSideChatResult.Refused(message, reasonOf(result))
     }
-
-    private fun newestSideChat(environmentId: String, threadId: String): String? {
-        val rawParent = HostScopedThreadId.parse(threadId).threadId
-        val open = core.workspace.value.threads.filterNot { it.isArchived }.mapTo(HashSet()) { it.id }
-        return threads?.threadsListMetadata?.value?.values.orEmpty()
-            .filter { it.threadId in open && it.environmentId == environmentId && it.isSideChatOf(rawParent) }
-            .maxByOrNull { it.createdAtEpochMs ?: 0L }?.threadId
-    }
-
-    private fun ThreadListItemMetadata.isSideChatOf(rawParent: String): Boolean =
-        sideChatOfThreadId?.let { HostScopedThreadId.parse(it).threadId } == rawParent
 
     private fun reasonOf(result: CoreActionResult): String? = (result as? CoreActionResult.Rejected)?.reason
 

@@ -46,6 +46,7 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.attach.ComposerAttachText
 import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
+import si.goat.mobile.features.threads.openSideChat
 import si.goat.mobile.features.usage.ProviderSlashCommandParser
 
 class ThreadViewModel(
@@ -624,7 +625,7 @@ class ThreadViewModel(
             var shouldClearDraft = false
             try {
                 val ctx = if (records.isNotEmpty()) ComposerContextWireContext(records) else EmptyCoroutineContext
-                val (res, createdId) = withContext(ctx) { ext.createSideChat(threadId, prompt) }
+                val (res, createdId) = withContext(ctx) { ext.openSideChat(threadId, prompt) }
                 if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
                     shouldClearDraft = clearDraftOnSuccess
                     if (clearDraftOnSuccess) triggerCoordinator.clearTrackedContextRecords()
