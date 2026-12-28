@@ -279,17 +279,17 @@ fn starter(
             "This command runs inside the host it would stop (a GOAT thread or terminal), or this machine does not say. It would end with the host, so nobody would start the next one. Run it from another terminal or over SSH. Nothing was stopped.",
         );
     }
-    if let Err(why) = crate::service::windows_detached::breakaway_preflight() {
-        return refuse(
-            "cannot_outlive",
-            format!(
-                "A host started here would end with this session ({why}). Nothing was stopped."
-            ),
-        );
-    }
     let Some(program) = program else {
         return missing_program();
     };
+    if let Err(why) = crate::service::windows_detached::server_start_preflight(&program) {
+        return refuse(
+            "cannot_outlive",
+            format!(
+                "A host started here would end with this session ({why}). Nothing was stopped. To restart it, run 'goat2-host stop' and then start the host again."
+            ),
+        );
+    }
     Ok(Starter::Caller {
         installed: status["installed"] == true,
         program,
@@ -714,29 +714,32 @@ fn service_command(program: &Path, verb: &str, dir: &Path) -> Result<Value, Stri
 /// host answers (the folder can still be held for a moment).
 fn start_directly(dir: &Path, old: &HostJson, program: &Path) -> Result<(Next, u32), String> {
     let until = Instant::now() + COME_BACK;
-    let mut child: Option<std::process::Child> = None;
+    let mut server: Option<crate::update::SpawnedServer> = None;
     let mut next_try = Instant::now();
     let mut why = "it did not answer in time".to_owned();
     loop {
         if let Some(next) = next_host(dir, old) {
-            let pid = child.as_ref().map_or(0, std::process::Child::id);
+            // A task gives no pid: the host that answers after its start is the one it runs.
+            let pid = server
+                .as_ref()
+                .map_or(0, |s| s.pid().unwrap_or(next.record.pid));
             return Ok((next, pid));
         }
         let now = Instant::now();
         if now >= until {
             return Err(why);
         }
-        if let Some(running) = &mut child {
-            if let Ok(Some(status)) = running.try_wait() {
+        if let Some(running) = &mut server {
+            if let Some(status) = running.ended() {
                 why = format!(
                     "the new host ended at once ({status}), see {}",
                     dir.join("service.log").display()
                 );
-                child = None;
+                server = None;
                 next_try = now + RETRY;
             }
         } else if now >= next_try {
-            child = Some(crate::update::spawn_server(
+            server = Some(crate::update::spawn_server(
                 program,
                 dir,
                 Some(old.port),

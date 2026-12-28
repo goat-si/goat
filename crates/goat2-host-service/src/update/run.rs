@@ -215,12 +215,16 @@ fn activate(
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
         let server = &status["server"];
-        let restarts =
-            options.restart_unmanaged && server["running"] == true && server["owner"] == "service";
+        let restarts = restarts_unmanaged(options.restart_unmanaged, &status);
         // Before the launchers switch (#4763): a server this updater would start must not die
         // with it, else nothing is changed.
+        let exe = target.join(if cfg!(windows) {
+            "goat2-host.exe"
+        } else {
+            "goat2-host"
+        });
         if restarts {
-            crate::service::windows_detached::breakaway_preflight()
+            crate::service::windows_detached::server_start_preflight(&exe)
                 .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
         }
         // Until the server runs the new version, a crash or a failed restart brings the previous
@@ -239,12 +243,8 @@ fn activate(
                     format!("{installed} The running server has no pid."),
                 ));
             };
-            let exe = target.join(if cfg!(windows) {
-                "goat2-host.exe"
-            } else {
-                "goat2-host"
-            });
             let live = LiveUnmanaged {
+                exe: exe.clone(),
                 data_dir: options.data_dir.clone(),
                 port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
                     .map(|record| record.port),
@@ -280,8 +280,9 @@ fn activate(
         switched.commit();
         *activated = true;
         return Ok(format!(
-            "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
-            target.display()
+            "Installed {version} at {}; launchers updated. No service is installed for this data directory.{}",
+            target.display(),
+            still_running(server, version)
         ));
     }
     if service_is_current(&status, &options.prefix, target, version) {
@@ -408,6 +409,25 @@ fn activate(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()
     ))
+}
+
+/// What to add when the update left a server of another version running: "installed" alone reads as if that
+/// server were updated too.
+pub(super) fn still_running(server: &serde_json::Value, version: &str) -> String {
+    match server["version"].as_str() {
+        Some(old) if server["running"] == true && old.trim() != version.trim() => format!(
+            " The running server is still {old}; run 'goat2 host restart' to move it to {version}."
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Whether an update may restart the server status ([crate::service::status_for_update]) names: one that runs
+/// without a service manager, when the caller allows it.
+#[must_use]
+pub fn restarts_unmanaged(allowed: bool, status: &serde_json::Value) -> bool {
+    let server = &status["server"];
+    allowed && server["running"] == true && server["owner"] == "service"
 }
 
 pub(super) fn service_is_current(
@@ -680,16 +700,58 @@ pub fn restart_unmanaged_with(
     Err(format!("Stopped the old server but {why}.{fallback}"))
 }
 
+/// A server [spawn_server] started.
+pub(crate) enum SpawnedServer {
+    Child(std::process::Child),
+    /// The one-shot Windows task that runs it ([crate::service::windows_detached::start_server_task]).
+    Task(String),
+}
+
+impl SpawnedServer {
+    /// Its process, where this process started it.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Child(child) => Some(child.id()),
+            Self::Task(_) => None,
+        }
+    }
+
+    /// How it ended, once it did.
+    pub(crate) fn ended(&mut self) -> Option<String> {
+        use crate::service::windows_detached::{TaskEnd, task_end};
+        match self {
+            Self::Child(child) => child
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|status| status.to_string()),
+            Self::Task(name) => matches!(
+                task_end(&crate::service::task::ProcessRunner, name),
+                Ok(TaskEnd::Ended | TaskEnd::Absent)
+            )
+            .then(|| format!("task {name}")),
+        }
+    }
+}
+
 /// Starts `exe serve` for `data_dir`, detached from this process, its output appended to `service.log`. With
-/// `scrub` it gets none of the host identity variables this process may have inherited.
+/// `scrub` it gets none of the host identity variables this process may have inherited. Where a Windows job
+/// keeps every process started from here, it runs as a one-shot task instead (#5892).
 pub(crate) fn spawn_server(
     exe: &Path,
     data_dir: &Path,
     port: Option<u16>,
     scrub: bool,
-) -> Result<std::process::Child, String> {
+) -> Result<SpawnedServer, String> {
+    use crate::service::windows_detached as detached;
     use std::process::{Command, Stdio};
     let log = data_dir.join("service.log");
+    if detached::breakaway_preflight().is_err() {
+        let runner = crate::service::task::ProcessRunner;
+        return detached::start_server_task(&runner, exe, data_dir, port, &log)
+            .map(|task| SpawnedServer::Task(task.name))
+            .map_err(|e| format!("could not start {}: {e}", exe.display()));
+    }
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -720,20 +782,24 @@ pub(crate) fn spawn_server(
     // this process's Job Object when the job allows it (see
     // crate::service::windows_detached::spawn_with_breakaway_fallback).
     #[cfg(windows)]
-    let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
+    let spawned = detached::spawn_detached_checked(&mut cmd);
     #[cfg(not(windows))]
     let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
-    spawned.map_err(|e| format!("could not start {}: {e}", exe.display()))
+    spawned
+        .map(SpawnedServer::Child)
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))
 }
 
 pub(super) struct LiveUnmanaged {
+    /// The new version's program.
+    exe: PathBuf,
     data_dir: PathBuf,
     port: Option<u16>,
 }
 
 impl UnmanagedHost for LiveUnmanaged {
     fn preflight(&self) -> Result<(), String> {
-        crate::service::windows_detached::breakaway_preflight()
+        crate::service::windows_detached::server_start_preflight(&self.exe)
     }
     fn busy_threads(&self) -> Result<u64, String> {
         crate::host_process::service_busy_threads(&self.data_dir)

@@ -327,6 +327,7 @@ export const DESKTOP_TEXT_EN = {
   updateDiagnostic76: "Refusing to launch unsupported desktop update artifact type for {v1}.",
   updateDiagnostic77: "Failed to open verified desktop update installer: {v1}",
   updateWindowsLeftover: "A folder from an earlier update is in the way: {path}. Move it somewhere else, then install the update again.",
+  updateWindowsNotStarted: "GOAT could not start the update: {reason}. Your installed version was not changed.",
   windowMenu: "Window",
   keepOnTop: "Keep on Top",
   updateArtifactUrlInvalid: "Update manifest artifact URL is invalid.",

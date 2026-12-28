@@ -276,6 +276,8 @@ fn the_one_shot_task_runs_the_command_once_and_is_never_stopped_by_task_schedule
 #[derive(Default)]
 struct Scheduler {
     calls: RefCell<Vec<String>>,
+    /// The task each schtasks verb named.
+    names: RefCell<Vec<String>>,
     xml: RefCell<Option<String>>,
     sweep: RefCell<Option<String>>,
     identity_fails: bool,
@@ -330,7 +332,8 @@ impl Runner for Scheduler {
         }
         assert_eq!(program, "schtasks.exe");
         self.calls.borrow_mut().push(args[0].to_owned());
-        assert_eq!(args[1..3], ["/TN", "\\goat2-auto-update-1-2"]);
+        assert_eq!(args[1], "/TN");
+        self.names.borrow_mut().push(args[2].to_owned());
         match args[0] {
             "/Create" => {
                 let file = args[args.iter().position(|a| *a == "/XML").unwrap() + 1];
@@ -383,6 +386,7 @@ fn the_one_shot_task_is_registered_then_started_and_confirmed_by_exit_codes_only
         *scheduler.calls.borrow(),
         ["identity", "sweep", "/Create", "/Run"]
     );
+    assert_eq!(*scheduler.names.borrow(), [NAME, NAME]);
     let xml = scheduler.xml.borrow().clone().unwrap();
     assert!(xml.contains("<UserId>DESKTOP\\김</UserId>"));
     let log = dir.path().join("auto-update.log");
@@ -441,6 +445,84 @@ fn a_refused_registration_starts_nothing_and_leaves_no_task() {
     };
     assert!(start(&scheduler, dir.path()).is_err());
     assert_eq!(*scheduler.calls.borrow(), ["identity"]);
+}
+
+/// #5892: on some PCs explorer.exe's own job allows no breakaway, so no terminal can start a server that
+/// leaves it. Task Scheduler can, and is asked only then.
+#[test]
+fn a_server_that_cannot_leave_the_job_may_start_as_a_task() {
+    assert_eq!(start_preflight_with(Ok(()), || unreachable!()), Ok(()));
+    let kept = || probe_verdict(Ok(true));
+    assert_eq!(start_preflight_with(kept(), || Ok(())), Ok(()));
+    let refused = start_preflight_with(kept(), || Err("refused by policy".into())).unwrap_err();
+    assert!(refused.contains("stays inside a Windows job"), "{refused}");
+    assert!(refused.contains("refused by policy"), "{refused}");
+    // The person may already be in a terminal, and every one of theirs is in that job.
+    assert!(!refused.contains("from a terminal"), "{refused}");
+}
+
+#[test]
+fn the_start_check_runs_a_harmless_command_and_leaves_no_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |scheduler: &Scheduler, answered: bool| {
+        prove_task_start(
+            scheduler,
+            Path::new(&exe()),
+            dir.path(),
+            Duration::from_millis(1),
+            |_| answered,
+        )
+    };
+    let ended = || Scheduler {
+        state: Some((Some(0), "3 1 0".into())),
+        ..Scheduler::default()
+    };
+    let scheduler = ended();
+    assert_eq!(check(&scheduler, true), Ok(()));
+    assert_eq!(
+        *scheduler.calls.borrow(),
+        ["identity", "sweep", "/Create", "/Run", "state", "/Delete"]
+    );
+    let names = scheduler.names.borrow().clone();
+    assert!(names[0].starts_with("\\goat2-start-check-"), "{names:?}");
+    assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
+    let xml = scheduler.xml.borrow().clone().unwrap();
+    assert!(xml.contains("&quot;version&quot;</Arguments>"), "{xml}");
+    // It ran without an answer, never ended, or could not be registered: no proof.
+    assert!(check(&ended(), false).is_err());
+    let running = Scheduler {
+        state: Some((Some(0), "4 1 267009".into())),
+        ..Scheduler::default()
+    };
+    assert!(check(&running, true).unwrap_err().contains("in time"));
+    assert_eq!(running.calls.borrow().last().unwrap(), "/Delete");
+    let refused = Scheduler {
+        create_code: Some(1),
+        ..Scheduler::default()
+    };
+    assert!(check(&refused, true).is_err());
+}
+
+#[test]
+fn the_server_task_serves_the_same_folder_and_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler::default();
+    let log = dir.path().join("service.log");
+    let task = start_server_task(
+        &scheduler,
+        Path::new(&exe()),
+        Path::new("C:\\Users\\김\\.goat2"),
+        Some(4123),
+        &log,
+    )
+    .unwrap();
+    assert!(task.confirmed);
+    assert!(task.name.starts_with("\\goat2-server-"), "{}", task.name);
+    let xml = scheduler.xml.borrow().clone().unwrap();
+    assert!(
+        xml.contains("&quot;serve&quot; &quot;--data-dir&quot; &quot;C:\\Users\\김\\.goat2&quot; &quot;--port&quot; &quot;4123&quot;</Arguments>"),
+        "{xml}"
+    );
 }
 
 #[test]

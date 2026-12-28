@@ -24,18 +24,19 @@ pub(crate) enum UpdaterPlacement {
 /// a service whose main process is not this host). Otherwise, or when that cannot be read, the
 /// update is refused.
 ///
-/// On Windows a host that runs as a scheduled task (`windows_task`) is inside the task's Job Object,
+/// On Windows a host that runs as a scheduled task (`windows_job`) is inside the task's Job Object,
 /// which refuses breakaway: the updater runs as a one-shot task of its own (the counterpart of the
-/// transient unit). Any other host starts it directly in its own process group
+/// transient unit). So does a host in any other job a process cannot leave (a server that itself runs as a
+/// one-shot task, or explorer.exe's job on some PCs, #5892). Any other host starts it directly in its own process group
 /// ([super::super::windows_detached::spawn_detached]).
 pub(crate) fn updater_placement(
     linux: bool,
-    windows_task: bool,
+    windows_job: bool,
     user_manager: bool,
     systemd_run: bool,
     containment: impl FnOnce() -> Containment,
 ) -> UpdaterPlacement {
-    if windows_task {
+    if windows_job {
         return UpdaterPlacement::TransientTask;
     }
     if !linux {
@@ -56,7 +57,7 @@ pub(super) fn placement_here(
 ) -> UpdaterPlacement {
     updater_placement(
         cfg!(target_os = "linux"),
-        in_windows_service_task(),
+        in_windows_service_task() || super::super::windows_detached::breakaway_preflight().is_err(),
         bus_env.is_some(),
         which("systemd-run").is_some(),
         || {
