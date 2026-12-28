@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Ir para o painel ao lado",
   "shortcuts.help.builtin.forceReload": "Forçar recarregamento",
   "shortcuts.help.builtin.newLine": "Inserir nova linha",
+  "shortcuts.help.builtin.panelZoom": "Zoom na aba ativa do navegador ou do artefato",
   "shortcuts.help.builtin.reload": "Recarregar",
   "shortcuts.help.builtin.resetZoom": "Tamanho real",
   "shortcuts.help.builtin.sendPrompt": "Enviar prompt",

@@ -5,7 +5,7 @@ import {
   ProviderInstanceId,
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { createModelSelection } from "./model.ts";
+import { createModelSelection } from "@goat2/client/runtime/shared/model";
 import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
@@ -14,7 +14,7 @@ import {
   resolveSendEnvMode,
   resolveWorktreeCleanup,
 } from "./projectSettings.ts";
-import { applyServerSettingsPatch } from "./serverSettings.ts";
+import { applyServerSettingsPatch } from "@goat2/client/runtime/shared/serverSettings";
 
 const projectId = ProjectId.make("project-a");
 const otherProjectId = ProjectId.make("project-b");

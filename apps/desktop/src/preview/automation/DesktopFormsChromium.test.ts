@@ -47,6 +47,9 @@ const pages = (cross: string, sameSite: string, claimed: string): Record<string,
       }
       host.addEventListener("change", (e) => { window.composed = (window.composed || 0) + (e.composed ? 1 : 0); });
     </script>`,
+  "/steps": `<!doctype html><script>${TRACKED}</script>
+    <form><input id="mail" type="email" name="identifier"><input id="pw" type="password" name="password"></form>
+    <script>track(mail, "mail"); track(pw, "pw");</script>`,
   "/outer": `<!doctype html><style>body{margin:0}iframe{position:absolute;left:50px;top:60px;width:400px;height:300px;border:5px solid}</style>
     <iframe id="f" src="${cross}/inner"></iframe>`,
   "/inner": `<!doctype html><style>body{margin:0}</style>
@@ -200,6 +203,30 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await evaluate("changes.p"), "pw-3");
   });
 
+  it("types only the username while the page keeps its password field out of sight", async () => {
+    const login = { username: "jun", password: "pw-1" };
+    const hidden = ["pw.style.display = 'none'", "pw.style.visibility = 'hidden'", "pw.setAttribute('aria-hidden', 'true')", "pw.style.cssText = 'position:fixed;width:0;height:0;border:0;padding:0'", "pw.style.cssText = 'position:absolute;left:-9999px'", "pw.style.opacity = '0'", "const box = document.createElement('div'); box.style.opacity = '0'; pw.before(box); box.append(pw); 1"];
+    for (const hide of hidden) {
+      await open("/steps");
+      await evaluate(hide);
+      for (const target of [undefined, await nodeId("mail")]) {
+        assert.deepEqual(await helpers.fillLoginFields(TAB, target, login, origin), { delivery: "partial", filledFields: ["username"] }, hide);
+        assert.deepEqual(await evaluate("[changes.mail, pw.value, changes.pw ?? null]"), ["jun", "", null], hide);
+      }
+      // The next step shows it.
+      await evaluate("pw.removeAttribute('style'); pw.removeAttribute('aria-hidden')");
+      assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "ok");
+      assert.equal(await evaluate("changes.pw"), "pw-1");
+    }
+    // A form that is hidden as a whole, or a password field that was named, is filled as before.
+    await open("/steps");
+    await evaluate("document.forms[0].style.display = 'none'");
+    assert.deepEqual(await helpers.fillLoginFields(TAB, undefined, login, origin), { delivery: "complete", filledFields: ["username", "password"] });
+    await open("/steps");
+    await evaluate("pw.style.display = 'none'");
+    assert.deepEqual(await helpers.fillLoginFields(TAB, await nodeId("pw"), login, origin), { delivery: "complete", filledFields: ["username", "password"] });
+  });
+
   it("fills a frame only when its real origin matches, whatever the frame's scripts claim", async () => {
     const frameId = await openFrame();
     const target = await nodeId("pw", frameId);
@@ -309,6 +336,50 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uploads through a button that lies under a sticky header, and through none a banner keeps covered", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
+    try {
+      const file = join(dir, "photo.png");
+      await writeFile(file, "x");
+      const bar = '<div id="bar" style="position:fixed;top:0;left:0;right:0;height:90px;z-index:9;background:#ccc"></div>';
+      await open("/covered");
+      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}<div style="height:3000px"></div>'); pick.parentElement.style.cssText = "position:absolute;top:1000px;left:0"; scrollTo(0, 1010)`);
+      assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "occluded_by_sticky");
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+      assert.equal(await evaluate("picked"), "photo.png");
+      // At the top of the page there is nowhere to scroll to.
+      await open("/covered");
+      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}')`);
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "scrolled_occluded");
+      assert.equal(await evaluate("window.picked"), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts a sticky header of the parent page over an iframe as covering it", async () => {
+    const frameId = await openFrame();
+    const target = await nodeId("pick", frameId);
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;top:0;left:0;right:0;height:200px;z-index:9"></div>')`);
+    assert.equal(await helpers.probeClickTarget(TAB, target, { frameId, point: { x: 135, y: 105 } }), "occluded");
+  });
+
+  it("finds the elements of an iframe a transform scales where the page draws them", async () => {
+    await openFrame();
+    for (const transform of ["scale(0.5)", "scale(1.5, 0.75)", "none"]) {
+      // Chrome sends a click to the frame that was drawn there last, so the new place is drawn first.
+      await evaluate(`f.style.transformOrigin = "0 0"; f.style.transform = "${transform}"; new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))`);
+      const frameId = ((await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("f") })) as { node: { frameId: string } }).node.frameId;
+      await evaluate("window.hits = 0; pick.onclick = () => { hits += 1; }; 1", frameId);
+      const { quads } = (await router.sendForFrame(TAB, page, "DOM.getContentQuads", { backendNodeId: await nodeId("pick", frameId) }, frameId)) as { quads: number[][] };
+      const [left = 0, top = 0, right = 0, , , bottom = 0] = quads[0] ?? [];
+      // The upper left and lower right corners of the button: a wrong scale misses one of them.
+      for (const [x, y] of [[left + 3, top + 3], [right - 3, bottom - 3]] as const)
+        for (const type of ["mousePressed", "mouseReleased"]) await page.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      assert.equal(await evaluate("hits", frameId), 2, transform);
     }
   });
 

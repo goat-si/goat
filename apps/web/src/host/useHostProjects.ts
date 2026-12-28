@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "./HostProvider.tsx";
-import type { MachineProjectsFeed, ProjectsFeed } from "./client.ts";
+import type { MachineProjectsFeed, ProjectsFeed } from "@goat2/client";
 
 /** The projects feed with whether the host has answered it: until then an empty list says nothing about its projects. */
 export interface HostProjectsFeed extends ProjectsFeed {

@@ -1,7 +1,7 @@
 // The question before a hazardous terminal paste, in Chromium with the real drawer, Ghostty surface and demo host:
 // Cancel has the focus, nothing is sent before an answer, and the terminal has the focus again afterwards.
 import { ThreadId } from "@goat2/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";

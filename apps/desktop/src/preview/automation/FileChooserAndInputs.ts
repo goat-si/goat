@@ -1,7 +1,7 @@
 // B6: Deterministic Page.fileChooserOpened interception for non-input file upload triggers,
 // editable target classification, and owner-realm specialized <input> value setting.
 import { deadlineClock } from "./AutomationPort.ts";
-import { probeClickTargetAcrossFrames, readTopFrameId, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { probeClickTargetAcrossFrames, readTopFrameId, scrollClearOfStickyInIsolatedWorld, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
 export interface FileChooserSession {
@@ -44,6 +44,9 @@ const SPECIALIZED_INPUT_TYPES: ReadonlySet<string> = new Set([
   "color",
   "range",
 ]);
+
+/** <input> types no text can be typed into. */
+const TEXTLESS_INPUT_TYPES: ReadonlySet<string> = new Set(["button", "submit", "reset", "checkbox", "radio", "file", "image", "hidden"]);
 
 function quadCenter(raw: unknown): { readonly x: number; readonly y: number } | null {
   if (!Array.isArray(raw) || raw.length < 8) return null;
@@ -215,10 +218,15 @@ export async function uploadViaFileChooserIntercept(
     const initial = await readCenter();
     if (initial && (await hitTest(initial)) === "occluded") return "occluded";
     await session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: triggerBackendNodeId }).catch(() => undefined);
-    const center = await readCenter();
+    let center = await readCenter();
     if (!center) return "field_mismatch";
-    const landing = await hitTest(center);
-    if (landing === "occluded") return "scrolled_occluded";
+    let landing = await hitTest(center);
+    if (landing === "occluded_by_sticky" && timeLeft(TRIGGER_PROBE_TIMEOUT_MS) > 0) {
+      await scrollClearOfStickyInIsolatedWorld(session.send, { backendNodeId: triggerBackendNodeId, ...inFrame }).catch(() => undefined);
+      center = (await readCenter()) ?? center;
+      landing = await hitTest(center);
+    }
+    if (landing === "occluded" || landing === "occluded_by_sticky") return "scrolled_occluded";
     if (landing === "not_in_viewport") return "scrolled_not_in_viewport";
 
     interface ChooserEvent {
@@ -342,6 +350,7 @@ const RICH_EDITOR_SELECTOR =
 
 /**
  * Read-only editable target classification (zero mutation, zero ledger reservation).
+ * "field_mismatch" for a control that takes no text: a button or checkbox, a disabled or read-only field, plain content.
  * Distinguishes specialized HTML inputs (`date`/`time`/`color`/`range`/etc.), rich editors
  * (`contenteditable` and the editors in RICH_EDITOR_SELECTOR), native `<textarea>`, and native `<input>`.
  */
@@ -358,13 +367,11 @@ export async function classifyEditableInputViaCdp(
       const tag = (node.nodeName ?? "").toUpperCase();
       if (tag === "INPUT") {
         const inputType = (getAttr(node.attributes, "type") ?? "text").toLowerCase();
-        if (SPECIALIZED_INPUT_TYPES.has(inputType)) {
-          if (getAttr(node.attributes, "disabled") !== null || getAttr(node.attributes, "readonly") !== null) {
-            return "field_mismatch";
-          }
-          return "specialized";
+        if (TEXTLESS_INPUT_TYPES.has(inputType) || getAttr(node.attributes, "disabled") !== null || getAttr(node.attributes, "readonly") !== null) {
+          return "field_mismatch";
         }
-        return "native_input";
+        if (SPECIALIZED_INPUT_TYPES.has(inputType)) return "specialized";
+        // Falls through: only the page knows a type or state set by script, and a disabled <fieldset> around the field.
       }
       const ce = getAttr(node.attributes, "contenteditable");
       if (ce !== null && ce.toLowerCase() !== "false") return "rich_editor";
@@ -393,18 +400,24 @@ export async function classifyEditableInputViaCdp(
       const el = this;
       if (!el || el.nodeType !== 1) return "native_input";
       const tag = (el.tagName || "").toUpperCase();
+      const locked = (field) => Boolean(field.disabled || field.readOnly || (typeof field.matches === "function" && field.matches(":disabled")));
+      const textless = ${JSON.stringify([...TEXTLESS_INPUT_TYPES])};
       // An <input> inside an editor is one of its own controls (a search box), never the text surface.
       if (tag === "INPUT") {
         const t = (el.type || "text").toLowerCase();
-        if (t === "date" || t === "time" || t === "datetime-local" || t === "month" || t === "week" || t === "color" || t === "range") {
-          return (el.disabled || el.readOnly) ? "field_mismatch" : "specialized";
-        }
-        return "native_input";
+        if (locked(el) || textless.includes(t)) return "field_mismatch";
+        return ${JSON.stringify([...SPECIALIZED_INPUT_TYPES])}.includes(t) ? "specialized" : "native_input";
       }
       if (el.isContentEditable) return "rich_editor";
       if (typeof el.closest === "function" && el.closest(${JSON.stringify(RICH_EDITOR_SELECTOR)})) return "rich_editor";
-      if (tag === "TEXTAREA") return "native_textarea";
-      return "native_input";
+      if (tag === "TEXTAREA") return locked(el) ? "field_mismatch" : "native_textarea";
+      // What draws its own text surface, or puts the caret into the one field it holds, takes the text after a click.
+      if (tag === "CANVAS" || tag === "IFRAME" || tag.includes("-") || el.ownerDocument?.designMode === "on") return "native_input";
+      if (typeof el.matches === "function" && el.matches('[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return "native_input";
+      const fields = tag === "LABEL" ? [el.control] : typeof el.querySelectorAll === "function" ? [...el.querySelectorAll('input:not([type="hidden"]),textarea,[contenteditable]')] : [];
+      const field = fields.length === 1 ? fields[0] : null;
+      if (!field || locked(field)) return "field_mismatch";
+      return field.isContentEditable || field.tagName === "TEXTAREA" || (field.tagName === "INPUT" && !textless.includes(field.type)) ? "native_input" : "field_mismatch";
     }`;
     const res = (await session.send("Runtime.callFunctionOn", {
       objectId,

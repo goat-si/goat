@@ -6,6 +6,7 @@ import "../../i18n/groups/artifactOffline.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { ARTIFACT_SHELL_PATH, attachHostedDocument } from "../ArtifactFrame.tsx";
 import { previewMarkdown, svgDataUrl } from "../artifactPresentation.ts";
+import type { ZoomDirection } from "../artifactZoom.ts";
 import type { SavedCopy } from "./offlineCopies.ts";
 import "../artifacts.css";
 
@@ -18,16 +19,16 @@ export function offlineDocument(html: string): string {
   return doctype + NO_BRIDGE + html.slice(doctype.length);
 }
 
-function OfflineFrame({ copy }: { readonly copy: SavedCopy }) {
+function OfflineFrame({ copy, onZoom }: { readonly copy: SavedCopy; readonly onZoom: ((direction: ZoomDirection) => void) | undefined }) {
   const t = useWebT();
   const [failed, setFailed] = useState(false);
   // Listens from the moment the frame is in the page, before its document can say that it is ready.
-  const attach = (iframe: HTMLIFrameElement | null) => (iframe ? attachHostedDocument(iframe, Promise.resolve(offlineDocument(copy.text)), () => setFailed(true)) : undefined);
+  const attach = (iframe: HTMLIFrameElement | null) => (iframe ? attachHostedDocument(iframe, Promise.resolve(offlineDocument(copy.text)), () => setFailed(true), onZoom) : undefined);
   if (failed) return <div className="artifact-frame-empty" role="alert">{t("artifactOffline.unreadable")}</div>;
   return <iframe ref={attach} className="artifact-frame" data-offline-frame="" data-shown="true" title={copy.entry.title} sandbox="allow-scripts allow-forms" allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} referrerPolicy="no-referrer" src={ARTIFACT_SHELL_PATH} />;
 }
 
-export function OfflineArtifactReader({ copy, renderMarkdown, actions }: { readonly copy: SavedCopy; readonly renderMarkdown: (text: string) => ReactNode; readonly actions?: ReactNode }) {
+export function OfflineArtifactReader({ copy, renderMarkdown, actions, onZoom }: { readonly copy: SavedCopy; readonly renderMarkdown: (text: string) => ReactNode; readonly actions?: ReactNode; readonly onZoom?: ((direction: ZoomDirection) => void) | undefined }) {
   const t = useWebT();
   const locale = useWebLocale();
   const { entry, text } = copy;
@@ -41,7 +42,7 @@ export function OfflineArtifactReader({ copy, renderMarkdown, actions }: { reado
         {actions}
       </div>
       <div className="artifact-viewer-body" data-artifact-body="preview" data-artifact-kind={entry.kind} tabIndex={-1}>
-        {entry.kind === "html" ? <div className="artifact-frame-stack"><OfflineFrame key={entry.key + entry.version} copy={copy} /></div>
+        {entry.kind === "html" ? <div className="artifact-frame-stack"><OfflineFrame key={entry.key + entry.version} copy={copy} onZoom={onZoom} /></div>
           : entry.kind === "svg" ? <div className="artifact-viewer-scroll"><img className="artifact-offline-drawing" alt={entry.title} src={svgDataUrl(text)} /></div>
           : markdown !== null ? <div className="artifact-viewer-scroll" data-artifact-text="">{renderMarkdown(markdown)}</div>
           : <div className="artifact-viewer-scroll"><pre data-artifact-text="">{text}</pre></div>}

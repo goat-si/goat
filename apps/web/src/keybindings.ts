@@ -20,7 +20,7 @@ import {
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
 import { isElectron } from "./electronEnv";
 import { isFileTreeFocused, isFileViewFocused } from "./lib/fileViewFocus";
 import { isBotChatFocused } from "./lib/botChatFocus";
@@ -29,7 +29,7 @@ import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
 
-export type { ShortcutModifierStateLike } from "@goat2/shared/keybindings";
+export type { ShortcutModifierStateLike } from "@goat2/client/runtime/shared/keybindings";
 export function shortcutKeyFromEvent(
   event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
   platform: string,

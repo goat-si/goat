@@ -20,8 +20,14 @@ import type { EvalTok } from "./evaluateGuardTokenizer.ts";
 
 type Toks = ReadonlyArray<EvalTok>;
 
-/** APIs that open a connection, and `Proxy`, whose traps hand out whatever they wrap under another name. */
-const NETWORK_APIS: ReadonlySet<string> = new Set(["fetch", "XMLHttpRequest", "sendBeacon", "WebSocket", "EventSource", "Proxy"]);
+/**
+ * APIs that open a connection or run code outside the guarded page (no rule here reads a worker's text), and `Proxy`,
+ * whose traps hand out whatever they wrap under another name.
+ */
+const NETWORK_APIS: ReadonlySet<string> = new Set([
+  "fetch", "XMLHttpRequest", "sendBeacon", "WebSocket", "EventSource", "Proxy",
+  "Worker", "SharedWorker", "serviceWorker", "RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport",
+]);
 const ELEMENT_FACTORIES: ReadonlySet<string> = new Set(["createElement", "createElementNS"]);
 /** Methods that copy, list or inherit the properties of the object they are given. */
 const HOST_READERS: ReadonlySet<string> = new Set([

@@ -36,7 +36,7 @@ export function startContentOf(threads: Readonly<Record<string, { readonly lines
 export function preloadStartContent(client: Pick<HostClient, "getSnapshot">, state: Pick<UiState, "mode" | "threadId">): Promise<unknown> | null {
   const { html, visuals } = startContentOf(client.getSnapshot().state.threads, state);
   const loads = [
-    ...(html ? [import("@goat2/shared/markdownHtmlParser").then((m) => m.loadMarkdownHtmlParser())] : []),
+    ...(html ? [import("../lib/markdown/markdownHtmlParser.ts").then((m) => m.loadMarkdownHtmlParser())] : []),
     ...(visuals ? [import("../timeline/deferredTimelineParts.tsx").then((m) => Promise.all(m.TIMELINE_VISUAL_PARTS.map((part) => part.preload())))] : []),
   ];
   return loads.length === 0 ? null : Promise.all(loads);

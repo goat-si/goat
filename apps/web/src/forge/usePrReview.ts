@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { PullRequestDiffRevision, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewVerdict } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { sameReviewRevision, usePullRequestReviewStore, type PendingReviewComment } from "../components/pullRequest/pullRequestReviewStore";
 import type { PullRequestReviewControls } from "../components/pullRequest/PullRequestReviewContext";
 import type { ForgePort } from "./forgePort.ts";

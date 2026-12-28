@@ -151,6 +151,16 @@ async fn connect(url: &str) -> Socket {
     tokio_tungstenite::connect_async(url).await.unwrap().0
 }
 
+/// As a browser on another device: a proxy on this computer passed the request on.
+async fn connect_remote(url: &str) -> Socket {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "100.64.0.2".parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
 async fn write(ws: &mut Socket, value: Value) {
     ws.send(ClientMessage::Text(value.to_string().into()))
         .await
@@ -422,7 +432,7 @@ async fn client_ws_zstd_negotiates_compresses_bulk_and_bypasses_command_results(
     let (_dir, url) = serve_with(None, false).await;
 
     // 1. Dict match grants client_ws.zstd/1 + dict:<sha256-16> and compresses bulk thread replay frames.
-    let mut ws = connect(&url).await;
+    let mut ws = connect_remote(&url).await;
     let reply = negotiate(&mut ws, &[CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP]).await;
     assert_eq!(
         reply["granted"],
@@ -521,7 +531,7 @@ async fn client_ws_zstd_negotiates_compresses_bulk_and_bypasses_command_results(
     assert_eq!(close_code(&mut ws).await, CloseCode::Size);
 
     // 4. Dictionary hash mismatch falls back cleanly to identity UTF-8 JSON (0 binary frames).
-    let mut mismatch_ws = connect(&url).await;
+    let mut mismatch_ws = connect_remote(&url).await;
     let reply = negotiate(
         &mut mismatch_ws,
         &[CLIENT_WS_ZSTD_CAP, "dict:0000000000000000"],
@@ -760,4 +770,20 @@ async fn pings_are_answered_and_the_last_output_comes_before_the_numbered_end() 
             assert!(end.get("finalSeq").is_none());
         }
     }
+}
+
+#[tokio::test]
+async fn only_a_remote_client_gets_compressed_frames() {
+    use crate::terminal::ws::binary::TERMINAL_WS_BINARY_CAP;
+    use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP};
+    let (_dir, url) = serve_with(None, false).await;
+    let offer = [
+        CLIENT_WS_ZSTD_CAP,
+        CLIENT_WS_ZSTD_DICT_CAP,
+        TERMINAL_WS_BINARY_CAP,
+    ];
+    let local = negotiate(&mut connect(&url).await, &offer).await;
+    assert_eq!(local["granted"], json!([TERMINAL_WS_BINARY_CAP]));
+    let remote = negotiate(&mut connect_remote(&url).await, &offer).await;
+    assert_eq!(remote["granted"], json!(offer));
 }

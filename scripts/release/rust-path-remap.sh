@@ -32,7 +32,4 @@ else
   echo "CXXFLAGS=${CXXFLAGS:+$CXXFLAGS }${c_prefix_flags}" >> "$GITHUB_ENV"
 fi
 
-# Smaller unwind tables for the targets that have them (the job's RUST_TARGET; nothing for the others).
-. "$(dirname "${BASH_SOURCE[0]}")/unwind-flags.sh"
-unwind="$(unwind_flags_for "${RUST_TARGET:-}")"
-echo "RUSTFLAGS=$flags${unwind:+ $unwind}" >> "$GITHUB_ENV"
+echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"

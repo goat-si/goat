@@ -6784,6 +6784,51 @@
         }
       ]
     },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
+    },
     "PreviewFrameSurface": {
       "description": "Which live surface a `subscribe_preview_frames` or live-view control frame targets.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
       "enum": [
@@ -13480,6 +13525,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "frameCap": {
+          "$ref": "#/$defs/PreviewFrameCap",
+          "description": "Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop\ncomputer-use frames ignore it, and so does a host before it."
+        },
         "frameIntervalMs": {
           "format": "uint32",
           "maximum": 60000,
@@ -13491,8 +13540,9 @@
           "description": "The thread's machine when it runs on another one: this host subscribes there and relays\nits frames (host status `remotePreview`), latest-only, with that machine's Pause,\nPrivate and Stop applied before any queued picture. A host before it refuses the field."
         },
         "maxWidth": {
+          "description": "Above 960 only together with `frameCap`; without it the host clamps to 960.",
           "format": "uint32",
-          "maximum": 960,
+          "maximum": 1920,
           "minimum": 16,
           "type": "integer"
         },

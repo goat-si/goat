@@ -20,7 +20,7 @@ import {
   checkCdpExtensionOriginBarrier,
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
-import type { HumanYieldManager } from "./humanYield.ts";
+import { expectedInputEchoes, type HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -443,11 +443,15 @@ export async function executeSendCommandLocked(
     tab.url,
     method,
     params,
+    // An iframe target's id is the id of the frame it holds.
+    target.sessionId === undefined
+      ? runtime.mainFrameId
+      : (runtime.childSessions.get(target.sessionId)?.targetId ?? null),
   );
 
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
-    await ctx.humanYield.setAgentInputWindow(tabId, true);
+    await ctx.humanYield.setAgentInputWindow(tabId, true, expectedInputEchoes(method, params));
   }
 
   try {

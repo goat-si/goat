@@ -16,7 +16,7 @@ import {
   type ServerSettingsPatch,
   type UnifiedSettings,
 } from "@goat2/contracts";
-import { resolveModelPreferences } from "@goat2/shared/serverSettings";
+import { resolveModelPreferences } from "@goat2/client/runtime/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
 import { AsyncResult, Atom } from "effect/reactivity";

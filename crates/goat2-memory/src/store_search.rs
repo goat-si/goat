@@ -58,10 +58,25 @@ impl MemoryStore {
             .collect()
     }
 
-    /// Rebuilds `.index/fts.sqlite` from scratch from all Markdown files and virtual episodic views.
+    /// Rebuilds `.index/fts.sqlite` from scratch from all Markdown files and virtual episodic views. The
+    /// Rebuild action; everything else uses [Self::refresh_index].
     pub fn rebuild_index(&mut self) -> Result<MemoryRebuildIndexResult, MemoryError> {
+        let docs = self.load_index_docs()?;
+        let built = self.index.rebuild(&docs)?;
+        Ok(self.index_result(built))
+    }
+
+    /// Brings `.index/fts.sqlite` in line with the files, writing only what differs. Ends with the same
+    /// content as [Self::rebuild_index], and rebuilds when the index is missing or damaged.
+    pub fn refresh_index(&mut self) -> Result<MemoryRebuildIndexResult, MemoryError> {
+        let docs = self.load_index_docs()?;
+        let refreshed = self.index.refresh(&docs)?;
+        Ok(self.index_result(refreshed))
+    }
+
+    fn load_index_docs(&self) -> Result<Vec<IndexDoc>, MemoryError> {
         let searchable = self.load_searchable_docs()?;
-        let index_docs: Vec<IndexDoc> = searchable
+        Ok(searchable
             .into_iter()
             .map(|d| IndexDoc {
                 bytes: d.content.len() as u64,
@@ -71,14 +86,18 @@ impl MemoryStore {
                 updated_at: d.updated_at,
                 content: d.content,
             })
-            .collect();
-        let (indexed_files, duration_ms) = self.index.rebuild(&index_docs)?;
-        let index_state = self.index.state();
-        Ok(MemoryRebuildIndexResult {
+            .collect())
+    }
+
+    fn index_result(
+        &mut self,
+        (indexed_files, duration_ms): (u32, u64),
+    ) -> MemoryRebuildIndexResult {
+        MemoryRebuildIndexResult {
             indexed_files,
             duration_ms,
-            index_state,
-        })
+            index_state: self.index.state(),
+        }
     }
 
     /// Snapshots all searchable Markdown chunks for unlocked out-of-band semantic embedding.

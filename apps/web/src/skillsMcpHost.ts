@@ -16,7 +16,7 @@ import { requestSignInReconcile } from "./auth/signInReconcile.ts";
 import type { HostClient } from "./host/client.ts";
 import type { CommandResult } from "./host/wire.ts";
 import { useHostCapability } from "./host/hostCapabilityHook.ts";
-import { newId } from "./host/client.ts";
+import { newId } from "@goat2/client";
 import { useLatestRef } from "./lib/useLatest.ts";
 import { sendRemoteMutation } from "./host/remoteMutationKeys.ts";
 import { applyMcpPatch, mcpPatchFor } from "./skillsMcpLogic.ts";

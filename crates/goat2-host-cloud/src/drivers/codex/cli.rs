@@ -146,9 +146,13 @@ pub(super) fn codex(
             tracing::warn!(%error, "a Codex home could not be prepared");
             not_prepared()
         })?;
-        if let Some(home) = layout.codex_home() {
-            command.env("CODEX_HOME", home);
-        }
+        let mut env = launch.map_or_else(Vec::new, |launch| {
+            (launch.env.iter())
+                .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+                .collect()
+        });
+        layout.push_env(&mut env);
+        command.envs(env);
     }
     Ok(command)
 }

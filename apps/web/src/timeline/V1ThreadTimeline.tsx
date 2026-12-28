@@ -98,7 +98,7 @@ import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefus
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
-import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../components/chat/liveVisualFollowUp.ts";
+import { LiveVisualFollowUpContext, type LiveVisualFollowUpHandler } from "../components/chat/liveVisualFollowUp.ts";
 import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
@@ -122,7 +122,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** Bot variant: assistant message ids that start a new bubble group (the unread divider); keep it a stable reference. */ readonly botGroupBreakIds?: ReadonlySet<string>;
-  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: ((request: LiveVisualFollowUp) => void) | undefined;
+  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: LiveVisualFollowUpHandler | undefined;
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
@@ -428,13 +428,19 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       : undefined);
   const childProjected = projection.live(projectedLines, threadId, streaming, streamKinds, running);
   const [historyProjection] = useState(createForkHistoryProjection);
-  const { childProjection, composed } = useRenderPhase(() => {
+  const { childProjection, composed, projected, historyScreenCellImages, historyToolDecorations } = useRenderPhase(() => {
     const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
     const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
-    return { childProjection, composed: historyProjection.combine(inheritedProjection, childProjection) };
+    const composed = historyProjection.combine(inheritedProjection, childProjection);
+    return {
+      childProjection,
+      composed,
+      projected: historyProjection.project(childProjected, composed, threadId),
+      historyScreenCellImages: historyProjection.images(composed, inherited, screenCellImages, threadId, lines),
+      historyToolDecorations: historyProjection.decorations(composed, inherited, toolRowDecorations, threadId),
+    };
   });
   useHistoryAddresses(client, threadId, composed);
-  const projected = useRenderPhase(() => historyProjection.project(childProjected, composed, threadId));
   // Installed skills a message names draw as chips (GOAT 1 ChatView gave MessagesTimeline its skills; messageSkills.ts).
   const messageSkills = useThreadMessageSkills({ threadId, cwd: cwd ?? null, enabled: itemsMayNameSkills(projected.visibleTurnItems) });
   const setupRefusal = (() => {
@@ -450,8 +456,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     }
     return null;
   })();
-  const historyScreenCellImages = useRenderPhase(() => historyProjection.images(composed, inherited, screenCellImages, threadId, lines));
-  const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
   // Logs each undecodable item once; new items only arrive with a new projection.
   reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.

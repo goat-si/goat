@@ -80,6 +80,8 @@
       if ((Math.abs(sx - 1) > 1e-3 || Math.abs(sy - 1) > 1e-3) && (Math.abs(inside.innerWidth - width) > 1 || Math.abs(inside.innerHeight - height) > 1)) return null;
       return {left:r.left + edges.left * sx, top:r.top + edges.top * sy, width:width * sx, height:height * sy, sx, sy};
     }
+    // The element that styles a text: its parent, or the host of the shadow root it sits in directly.
+    function textOwner(text) { return text.parentElement || (text.parentNode && text.parentNode.host) || null; }
     function walk(root, doc, map, clip) {
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
       let n = walker.nextNode();
@@ -116,8 +118,9 @@
             }
           }
           if (n.shadowRoot) walk(n.shadowRoot, doc, map, clip);
-        } else if (n.nodeType === 3 && n.parentElement && (n.nodeValue || '').trim()) {
-          let el = n.parentElement, skip = false;
+        } else if (n.nodeType === 3 && textOwner(n) && (n.nodeValue || '').trim()) {
+          const owner = textOwner(n);
+          let el = owner, skip = false;
           while (el) {
             if (/^(SCRIPT|STYLE|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
             const style = doc.defaultView.getComputedStyle(el);
@@ -130,7 +133,12 @@
             if (boxes.length) {
               const value = n.nodeValue, size = encoder.encode(value).length;
               if (used + size > limit) overflow = true;
-              else { used += size; texts.push({index:texts.length,text:value,rects:boxes}); }
+              else {
+                used += size;
+                // Inherited, so the parent says how the text is drawn, wherever its own box is.
+                const sec = (doc.defaultView.getComputedStyle(owner).getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
+                texts.push({index:texts.length,text:value,maskedByCss:!!sec && sec !== 'none',rects:boxes});
+              }
             }
           }
         }

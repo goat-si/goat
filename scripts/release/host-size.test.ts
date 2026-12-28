@@ -141,8 +141,6 @@ NodeTest.test("the shipped binaries are built for size except the listed CPU-hea
 });
 
 const MACOS_FLAGS = "-Cforce-unwind-tables=no -Cllvm-args=--emit-compact-unwind-non-canonical";
-const LINUX_ARM64_FLAGS = "-Cforce-unwind-tables=no";
-const LINUX_ON = { GOAT2_UNWIND_LINUX_ARM64: "on" };
 const posixOnly = { skip: process.platform === "win32" ? "bash scripts" : false };
 /** Runs a bash script that has sourced unwind-flags.sh, with only the given variables. */
 const unwind = (script: string, env: Record<string, string> = {}) =>
@@ -150,16 +148,13 @@ const unwind = (script: string, env: Record<string, string> = {}) =>
     encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...env },
   });
 
-NodeTest.test("macOS arm64 gets unwind flags, Linux arm64 only when switched on, and each has its own switch", posixOnly, () => {
+NodeTest.test("only macOS arm64 gets unwind flags, and it has an off switch", posixOnly, () => {
   const flags = (target: string, env?: Record<string, string>) => unwind('unwind_flags_for "' + target + '"', env).stdout;
   NodeAssert.equal(flags("aarch64-apple-darwin"), MACOS_FLAGS);
-  NodeAssert.equal(flags("aarch64-unknown-linux-gnu"), "", "off until its crash output is tested");
-  NodeAssert.equal(flags("aarch64-unknown-linux-gnu", LINUX_ON), LINUX_ARM64_FLAGS);
-  for (const target of ["", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-linux-android"]) {
-    NodeAssert.equal(flags(target, LINUX_ON), "", target);
+  for (const target of ["", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-linux-android"]) {
+    NodeAssert.equal(flags(target), "", target);
   }
   NodeAssert.equal(flags("aarch64-apple-darwin", { GOAT2_UNWIND_MACOS_ARM64: "off" }), "");
-  NodeAssert.equal(flags("aarch64-unknown-linux-gnu", { ...LINUX_ON, GOAT2_UNWIND_MACOS_ARM64: "off" }), LINUX_ARM64_FLAGS);
 });
 
 NodeTest.test("unwind flags are added to RUSTFLAGS once, and refused where they do not belong", posixOnly, () => {
@@ -169,28 +164,11 @@ NodeTest.test("unwind flags are added to RUSTFLAGS once, and refused where they 
   NodeAssert.equal(add("aarch64-apple-darwin").stdout, MACOS_FLAGS);
   NodeAssert.equal(add("x86_64-unknown-linux-gnu").stdout, "unset");
   NodeAssert.equal(add("x86_64-pc-windows-msvc", { RUSTFLAGS: "-C target-feature=+crt-static" }).stdout, "-C target-feature=+crt-static");
-  for (const [target, held] of [["x86_64-unknown-linux-gnu", LINUX_ARM64_FLAGS], ["aarch64-unknown-linux-gnu", MACOS_FLAGS], ["x86_64-pc-windows-msvc", LINUX_ARM64_FLAGS]] as const) {
-    const refused = add(target, { RUSTFLAGS: held });
+  for (const target of ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]) {
+    const refused = add(target, { RUSTFLAGS: MACOS_FLAGS });
     NodeAssert.equal(refused.status, 1, target);
     NodeAssert.match(refused.stderr, /must not get/);
   }
-});
-
-NodeTest.test("the Linux and Windows release legs take their flags from RUST_TARGET through rust-path-remap.sh", posixOnly, () => {
-  inTempDir((dir) => {
-    const remapped = (target: string) => {
-      const file = NodePath.join(dir, "env");
-      NodeFS.writeFileSync(file, "");
-      const run = NodeChild.spawnSync("bash", [NodePath.join(ROOT, "scripts/release/rust-path-remap.sh")], {
-        encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: "/h", GITHUB_WORKSPACE: "/w", GITHUB_ENV: file, RUST_TARGET: target, ...LINUX_ON },
-      });
-      NodeAssert.equal(run.status, 0, run.stderr);
-      return /^RUSTFLAGS=(.*)$/m.exec(NodeFS.readFileSync(file, "utf8"))?.[1] ?? "";
-    };
-    const paths = "--remap-path-prefix=/h=~ --remap-path-prefix=/h/.cargo=/cargo --remap-path-prefix=/w=/goat2-build";
-    NodeAssert.equal(remapped("aarch64-unknown-linux-gnu"), paths + " " + LINUX_ARM64_FLAGS);
-    for (const target of ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) NodeAssert.equal(remapped(target), paths, target);
-  });
 });
 
 NodeTest.test("no other build file names an unwind flag, and the Dev app keeps the compiler's defaults", () => {
