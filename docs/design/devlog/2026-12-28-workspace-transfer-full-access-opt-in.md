@@ -44,6 +44,9 @@ machine. A person can turn the check on for full access too. The other modes kee
 - The memory GOAT extracts by itself at the end of a run still leaves out every marked chat, in full
   access too. Every chat reads that memory and it has no mark, so words of a mail would reach a chat in
   another mode unseen. What an agent in full access writes to memory on purpose is not stopped.
+- For the owner to know: a chat in full access that lists or reads a marked chat now gets its words, so
+  it is marked too, and GOAT stops extracting memory from it. Before, the words were left out and the
+  chat stayed unmarked.
 
 ## Review round 1 (gpt-6.1-terra, xhigh, 0bc652e703b): blocked, 4 P1 and 1 P2
 

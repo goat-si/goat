@@ -563,6 +563,8 @@ async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_thr
     );
 }
 
+/// These readers run in full access, so a status or a list brings them the words of the other chat, and
+/// they are marked as holding its data.
 #[tokio::test]
 async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
     let keep = tempfile::tempdir().unwrap();
@@ -650,7 +652,7 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
         marked(&t, &reader_child),
         "thread.status on linked child must mark the reader"
     );
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &reader_child,
@@ -682,7 +684,7 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
         marked(&t, &reader_side),
         "thread.status on linked side chat must mark the reader"
     );
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &reader_side,
@@ -722,7 +724,7 @@ async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
         marked(&t, &reader_list),
         "thread.list returning linked side chat must mark the reader"
     );
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &reader_list,
@@ -880,7 +882,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
             );
 
             follow_up(&t, &reader, "reader-after", "Always use crisp tables.").await;
-            finish(
+            finish_marked(
                 &t,
                 &path,
                 &reader,
