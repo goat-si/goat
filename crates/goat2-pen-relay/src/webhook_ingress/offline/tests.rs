@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
-use goat2_pen_proto::webhook::{EdgeAck, Refusal, Registration};
+use goat2_pen_proto::webhook::{AckReason, EdgeAck, Refusal, Registration};
 use http_body_util::Full;
 use hyper::{Request, StatusCode};
 
@@ -50,6 +50,17 @@ struct TestHub {
     known: Mutex<HashSet<String>>,
     /// The bodies it acted on.
     ran: Mutex<Vec<String>>,
+    /// Kept deliveries it can not tell from ones it ran, by body.
+    unsure: Mutex<HashSet<String>>,
+    pause: Mutex<Option<Pause>>,
+}
+
+/// Stops a request between reading the state of its Hub and acting on it.
+struct Pause {
+    /// The looks before that one.
+    skip: usize,
+    reached: std::sync::mpsc::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
 }
 
 impl TestHub {
@@ -61,6 +72,8 @@ impl TestHub {
             seen: Mutex::default(),
             known: Mutex::default(),
             ran: Mutex::default(),
+            unsure: Mutex::default(),
+            pause: Mutex::default(),
         })
     }
 
@@ -72,22 +85,56 @@ impl TestHub {
         lock(&self.ran).clone()
     }
 
-    fn run(&self, kept: Option<&String>, delivery: &Delivery) -> EdgeAck {
-        if kept.is_some_and(|id| !lock(&self.known).insert(id.clone())) {
-            return EdgeAck::Duplicate;
-        }
+    fn run(&self, kept: Option<&String>, delivery: &Delivery) -> HubReply {
         use base64::Engine as _;
         let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(&delivery.body_b64)
             .unwrap();
-        lock(&self.ran).push(String::from_utf8(body).unwrap());
-        EdgeAck::Stored
+        let body = String::from_utf8(body).unwrap();
+        if kept.is_some() && lock(&self.unsure).contains(&body) {
+            return HubReply {
+                ack: EdgeAck::Rejected(503),
+                reason: Some(AckReason::MayHaveRun),
+            };
+        }
+        if kept.is_some_and(|id| !lock(&self.known).insert(id.clone())) {
+            return EdgeAck::Duplicate.into();
+        }
+        lock(&self.ran).push(body);
+        EdgeAck::Stored.into()
+    }
+
+    /// Stops the request that looks at the state after so many others did. Returns when it got there, and what lets it go on.
+    fn pause_after(
+        &self,
+        skip: usize,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, wait) = std::sync::mpsc::channel();
+        let (go_on, go) = std::sync::mpsc::channel();
+        *lock(&self.pause) = Some(Pause { skip, reached, go });
+        (wait, go_on)
     }
 }
 
 impl HubUplink for TestHub {
     fn state(&self, _: &Route) -> UplinkState {
-        *lock(&self.state)
+        let state = *lock(&self.state);
+        let pause = {
+            let mut pause = lock(&self.pause);
+            match pause.as_mut() {
+                Some(Pause { skip: 0, .. }) => pause.take(),
+                Some(pause) => {
+                    pause.skip -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(pause) = pause {
+            pause.reached.send(()).unwrap();
+            pause.go.recv().unwrap();
+        }
+        state
     }
 
     fn takes_kept(&self, _: &Route) -> bool {
@@ -108,7 +155,7 @@ impl HubUplink for TestHub {
                 *lock(&self.state) = UplinkState::Offline;
                 Err(UplinkClosed)
             }
-            None => Ok(self.run(kept.as_ref(), &delivery).into()),
+            None => Ok(self.run(kept.as_ref(), &delivery)),
         };
         lock(&self.seen).push((kept, delivery));
         Box::pin(std::future::ready(answer))
@@ -236,6 +283,17 @@ impl Relay {
                     .path()
                     .extension()
                     .is_some_and(|e| e == "damaged")
+            })
+            .count()
+    }
+
+    /// Records whose fate the Hub could not tell.
+    fn set_aside(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("routes.json.offline"))
+            .unwrap()
+            .filter(|e| {
+                let file = e.as_ref().unwrap().path();
+                file.extension().is_some_and(|e| e == "may-have-run")
             })
             .count()
     }
@@ -883,19 +941,167 @@ async fn how_long_deliveries_are_kept_changes_without_a_new_epoch() {
     assert_eq!(relay.table().waiting(&foreign, ID), None);
 }
 
-/// The first request is on its way to the disk when the Hub comes back and the second one arrives.
-#[tokio::test(start_paused = true)]
-async fn a_request_waits_behind_one_that_is_being_written() {
-    let relay = Relay::new(config());
+/// The first request finds the Hub offline. Before it is counted, the Hub comes back and the second one arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_does_not_overtake_one_that_was_about_to_be_kept() {
+    let relay = Arc::new(Relay::new(config()));
     relay.register(&keeping(&token('A'), DAY_SECS));
+    let post = |body: &'static str| {
+        let relay = Arc::clone(&relay);
+        tokio::spawn(async move { relay.post(&token('A'), body).await })
+    };
+    // Its second look decides, once its body is there.
+    let (reached, go_on) = relay.hub.pause_after(1);
+    let first = post("first");
+    tokio::task::spawn_blocking(move || reached.recv().unwrap())
+        .await
+        .unwrap();
     relay.online();
-    let hash = super::super::registry::token_hash(&token('A'));
-    let writing = relay.table().offline().arriving(&hash);
-    let (_, _, body) = relay.post(&token('A'), "second").await;
-    assert!(body.contains("buffered"), "{body}");
-    drop(writing);
+    let second = post("second");
+    // Time enough for the second one to go ahead, if it can.
+    for _ in 0..50 {
+        if second.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep a longer pause only makes the race wider, no assertion depends on it
+    }
+    go_on.send(()).unwrap();
+    assert_eq!(first.await.unwrap().0, OK);
+    assert_eq!(second.await.unwrap().0, OK);
     let _drain = relay.drain();
-    until("the second", || relay.waiting(&token('A')) == 0).await;
+    until("both", || relay.waiting(&token('A')) == 0).await;
+    assert_eq!(relay.hub.ran(), ["first", "second"]);
+    // Nothing is left of either: the next one goes straight to the Hub.
     let (_, _, body) = relay.post(&token('A'), "third").await;
     assert_eq!(body, r#"{"stored":true}"#);
+}
+
+/// A large request takes longer to seal than a small one behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_are_written_in_the_order_they_were_taken() {
+    for round in 0..10 {
+        let relay = Arc::new(Relay::new(config()));
+        relay.register(&Registration {
+            max_body_bytes: 640 << 10,
+            ..keeping(&token('A'), DAY_SECS)
+        });
+        let large = "x".repeat(600 << 10);
+        let first = {
+            let (relay, large) = (Arc::clone(&relay), large.clone());
+            tokio::spawn(async move { relay.post(&token('A'), &large).await })
+        };
+        let hash = super::super::registry::token_hash(&token('A'));
+        while !relay.table().offline().has_earlier(&hash) {
+            tokio::task::yield_now().await;
+        }
+        for small in ["second", "third"] {
+            assert_eq!(relay.post(&token('A'), small).await.0, OK);
+        }
+        assert_eq!(first.await.unwrap().0, OK);
+        relay.online();
+        let _drain = relay.drain();
+        until("all three", || relay.waiting(&token('A')) == 0).await;
+        let ran = relay.hub.ran();
+        let ran: Vec<_> = ran.iter().map(|body| body.len()).collect();
+        assert_eq!(ran, [large.len(), 6, 5], "round {round}");
+    }
+}
+
+/// A sender that hangs up while its request waits for its turn does not let the next one pass those before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sender_that_hangs_up_leaves_the_order_as_it_is() {
+    let relay = Arc::new(Relay::new(config()));
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    let hash = super::super::registry::token_hash(&token('A'));
+    let offline = Arc::clone(relay.table().offline());
+    let disk = lock(&offline.files);
+    let mut posts = Vec::new();
+    for (n, body) in ["first", "second", "third"].into_iter().enumerate() {
+        let sender = Arc::clone(&relay);
+        posts.push(tokio::spawn(
+            async move { sender.post(&token('A'), body).await },
+        ));
+        until("its place", || {
+            let lines = lock(&offline.lines);
+            lines.get(&hash).is_some_and(|line| line.len == n + 1)
+        })
+        .await;
+    }
+    posts[1].abort();
+    until("the hang-up", || posts[1].is_finished()).await;
+    drop(disk);
+    until("all three", || relay.waiting(&token('A')) == 3).await;
+    assert!(lock(&offline.lines).is_empty() || posts.iter().any(|post| !post.is_finished()));
+    relay.online();
+    let _drain = relay.drain();
+    until("the drain", || relay.waiting(&token('A')) == 0).await;
+    assert_eq!(relay.hub.ran(), ["first", "second", "third"]);
+}
+
+/// The Hub can not tell whether it ran one of them. That one is not deleted, and it does not stop the others.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_that_may_have_run_is_set_aside_and_the_others_go_on() {
+    let mut relay = Relay::new(OfflineConfig {
+        route_items: 3,
+        ..config()
+    });
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    for body in ["before", "unsure", "after"] {
+        assert_eq!(relay.post(&token('A'), body).await.0, OK);
+    }
+    lock(&relay.hub.unsure).insert("unsure".into());
+    relay.online();
+    let drain = relay.drain();
+    until("the others", || relay.hub.ran().len() == 2).await;
+    until("an empty queue", || relay.waiting(&token('A')) == 0).await;
+    drain.abort();
+    assert_eq!(relay.hub.ran(), ["before", "after"]);
+    assert_eq!((relay.records().len(), relay.set_aside()), (0, 1));
+    let (_, _, body) = relay.post(&token('A'), "live").await;
+    assert_eq!(body, r#"{"stored":true}"#);
+
+    // It is asked for once and takes room until its time, also after a restart.
+    let asked = |relay: &Relay| lock(&relay.hub.seen).len();
+    relay.restart();
+    let before = asked(&relay);
+    let drain = relay.drain();
+    tokio::time::sleep(std::time::Duration::from_secs(300)).await; // discipline-allow: test-fixed-sleep proves on the paused clock that nothing is sent
+    drain.abort();
+    assert_eq!((asked(&relay), relay.set_aside()), (before, 1));
+    *lock(&relay.hub.state) = UplinkState::Offline;
+    for body in ["one", "two"] {
+        assert_eq!(relay.post(&token('A'), body).await.0, OK);
+    }
+    let full = relay.post(&token('A'), "three").await.0;
+    assert_eq!(full, StatusCode::TOO_MANY_REQUESTS);
+    relay.pass(24 * HOUR - 1);
+    relay.table().sweep(relay.edge.now_ms());
+    assert_eq!(relay.set_aside(), 1);
+    relay.pass(1);
+    relay.table().sweep(relay.edge.now_ms());
+    assert_eq!((relay.records().len(), relay.set_aside()), (0, 0));
+    assert_eq!(relay.post(&token('A'), "room again").await.0, OK);
+}
+
+/// The end of a rotation's grace is not the end of what the old address still has, a revocation is.
+#[tokio::test(start_paused = true)]
+async fn what_was_set_aside_goes_with_a_revoked_address_and_not_with_a_grace() {
+    let relay = Relay::new(config());
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    assert_eq!(relay.post(&token('A'), "unsure").await.0, OK);
+    lock(&relay.hub.unsure).insert("unsure".into());
+    relay.online();
+    let _drain = relay.drain();
+    until("the answer", || relay.set_aside() == 1).await;
+    let mut next = keeping(&token('B'), DAY_SECS);
+    next.hub_epoch += 1;
+    relay
+        .table()
+        .rotate(&hub(), &next, HOST, 60, relay.edge.now_ms())
+        .unwrap();
+    relay.pass(HOUR);
+    relay.table().sweep(relay.edge.now_ms());
+    assert_eq!(relay.set_aside(), 1);
+    relay.table().revoke(&hub(), ID, next.hub_epoch).unwrap();
+    assert_eq!(relay.set_aside(), 0);
 }

@@ -838,6 +838,31 @@ async fn a_kept_delivery_sent_twice_is_stored_once() {
     assert_eq!(pending(&world.source_gateway), 1);
 }
 
+/// The relay sets such a delivery aside. Without the reason it would send it again and hold up the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_relay_is_told_when_a_kept_delivery_may_have_run() {
+    let world = World::new();
+    let relay = TestRelay::default();
+    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let route = registered(&hub, &world).await;
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    // An hour ago is the last time something had to be forgotten.
+    rusqlite::Connection::open(world.source_gateway.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO webhook_relay_forgotten (webhook_id, relay_ids_at_ms) VALUES ('hook', ?1)",
+            [(now - 3_600_000) as i64],
+        )
+        .unwrap();
+    let request = world.request("github-kept");
+    let unknown = Sent::Hub(EdgeAck::Rejected(503), Some(AckReason::MayHaveRun));
+    for (arrived, expected) in [(now - 7_200_000, unknown), (now - 60_000, STORED)] {
+        let sent = relay.deliver(&route.token, &request, Some("whbuf-1"), arrived);
+        assert_eq!(sent.await.unwrap(), expected);
+    }
+    assert_eq!(pending(&world.source_gateway), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revocation_the_relay_could_not_save_is_asked_for_again() {
     let world = World::new();

@@ -296,6 +296,9 @@ pub enum AckReason {
     Migrating,
     Held,
     HubEpochMismatch,
+    /// Only for a kept delivery: the Hub no longer knows whether it ran, so it does not run it. This does not change by
+    /// asking again.
+    MayHaveRun,
 }
 
 impl AckReason {
@@ -305,6 +308,7 @@ impl AckReason {
             Self::Migrating => "migrating",
             Self::Held => "held",
             Self::HubEpochMismatch => "hub_epoch_mismatch",
+            Self::MayHaveRun => "may_have_run",
         }
     }
 
@@ -314,6 +318,7 @@ impl AckReason {
             Self::Migrating,
             Self::Held,
             Self::HubEpochMismatch,
+            Self::MayHaveRun,
         ]
         .into_iter()
         .find(|reason| reason.as_str() == name)

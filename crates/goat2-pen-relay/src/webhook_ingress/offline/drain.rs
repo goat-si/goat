@@ -3,19 +3,21 @@
 //! Each route's deliveries go one after the other, oldest first, and the next one waits until the Hub settled the last.
 //! A few routes are served at a time and each only for a batch, so a long backlog neither floods a Hub nor keeps the
 //! others waiting. A delivery whose answer got lost is sent again with the same id, and the Hub answers it is a duplicate.
+//! When the Hub can not tell that any more, it says so, and the delivery is set aside for the next one to go on.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use goat2_pen_proto::webhook::EdgeAck;
+use goat2_pen_proto::webhook::{AckReason, EdgeAck};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::super::edge::{UplinkState, WebhookIngress};
 use super::super::link::HubReply;
 use super::super::registry::RouteState;
+use super::OfflineBuffer;
 
 /// Routes served at the same time.
 const MAX_DRAINING: usize = 4;
@@ -157,17 +159,17 @@ impl WebhookIngress {
             delivery.webhook_id.clone_from(&route.webhook_id);
             delivery.hub_epoch = route.hub_epoch;
             let stored = self.uplink().store(route, delivery, Some(next.id.clone()));
-            let settled = matches!(
-                tokio::time::timeout(self.store_deadline(), stored).await,
-                Ok(Ok(HubReply { ack, .. })) if is_settled(ack)
-            );
-            if !settled {
-                return Turn::Refused;
-            }
+            let reply = tokio::time::timeout(self.store_deadline(), stored).await;
+            let done = match reply {
+                Ok(Ok(HubReply { ack, .. })) if is_settled(ack) => OfflineBuffer::settled,
+                Ok(Ok(HubReply { reason, .. })) if reason == Some(AckReason::MayHaveRun) => {
+                    OfflineBuffer::may_have_run
+                }
+                _ => return Turn::Refused,
+            };
             let (me, of) = (Arc::clone(self), token.to_owned());
-            let _ =
-                tokio::task::spawn_blocking(move || me.table().offline().settled(&of, &next.id))
-                    .await;
+            let _ = tokio::task::spawn_blocking(move || done(me.table().offline(), &of, &next.id))
+                .await;
             tokio::time::sleep(PACE).await;
         }
         Turn::Done

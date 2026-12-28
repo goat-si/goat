@@ -427,16 +427,15 @@ impl WebhookIngress {
         now.map_or(0, |d| d.as_millis() as u64)
     }
 
-    /// Where a delivery goes now. Earlier ones that still wait go first, also when nothing new is kept any more. Only a
-    /// Hub too old to take those gets new ones ahead of them.
-    fn way(&self, route: &Binding, token_hash: &str) -> Way {
-        let offline = self.table.offline();
-        let keeps = offline.ttl(route) > 0;
+    /// Where a delivery goes now, with or without earlier ones that still wait. Those go first, also when nothing new is
+    /// kept any more. Only a Hub too old to take them gets new ones ahead of them.
+    fn way(&self, route: &Binding, earlier: bool) -> Way {
+        let keeps = self.table.offline().ttl(route) > 0;
         match self.uplink.state(route) {
             UplinkState::Offline if keeps => Way::Keep,
             UplinkState::Offline | UplinkState::Refused => Way::Offline,
             UplinkState::Online => {
-                if !offline.has_earlier(token_hash) || !self.uplink.takes_kept(route) {
+                if !earlier || !self.uplink.takes_kept(route) {
                     Way::Live
                 } else if keeps {
                     Way::Keep
@@ -552,7 +551,7 @@ impl WebhookIngress {
             Some(ack_response(EdgeAck::HubOffline, Some(code)))
         };
         // Refused before the body is read when there is no way or no room.
-        let way = self.way(&route, &token_hash);
+        let way = self.way(&route, self.table.offline().has_earlier(&token_hash));
         if let Some(refused) = refusal(&way) {
             return refused;
         }
@@ -561,7 +560,7 @@ impl WebhookIngress {
         {
             return not_kept_response(why);
         }
-        let Some(_memory) = self.load.body(expected) else {
+        let Some(memory) = self.load.body(expected) else {
             return busy();
         };
 
@@ -577,17 +576,20 @@ impl WebhookIngress {
             Ok(Ok(collected)) => collected.to_bytes(),
         };
 
-        let received_at_ms = self.now_ms();
         // The registration may have changed while the body streamed in (an ingress hold, a token rotation or a
         // re-bind). Re-read it and frame the delivery only for the binding that holds now; anything else is a
         // retryable 503. The Hub stays the authority: a fenced or re-bound Hub refuses the store by itself.
-        let now = self.table.lookup_hash(&token_hash, received_at_ms);
+        let now = self.table.lookup_hash(&token_hash, self.now_ms());
         if now.as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
-        // So may the Hub's connection and what waits for it.
-        let way = self.way(&route, &token_hash);
-        let arriving = matches!(way, Way::Keep).then(|| self.table.offline().arriving(&token_hash));
+        // So may the Hub's connection and what waits for it. Looking at both, the time of arrival and the place behind
+        // the others are one step, or a request could pass one that was decided before it.
+        let ((way, received_at_ms), place) = self.table.offline().decide(&token_hash, |earlier| {
+            let way = self.way(&route, earlier);
+            let keep = matches!(way, Way::Keep);
+            ((way, self.now_ms()), keep)
+        });
         if let Some(refused) = refusal(&way) {
             return refused;
         }
@@ -603,15 +605,20 @@ impl WebhookIngress {
             peer_ip: sender.ip.to_string(),
             received_at_ms,
         };
-        if matches!(way, Way::Keep) {
+        if let Some(mut place) = place {
             let table = self.table.clone();
-            let kept = tokio::task::spawn_blocking(move || {
-                let _arriving = arriving;
-                table
-                    .offline()
-                    .keep(&token_hash, &route, &delivery, received_at_ms, || {
-                        table.lookup_hash(&token_hash, received_at_ms).is_some()
-                    })
+            // In a task of its own: a sender that hangs up while it waits must not let the next one pass those before it.
+            let kept = tokio::spawn(async move {
+                place.turn().await;
+                let written = tokio::task::spawn_blocking(move || {
+                    let _held = (place, memory);
+                    table
+                        .offline()
+                        .keep(&token_hash, &route, &delivery, received_at_ms, || {
+                            table.lookup_hash(&token_hash, received_at_ms).is_some()
+                        })
+                });
+                written.await.unwrap_or(Err(NotKept::Storage))
             });
             return match kept.await.unwrap_or(Err(NotKept::Storage)) {
                 Ok(()) => kept_response(self.table.offline().accepted_status()),

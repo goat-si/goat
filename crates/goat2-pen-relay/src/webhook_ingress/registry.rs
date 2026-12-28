@@ -531,15 +531,13 @@ impl RouteTable {
         table.routes.get(table.by_token.get(hash)?).cloned()
     }
 
-    /// Deletes deliveries that are too old, and forgets rotated tokens whose grace is over and that have nothing left
-    /// to deliver. Blocking.
+    /// Deletes deliveries that are too old, and forgets rotated tokens whose grace is over and that have nothing left.
+    /// Blocking.
     pub(super) fn sweep(&self, now_ms: u64) {
         self.0.offline.sweep(now_ms);
         let over = |route: &Route| {
             let previous = route.previous.as_ref();
-            previous.is_some_and(|p| {
-                p.until_ms <= now_ms && !self.0.offline.has_waiting(&p.token_sha256)
-            })
+            previous.is_some_and(|p| p.until_ms <= now_ms && !self.0.offline.holds(&p.token_sha256))
         };
         if !self.table().routes.values().any(|route| over(route)) {
             return;

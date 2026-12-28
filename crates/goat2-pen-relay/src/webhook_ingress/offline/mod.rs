@@ -6,11 +6,13 @@
 //! - It is sealed ([seal]) and synced to disk before its sender gets a success, and each has an id that stays the same
 //!   however often it is sent to the Hub ([drain]).
 //! - It is deleted once the Hub settled it, once it is too old (72 hours at most), or once its token is gone. One that
-//!   does not open any more is set aside until then ([damaged]).
+//!   does not open any more, or that may have run already, is set aside until then ([aside]).
+//! - Whether a new delivery is kept, and its place behind the others, is one decision for each address
+//!   ([OfflineBuffer::decide]). They are written in that order.
 //!
 //! The files are the truth. The index in memory is rebuilt from their headers at start.
 
-mod damaged;
+mod aside;
 mod drain;
 mod seal;
 
@@ -22,12 +24,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_pen_proto::webhook::{Delivery, MAX_OFFLINE_TTL_SECS, OfflineOffer};
 use goat2_pen_proto::wire::MAX_RELAY_MESSAGE;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use zeroize::Zeroizing;
 
 use super::durable;
 use super::registry::Route;
-use damaged::{Damaged, is_damaged};
+use aside::{Aside, Held, Why, is_set_aside};
 pub(super) use drain::run;
 use seal::{Header, Key, invalid, read_header};
 
@@ -182,9 +184,10 @@ pub(crate) struct OfflineBuffer {
     files: Mutex<u64>,
     /// Files that are out of the index and could not be deleted. Tried again with every sweep.
     leftover: Mutex<Vec<PathBuf>>,
-    damaged: Damaged,
-    /// How many deliveries of a token are on their way to the disk.
-    arriving: Mutex<HashMap<String, usize>>,
+    aside: Aside,
+    /// By token hash, what is on its way to the disk. Never holds an empty line. Taken before the index and before the
+    /// locks of an uplink.
+    lines: Mutex<HashMap<String, Line>>,
     wake: Notify,
     /// Counts the times a Hub became ready, which ends every wait between two tries.
     hubs_ready: AtomicU64,
@@ -208,8 +211,8 @@ impl OfflineBuffer {
             index: Mutex::default(),
             files: Mutex::new(next),
             leftover: Mutex::default(),
-            damaged: Damaged::default(),
-            arriving: Mutex::default(),
+            aside: Aside::default(),
+            lines: Mutex::default(),
             wake: Notify::new(),
             hubs_ready: AtomicU64::new(0),
         }
@@ -231,15 +234,15 @@ impl OfflineBuffer {
         let dir = durable::sibling(state_file, ".offline");
         let mut found: Vec<(u64, PathBuf)> = Vec::new();
         let mut useless = Vec::new();
-        let damaged = Damaged::default();
+        let aside = Aside::default();
         match std::fs::read_dir(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
             Ok(entries) => {
                 for entry in entries {
                     let file = entry?.path();
-                    if is_damaged(&file) {
-                        if !damaged.found(&file, &known)? {
+                    if is_set_aside(&file) {
+                        if !aside.found(&file, &known)? {
                             useless.push(file);
                         }
                         continue;
@@ -275,7 +278,7 @@ impl OfflineBuffer {
         let mut index = Index::default();
         for (_, file) in found {
             let Some(header) = read_header(&file)? else {
-                damaged.set_aside(file, None)?;
+                aside.put(file, None, Why::Damaged)?;
                 continue;
             };
             if header.key_id != key_id {
@@ -293,7 +296,7 @@ impl OfflineBuffer {
             }
         }
         let mut buffer = Self::with(config.clone(), dir, key, next);
-        buffer.damaged = damaged;
+        buffer.aside = aside;
         *lock(&buffer.index) = index;
         buffer.erase(useless);
         Ok(buffer)
@@ -316,15 +319,39 @@ impl OfflineBuffer {
         self.config.accepted_status
     }
 
-    /// Say that a delivery is about to be kept, so that one that comes now goes behind it.
-    pub(super) fn arriving(self: &Arc<Self>, token: &str) -> Arriving {
-        *lock(&self.arriving).entry(token.to_owned()).or_default() += 1;
-        Arriving(Arc::clone(self), token.to_owned())
+    /// Decides what happens to a delivery that has arrived, while no other one for its address is decided. choose learns
+    /// whether others are ahead of it, looks at the Hub, and says whether it is to be kept. If so, it has its place in
+    /// the line before anyone else can look.
+    pub(super) fn decide<T>(
+        self: &Arc<Self>,
+        token: &str,
+        choose: impl FnOnce(bool) -> (T, bool),
+    ) -> (T, Option<Place>) {
+        let mut lines = lock(&self.lines);
+        let earlier = lines.contains_key(token) || self.has_waiting(token);
+        let (chosen, keep) = choose(earlier);
+        let place = keep.then(|| {
+            let line = lines.entry(token.to_owned()).or_default();
+            let (done, last) = oneshot::channel();
+            line.len += 1;
+            Place {
+                before: line.last.replace(last),
+                buffer: Arc::clone(self),
+                token: token.to_owned(),
+                _done: done,
+            }
+        });
+        (chosen, place)
     }
 
-    /// Whether a new delivery has others ahead of it.
+    /// Whether a new delivery would have others ahead of it. Only [Self::decide] can act on that.
     pub(super) fn has_earlier(&self, token: &str) -> bool {
-        lock(&self.arriving).contains_key(token) || self.has_waiting(token)
+        lock(&self.lines).contains_key(token) || self.has_waiting(token)
+    }
+
+    /// Whether anything of a token is left, waiting or set aside.
+    pub(super) fn holds(&self, token: &str) -> bool {
+        self.has_waiting(token) || self.aside.has(token)
     }
 
     pub(super) fn has_waiting(&self, token: &str) -> bool {
@@ -360,24 +387,26 @@ impl OfflineBuffer {
 
     /// Whether this many bytes more fit the limits.
     pub(super) fn room(&self, token: &str, account: &str, bytes: u64) -> Result<(), NotKept> {
+        let [mut of_token, mut of_account, mut all] = self.aside.held(token, account);
         let index = lock(&self.index);
         let c = &self.config;
-        let (items, held) = index
-            .routes
-            .get(token)
-            .map_or((0, 0), |queue| (queue.items.len(), queue.bytes));
-        if items >= c.route_items || held + bytes > c.route_bytes {
+        if let Some(queue) = index.routes.get(token) {
+            of_token.add(queue.items.len(), queue.bytes);
+        }
+        let full = |held: Held, items: usize, max_bytes: u64| {
+            held.items >= items || held.bytes + bytes > max_bytes
+        };
+        if full(of_token, c.route_items, c.route_bytes) {
             return Err(NotKept::RouteFull);
         }
-        let of_account = index.routes.values().filter(|q| q.account_id == account);
-        let (items, held) = of_account.fold((0, 0), |(n, b), q| (n + q.items.len(), b + q.bytes));
+        for queue in index.routes.values().filter(|q| q.account_id == account) {
+            of_account.add(queue.items.len(), queue.bytes);
+        }
+        all.add(index.items, index.bytes);
         // A single route may always use its own limit.
         let account_items = (c.total_items / ACCOUNT_SHARE).max(c.route_items);
         let account_bytes = (c.total_bytes / ACCOUNT_SHARE as u64).max(c.route_bytes);
-        if index.items >= c.total_items
-            || index.bytes + bytes > c.total_bytes
-            || items >= account_items
-            || held + bytes > account_bytes
+        if full(all, c.total_items, c.total_bytes) || full(of_account, account_items, account_bytes)
         {
             return Err(NotKept::RelayFull);
         }
@@ -470,12 +499,22 @@ impl OfflineBuffer {
                     delivery,
                 });
             }
-            let taken = lock(&self.index).take(token, |k| k.header.id == kept.header.id);
-            for damaged in taken {
-                let set_aside = self.damaged.set_aside(damaged.file, Some(damaged.header));
-                if let Err(e) = set_aside {
-                    tracing::error!(error = %e.kind(), "a damaged webhook delivery is not tracked");
-                }
+            self.set_aside(token, &kept.header.id, Why::Damaged);
+        }
+    }
+
+    /// The Hub can not tell whether a delivery ran. Blocking.
+    fn may_have_run(&self, token: &str, id: &str) {
+        let _files = lock(&self.files);
+        self.set_aside(token, id, Why::MayHaveRun);
+    }
+
+    /// The caller holds the files.
+    fn set_aside(&self, token: &str, id: &str, why: Why) {
+        let taken = lock(&self.index).take(token, |k| k.header.id == id);
+        for kept in taken {
+            if let Err(e) = self.aside.put(kept.file, Some(kept.header), why) {
+                tracing::error!(error = %e.kind(), "a webhook delivery that was set aside is not tracked");
             }
         }
     }
@@ -490,7 +529,7 @@ impl OfflineBuffer {
     pub(super) fn purge(&self, token: &str) {
         let _files = lock(&self.files);
         self.drop_where(token, |_| true);
-        self.erase(self.damaged.of_token(token));
+        self.erase(self.aside.of_token(token));
     }
 
     /// Deletes every delivery past its time, and what could not be deleted before. Blocking.
@@ -499,7 +538,14 @@ impl OfflineBuffer {
         for token in self.waiting_routes() {
             self.expire(&token, now_ms);
         }
-        self.erase(self.damaged.expired(now_ms));
+        let expired = self.aside.expired(now_ms);
+        if !expired.is_empty() {
+            tracing::warn!(
+                expired = expired.len(),
+                "webhook deliveries that were set aside reached their time and are deleted"
+            );
+        }
+        self.erase(expired);
         let again = std::mem::take(&mut *lock(&self.leftover));
         self.erase(again);
     }
@@ -544,15 +590,41 @@ impl OfflineBuffer {
     }
 }
 
-pub(super) struct Arriving(Arc<OfflineBuffer>, String);
+/// The deliveries of one address that are to be kept and are not on disk yet.
+#[derive(Default)]
+struct Line {
+    len: usize,
+    /// Resolves when the last one is through.
+    last: Option<oneshot::Receiver<()>>,
+}
 
-impl Drop for Arriving {
+/// The place of one delivery in its line. Hold it until the delivery is on disk and in the index, or refused.
+pub(super) struct Place {
+    buffer: Arc<OfflineBuffer>,
+    token: String,
+    before: Option<oneshot::Receiver<()>>,
+    /// Its drop lets the next one go.
+    _done: oneshot::Sender<()>,
+}
+
+impl Place {
+    /// Returns once every earlier one is through.
+    pub(super) async fn turn(&mut self) {
+        if let Some(before) = &mut self.before {
+            // The other end is only ever dropped.
+            let _ = before.await;
+        }
+        self.before = None;
+    }
+}
+
+impl Drop for Place {
     fn drop(&mut self) {
-        let mut arriving = lock(&self.0.arriving);
-        if let Some(n) = arriving.get_mut(&self.1) {
-            *n -= 1;
-            if *n == 0 {
-                arriving.remove(&self.1);
+        let mut lines = lock(&self.buffer.lines);
+        if let Some(line) = lines.get_mut(&self.token) {
+            line.len -= 1;
+            if line.len == 0 {
+                lines.remove(&self.token);
             }
         }
     }
