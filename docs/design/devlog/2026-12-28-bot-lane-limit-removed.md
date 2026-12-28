@@ -28,7 +28,8 @@ Remove the limit. No new number and no setting.
 - Only work of a registered, unarchived bot is released, because the notice of any other bot is dropped.
   A bot of a Hub transfer waits until the transfer's receipt is written: an interrupted transfer is
   compared with the ledger when it resumes.
-- A notice is dropped at delivery when its piece was already claimed, so a late one starts nothing again.
+- A notice is dropped at delivery when its piece already ended, so a late one starts nothing again. While
+  the piece runs the notice still goes: the stored task reaches the bot and its call joins the worker.
 - The Hub transfer keeps its `lanes` field, always empty, because older machines require it.
 - The unused contract constant `MAX_CHILDREN_PER_BOT = 4` is deleted. Only tests read it.
 
@@ -41,3 +42,18 @@ Remove the limit. No new number and no setting.
 | Engine starts at the same moment | 2 | `limits.rs` `MAX_CONCURRENT_STARTS` | starts are staggered, running work does not count |
 | Host pressure | critical CPU, memory or disk | `core/sched.rs` | new runs wait until it clears |
 | Child depth | 1 for a task worker, 5 for nested launches | `core/commands/create.rs`, `remote_dispatch/local_depth.rs` | a deeper start is refused |
+
+## Proof
+
+- `parallel_bot_starts_all_run_at_once` (`goat2-host`, `core_behaviour`) starts 8 tasks in parallel and sees 8 running.
+  On the base sources it fails with `"admission":"QUEUED"` for the fifth.
+- `work_queued_by_an_earlier_version_is_released_and_starts_once` and
+  `the_first_round_after_an_update_wakes_the_bot_for_its_queued_work` cover a stored queue.
+- `an_interrupted_activation_resumes_before_queued_work_is_released` covers the Hub transfer.
+
+## Open
+
+- Released local work the bot has not started yet blocks a Hub export until the bot starts it, as any
+  start under way does.
+- As before this change, a notice already in the bot's input queue cannot be withdrawn, and a notice
+  imported by an interrupted Hub transfer can be delivered before the transfer resumes.

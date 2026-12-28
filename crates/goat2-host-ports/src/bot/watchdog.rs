@@ -364,16 +364,13 @@ pub fn release_queued(l: &mut WorkLedger, now_ms: i64, live: impl Fn(&BotId) -> 
     any
 }
 
-/// Whether the bot still has to start the released piece `p`: no call claimed it, no worker runs it
-/// and it did not leave the ledger. A notice delivered later than that would start it again.
-pub fn unclaimed(l: &WorkLedger, p: &Promotion) -> bool {
-    l.entries.iter().any(|e| {
-        e.seq == p.seq
-            && e.bot_id == p.bot_id
-            && e.state == WorkState::Running
-            && e.thread_id.is_none()
-            && e.request_id.is_none()
-    })
+/// Whether the released piece `p` still holds its lane: not started yet, or running. A call the bot
+/// makes for it then starts it or joins its worker. Once it ended, a late notice would start the
+/// work again.
+pub fn still_running(l: &WorkLedger, p: &Promotion) -> bool {
+    l.entries
+        .iter()
+        .any(|e| e.seq == p.seq && e.bot_id == p.bot_id && e.state == WorkState::Running)
 }
 
 pub fn mark_sent(l: &mut WorkLedger, id: String) {

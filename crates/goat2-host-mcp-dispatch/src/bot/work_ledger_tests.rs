@@ -1163,6 +1163,22 @@ async fn the_first_round_after_an_update_wakes_the_bot_for_its_queued_work() {
     watchdog::flush(&host, T0 + 4 * MIN).await;
     assert_eq!(wakes(&host), 2);
     work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
+
+    // One another call started meanwhile is still announced: the stored task reaches the bot,
+    // whose own call joins the worker.
+    work_ledger::with(&host, |l| {
+        queued_by_an_earlier_version(
+            l,
+            req(main.bot_id.as_str(), "compare four", WorkOrigin::Bot),
+            T0 + 5 * MIN,
+        );
+    });
+    watchdog::tick(&host, T0 + 5 * MIN);
+    work_ledger::with(&host, |l| {
+        started(l, main.bot_id.as_str(), "compare four", "t10", T0 + 5 * MIN);
+    });
+    watchdog::flush(&host, T0 + 5 * MIN).await;
+    assert_eq!(wakes(&host), 3);
     host.shutdown().await;
 }
 

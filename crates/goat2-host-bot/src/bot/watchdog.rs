@@ -46,6 +46,7 @@ pub use goat2_host_ports::bot::watchdog::*;
 
 mod catch_up;
 pub(super) mod dismiss;
+mod release;
 mod reports;
 mod rows;
 mod waiting;
@@ -57,6 +58,7 @@ use catch_up::catch_up;
 pub use catch_up::{RunEnd, fill_starts};
 pub(crate) use dismiss::terminal_preparation;
 pub use dismiss::{removed, work_dismissed};
+use release::releasable_bots;
 pub(crate) use reports::is_child_report_of;
 pub use reports::is_final_report;
 use reports::{is_waiting_report, rfc3339_ms, run_of};
@@ -481,23 +483,6 @@ pub fn reconcile(host: &Host, now_ms: i64) {
     persist(host, true);
 }
 
-/// The bots whose queued work may start now ([release_queued]): a notice can reach them
-/// ([deliver]: registered, not archived) and no unfinished Hub transfer installs them, which
-/// compares the ledger with what it wrote when it is resumed. Empty without queued work.
-fn releasable_bots(host: &Host) -> std::collections::BTreeSet<BotId> {
-    if !work_ledger::with(host, |l| {
-        l.entries.iter().any(|e| e.state == WorkState::Queued)
-    }) {
-        return Default::default();
-    }
-    let installing = super::auto_hub::archive::unfinished_bots(host);
-    host.bots_snapshot()
-        .into_iter()
-        .filter(|b| b.archived_at.is_none() && !installing.contains(&b.bot_id))
-        .map(|b| b.bot_id)
-        .collect()
-}
-
 fn tracked_thread(host: &Host, thread: &ThreadId) -> bool {
     work_ledger::with(host, |l| l.entry_for_thread(thread).is_some())
 }
@@ -696,7 +681,7 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         return Ok(());
     }
     if let Notice::Promoted { promotion } = &o.notice
-        && !work_ledger::with(host, |l| unclaimed(l, promotion))
+        && !work_ledger::with(host, |l| still_running(l, promotion))
     {
         return Ok(());
     }

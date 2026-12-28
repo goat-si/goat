@@ -5,7 +5,7 @@
 use super::*;
 
 use goat2_contracts::{BotId, BotRole};
-use goat2_host::bot::{watchdog, work_ledger};
+use goat2_host::bot::work_ledger;
 
 async fn bot_peer(node: &str) -> PeerNodeHarness {
     make_peer_with(node, &["peer-a", "peer-b"], manual_script(), |opts| {
