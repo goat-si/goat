@@ -206,7 +206,12 @@ pub(crate) async fn handle_session_prompt(
                 // to no session: the previous one still runs with the options it had.
                 if let Some(ref sid) = snap.aside_session_id {
                     live.aside_session_id = Some(sid.clone());
-                    live.committed_selection = Some(snap.selection.clone());
+                    // Over Remote Control an option changed meanwhile is applied already.
+                    if snap.transport == TransportMode::CliFallback
+                        || live.committed_selection.is_none()
+                    {
+                        live.committed_selection = Some(snap.selection.clone());
+                    }
                 }
                 record_summary_turn(&mut live.recent_summary, &prompt.summary(), &assistant_text);
             }
@@ -284,8 +289,14 @@ async fn run_remote_turn(
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
     let aside_sid = if let Some(existing_id) = snap.aside_session_id.clone() {
+        let updating = ctx.option_updates.lock().await;
+        // The newest choice: one made after the snapshot may be with Aside already.
+        if let Some(live) = ctx.sessions.lock().await.get(&snap.acp_session_id) {
+            snap.selection.clone_from(&live.selection);
+            snap.committed_selection
+                .clone_from(&live.committed_selection);
+        }
         if snap.committed_selection.as_ref() != Some(&snap.selection) {
-            let updating = ctx.option_updates.lock().await;
             remote
                 .update_session(
                     host_id,
