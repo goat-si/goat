@@ -35,7 +35,7 @@ async fn health_and_fleet_cors_preflight_and_response_headers() {
         allowed_origins.push("http://localhost:5733".to_owned());
     }
 
-    // 1. OPTIONS preflight on /health and all /api/fleet/* routes.
+    // 1. OPTIONS preflight on /health, all /api/fleet/* routes and the help dialogs' routes.
     let routes = [
         ("/health", "GET, OPTIONS", "GET"),
         ("/api/fleet/drain-state", "GET, OPTIONS", "GET"),
@@ -45,6 +45,9 @@ async fn health_and_fleet_cors_preflight_and_response_headers() {
         ("/api/fleet/complete-drain", "POST, OPTIONS", "POST"),
         ("/api/fleet/hide", "POST, OPTIONS", "POST"),
         ("/api/fleet/unhide", "POST, OPTIONS", "POST"),
+        ("/diagnostics/problem-report", "POST, OPTIONS", "POST"),
+        ("/diagnostics/problem-report.zip", "POST, OPTIONS", "POST"),
+        ("/help/docs", "GET, OPTIONS", "GET"),
     ];
     for (path, expected_methods, req_method) in routes {
         let url = format!("{base}{path}");
