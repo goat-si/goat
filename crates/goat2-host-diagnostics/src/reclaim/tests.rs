@@ -1654,6 +1654,16 @@ fn a_named_agents_conversation_gives_back_its_tool_output_after_a_week() {
     };
     let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
     stays("used this week", &old, days(5));
+    // A low disk looks at conversations after a day, but the week for their parts stays.
+    let low = Pass {
+        disk_low: true,
+        asked: false,
+    };
+    let early = Duration::from_secs(60);
+    let reclaimer = home.start_with(small);
+    let report = reclaimer.pass(area, &old, low, early, days(5), &|| false);
+    assert_eq!(report.skipped.get("still_named"), Some(&1), "{report:?}");
+    assert!(home.path(&output).exists(), "{report:?}");
     let open = home.path(&kept[0]);
     home.hold_open(&open);
     stays("its database is open", &old, days(8));
@@ -1733,4 +1743,67 @@ fn a_low_disk_counts_beside_any_other_pressure() {
         gate(&[full, (Signal::Cpu, Level::Elevated)]),
         (true, false, true)
     );
+}
+
+/// The look for names runs once a day and a pass has two minutes to delete. What it did not reach goes in
+/// the next passes, not a day later each time.
+#[test]
+fn tool_output_a_pass_did_not_reach_goes_in_the_next_one() {
+    let home = Home::new();
+    home.conversation(LIVE, CHILD);
+    home.conversation(CHILD, "db");
+    let output = home.put(
+        &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+        vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024],
+    );
+    let area = Area::AgentConversations;
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    let reclaimer = home.start();
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = asked.clone();
+    reclaimer.set_context(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Some(thread(LIVE, false, SystemTime::UNIX_EPOCH))
+    });
+    let at = days(9);
+    let late = reclaimer.pass(area, &old, Pass::default(), Duration::ZERO, at, &|| false);
+    assert_eq!(late.skipped.get("out_of_time"), Some(&1), "{late:?}");
+    // Once for the look for names. Reading every thread again for each entry past the limit takes long.
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(output.exists());
+    let next = run(&reclaimer, area, &old, at + Duration::from_secs(600));
+    assert_eq!(next.removed, 1, "{next:?}");
+    assert!(!output.exists());
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{CHILD}.db"))
+            .exists()
+    );
+}
+
+/// The conversation came back to a thread while the pass ran: then that thread's use counts.
+#[test]
+fn a_named_conversation_a_thread_took_up_meanwhile_keeps_its_tool_output() {
+    for (active, updated) in [(true, SystemTime::UNIX_EPOCH), (false, days(8))] {
+        let home = Home::new();
+        home.conversation(LIVE, CHILD);
+        home.conversation(CHILD, "db");
+        let output = home.put(
+            &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+            vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024],
+        );
+        let reclaimer = home.start();
+        let looks = AtomicU64::new(0);
+        reclaimer.set_context(move || {
+            let mut now = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+            if looks.fetch_add(1, Ordering::SeqCst) > 0 {
+                now.conversations
+                    .insert(CHILD.to_owned(), ThreadUse { active, updated });
+            }
+            Some(now)
+        });
+        let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+        let report = run(&reclaimer, Area::AgentConversations, &old, days(9));
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert!(output.exists(), "{report:?}");
+    }
 }

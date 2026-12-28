@@ -31,6 +31,7 @@ use super::inventory::{
 use super::space;
 use super::{build_artifacts, lease, managed_record, other_homes};
 
+mod packages;
 mod plan;
 mod producers;
 mod remove;

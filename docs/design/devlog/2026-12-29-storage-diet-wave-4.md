@@ -47,13 +47,15 @@ worktrees (15 entries, each inside its window). Settings were at their defaults,
 
 ## Decisions
 
-- **F1** A debug profile goes with the programs at the paths Cargo writes to. The names come from the tracked manifests:
-  [[bin]], src/main.rs, src/bin, and the library's .a, .rlib, .dylib and .so. The next build writes over exactly these
-  files. Every other file there stays. Programs an earlier cleanup left are found without their parts.
+- **F1** A debug profile goes with the programs at the paths Cargo writes to (packages.rs). The names come from the tracked
+  manifests of the packages that build there: programs, and libraries of the kinds the manifest asks for. The next build of
+  the package writes over exactly these files. Every other file there stays. Programs an earlier cleanup left are found
+  without their parts.
 - **F2** A folder in target/ with its own CACHEDIR.TAG is a target folder, one level deep, with its platforms.
 - **F3** Changes D3 of the earlier entry, approved by the coordinating thread on 2026-12-28. Of any profile but debug only
-  deps, build, .fingerprint, incremental and examples go, after three idle days whatever the sizes. The finished programs
-  stay, and so does a deps/ that holds a .dSYM.
+  deps, build, .fingerprint and incremental go, after three idle days whatever the sizes. Finished programs and examples
+  stay with what belongs to them: a folder with a .dSYM, .dwo or .dwp, or with debug info in its object files (Cargo's
+  default on macOS); a library a build script made; and deps/ when the project has a "dylib" library.
 - **F4** .build/out goes when Products holds debug builds only. Databases of the build system and of the source index are
   the tool's own. Any other database keeps the part. The 24 hours for tools without a known lock stay.
 - **F5** Whether an output is worth removing is decided by the blocks its files take up. The report still says what each
@@ -62,6 +64,7 @@ worktrees (15 entries, each inside its window). Settings were at their defaults,
   minutes on a low disk. A low disk now counts beside any other reason.
 - **F7** After a week without use such a conversation gives back the files a thread's own conversation already gives back.
   Its database, messages, uploads and short transcript stay. Not when a person asked: that approval covers other things.
+  The look for names runs once a day. The passes after it go on with what it found.
 - **F8** One host log line per pass counts the worktrees left alone by reason. One more names each worktree that was due and
   stayed, with the reason.
 
@@ -73,9 +76,24 @@ worktrees (15 entries, each inside its window). Settings were at their defaults,
 - Gradle build/, Pods, dist and node_modules: a tracked file does not prove who made what is in them. They go with the worktree.
 - search.sqlite and the usage ledger belong to other lanes. checkpoints/shadow (0.7 GB) has no limit of its own yet.
 
+## Code review round 1 (fresh Opus 5.6 high): GO-WITH-FIXES, 0 P0, 1 P1
+
+| Finding | Resolution |
+|---|---|
+| P1-1 debug info of a release without a .dSYM was deleted | F3 above; test with Mach-O object files, .dwo and .dwp |
+| P2-1, P2-2 finished examples, and libraries a kept program loads | F3 above, tested |
+| P2-3 names Cargo does not write | packages.rs: explicit paths, autobins, crate-type, excluded packages, nested workspaces |
+| P2-4 trimming started over each day, and read every thread for entries past the time limit | the list is kept between passes; no reading past the limit |
+| P3-1 a manifest in a merge conflict counted three times (older code) | each manifest once |
+| P3-2, P3-3 a build during the reading, an unreadable database folder | change times are compared again after the rename; unreadable keeps it |
+| P3-4, P3-5 test gaps, a stale count | tests for a low disk, a live host and a thread that takes a conversation up; no counts here |
+
 ## Verification Proofs
 
-- Red on 3c6c14ae: 7 of 8 layout tests and 2 provider tests failed, each for its finding. The eighth guards a Swift release.
+- Red on 3c6c14ae: the layout and provider tests failed, each for its finding, except the one that guards a Swift release. The
+  tests for the review findings failed before their fixes, except guards for behaviour that was already right.
+- macOS 26.6 with Cargo 1.95 and kache, on the first commit: the build output tests pass there, the one for APFS copies
+  included. The host tests need TMPDIR outside /private/var, where a project folder is refused (older behaviour of the fixture).
 - Green: see the pull request text for the exact counts of the final head.
 - A project built by real Cargo on Linux: 101,576,704 bytes before, 663,552 after, 100,720,640 reported. Its release build stays,
   git status is the same, and "cargo run" builds again.

@@ -75,7 +75,7 @@ fn nobody() -> Option<Vec<Holder>> {
     Some(Vec::new())
 }
 
-fn remove_with(
+pub(super) fn remove_with(
     root: &Path,
     output: &Output,
     holders: &dyn Fn() -> Option<Vec<Holder>>,

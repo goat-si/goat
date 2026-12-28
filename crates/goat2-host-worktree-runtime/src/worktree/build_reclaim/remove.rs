@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -157,6 +158,29 @@ fn is_database(name: &str) -> bool {
         .any(|end| name.ends_with(end))
 }
 
+/// The head of an object file, where a Mach-O file names its sections.
+const OBJECT_HEAD: u64 = 256 * 1024;
+
+/// Why a part of a release stays for "path" in it: the finished program stays, and this belongs to it.
+fn belongs_to_program(root: &Path, path: &Path, name: &str) -> Option<&'static str> {
+    const SYMBOLS: &str = "the debug symbols of a release";
+    if name.ends_with(".dwo") || name.ends_with(".dwp") {
+        return Some(SYMBOLS);
+    }
+    // Cargo's default on macOS leaves debug info in the object files. What cannot be read may be such a file.
+    if name.ends_with(".o") {
+        let mut head = Vec::new();
+        let read = File::open(path).and_then(|file| file.take(OBJECT_HEAD).read_to_end(&mut head));
+        let has_info = head.windows(7).any(|bytes| bytes == b"__DWARF");
+        return (read.is_err() || has_info).then_some(SYMBOLS);
+    }
+    // "build/<package>/out/..." of a build script.
+    let mut inside = path.strip_prefix(root).ok()?.components().skip(1);
+    let is_made = inside.next().is_some_and(|step| step.as_os_str() == "out");
+    let is_library = name.ends_with(".dylib") || name.ends_with(".so") || name.contains(".so.");
+    (is_made && is_library).then_some("a library a release program may load")
+}
+
 /// Reads "root", a part of an output of "tool", completely, never through a link.
 pub fn survey(root: &Path, tool: Tool, deadline: Option<Instant>) -> Result<Survey, Kept> {
     let unreadable = |_| Kept::Holds("a folder that cannot be read");
@@ -192,6 +216,11 @@ pub fn survey(root: &Path, tool: Tool, deadline: Option<Instant>) -> Result<Surv
             } else if meta.is_file() {
                 if is_database(&name) && !is_own_database(tool, root, &path) {
                     return Err(Kept::Holds("a database file"));
+                }
+                if tool == Tool::CargoRelease
+                    && let Some(why) = belongs_to_program(root, &path, &name)
+                {
+                    return Err(Kept::Holds(why));
                 }
                 found.count(&path, &meta);
             } else if !meta.file_type().is_symlink() {
@@ -354,6 +383,16 @@ pub fn bytes(output: &Output, deadline: Option<Instant>) -> Result<Bytes, Kept> 
     Contents::read(output, deadline).map(|contents| contents.all.bytes())
 }
 
+/// The name the part "name" has now.
+fn moved_name(name: &str, parts: &[Part]) -> String {
+    parts
+        .iter()
+        .find(|part| part.path.ends_with(name))
+        .and_then(|part| part.aside.file_name()?.to_str())
+        .unwrap_or(name)
+        .to_owned()
+}
+
 fn put_back(parts: &[Part]) {
     for part in parts {
         // A build may have made the folder again meanwhile: never over it.
@@ -409,7 +448,19 @@ impl Removal<'_> {
                 return Err(Kept::Failed(error.to_string()));
             }
         }
-        if let Err(why) = self.unused(&own) {
+        // Reading it took a while: a build may have come and gone since.
+        let now = Output {
+            parts: self
+                .output
+                .parts
+                .iter()
+                .map(|name| moved_name(name, &parts))
+                .collect(),
+            ..self.output.clone()
+        };
+        let unused = self.unused(&own);
+        let is_same = newest_change(&now) == Some(self.planned);
+        if let Err(why) = unused.and(if is_same { Ok(()) } else { Err(Kept::Changed) }) {
             put_back(&parts);
             return Err(why);
         }

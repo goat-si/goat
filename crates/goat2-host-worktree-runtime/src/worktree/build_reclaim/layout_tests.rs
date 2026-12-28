@@ -9,7 +9,7 @@ use super::producers::find;
 use super::remove::Kept;
 use super::tests::{MIB, TAG, Tree, asides, manifests, put, remove};
 
-const MANIFEST: &str = "[package]\nname = \"my-app\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"lib\", \"staticlib\"]\n\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n";
+const MANIFEST: &str = "[package]\nname = \"my-app\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"lib\", \"staticlib\", \"cdylib\"]\n\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n";
 
 /// A tracked manifest, and a tagged target folder with nothing in it.
 fn project() -> Tree {
@@ -267,4 +267,208 @@ fn copies_of_each_other_are_worth_removing() {
     let found = cargo(&t.root);
     remove(&t.root, &found[0]).unwrap();
     assert!(!made.exists() && !debug.join("my-app").exists());
+}
+
+fn release_with(name: &str, bytes: &[u8]) -> (Tree, std::path::PathBuf) {
+    let t = project();
+    let release = t.root.join("target/release");
+    parts(&release);
+    put(&release.join("build/my-app-1/out/big"), 2 * MIB);
+    put(&release.join("my-app"), 10);
+    let path = release.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    let found = cargo(&t.root);
+    assert_eq!(found.len(), 1, "{found:?}");
+    remove(&t.root, &found[0]).unwrap();
+    assert!(release.join("my-app").exists());
+    (t, release)
+}
+
+/// On macOS a release with debug info but no ".dSYM" keeps that info in the object files (Cargo's default),
+/// and the program only says where they are.
+#[test]
+fn debug_info_in_the_object_files_of_a_release_stays() {
+    let object = b"\xcf\xfa\xed\xfe....__debug_info\0\0\0\0__DWARF\0\0";
+    for (name, bytes) in [
+        ("deps/my_app-1.my_app.cgu.0.rcgu.o", &object[..]),
+        ("deps/my_app-1.dwo", b"x"),
+        ("deps/my_app-1.dwp", b"x"),
+    ] {
+        let (_t, release) = release_with(name, bytes);
+        assert!(release.join(name).exists(), "{name}");
+        assert!(
+            release.join("deps/my_app-0123456789abcdef").exists(),
+            "{name}"
+        );
+        assert!(!release.join("build").exists(), "{name}");
+    }
+    let (_t, release) = release_with("deps/my_app-1.rcgu.o", b"\xcf\xfa\xed\xfe....__text");
+    assert!(
+        !release.join("deps").exists(),
+        "no debug info, no reason to stay"
+    );
+}
+
+/// A finished program can load these when it starts.
+#[test]
+fn libraries_a_release_program_loads_stay() {
+    for name in ["libnative.dylib", "libnative.so", "libnative.so.3"] {
+        let name = format!("build/native-1/out/lib/{name}");
+        let (_t, release) = release_with(&name, b"x");
+        assert!(release.join(&name).exists(), "{name}");
+        assert!(!release.join("deps").exists(), "{name}");
+    }
+    // A Rust library linked dynamically lies in "deps".
+    let t = project();
+    let manifest = MANIFEST.replace("cdylib", "dylib");
+    fs::write(t.root.join("Cargo.toml"), manifest).unwrap();
+    let release = t.root.join("target/release");
+    parts(&release);
+    put(&release.join("build/my-app-1/out/big"), 2 * MIB);
+    let found = cargo(&t.root);
+    remove(&t.root, &found[0]).unwrap();
+    assert!(release.join("deps/my_app-0123456789abcdef").exists());
+    assert!(!release.join("build").exists());
+}
+
+#[test]
+fn finished_examples_of_a_release_stay() {
+    let (_t, release) = release_with("examples/demo", b"x");
+    assert!(release.join("examples/demo").exists());
+    assert!(!release.join("deps").exists());
+}
+
+/// Which files stay in "target/debug" when the project has these manifests.
+fn left_with(manifests_of: &[(&str, &str)], names: &[&str]) -> Vec<String> {
+    let t = project();
+    let mut listed = Vec::new();
+    for (folder, text) in manifests_of {
+        let folder = t.root.join(folder);
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("Cargo.toml"), text).unwrap();
+        fs::write(folder.join("src/main.rs"), "fn main() {}").unwrap();
+        let at = folder.join("Cargo.toml");
+        let at = at.strip_prefix(&t.root).unwrap().to_str().unwrap();
+        listed.push(at.trim_start_matches("./").to_owned());
+    }
+    let debug = t.root.join("target/debug");
+    parts(&debug);
+    for name in names {
+        put(&debug.join(name), 10);
+    }
+    let found = find(&t.root, &listed);
+    assert_eq!(found.len(), 1, "{found:?}");
+    remove(&t.root, &found[0]).unwrap();
+    let mut left: Vec<String> = names
+        .iter()
+        .filter(|name| debug.join(name).exists())
+        .map(|name| (*name).to_owned())
+        .collect();
+    left.sort();
+    left
+}
+
+#[test]
+fn only_names_cargo_really_writes_count() {
+    // The program made from "src/main.rs" has a name of its own.
+    let renamed = "[package]\nname = \"my-tool\"\n[[bin]]\nname = \"mt\"\npath = \"src/main.rs\"\n";
+    assert_eq!(
+        left_with(&[(".", renamed)], &["my-tool", "mt"]),
+        ["my-tool"]
+    );
+    // Cargo looks for no programs by itself.
+    let off = "[package]\nname = \"my-tool\"\nautobins = false\n";
+    assert_eq!(
+        left_with(&[(".", off)], &["my-tool", "extra"]),
+        ["extra", "my-tool"]
+    );
+    // Only the kinds of library the manifest asks for.
+    let plain = "[package]\nname = \"my-tool\"\n[lib]\n";
+    let kinds = [
+        "libmy_tool.rlib",
+        "libmy_tool.a",
+        "libmy_tool.dylib",
+        "libmy_tool.so",
+    ];
+    assert_eq!(
+        left_with(&[(".", plain)], &kinds),
+        ["libmy_tool.a", "libmy_tool.dylib", "libmy_tool.so"]
+    );
+}
+
+#[test]
+fn packages_that_build_elsewhere_do_not_count() {
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
+    let root = "[workspace]\nmembers = [\"in\"]\nexclude = [\"out\"]\n";
+    let (inside, outside) = (package("in"), package("out"));
+    let own = format!("{}[workspace]\n", package("own"));
+    let below = package("below");
+    let all = [
+        (".", root),
+        ("in", inside.as_str()),
+        ("out", outside.as_str()),
+        ("own", own.as_str()),
+        ("own/below", below.as_str()),
+    ];
+    // Those three have a "target" of their own.
+    assert_eq!(
+        left_with(&all, &["in", "out", "own", "below"]),
+        ["below", "out", "own"]
+    );
+    // Without a workspace only the package itself builds there.
+    let alone = package("alone");
+    assert_eq!(
+        left_with(&[(".", &alone), ("in", &inside)], &["alone", "in"]),
+        ["in"]
+    );
+}
+
+/// Git lists a manifest with a merge conflict three times.
+#[test]
+fn a_manifest_listed_twice_is_one_output() {
+    let t = project();
+    parts(&t.root.join("target/debug"));
+    let found = find(
+        &t.root,
+        &manifests(&["Cargo.toml", "Cargo.toml", "Cargo.toml"]),
+    );
+    assert_eq!(found.len(), 1);
+}
+
+/// A build that starts and ends while the output is read has nothing open at either look.
+#[test]
+fn a_change_while_it_was_read_puts_everything_back() {
+    for in_place in [false, true] {
+        let t = project();
+        let debug = t.root.join("target/debug");
+        parts(&debug);
+        programs(&debug);
+        let found = cargo(&t.root);
+        let looks = std::cell::Cell::new(0);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let touch = |path: &Path| {
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(later).unwrap();
+        };
+        let look = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 && in_place {
+                touch(&debug.join("tool"));
+            } else if looks.get() == 2 {
+                for entry in fs::read_dir(&debug).unwrap().flatten() {
+                    let made = entry.path().join("my_app-0123456789abcdef");
+                    if made.exists() {
+                        touch(&made);
+                    }
+                }
+            }
+            Some(Vec::new())
+        };
+        let kept = super::tests::remove_with(&t.root, &found[0], &look, &|| false);
+        assert_eq!(kept, Err(Kept::Changed), "in place {in_place}");
+        assert!(debug.join("deps/my_app-0123456789abcdef").exists());
+        assert!(debug.join("tool").exists() && debug.join("my-app").exists());
+        assert_eq!(asides(&found[0]), 0);
+    }
 }

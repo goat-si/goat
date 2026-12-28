@@ -7,24 +7,25 @@
 //! A debug profile goes with the programs Cargo puts beside its parts. Any other profile keeps them:
 //! somebody may have built it for the program, and only what Cargo needs to make it again goes.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use super::packages::Project;
 
 /// Cargo's lock files of one profile folder; a running build holds at least one.
 pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 /// Without ".fingerprint" Cargo builds the rest again, so it goes first ([super::remove]).
 pub const FINGERPRINT: &str = ".fingerprint";
 const CARGO_PARTS: [&str; 5] = [FINGERPRINT, "deps", "build", "incremental", "examples"];
+/// Those of a release: its examples are finished programs.
+const RELEASE_PARTS: [&str; 4] = [FINGERPRINT, "deps", "build", "incremental"];
 /// The first bytes of a "CACHEDIR.TAG" (bford.info/cachedir).
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 /// The name a part has while it is checked a last time and deleted.
 pub const ASIDE_PREFIX: &str = ".goat-aside-";
 const MAX_OUTPUTS: usize = 64;
-/// A manifest longer than this is not read.
-const MAX_MANIFEST: u64 = 1024 * 1024;
 /// SwiftPM's folder for everything since Swift 6, below ".build".
 const SWIFT_OUT: &str = "out";
 /// Where its build system keeps its own database, below [SWIFT_OUT].
@@ -61,11 +62,11 @@ pub struct Output {
 /// Git's pathspecs for the manifests [find] takes.
 pub const MANIFESTS: [&str; 2] = [":(glob)**/Cargo.toml", ":(glob)**/Package.swift"];
 
-fn is_real_dir(path: &Path) -> bool {
+pub(super) fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
 }
 
-fn is_real_file(path: &Path) -> bool {
+pub(super) fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
@@ -165,7 +166,12 @@ fn cargo(root: &str, target: &Path, project: &Project) -> Vec<Output> {
     if !is_tagged(target) {
         return Vec::new();
     }
-    let made = project.programs();
+    let made = project.made();
+    // A program linked with a library of its own project loads it from "deps".
+    let release_parts: Vec<&str> = RELEASE_PARTS
+        .into_iter()
+        .filter(|part| *part != "deps" || !made.has_loaded_library)
+        .collect();
     let profiles = layouts(target).into_iter().flat_map(|layout| {
         folders(&layout)
             .into_iter()
@@ -175,9 +181,16 @@ fn cargo(root: &str, target: &Path, project: &Project) -> Vec<Output> {
         .filter(|(_, profile)| is_real_file(&profile.join(CARGO_LOCKS[0])))
         .filter_map(|(is_debug, profile)| {
             if !is_debug {
-                return output(Tool::CargoRelease, root, profile, &CARGO_PARTS, Vec::new());
+                return output(
+                    Tool::CargoRelease,
+                    root,
+                    profile,
+                    &release_parts,
+                    Vec::new(),
+                );
             }
             let programs = made
+                .programs
                 .iter()
                 .filter(|name| is_real_file(&profile.join(name)))
                 .cloned()
@@ -185,74 +198,6 @@ fn cargo(root: &str, target: &Path, project: &Project) -> Vec<Output> {
             output(Tool::Cargo, root, profile, &CARGO_PARTS, programs)
         })
         .collect()
-}
-
-/// The manifests of a project: the one beside its "target" and those of its members.
-struct Project<'a> {
-    folder: PathBuf,
-    worktree: &'a Path,
-    manifests: &'a [String],
-}
-
-impl Project<'_> {
-    /// Every file name Cargo gives a finished program or library of the project. A file of that name in a
-    /// debug profile is Cargo's: the next build writes over it, whoever made it.
-    fn programs(&self) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for manifest in self.manifests {
-            let path = self.worktree.join(manifest);
-            if path.starts_with(&self.folder)
-                && path.file_name().is_some_and(|name| name == "Cargo.toml")
-            {
-                add_programs(&path, &mut names);
-            }
-        }
-        names
-    }
-}
-
-/// Adds what the package of one manifest is built to; nothing for one that cannot be read.
-fn add_programs(manifest: &Path, names: &mut BTreeSet<String>) {
-    let is_small = fs::symlink_metadata(manifest)
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_MANIFEST);
-    let Some(table) = is_small
-        .then(|| {
-            fs::read_to_string(manifest)
-                .ok()?
-                .parse::<toml::Table>()
-                .ok()
-        })
-        .flatten()
-    else {
-        return;
-    };
-    let name_in = |value: &toml::Value| Some(value.get("name")?.as_str()?.to_owned());
-    let Some(package) = table.get("package").and_then(name_in) else {
-        return;
-    };
-    let folder = manifest.parent().unwrap_or(manifest);
-    let library = table.get("lib").and_then(name_in);
-    let has_library = table.contains_key("lib") || is_real_file(&folder.join("src/lib.rs"));
-    let library = has_library.then(|| library.unwrap_or_else(|| package.replace('-', "_")));
-    let listed = table.get("bin").and_then(toml::Value::as_array);
-    let mut programs: Vec<String> = listed.into_iter().flatten().filter_map(name_in).collect();
-    // Programs Cargo finds by itself: "src/main.rs", "src/bin/a.rs" and "src/bin/b/main.rs".
-    if is_real_file(&folder.join("src/main.rs")) {
-        programs.push(package);
-    }
-    let found = fs::read_dir(folder.join("src/bin"));
-    programs.extend(found.into_iter().flatten().flatten().filter_map(|entry| {
-        let path = entry.path();
-        let is_program =
-            path.extension().is_some_and(|ext| ext == "rs") || is_real_file(&path.join("main.rs"));
-        is_program.then(|| path.file_stem()?.to_str().map(str::to_owned))?
-    }));
-    let is_plain =
-        |name: &String| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
-    names.extend(programs.into_iter().filter(is_plain));
-    if let Some(library) = library.filter(is_plain) {
-        names.extend(["a", "rlib", "dylib", "so"].map(|ext| format!("lib{library}.{ext}")));
-    }
 }
 
 fn swift(root: &str, build: &Path, _: &Project) -> Vec<Output> {
@@ -309,7 +254,9 @@ type Look = fn(&str, &Path, &Project) -> Vec<Output>;
 /// be its real path.
 pub fn find(worktree: &Path, manifests: &[String]) -> Vec<Output> {
     let mut found = Vec::new();
-    for manifest in manifests {
+    // Git names a manifest with a merge conflict three times.
+    let manifests: std::collections::BTreeSet<&String> = manifests.iter().collect();
+    for manifest in &manifests {
         let manifest = Path::new(manifest);
         let (Some(folder), Some(name)) = (manifest.parent(), manifest.file_name()) else {
             continue;
@@ -325,8 +272,7 @@ pub fn find(worktree: &Path, manifests: &[String]) -> Vec<Output> {
         };
         let project = Project {
             folder: worktree.join(folder),
-            worktree,
-            manifests,
+            manifests: manifests.iter().map(|name| worktree.join(name)).collect(),
         };
         found.extend(look(root, &path, &project));
         if found.len() >= MAX_OUTPUTS {
@@ -355,15 +301,20 @@ pub fn newest_change(output: &Output) -> Option<SystemTime> {
     for program in &output.programs {
         newest = newest.max(changed(&output.folder.join(program))?);
     }
-    if output.tool == Tool::SwiftPm {
-        // A build deep inside "out" does not show in its top levels, but always in this database.
-        let data = output.folder.join(SWIFT_OUT).join(SWIFT_BUILD_DATA);
-        for entry in fs::read_dir(data).into_iter().flatten().flatten() {
-            newest = newest.max(changed(&entry.path())?);
-        }
-    }
     for part in &output.parts {
         let part = output.folder.join(part);
+        if output.tool == Tool::SwiftPm {
+            // A build deep inside "out" does not show in its top levels, but always in this database.
+            match fs::read_dir(part.join(SWIFT_BUILD_DATA)) {
+                Ok(entries) => {
+                    for entry in entries {
+                        newest = newest.max(changed(&entry.ok()?.path())?);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
         newest = newest.max(changed(&part)?);
         for entry in fs::read_dir(&part).ok()? {
             // DirEntry::metadata never follows a link.

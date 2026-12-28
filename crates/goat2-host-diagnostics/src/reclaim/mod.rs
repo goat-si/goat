@@ -263,6 +263,9 @@ pub struct Reclaimer {
     /// `running`: a person does not wait for a whole pass to empty the trash.
     trash: Mutex<()>,
     context: std::sync::OnceLock<ContextFn>,
+    /// Conversations the last look for names kept because something names them. The look runs once a day,
+    /// and the passes until the next one go on with these.
+    still_named: Mutex<Vec<(PathBuf, String)>>,
     in_use: InUseFn,
     rules: fn(Area) -> Rules,
 }
@@ -414,6 +417,7 @@ impl Reclaimer {
             running: Mutex::new(()),
             trash: Mutex::new(()),
             context: std::sync::OnceLock::new(),
+            still_named: Mutex::new(Vec::new()),
             in_use,
             rules,
         }
@@ -634,11 +638,17 @@ impl Reclaimer {
             // What stays because something names it gives back its tool output, as the conversation of a
             // thread does. A person approved conversations nothing names, not parts of others.
             if !how.asked {
-                let output = scan
-                    .still_named
+                let mut still_named = lock(&self.still_named);
+                if scan.at.is_some() && !scan.failed {
+                    *still_named = std::mem::take(&mut scan.still_named);
+                }
+                let output = still_named
                     .iter()
+                    // One a thread runs in now is in the list of [Self::find] already.
+                    .filter(|(_, id)| !areas::has_conversation(ctx, id))
                     .flat_map(|(profile, id)| areas::brain_ephemera(profile, id, ctx))
                     .collect();
+                drop(still_named);
                 let (output, _) = Self::read(output, area, &mut skipped, stop);
                 due.extend(output.into_iter().filter(|entry| {
                     now.duration_since(entry.last_used).unwrap_or_default() > rules.max_idle
@@ -656,11 +666,13 @@ impl Reclaimer {
                 scan.open = (self.in_use)();
                 scan.open_at = Some(Instant::now());
             }
+            // Asking the host reads every thread: not for what this pass does not reach any more.
             let ephemera_blocked = if let areas::CandidateKind::BrainEphemera {
                 profile,
                 conversation_id,
                 on_card,
             } = &entry.candidate.kind
+                && !late
             {
                 let fresh_ctx = self.context.get().map(|context| context());
                 match &fresh_ctx {
@@ -722,7 +734,7 @@ impl Reclaimer {
                 }
             }
         }
-        let after = before - reclaimed;
+        let after = before.saturating_sub(reclaimed);
         let reclaimable_after = after.saturating_sub(scan.still_named_bytes);
         self.update(area.as_str(), |report| {
             report.last_pass_at = Some(unix(now));
