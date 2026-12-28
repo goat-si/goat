@@ -69,7 +69,7 @@ pub(super) fn spawn_stdio_child(
     }
 
     let spawn_result = spawn_locked(|| cmd.spawn());
-    // Wipe all resolved ZeroizingString secret env buffers immediately after spawn returns.
+    // Wipe temporary ZeroizingString buffers immediately after spawn; `cmd` drops at function exit.
     drop(secret_env_pairs);
     let mut child = spawn_result.map_err(|err| StdioPoolError::SpawnFailed {
         server_name: spec.server_name.clone(),

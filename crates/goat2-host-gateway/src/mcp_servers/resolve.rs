@@ -12,8 +12,7 @@ use goat2_contracts::{
 use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_secrets::mcp_env_ref::{
-    McpEnvSpawnContext, McpSpawnCaller, hash_argv_sha256, mcp_server_config_revision,
-    resolve_and_hash_executable,
+    McpEnvSpawnContext, McpSpawnCaller, hash_argv_sha256, resolve_and_hash_executable,
 };
 use goat2_host_secrets::{ReferenceReader, read_reference};
 
@@ -45,7 +44,7 @@ impl Default for ResolveCallerContext<'_> {
 }
 
 struct StdioBindingInfo<'a> {
-    config_revision: u64,
+    config: &'a McpServerConfig,
     executable_sha256: Option<[u8; 32]>,
     argv_sha256: [u8; 32],
     caller_ctx: &'a ResolveCallerContext<'a>,
@@ -124,6 +123,29 @@ impl McpServerStore {
         gateway: &BTreeSet<String>,
     ) -> ResolvedExternalMcpBundle {
         let caller_ctx = ResolveCallerContext::default();
+        self.resolve_for_driver_kind_with_gateway_and_caller(
+            driver_kind,
+            settings,
+            secret_reader,
+            approval_values,
+            gateway,
+            &caller_ctx,
+        )
+        .await
+    }
+
+    /// Resolves a session's external MCP servers for `driver_kind`, passing both the OAuth
+    /// gateway set and the real [`ResolveCallerContext`] (`McpSpawnCaller` + `run_id`) for
+    /// `secretRef` env injection.
+    pub async fn resolve_for_driver_kind_with_gateway_and_caller(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+        gateway: &BTreeSet<String>,
+        caller_ctx: &ResolveCallerContext<'_>,
+    ) -> ResolvedExternalMcpBundle {
         self.resolve_for_driver_kind_inner(
             driver_kind,
             settings,
@@ -131,7 +153,7 @@ impl McpServerStore {
             approval_values,
             MCP_SECRET_REFERENCE_TIMEOUT,
             gateway,
-            &caller_ctx,
+            caller_ctx,
         )
         .await
     }
@@ -259,7 +281,7 @@ impl McpServerStore {
                         (command.clone(), None)
                     };
                     let binding_info = StdioBindingInfo {
-                        config_revision: mcp_server_config_revision(name, config),
+                        config,
                         executable_sha256: exe_hash,
                         argv_sha256: hash_argv_sha256(args),
                         caller_ctx,
@@ -366,6 +388,10 @@ impl McpServerStore {
     ) -> Result<(BTreeMap<String, String>, Vec<String>), SkipReason> {
         let mut resolved = BTreeMap::new();
         let mut approval_candidates = Vec::new();
+        // Resolve all non-SecretRef slots FIRST and pre-check every SecretRef slot before
+        // consuming any SecretRef (so a failure in a sibling slot never burns a Durability::Once
+        // secret prematurely).
+        let mut pending_secret_refs: Vec<(String, String, McpEnvSpawnContext)> = Vec::new();
         for (key, slot) in slots {
             if !slot.has_value {
                 return Err(SkipReason::MissingSecret);
@@ -414,25 +440,28 @@ impl McpServerStore {
                     let Some(executable_sha256) = info.executable_sha256 else {
                         return Err(SkipReason::SecretRefUnavailable);
                     };
+                    let Ok(config_revision) =
+                        self.config_revision_for_env_key(server_name, info.config, key)
+                    else {
+                        return Err(SkipReason::SecretRefUnavailable);
+                    };
                     let ctx = McpEnvSpawnContext {
                         server_id: server_name.to_owned(),
                         env_key: key.clone(),
                         executable_sha256,
                         argv_sha256: info.argv_sha256,
-                        config_revision: info.config_revision,
+                        config_revision,
                         caller: info.caller_ctx.caller.clone(),
                         run_id: info.caller_ctx.run_id.map(str::to_owned),
                     };
-                    match resolver.resolve_env_secret(&secret_ref, &ctx, info.caller_ctx.now_ms) {
-                        Ok(val) => {
-                            let plain = val.into_inner_string();
-                            if plain.is_empty() {
-                                return Err(SkipReason::SecretRefUnavailable);
-                            }
-                            (plain, true)
-                        }
-                        Err(_) => return Err(SkipReason::SecretRefUnavailable),
+                    if resolver
+                        .is_secret_ref_active_for_caller(&secret_ref, &ctx, info.caller_ctx.now_ms)
+                        .is_err()
+                    {
+                        return Err(SkipReason::SecretRefUnavailable);
                     }
+                    pending_secret_refs.push((key.clone(), secret_ref, ctx));
+                    continue;
                 }
             };
             let invalid_value = match kind {
@@ -446,6 +475,29 @@ impl McpServerStore {
                 approval_candidates.push(value.clone());
             }
             resolved.insert(key.clone(), value);
+        }
+        // Phase 2: all non-SecretRef slots succeeded and all SecretRef pre-checks passed; resolve now.
+        if let (Some(resolver), Some(info)) = (self.bound_resolver(), stdio_binding) {
+            for (key, secret_ref, ctx) in pending_secret_refs {
+                let plain =
+                    match resolver.resolve_env_secret(&secret_ref, &ctx, info.caller_ctx.now_ms) {
+                        Ok(val) => {
+                            let plain = val.into_inner_string();
+                            if plain.is_empty() {
+                                return Err(SkipReason::SecretRefUnavailable);
+                            }
+                            plain
+                        }
+                        Err(_) => return Err(SkipReason::SecretRefUnavailable),
+                    };
+                if plain.contains('\0') {
+                    return Err(SkipReason::InvalidConfig);
+                }
+                if should_register_approval_secret(kind, &key, true, &plain) {
+                    approval_candidates.push(plain.clone());
+                }
+                resolved.insert(key, plain);
+            }
         }
         Ok((resolved, approval_candidates))
     }

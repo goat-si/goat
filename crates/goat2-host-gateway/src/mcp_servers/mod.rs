@@ -420,6 +420,42 @@ impl McpServerStore {
         self.bound_resolver.get()
     }
 
+    /// Computes the durable 64-bit config revision for `env_key` on `server_name`, excluding
+    /// `env_key`'s own slot metadata (so writing the returned `secretRef` into `env_key` preserves
+    /// the revision) while hashing SHA-256 digests of all OTHER env slots' stored values (so
+    /// editing e.g. `NODE_OPTIONS` invalidates any bound secret).
+    pub fn config_revision_for_env_key(
+        &self,
+        server_name: &str,
+        config: &McpServerConfig,
+        env_key: &str,
+    ) -> Result<u64, McpServerError> {
+        use sha2::{Digest, Sha256};
+
+        let mut other_digests: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+        if let McpServerConfig::Stdio { env, .. } = config {
+            let lock = self.secrets.consume_lock();
+            let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            for key in env.keys() {
+                if key == env_key {
+                    continue;
+                }
+                let store_key = secret_store_key(server_name, McpSecretKind::Env, key);
+                if let Some(bytes) = self.secrets.get(&store_key)? {
+                    other_digests.insert(key.clone(), Sha256::digest(&bytes).into());
+                }
+            }
+        }
+        Ok(
+            goat2_host_secrets::mcp_env_ref::mcp_server_config_revision_for_env_key(
+                server_name,
+                config,
+                env_key,
+                &other_digests,
+            ),
+        )
+    }
+
     /// Host-local epoch of successful MCP server configuration writes. Engine sessions capture it
     /// when their server snapshot is resolved; a later write makes that snapshot unsafe to reuse.
     pub fn mutation_epoch(&self) -> u64 {
@@ -570,6 +606,36 @@ impl McpServerStore {
             }
         };
 
+        // Notify the bound resolver for any SecretRef replaced in place (same slot overwritten).
+        if let Some(resolver) = self.bound_resolver.get() {
+            let now_ms =
+                i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+                    .unwrap_or(i64::MAX);
+            for (store_key, previous) in rollback {
+                let Some(prev_bytes) = previous else {
+                    continue;
+                };
+                let Ok(StoredMcpSecret::SecretRef {
+                    secret_ref: old_ref,
+                }) = serde_json::from_slice::<StoredMcpSecret>(&prev_bytes)
+                else {
+                    continue;
+                };
+                let still_same = self
+                    .secrets
+                    .get(&store_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| serde_json::from_slice::<StoredMcpSecret>(&bytes).ok())
+                    .is_some_and(|cur| {
+                        matches!(cur, StoredMcpSecret::SecretRef { secret_ref } if secret_ref == old_ref)
+                    });
+                if !still_same {
+                    resolver.on_secret_ref_removed(&old_ref, now_ms);
+                }
+            }
+        }
+
         // Phase 3: remove stale secret files for keys removed or left behind by a transport switch.
         self.remove_stale_secrets_for_server(name, existing, &active_secret_keys)?;
         Ok(next_config)
@@ -663,6 +729,12 @@ impl McpServerStore {
                         if kind != McpSecretKind::Env {
                             return Err(McpServerError::InvalidInput(
                                 "secretRef is only supported for stdio MCP server environment variables."
+                                    .to_owned(),
+                            ));
+                        }
+                        if self.bound_resolver.get().is_none() {
+                            return Err(McpServerError::InvalidInput(
+                                "Cannot save MCP secretRef: no bound secret resolver is active on this host."
                                     .to_owned(),
                             ));
                         }

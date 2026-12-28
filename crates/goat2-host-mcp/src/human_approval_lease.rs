@@ -442,6 +442,12 @@ impl HumanApprovalGate {
         }
         if !approval.uv_method.proves_user_presence() {
             check_unattended_key(offer, &key)?;
+        } else if approval.uv_method == goat2_contracts::human_approval::UvMethod::InAppConfirmation
+            && (key.device_id == offer.requester.machine || key.device_id == offer.target_node_id)
+        {
+            // Enforce requester/target device separation for in-app confirmation so a compromised
+            // requesting or target host cannot self-confirm its own R2-R4 offer.
+            return Err(Refusal::SelfApproval);
         }
         Ok(key)
     }

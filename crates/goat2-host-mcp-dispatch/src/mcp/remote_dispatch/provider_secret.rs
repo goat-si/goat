@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ClientFrame, McpServerConfig, ProviderAuthResponse, ProviderAuthState, SealedSecretEnvelopeV2,
-    SecretEnvelopeReceipt, SecretRouteTrust, SecretRouteTrustKind,
+    ClientFrame, McpServerConfig, ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState,
+    SealedSecretEnvelopeV2, SecretEnvelopeReceipt, SecretRouteTrust, SecretRouteTrustKind,
 };
 use goat2_host_mesh::secret_intake::bound::{
     Approval, Binding, BoundSender, BoundSubmission, Commit, Sink, wire,
@@ -30,15 +30,91 @@ use goat2_host_peer::rpc::{
     ProviderSecretOpenRequest, ProviderSecretTarget,
 };
 use goat2_host_ports::mcp::provider_secret::resolve_active_provider_secret_interaction;
-use goat2_host_secrets::mcp_env_ref::{
-    hash_argv_sha256, mcp_server_config_revision, resolve_and_hash_executable,
-};
+use goat2_host_secrets::mcp_env_ref::{hash_argv_sha256, resolve_and_hash_executable};
 
 use crate::api::{ErrorCode, WsHost};
 use crate::core::Host;
 
+const MAX_OFFER_ID_LEN: usize = 128;
+const DEFAULT_OFFER_TTL_MS: i64 = 5 * 60 * 1000;
+const MAX_OFFER_TTL_MS: i64 = 15 * 60 * 1000;
+
 fn provider_secret_scope(instance_id: &str, offer_id: &str) -> String {
     format!("provider-secret:{instance_id}:{offer_id}")
+}
+
+fn validate_request_and_device(
+    peer: &Peer,
+    request: &ProviderSecretOpenRequest,
+    device: &EnvelopeDevice,
+) -> Result<(), (ErrorCode, &'static str, &'static str)> {
+    if !device.is_well_formed() {
+        return Err((
+            ErrorCode::InvalidRequest,
+            "invalid_device",
+            "Envelope device identity is malformed",
+        ));
+    }
+    if device.id != peer.node_id || device.proxied_hop != 0 {
+        return Err((
+            ErrorCode::PermissionDenied,
+            "device_mismatch",
+            "Direct peer secret envelope device must match the authenticated Pen peer",
+        ));
+    }
+    if request.offer_id.is_empty()
+        || request.offer_id.len() > MAX_OFFER_ID_LEN
+        || !request
+            .offer_id
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+    {
+        return Err((
+            ErrorCode::InvalidRequest,
+            "invalid_binding",
+            "offerId must be 1..=128 printable ASCII characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Computes `(approved_at_ms, expires_at_ms)` strictly on the target host's own clock using the
+/// requested TTL duration (clamped to 1s..=15m), eliminating false expiries under cross-host clock skew.
+fn target_clock_window(request: &ProviderSecretOpenRequest, now_ms: i64) -> (i64, Option<i64>) {
+    let ttl_ms = request
+        .expires_at_ms
+        .map(|exp| exp.saturating_sub(request.approved_at_ms))
+        .unwrap_or(DEFAULT_OFFER_TTL_MS)
+        .clamp(1_000, MAX_OFFER_TTL_MS);
+    (now_ms, Some(now_ms.saturating_add(ttl_ms)))
+}
+
+fn verify_provider_effective_origin(
+    host: &Host,
+    instance_id: &str,
+    expected_origin: &str,
+) -> Result<(), (ErrorCode, &'static str, String)> {
+    let override_origin = host
+        .provider_registry()
+        .effective_secret_destination_origin(instance_id)
+        .map_err(|msg| {
+            (
+                ErrorCode::FailedPrecondition,
+                "destination_origin_unavailable",
+                msg,
+            )
+        })?;
+    if let Some(actual) = override_origin
+        && actual != expected_origin
+    {
+        return Err((
+            ErrorCode::PermissionDenied,
+            "destination_origin_mismatch",
+            "Provider instance custom API base URL does not match the signed secret destination origin."
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn build_route_trust(
@@ -118,6 +194,11 @@ fn build_target_binding(
                     msg.to_owned(),
                 )
             })?;
+            verify_provider_effective_origin(
+                host,
+                instance_id.as_str(),
+                &resolved.destination_origin,
+            )?;
             let sink = Sink::ProviderCredential {
                 instance_id: instance_id.as_str().to_owned(),
                 flow_id: flow_id.clone(),
@@ -133,7 +214,35 @@ fn build_target_binding(
             env_key,
             executable_sha256,
             argv_sha256,
+            run_id,
         } => {
+            if durability == goat2_host_mesh::secret_intake::bound::Durability::Run
+                && run_id.as_deref().map(str::trim).is_none_or(str::is_empty)
+            {
+                return Err((
+                    ErrorCode::InvalidRequest,
+                    "invalid_binding",
+                    "Durability::Run requires a non-empty runId".to_owned(),
+                ));
+            }
+            let Ok(mcp_store) = host.mcp_state().mcp_servers() else {
+                return Err((
+                    ErrorCode::Unavailable,
+                    "mcp_store_unavailable",
+                    "MCP server store is not available on this machine".to_owned(),
+                ));
+            };
+            if mcp_store
+                .bound_resolver()
+                .and_then(|r| r.as_any().downcast_ref::<McpEnvBoundSink>())
+                .is_none()
+            {
+                return Err((
+                    ErrorCode::Unavailable,
+                    "mcp_secret_sink_unavailable",
+                    "MCP bound secret sink is not installed on this machine".to_owned(),
+                ));
+            }
             let settings = host.settings_store().get();
             let Some(config) = settings.mcp_servers.get(server_id.as_str()) else {
                 return Err((
@@ -179,7 +288,15 @@ fn build_target_binding(
                         .to_owned(),
                 ));
             }
-            let revision = mcp_server_config_revision(server_id, config);
+            let revision = mcp_store
+                .config_revision_for_env_key(server_id, config, env_key)
+                .map_err(|_| {
+                    (
+                        ErrorCode::Unavailable,
+                        "mcp_store_unavailable",
+                        "Could not compute MCP server configuration revision".to_owned(),
+                    )
+                })?;
             let sink = Sink::McpEnvSecret {
                 server_id: server_id.clone(),
                 env_key: env_key.clone(),
@@ -285,6 +402,9 @@ pub(super) async fn handle_open_provider_secret(
             false,
         );
     }
+    if let Err((code, reason, msg)) = validate_request_and_device(peer, &request, &device) {
+        return PeerRpcResponse::err(req_id, code, reason, msg, false);
+    }
     let Some(intake) = host.secret_intake().cloned() else {
         return PeerRpcResponse::err(
             req_id,
@@ -309,12 +429,13 @@ pub(super) async fn handle_open_provider_secret(
         },
         route: &route,
     };
+    let now_ms = host.secret_now_ms();
+    let (approved_at, expires_at) = target_clock_window(&request, now_ms);
     let approval = Approval {
         binding: &binding,
-        approved_at: request.approved_at_ms,
-        expires_at: request.expires_at_ms,
+        approved_at,
+        expires_at,
     };
-    let now_ms = host.secret_now_ms();
     match intake.open_bound(&approval, &sender, now_ms) {
         Ok(offer) => {
             let reply = ProviderSecretOpenReply {
@@ -369,6 +490,9 @@ pub(super) async fn handle_answer_provider_secret(
             "clientRequestId is required",
             false,
         );
+    }
+    if let Err((code, reason, msg)) = validate_request_and_device(peer, &request, &device) {
+        return PeerRpcResponse::err(req_id, code, reason, msg, false);
     }
     let Some(intake) = host.secret_intake().cloned() else {
         return PeerRpcResponse::err(
@@ -460,7 +584,7 @@ pub(super) async fn handle_answer_provider_secret(
             let expected_rev = current_binding.config_revision;
             let (receipt, auth_state) = intake
                 .submit_bound_async(&submission, &sender, now_ms, |binding, plain| async move {
-                    // Re-check config revision right before applying the credential write.
+                    // Re-check config revision AND effective destination origin right before commit.
                     let rechecked_ok = host_clone
                         .provider_registry()
                         .current()
@@ -480,6 +604,12 @@ pub(super) async fn handle_answer_provider_secret(
                         .is_some_and(|r| {
                             r.config_revision == expected_rev
                                 && r.config_revision == binding.config_revision
+                                && verify_provider_effective_origin(
+                                    &host_clone,
+                                    instance_id.as_str(),
+                                    &r.destination_origin,
+                                )
+                                .is_ok()
                         });
                     if !rechecked_ok {
                         drop(plain);
@@ -530,13 +660,25 @@ pub(super) async fn handle_answer_provider_secret(
                             let state = value.get("authState").and_then(|v| {
                                 serde_json::from_value::<ProviderAuthState>(v.clone()).ok()
                             });
-                            (Commit::Stored, state.map(Box::new))
+                            if matches!(
+                                state.as_ref().map(|s| &s.phase),
+                                Some(ProviderAuthPhase::Failed)
+                            ) {
+                                (Commit::Refused, state.map(Box::new))
+                            } else {
+                                (Commit::Stored, state.map(Box::new))
+                            }
                         }
                         Err(err) => {
-                            if err.code == ErrorCode::UnknownOutcome {
-                                (Commit::Unknown, None)
-                            } else {
-                                (Commit::Refused, None)
+                            // Only errors guaranteed to precede any credential write count as
+                            // Refused; timeouts, internal errors, and unavailable replies remain
+                            // Unknown so the burn ledger never treats an uncertain write as safe.
+                            match err.code {
+                                ErrorCode::InvalidRequest
+                                | ErrorCode::NotFound
+                                | ErrorCode::PermissionDenied
+                                | ErrorCode::FailedPrecondition => (Commit::Refused, None),
+                                _ => (Commit::Unknown, None),
                             }
                         }
                     }
@@ -548,7 +690,12 @@ pub(super) async fn handle_answer_provider_secret(
                 mcp_secret_ref: None,
             }
         }
-        ProviderSecretTarget::McpEnvSecret { server_id, .. } => {
+        ProviderSecretTarget::McpEnvSecret {
+            server_id,
+            env_key,
+            run_id,
+            ..
+        } => {
             let Ok(mcp_store) = host.mcp_state().mcp_servers() else {
                 return PeerRpcResponse::err(
                     req_id,
@@ -558,16 +705,32 @@ pub(super) async fn handle_answer_provider_secret(
                     false,
                 );
             };
-            let sink = McpEnvBoundSink::new(intake, Arc::clone(mcp_store.secret_store()));
+            let Some(sink) = mcp_store
+                .bound_resolver()
+                .and_then(|r| r.as_any().downcast_ref::<McpEnvBoundSink>())
+            else {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::Unavailable,
+                    "mcp_secret_sink_unavailable",
+                    "MCP bound secret sink is not installed on this machine",
+                    false,
+                );
+            };
             let settings_store = host.settings_store().clone();
             let server_id = server_id.clone();
+            let env_key = env_key.clone();
             let (receipt, mcp_secret_ref) =
-                sink.commit_envelope(&submission, &sender, now_ms, None, || {
+                sink.commit_envelope(&submission, &sender, now_ms, run_id.clone(), || {
                     settings_store
                         .get()
                         .mcp_servers
                         .get(server_id.as_str())
-                        .map(|cfg| mcp_server_config_revision(&server_id, cfg))
+                        .and_then(|cfg| {
+                            mcp_store
+                                .config_revision_for_env_key(&server_id, cfg, &env_key)
+                                .ok()
+                        })
                 });
             ProviderSecretAnswerReply {
                 receipt,

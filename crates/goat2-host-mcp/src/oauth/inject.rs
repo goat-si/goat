@@ -95,13 +95,42 @@ impl McpOAuthBroker {
         session: GatewaySession<'_>,
     ) -> ResolvedExternalMcpBundle {
         let gateway = self.gateway_servers(settings);
+        let scope = self.scope.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (caller, run_id) = match scope.as_deref() {
+            Some(s) => {
+                let caller = if let Some(bot_id) = s.bot_id(session.thread_id) {
+                    goat2_host_secrets::mcp_env_ref::McpSpawnCaller::Bot(bot_id)
+                } else if s.allows(session.thread_id, "__goat_person_check__") {
+                    goat2_host_secrets::mcp_env_ref::McpSpawnCaller::PersonStarted
+                } else {
+                    goat2_host_secrets::mcp_env_ref::McpSpawnCaller::Unknown
+                };
+                let run_id = s
+                    .access_point(session.thread_id)
+                    .run_id
+                    .map(|r| r.as_str().to_owned());
+                (caller, run_id)
+            }
+            None => (
+                goat2_host_secrets::mcp_env_ref::McpSpawnCaller::Unknown,
+                None,
+            ),
+        };
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
+        let caller_ctx = goat2_host_gateway::mcp_servers::ResolveCallerContext {
+            caller,
+            run_id: run_id.as_deref(),
+            now_ms,
+        };
         let mut bundle = store
-            .resolve_for_driver_kind_with_gateway(
+            .resolve_for_driver_kind_with_gateway_and_caller(
                 driver_kind,
                 settings,
                 secret_reader,
                 approval_values,
                 &gateway,
+                &caller_ctx,
             )
             .await;
         let mut guards = Vec::new();

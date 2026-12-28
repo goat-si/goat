@@ -103,3 +103,71 @@ pub(super) fn resolve_spawn_secret_env(
     }
     Ok((Some(canon_exe), pairs))
 }
+
+/// Non-consuming revocation/drift check before reusing an already-running pooled subprocess that
+/// holds bound `env_secret_refs`.
+pub(super) fn verify_secret_env_active(
+    spec: &StdioServerSpec,
+    resolver: Option<&dyn McpEnvSecretResolver>,
+    now_ms: i64,
+) -> Result<(), StdioPoolError> {
+    if spec.env_secret_refs.is_empty() {
+        return Ok(());
+    }
+    let Some(resolver) = resolver else {
+        return Err(StdioPoolError::SecretRefUnavailable {
+            server_name: spec.server_name.clone(),
+            env_key: spec
+                .env_secret_refs
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            reason: "no secretRef resolver configured on stdio pool".to_owned(),
+        });
+    };
+    let Some(spawn_ctx) = spec.secret_spawn_context.as_ref() else {
+        return Err(StdioPoolError::SecretRefUnavailable {
+            server_name: spec.server_name.clone(),
+            env_key: spec
+                .env_secret_refs
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            reason: "missing caller and config revision context for secretRef reuse".to_owned(),
+        });
+    };
+    let (_, executable_sha256) = resolve_and_hash_executable(&spec.command).map_err(|err| {
+        StdioPoolError::SecretRefUnavailable {
+            server_name: spec.server_name.clone(),
+            env_key: spec
+                .env_secret_refs
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            reason: err.to_string(),
+        }
+    })?;
+    let argv_sha256 = hash_argv_sha256(&spec.args);
+    for (env_key, secret_ref) in &spec.env_secret_refs {
+        let ctx = McpEnvSpawnContext {
+            server_id: spec.server_name.clone(),
+            env_key: env_key.clone(),
+            executable_sha256,
+            argv_sha256,
+            config_revision: spawn_ctx.config_revision,
+            caller: spawn_ctx.caller.clone(),
+            run_id: spawn_ctx.run_id.clone(),
+        };
+        resolver
+            .is_secret_ref_active_for_caller(secret_ref, &ctx, now_ms)
+            .map_err(|err| StdioPoolError::SecretRefUnavailable {
+                server_name: spec.server_name.clone(),
+                env_key: env_key.clone(),
+                reason: err.to_string(),
+            })?;
+    }
+    Ok(())
+}

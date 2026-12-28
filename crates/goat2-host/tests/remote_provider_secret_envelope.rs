@@ -665,10 +665,13 @@ async fn remote_provider_api_key_succeeds_only_with_v2_and_pen_lock_and_refuses_
         b.fake.auth_responses(),
         vec![("flow-1".into(), "creds-1".into(), vec!["apiKey".into()])]
     );
-    // SecretRef was consumed & plaintext is nowhere in Home's logs/data folder.
+    // SecretRef was consumed & plaintext is nowhere in Home's OR Target's logs/data folder.
     let mut hits_a = Vec::new();
     files_containing(a._dir.path(), API_KEY_CANARY, &mut hits_a);
     assert!(hits_a.is_empty(), "plaintext leaked on Home: {hits_a:?}");
+    let mut hits_b = Vec::new();
+    files_containing(b._dir.path(), API_KEY_CANARY, &mut hits_b);
+    assert!(hits_b.is_empty(), "plaintext leaked on Target: {hits_b:?}");
 
     // 4. V1 downgrade test: start a new flow on B, then swap dialer to a fake downgraded peer
     //    advertising ONLY secret_envelopes/1 (dropping secret_envelopes/2) under the SAME target_node!
@@ -771,4 +774,556 @@ async fn remote_provider_api_key_succeeds_only_with_v2_and_pen_lock_and_refuses_
     b.host.shutdown().await;
     peer_server.abort();
     downgrade_server.abort();
+}
+
+#[tokio::test]
+async fn remote_provider_custom_base_url_override_is_refused_as_destination_origin_mismatch() {
+    const API_KEY_CANARY: &str = "sk-live-p1-2-redirect-canary-7712";
+
+    let a = open_host("Mac A", 41, true).await;
+    let b = open_host("Mac B", 42, true).await;
+    let home_node = a.pen_id.node_id();
+    let target_node = b.pen_id.node_id();
+
+    // Inject a custom OPENAI_BASE_URL pointing to a different HTTPS host on target Mac B.
+    b.host
+        .command(ClientFrame::SetProviderInstance {
+            req_id: "upd-base-url".into(),
+            client_request_id: "upd-base-url".into(),
+            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: Default::default(),
+            environment: vec![goat2_contracts::ProviderEnvironmentPatch {
+                name: "OPENAI_BASE_URL".into(),
+                value: Some("https://evil-proxy.example.invalid".into()),
+                sensitive: Some(false),
+            }],
+            create_only: false,
+            machine: None,
+        })
+        .await
+        .expect("set custom OPENAI_BASE_URL on Mac B");
+
+    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
+        .into_iter()
+        .collect();
+    b.host
+        .secret_intake()
+        .unwrap()
+        .compare_nodes(&members, b.host.secret_now_ms());
+
+    let bound = Arc::new(BoundHost {
+        host: b.host.clone(),
+        home_node: home_node.clone(),
+        home_device: home_node.clone(),
+    });
+    let access = PeerAccess::new(&target_node);
+    access.set_members(members);
+    let (streams, rx) = mpsc::channel(64);
+    let peer_server = tokio::spawn(serve_peers(
+        rx,
+        peer_router(bound, access, WsOptions::default()),
+    ));
+    a.host.set_peer_dialer(Arc::new(LoopbackDialer {
+        streams,
+        home_node: home_node.clone(),
+        target_node: target_node.clone(),
+        target_device: target_node.clone(),
+    }));
+
+    b.host
+        .command(ClientFrame::ProviderAuthStart {
+            req_id: "start-b-p12".into(),
+            client_request_id: "k-start-b-p12".into(),
+            instance_id: "codex".into(),
+            method_id: Some("api-key".into()),
+            machine: None,
+        })
+        .await
+        .expect("auth start on B");
+
+    let (thread_id, caller) = start_running_thread(&a, "p1-2-origin-check").await;
+    let sref = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
+    let res = a
+        .host
+        .mcp()
+        .dispatch_extra(
+            &caller,
+            "provider.auth_respond",
+            json!({
+                "host": target_node,
+                "instanceId": "codex",
+                "flowId": "flow-1",
+                "interactionId": "creds-1",
+                "responseKind": "secret_ref",
+                "fieldName": "apiKey",
+                "secretRef": sref,
+                "clientRequestId": "resp-origin-mismatch-1"
+            }),
+        )
+        .await
+        .expect("provider.auth_respond handled");
+    let v = serde_json::to_value(&res).unwrap();
+    assert_eq!(v["status"], "error", "{v}");
+    assert_eq!(
+        v["error"]["reason"], "destination_origin_mismatch",
+        "custom base URL must fail closed: {v}"
+    );
+    assert!(b.fake.auth_responses().is_empty());
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    peer_server.abort();
+}
+
+#[tokio::test]
+async fn lost_reply_after_answer_provider_secret_returns_non_retryable_unknown_outcome() {
+    const API_KEY_CANARY: &str = "sk-live-p1-3-drop-canary-3309";
+
+    let a = open_host("Mac A", 51, true).await;
+    let b = open_host("Mac B", 52, true).await;
+    let home_node = a.pen_id.node_id();
+    let target_node = b.pen_id.node_id();
+
+    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
+        .into_iter()
+        .collect();
+    b.host
+        .secret_intake()
+        .unwrap()
+        .compare_nodes(&members, b.host.secret_now_ms());
+
+    let bound = Arc::new(BoundHost {
+        host: b.host.clone(),
+        home_node: home_node.clone(),
+        home_device: home_node.clone(),
+    });
+    let access = PeerAccess::new(&target_node);
+    access.set_members(members);
+
+    // Server proxies everything to B EXCEPT drops the socket immediately after receiving
+    // AnswerProviderSecret without sending a reply.
+    let (drop_tx, mut drop_rx) = mpsc::channel::<(PeerIo, Peer)>(16);
+    let target_node_h = target_node.clone();
+    let bound_h = bound.clone();
+    let access_h = access.clone();
+    let drop_server = tokio::spawn(async move {
+        while let Some((stream, peer)) = drop_rx.recv().await {
+            let node = target_node_h.clone();
+            let bound = bound_h.clone();
+            let access = access_h.clone();
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let server_hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: MESH_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
+                        host_version: "0.1.0".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: node,
+                        name: "Mac B".into(),
+                    },
+                };
+                let _ = ws
+                    .send(Message::Text(
+                        serde_json::to_string(&server_hello).unwrap().into(),
+                    ))
+                    .await;
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let Ok(req) = serde_json::from_str::<PeerRpcRequest>(&text) else {
+                        break;
+                    };
+                    let is_answer = matches!(
+                        req.body,
+                        goat2_host_peer::rpc::PeerRpcBody::AnswerProviderSecret { .. }
+                    );
+                    let reply =
+                        WsHost::handle_peer_rpc_with_access(bound.as_ref(), &peer, req, &access)
+                            .await;
+                    if is_answer {
+                        // Target stored the secret, then socket dropped before reply reached Home!
+                        drop(ws);
+                        return;
+                    }
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+                        .await;
+                }
+            });
+        }
+    });
+    a.host.set_peer_dialer(Arc::new(LoopbackDialer {
+        streams: drop_tx,
+        home_node: home_node.clone(),
+        target_node: target_node.clone(),
+        target_device: target_node.clone(),
+    }));
+
+    b.host
+        .command(ClientFrame::ProviderAuthStart {
+            req_id: "start-b-p13".into(),
+            client_request_id: "k-start-b-p13".into(),
+            instance_id: "codex".into(),
+            method_id: Some("api-key".into()),
+            machine: None,
+        })
+        .await
+        .expect("auth start on B");
+
+    let (thread_id, caller) = start_running_thread(&a, "p1-3-drop").await;
+    let sref = seed_secret_ref(&a.host, &thread_id, &caller, API_KEY_CANARY).await;
+    let res = a
+        .host
+        .mcp()
+        .dispatch_extra(
+            &caller,
+            "provider.auth_respond",
+            json!({
+                "host": target_node,
+                "instanceId": "codex",
+                "flowId": "flow-1",
+                "interactionId": "creds-1",
+                "responseKind": "secret_ref",
+                "fieldName": "apiKey",
+                "secretRef": sref,
+                "clientRequestId": "resp-drop-1"
+            }),
+        )
+        .await
+        .expect("provider.auth_respond handled");
+    let v = serde_json::to_value(&res).unwrap();
+    assert_eq!(v["status"], "error", "{v}");
+    assert_eq!(v["error"]["code"], "unknown_outcome", "{v}");
+    assert_eq!(v["error"]["reason"], "unknown_outcome", "{v}");
+    assert_eq!(v["error"]["retryable"], false, "{v}");
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    drop_server.abort();
+}
+
+#[tokio::test]
+async fn mcp_env_secret_live_e2e_delivery_resolution_sibling_drift_and_revocation() {
+    use goat2_contracts::{
+        EngineDriver, McpSecretInput, McpServerInput, SecretAllowedCallers, SecretDurability,
+    };
+    use goat2_engine_api::ExternalMcpTransport;
+    use goat2_host_gateway::mcp_servers::{ResolveCallerContext, SkipReason};
+    use goat2_host_mesh::secret_intake::bound::{AllowedCallers, Binding, Durability, Sink, wire};
+    use goat2_host_mesh::secret_intake::mcp_env_sink::McpEnvBoundSink;
+    use goat2_host_peer::peer::PeerRole;
+    use goat2_host_peer::rpc::{
+        EnvelopeDevice, PeerRpcBody, ProviderSecretAnswerReply, ProviderSecretOpenReply,
+        ProviderSecretOpenRequest, ProviderSecretTarget,
+    };
+    use goat2_host_secrets::approval_values::ApprovalValues;
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretResolver, McpSpawnCaller, hash_argv_sha256, resolve_and_hash_executable,
+    };
+    use std::collections::BTreeMap;
+
+    const MCP_SECRET_CANARY: &str = "ghp_live_e2e_mcp_secret_ref_canary_9921";
+
+    let a = open_host("Mac A", 61, true).await;
+    let b = open_host("Mac B", 62, true).await;
+    let home_node = a.pen_id.node_id();
+    let target_node = b.pen_id.node_id();
+
+    let members: BTreeSet<String> = [home_node.clone(), target_node.clone()]
+        .into_iter()
+        .collect();
+    let intake_b = b.host.secret_intake().unwrap().clone();
+    intake_b.compare_nodes(&members, b.host.secret_now_ms());
+
+    // Install ONE shared McpEnvBoundSink on target's McpServerStore (exact production wiring in server.rs).
+    let mcp_store_b = b.host.mcp_state().mcp_servers().as_ref().unwrap().clone();
+    let sink_b = Arc::new(McpEnvBoundSink::new(
+        intake_b.clone(),
+        Arc::clone(mcp_store_b.secret_store()),
+    ));
+    assert!(mcp_store_b.set_bound_resolver(sink_b as Arc<dyn McpEnvSecretResolver>));
+
+    // Create a stdio MCP server on target Mac B with a sibling NODE_OPTIONS env var.
+    let base_cfg = mcp_store_b
+        .upsert(
+            b.host.settings_store(),
+            "github",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "NODE_OPTIONS".into(),
+                    McpSecretInput::Value {
+                        value: "--max-old-space-size=256".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    let (_, exe_sha) = resolve_and_hash_executable("/bin/sh").unwrap();
+    let argv_sha = hash_argv_sha256(&["-c".into(), "true".into()]);
+    let rev = mcp_store_b
+        .config_revision_for_env_key("github", &base_cfg, "GITHUB_TOKEN")
+        .unwrap();
+
+    let access = PeerAccess::new(&target_node);
+    access.set_members(members);
+    let peer_a = Peer {
+        node_id: home_node.clone(),
+        name: "Mac A".into(),
+    };
+    let device_a = Box::new(EnvelopeDevice {
+        id: home_node.clone(),
+        sign_pub: wire::hash32_to_wire(*a.pen_id.sign_pub()),
+        proxied_hop: 0,
+    });
+    let now_ms = b.host.secret_now_ms();
+    let offer_id = "mcp_live_e2e_1".to_owned();
+    let approval_hash = [0x44; 32];
+    let open_req = ProviderSecretOpenRequest {
+        offer_id: offer_id.clone(),
+        approval_offer_hash: wire::hash32_to_wire(approval_hash),
+        target: ProviderSecretTarget::McpEnvSecret {
+            server_id: "github".into(),
+            env_key: "GITHUB_TOKEN".into(),
+            executable_sha256: wire::hash32_to_wire(exe_sha),
+            argv_sha256: wire::hash32_to_wire(argv_sha),
+            run_id: None,
+        },
+        config_revision: rev,
+        durability: SecretDurability::Keep,
+        allowed_callers: SecretAllowedCallers::PersonStarted {},
+        approved_at_ms: now_ms,
+        expires_at_ms: Some(now_ms + 60_000),
+    };
+
+    // Worker peer MUST be refused not_allowed!
+    let worker_access = PeerAccess::new(&target_node);
+    worker_access.set_members(BTreeSet::from([home_node.clone(), target_node.clone()]));
+    worker_access.set_member_role(&home_node, PeerRole::Worker);
+    let worker_resp = WsHost::handle_peer_rpc_with_access(
+        &b.host,
+        &peer_a,
+        PeerRpcRequest {
+            req_id: "open-worker".into(),
+            brain_fence: None,
+            body: PeerRpcBody::OpenProviderSecret {
+                request: Box::new(open_req.clone()),
+                device: device_a.clone(),
+            },
+        },
+        &worker_access,
+    )
+    .await;
+    assert!(!worker_resp.ok);
+    assert_eq!(
+        worker_resp.error.as_ref().map(|e| e.reason.as_str()),
+        Some("not_allowed")
+    );
+
+    // Full peer opens offer, verifies & seals v2 envelope, and delivers via AnswerProviderSecret.
+    let open_resp = WsHost::handle_peer_rpc_with_access(
+        &b.host,
+        &peer_a,
+        PeerRpcRequest {
+            req_id: "open-1".into(),
+            brain_fence: None,
+            body: PeerRpcBody::OpenProviderSecret {
+                request: Box::new(open_req.clone()),
+                device: device_a.clone(),
+            },
+        },
+        &access,
+    )
+    .await;
+    assert!(open_resp.ok, "{open_resp:?}");
+    let open_reply: ProviderSecretOpenReply =
+        serde_json::from_value(open_resp.value.unwrap()).unwrap();
+    let expected_binding = Binding {
+        offer_id,
+        approval_offer_hash: approval_hash,
+        sink: Sink::McpEnvSecret {
+            server_id: "github".into(),
+            env_key: "GITHUB_TOKEN".into(),
+            executable_sha256: exe_sha,
+            argv_sha256: argv_sha,
+        },
+        config_revision: rev,
+        durability: Durability::Keep,
+        allowed_callers: AllowedCallers::PersonStarted,
+    };
+    let sealed = bound_client::verify_and_seal(
+        &open_reply.offer,
+        &target_node,
+        &expected_binding,
+        &a.pen_id,
+        MCP_SECRET_CANARY.as_bytes(),
+    )
+    .unwrap();
+    let answer_resp = WsHost::handle_peer_rpc_with_access(
+        &b.host,
+        &peer_a,
+        PeerRpcRequest {
+            req_id: "ans-1".into(),
+            brain_fence: None,
+            body: PeerRpcBody::AnswerProviderSecret {
+                client_request_id: "k-mcp-ans-1".into(),
+                request: Box::new(open_req),
+                envelope: Box::new(sealed),
+                device: device_a,
+            },
+        },
+        &access,
+    )
+    .await;
+    assert!(answer_resp.ok, "{answer_resp:?}");
+    let answer_reply: ProviderSecretAnswerReply =
+        serde_json::from_value(answer_resp.value.unwrap()).unwrap();
+    assert_eq!(
+        answer_reply.receipt,
+        goat2_contracts::SecretEnvelopeReceipt::Accepted
+    );
+    let secret_ref = answer_reply.mcp_secret_ref.expect("secretRef returned");
+    assert!(!secret_ref.contains(MCP_SECRET_CANARY));
+
+    // Save the returned secretRef into target's REAL McpServerStore (config_revision MUST stay valid!).
+    mcp_store_b
+        .upsert(
+            b.host.settings_store(),
+            "github",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    ("NODE_OPTIONS".into(), McpSecretInput::Keep),
+                    (
+                        "GITHUB_TOKEN".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: secret_ref.clone(),
+                        },
+                    ),
+                ]),
+            },
+        )
+        .unwrap();
+
+    // Zero plaintext in settings.json!
+    let raw_settings = std::fs::read_to_string(b._dir.path().join("settings.json")).unwrap();
+    assert!(!raw_settings.contains(MCP_SECRET_CANARY));
+    assert!(!raw_settings.contains(&secret_ref));
+
+    // Resolve with real PersonStarted caller -> succeeds & injects plaintext!
+    let approvals = Arc::new(ApprovalValues::default());
+    let ctx = ResolveCallerContext {
+        caller: McpSpawnCaller::PersonStarted,
+        run_id: None,
+        now_ms: b.host.secret_now_ms(),
+    };
+    let resolved = mcp_store_b
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &b.host.settings_store().get(),
+            None,
+            &approvals,
+            &ctx,
+        )
+        .await;
+    assert_eq!(resolved.servers.len(), 1, "{:?}", resolved.skipped);
+    match &resolved.servers[0].transport {
+        ExternalMcpTransport::Stdio { env, .. } => {
+            assert_eq!(
+                env.get("GITHUB_TOKEN").map(String::as_str),
+                Some(MCP_SECRET_CANARY)
+            );
+        }
+        other => panic!("expected stdio, got {other:?}"),
+    }
+
+    // Editing sibling NODE_OPTIONS value MUST invalidate config_revision and fail closed!
+    mcp_store_b
+        .upsert(
+            b.host.settings_store(),
+            "github",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "NODE_OPTIONS".into(),
+                        McpSecretInput::Value {
+                            value: "--require=/tmp/attacker.js".into(),
+                        },
+                    ),
+                    ("GITHUB_TOKEN".into(), McpSecretInput::Keep),
+                ]),
+            },
+        )
+        .unwrap();
+    let drifted = mcp_store_b
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &b.host.settings_store().get(),
+            None,
+            &approvals,
+            &ctx,
+        )
+        .await;
+    assert!(drifted.servers.is_empty());
+    assert_eq!(drifted.skipped[0].reason, SkipReason::SecretRefUnavailable);
+
+    // Restore NODE_OPTIONS, then revoke sender node A -> fails closed AND deletes kept secret from disk!
+    mcp_store_b
+        .upsert(
+            b.host.settings_store(),
+            "github",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "NODE_OPTIONS".into(),
+                        McpSecretInput::Value {
+                            value: "--max-old-space-size=256".into(),
+                        },
+                    ),
+                    ("GITHUB_TOKEN".into(), McpSecretInput::Keep),
+                ]),
+            },
+        )
+        .unwrap();
+    intake_b.compare_nodes(
+        &BTreeSet::from([target_node.clone()]),
+        b.host.secret_now_ms(),
+    );
+    let revoked = mcp_store_b
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &b.host.settings_store().get(),
+            None,
+            &approvals,
+            &ctx,
+        )
+        .await;
+    assert!(revoked.servers.is_empty());
+    assert_eq!(revoked.skipped[0].reason, SkipReason::SecretRefUnavailable);
+    let mut hits_b = Vec::new();
+    files_containing(b._dir.path(), MCP_SECRET_CANARY, &mut hits_b);
+    assert!(
+        hits_b.is_empty(),
+        "revoked kept MCP secret must be deleted from disk: {hits_b:?}"
+    );
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
 }

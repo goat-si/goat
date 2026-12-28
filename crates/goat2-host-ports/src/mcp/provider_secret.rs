@@ -70,7 +70,7 @@ pub fn provider_secret_config_revision(
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     };
-    feed(b"goat2-provider-secret-rev-v1");
+    feed(b"goat2-provider-secret-rev-v2");
     feed(entry.instance_id.as_str().as_bytes());
     feed(entry.driver.as_bytes());
     feed(entry.acp_agent_id.as_deref().unwrap_or("").as_bytes());
@@ -78,6 +78,14 @@ pub fn provider_secret_config_revision(
     feed(flow_id.as_bytes());
     feed(interaction_id.as_bytes());
     feed(destination_origin.as_bytes());
+    feed(&(entry.config.len() as u64).to_le_bytes());
+    for name in &entry.config {
+        feed(name.as_bytes());
+    }
+    feed(&(entry.environment.len() as u64).to_le_bytes());
+    for name in &entry.environment {
+        feed(name.as_bytes());
+    }
     let digest = hasher.finalize();
     let mut out = [0u8; 8];
     out.copy_from_slice(&digest[..8]);

@@ -483,6 +483,9 @@ struct Marker {
     /// When the last sealed answer was taken, or the end of the time an earlier loss counts from. None: there never was
     /// one, so a lost ledger loses nothing.
     last_answer: Option<i64>,
+    /// Latest `envelope_peers.seen_at` recorded in this ledger, so a clock rollback before ledger
+    /// loss cannot forget v2 peers even when zero sealed answers were ever stored.
+    last_peer_seen: Option<i64>,
 }
 
 enum Marked {
@@ -507,6 +510,7 @@ impl Marker {
     fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split(' ');
         let (id, changes, last) = (parts.next()?, parts.next()?, parts.next()?);
+        let peer_seen = parts.next();
         if id.is_empty() || parts.next().is_some() {
             return None;
         }
@@ -517,6 +521,10 @@ impl Marker {
                 "-" => None,
                 at => Some(at.parse().ok()?),
             },
+            last_peer_seen: match peer_seen {
+                None | Some("-") => None,
+                Some(at) => Some(at.parse().ok()?),
+            },
         })
     }
 
@@ -524,7 +532,10 @@ impl Marker {
         let last = self
             .last_answer
             .map_or_else(|| "-".to_owned(), |at| at.to_string());
-        format!("{} {} {last}", self.id, self.changes)
+        match self.last_peer_seen {
+            Some(seen) => format!("{} {} {last} {seen}", self.id, self.changes),
+            None => format!("{} {} {last}", self.id, self.changes),
+        }
     }
 }
 
@@ -533,6 +544,15 @@ fn last_answer(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
         "SELECT MAX(at) FROM (SELECT MAX(burned_at) AS at FROM burned UNION ALL SELECT MAX(at) FROM lost
            UNION ALL SELECT MAX(consumed_at) FROM consumed)",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// The latest timestamp at which a v2 peer capability or ledger replacement was recorded.
+fn last_peer_seen(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(at) FROM (SELECT MAX(seen_at) AS at FROM envelope_peers UNION ALL SELECT MAX(at) FROM replaced)",
         [],
         |row| row.get(0),
     )
@@ -558,10 +578,19 @@ fn lost_since(
     known: Option<&(String, i64)>,
     last_answer: Option<i64>,
 ) -> Option<i64> {
+    let clamped_now = || {
+        let now = real_now_ms();
+        last_answer.map_or(now, |last| now.max(last))
+    };
     match marked {
         Marked::As(marker) if is_own(marker, known) => None,
-        Marked::As(marker) => marker.last_answer,
-        Marked::Unreadable => Some(real_now_ms()),
+        Marked::As(marker) => match (marker.last_answer, last_answer) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(real_now_ms().max(b)),
+            (None, None) => None,
+        },
+        Marked::Unreadable => Some(clamped_now()),
         Marked::Never => last_answer.map(|last| real_now_ms().max(last)),
     }
 }
@@ -576,6 +605,7 @@ fn update_marker(conn: &mut Connection, path: &Path) -> Result<(), OpenError> {
         id,
         changes,
         last_answer: last_answer(&tx)?,
+        last_peer_seen: last_peer_seen(&tx)?,
     };
     write_marker(path, &marker.text())?;
     Ok(())
@@ -637,6 +667,7 @@ fn open_connection(
         })
         .optional()?;
     let tx_last_answer = last_answer(&tx)?;
+    let tx_last_peer_seen = last_peer_seen(&tx)?;
     let lost = lost_since(&marked, known.as_ref(), tx_last_answer);
     let other_ledger = match &marked {
         Marked::As(marker) => !is_own(marker, known.as_ref()),
@@ -645,16 +676,22 @@ fn open_connection(
         Marked::Never => known.is_some(),
     };
     if other_ledger || was_damaged {
-        // Date the loss no earlier than any known last_answer timestamp so a clock rollback
+        // Date the loss no earlier than any known answer or v2 peer timestamp so a clock rollback
         // before ledger loss cannot hide prior approvals or v2 peer memories.
         let mut loss_at = real_now_ms();
-        if let Marked::As(marker) = &marked
-            && let Some(last) = marker.last_answer
-        {
-            loss_at = loss_at.max(last);
+        if let Marked::As(marker) = &marked {
+            if let Some(last) = marker.last_answer {
+                loss_at = loss_at.max(last);
+            }
+            if let Some(seen) = marker.last_peer_seen {
+                loss_at = loss_at.max(seen);
+            }
         }
         if let Some(last) = tx_last_answer {
             loss_at = loss_at.max(last);
+        }
+        if let Some(seen) = tx_last_peer_seen {
+            loss_at = loss_at.max(seen);
         }
         // Its used offers and its machines with version 2 are not known here, whether or not it ever had an answer.
         tx.execute("INSERT INTO replaced(at) VALUES(?1)", params![loss_at])?;

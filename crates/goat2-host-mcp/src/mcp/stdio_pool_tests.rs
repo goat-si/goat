@@ -662,12 +662,16 @@ async fn stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_
     }
 
     impl McpEnvSecretResolver for MockResolver {
-        fn resolve_env_secret(
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self
+        }
+
+        fn is_secret_ref_active_for_caller(
             &self,
             secret_ref: &str,
             ctx: &McpEnvSpawnContext,
             _now_ms: i64,
-        ) -> Result<ZeroizingString, McpEnvSecretError> {
+        ) -> Result<(), McpEnvSecretError> {
             if secret_ref != "mcp-bound:0123456789abcdef0123456789abcdef" {
                 return Err(McpEnvSecretError::Missing);
             }
@@ -680,6 +684,16 @@ async fn stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_
             if ctx.config_revision != self.expected_revision {
                 return Err(McpEnvSecretError::ConfigRevisionMismatch);
             }
+            Ok(())
+        }
+
+        fn resolve_env_secret(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            self.is_secret_ref_active_for_caller(secret_ref, ctx, _now_ms)?;
             Ok(ZeroizingString::new(CANARY))
         }
     }
@@ -772,10 +786,16 @@ async fn stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_
         .expect("drifted revision should fail closed");
     assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
 
-    // 5. Revocation fails closed on next spawn (after eviction/teardown).
+    // 5. P2-7: Revocation evicts an ALREADY-RUNNING pooled child immediately on next acquire!
+    resolver.revoked.store(true, AtomicOrdering::SeqCst);
+    let err = pool
+        .acquire(ok_spec.clone())
+        .await
+        .err()
+        .expect("revoked ref must evict warm pooled child and fail closed");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
     drop(lease);
     pool.shutdown().await;
-    resolver.revoked.store(true, AtomicOrdering::SeqCst);
     let pool2 = SharedMcpStdioPool::with_secret_resolver(
         StdioPoolConfig::default(),
         resolver as Arc<dyn McpEnvSecretResolver>,
@@ -785,7 +805,7 @@ async fn stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_
         .acquire(ok_spec)
         .await
         .err()
-        .expect("revoked ref should fail closed");
+        .expect("revoked ref should fail closed on fresh pool");
     assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
     pool2.shutdown().await;
 }

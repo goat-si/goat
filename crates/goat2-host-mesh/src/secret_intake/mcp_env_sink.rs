@@ -138,8 +138,8 @@ impl StoredCallers {
 pub struct McpEnvBoundSink {
     intake: Arc<SecretIntake>,
     store: Arc<dyn SecretStore>,
-    /// Serializes commits, reads, revocations, and deletions so `bound_value_removed` can NEVER
-    /// race an active `submit_bound` commit (closing Open Gap 7).
+    /// Serializes commits, reads, revocations, and deletions on ephemeral and kept records
+    /// (`SecretIntake::bound_value_removed` runs only after deletion succeeds).
     ephemeral: Mutex<HashMap<String, BoundRecord>>,
 }
 
@@ -204,6 +204,17 @@ impl McpEnvBoundSink {
                 if text.is_empty() || text.contains('\0') {
                     return Commit::Refused;
                 }
+                // Durability::Run requires a concrete non-empty run_id so it can never match
+                // arbitrary spawns with run_id == None.
+                let bound_run_id = if *durability == Durability::Run {
+                    let Some(id) = run_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        return Commit::Refused;
+                    };
+                    Some(id.to_owned())
+                } else {
+                    None
+                };
                 let secret_ref = mcp_bound_secret_ref(offer_id);
                 let Some(store_key) = store_key_for_ref(&secret_ref) else {
                     return Commit::Refused;
@@ -229,11 +240,7 @@ impl McpEnvBoundSink {
                     allowed_callers: StoredCallers::from(allowed_callers),
                     source_device: source_device.clone(),
                     source_node: source_node.clone(),
-                    run_id: if *durability == Durability::Run {
-                        run_id.clone()
-                    } else {
-                        None
-                    },
+                    run_id: bound_run_id,
                     value: text.to_owned(),
                 };
                 match record.durability {
@@ -263,10 +270,13 @@ impl McpEnvBoundSink {
         }
     }
 
-    /// Deletes a stored bound secret (memory or disk) and notifies `SecretIntake::bound_value_removed`.
+    /// Deletes a stored bound secret (memory or disk) and notifies `SecretIntake::bound_value_removed`
+    /// ONLY if deletion actually succeeded.
     pub fn delete_secret_ref(&self, secret_ref: &str, now_ms: i64) -> bool {
         let mut ephemeral = self.ephemeral.lock().unwrap_or_else(|p| p.into_inner());
-        let mut offer_id = ephemeral.remove(secret_ref).map(|rec| rec.offer_id.clone());
+        let removed_ephemeral = ephemeral.remove(secret_ref);
+        let mut offer_id = removed_ephemeral.as_ref().map(|rec| rec.offer_id.clone());
+        let mut removed_ok = removed_ephemeral.is_some();
         if let Some(store_key) = store_key_for_ref(secret_ref) {
             if offer_id.is_none()
                 && let Ok(Some(mut bytes)) = self.store.get(&store_key)
@@ -276,15 +286,64 @@ impl McpEnvBoundSink {
                 }
                 zeroize::Zeroize::zeroize(&mut bytes);
             }
-            let _ = self.store.remove(&store_key);
+            removed_ok = self.store.remove(&store_key).is_ok();
         }
         drop(ephemeral);
-        if let Some(offer_id) = offer_id {
+        if removed_ok && let Some(offer_id) = offer_id {
             let _ = self.intake.bound_value_removed(&offer_id, now_ms);
             true
         } else {
             false
         }
+    }
+
+    /// Sweeps all ephemeral and persisted bound records whose source is confirmed revoked,
+    /// deleting their stored values and unblocking their scopes only after deletion succeeds.
+    pub fn purge_revoked(&self, now_ms: i64) -> usize {
+        let mut unblocked_offers: Vec<String> = Vec::new();
+        {
+            let mut ephemeral = self.ephemeral.lock().unwrap_or_else(|p| p.into_inner());
+            let revoked_ephemeral: Vec<String> = ephemeral
+                .iter()
+                .filter(|(_, rec)| {
+                    self.intake
+                        .is_source_confirmed_revoked(&rec.source_device, rec.source_node.as_deref())
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in revoked_ephemeral {
+                if let Some(rec) = ephemeral.remove(&key) {
+                    unblocked_offers.push(rec.offer_id.clone());
+                }
+            }
+            if let Ok(names) = self.store.names() {
+                for store_key in names {
+                    if !store_key.starts_with(MCP_BOUND_STORE_PREFIX) {
+                        continue;
+                    }
+                    let Ok(Some(mut bytes)) = self.store.get(&store_key) else {
+                        continue;
+                    };
+                    let parsed = serde_json::from_slice::<BoundRecord>(&bytes);
+                    zeroize::Zeroize::zeroize(&mut bytes);
+                    let Ok(rec) = parsed else {
+                        continue;
+                    };
+                    if self
+                        .intake
+                        .is_source_confirmed_revoked(&rec.source_device, rec.source_node.as_deref())
+                        && self.store.remove(&store_key).is_ok()
+                    {
+                        unblocked_offers.push(rec.offer_id.clone());
+                    }
+                }
+            }
+        }
+        let count = unblocked_offers.len();
+        for offer_id in unblocked_offers {
+            let _ = self.intake.bound_value_removed(&offer_id, now_ms);
+        }
+        count
     }
 
     /// Purges all `Durability::Run` secrets associated with `run_id` when that run ends.
@@ -335,6 +394,75 @@ impl McpEnvBoundSink {
 }
 
 impl McpEnvSecretResolver for McpEnvBoundSink {
+    fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+        self
+    }
+
+    fn is_secret_ref_available(&self, secret_ref: &str, now_ms: i64) -> bool {
+        let ephemeral = self.ephemeral.lock().unwrap_or_else(|p| p.into_inner());
+        let Ok(Some((record, _))) = self.load_record(&ephemeral, secret_ref) else {
+            return false;
+        };
+        self.intake.check_scope(&record.scope, now_ms).is_ok()
+            && self
+                .intake
+                .is_source_trusted(&record.source_device, record.source_node.as_deref())
+    }
+
+    fn is_secret_ref_active_for_caller(
+        &self,
+        secret_ref: &str,
+        ctx: &McpEnvSpawnContext,
+        now_ms: i64,
+    ) -> Result<(), McpEnvSecretError> {
+        let mut ephemeral = self.ephemeral.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((record, is_ephemeral)) = self.load_record(&ephemeral, secret_ref)? else {
+            return Err(McpEnvSecretError::Missing);
+        };
+        let scope_ok = self.intake.check_scope(&record.scope, now_ms).is_ok();
+        let source_ok = self
+            .intake
+            .is_source_trusted(&record.source_device, record.source_node.as_deref());
+        if !scope_ok || !source_ok {
+            if self
+                .intake
+                .is_source_confirmed_revoked(&record.source_device, record.source_node.as_deref())
+            {
+                let deleted = if is_ephemeral {
+                    ephemeral.remove(secret_ref).is_some()
+                } else if let Some(store_key) = store_key_for_ref(secret_ref) {
+                    self.store.remove(&store_key).is_ok()
+                } else {
+                    false
+                };
+                let offer_id = record.offer_id.clone();
+                drop(ephemeral);
+                if deleted {
+                    let _ = self.intake.bound_value_removed(&offer_id, now_ms);
+                }
+            }
+            return Err(McpEnvSecretError::Revoked);
+        }
+        if record.server_id != ctx.server_id || record.env_key != ctx.env_key {
+            return Err(McpEnvSecretError::SinkMismatch);
+        }
+        if !record.allowed_callers.allows(&ctx.caller) {
+            return Err(McpEnvSecretError::CallerNotAllowed);
+        }
+        if record.config_revision != ctx.config_revision {
+            return Err(McpEnvSecretError::ConfigRevisionMismatch);
+        }
+        if record.executable_sha256 != ctx.executable_sha256
+            || record.argv_sha256 != ctx.argv_sha256
+        {
+            return Err(McpEnvSecretError::BinaryOrArgvMismatch);
+        }
+        if record.durability == StoredDurability::Run && record.run_id != ctx.run_id {
+            return Err(McpEnvSecretError::RunMismatch);
+        }
+        Ok(())
+    }
+
     fn resolve_env_secret(
         &self,
         secret_ref: &str,
@@ -346,26 +474,30 @@ impl McpEnvSecretResolver for McpEnvBoundSink {
             return Err(McpEnvSecretError::Missing);
         };
 
-        // 1. Check SecretIntake revocation scope AND persisted source trust (closes >25h lost ledger).
+        // 1. Check SecretIntake revocation scope AND persisted source trust (closes over-25h lost ledger).
         let scope_ok = self.intake.check_scope(&record.scope, now_ms).is_ok();
         let source_ok = self
             .intake
             .is_source_trusted(&record.source_device, record.source_node.as_deref());
         if !scope_ok || !source_ok {
-            // Only delete & unblock when revocation is confirmed (never delete a valid kept value
-            // merely because Pen/phone lists have not finished their initial boot comparison yet).
+            // Only delete & unblock when revocation is confirmed AND deletion succeeds (never
+            // delete a valid kept value merely because initial boot comparison hasn't run yet).
             if self
                 .intake
                 .is_source_confirmed_revoked(&record.source_device, record.source_node.as_deref())
             {
-                if is_ephemeral {
-                    ephemeral.remove(secret_ref);
+                let deleted = if is_ephemeral {
+                    ephemeral.remove(secret_ref).is_some()
                 } else if let Some(store_key) = store_key_for_ref(secret_ref) {
-                    let _ = self.store.remove(&store_key);
-                }
+                    self.store.remove(&store_key).is_ok()
+                } else {
+                    false
+                };
                 let offer_id = record.offer_id.clone();
                 drop(ephemeral);
-                let _ = self.intake.bound_value_removed(&offer_id, now_ms);
+                if deleted {
+                    let _ = self.intake.bound_value_removed(&offer_id, now_ms);
+                }
             }
             return Err(McpEnvSecretError::Revoked);
         }

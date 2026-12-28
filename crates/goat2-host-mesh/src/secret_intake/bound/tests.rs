@@ -1278,3 +1278,29 @@ fn clock_rollback_before_ledger_loss_still_dates_loss_at_last_answer() {
         Err(IntakeError::PeerDowngraded)
     );
 }
+
+#[test]
+fn clock_rollback_after_v2_peer_without_answers_still_refuses_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = intake(dir.path());
+    let future_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+        .unwrap_or(NOW)
+        .saturating_add(10 * DAY);
+    let new = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES || cap == SECRET_ENVELOPES_V2;
+    let old = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES;
+    // Record a v2 peer with ZERO sealed answers ever stored.
+    assert_eq!(
+        host.choose_envelope_version("peer_only_v2", new, future_ms),
+        Ok(EnvelopeVersion::V2)
+    );
+    drop(host);
+
+    // Ledger is lost after clock rollback to real wall time.
+    remove_ledger(dir.path());
+    let reopened = intake(dir.path());
+    let before_seen = future_ms - DAY;
+    assert_eq!(
+        reopened.choose_envelope_version("peer_only_v2", old, before_seen),
+        Err(IntakeError::PeerDowngraded)
+    );
+}

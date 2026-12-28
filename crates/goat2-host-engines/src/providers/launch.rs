@@ -221,6 +221,80 @@ impl Providers {
         Ok(target)
     }
 
+    /// Derives any custom `https://` API base URL origin configured in an instance's launch
+    /// environment (e.g. Claude's `ANTHROPIC_BASE_URL` or OpenAI's `OPENAI_BASE_URL`).
+    ///
+    /// Returns `Ok(None)` when no base-URL override is set (so the driver uses its default
+    /// canonical origin), `Ok(Some(origin))` when a valid `https://` override is set, and
+    /// `Err(...)` fail-closed if an override variable is named in `instance.environment` but its
+    /// value is unreadable or not a valid credential-free `https://` URL.
+    pub fn effective_secret_destination_origin(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<String>, String> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(instance) = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id.as_str() == instance_id)
+        else {
+            return Err("Provider instance was not found.".to_owned());
+        };
+        let override_keys: &[&str] = match instance.driver.as_str() {
+            "claudeAgent" => &["ANTHROPIC_BASE_URL"],
+            "codex" => &["OPENAI_BASE_URL", "OPENAI_API_BASE"],
+            "opencode" => &[
+                "OPENAI_BASE_URL",
+                "OPENAI_API_BASE",
+                "ANTHROPIC_BASE_URL",
+                "GEMINI_API_BASE_URL",
+            ],
+            "pi" => &["OPENAI_BASE_URL", "OPENAI_API_BASE", "ANTHROPIC_BASE_URL"],
+            "gemini" | "antigravity" => &["GEMINI_API_BASE_URL", "GOOGLE_GEMINI_BASE_URL"],
+            _ => &[],
+        };
+        let configured_key = override_keys
+            .iter()
+            .copied()
+            .find(|key| instance.environment.iter().any(|name| name == key));
+        let Some(key) = configured_key else {
+            return Ok(None);
+        };
+        let Some(raw) = state
+            .secrets
+            .get(&instance.instance_id)
+            .and_then(|map| map.get(key))
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        else {
+            return Err(format!(
+                "Provider base URL override {key} is unreadable; cannot verify secret destination origin."
+            ));
+        };
+        let parsed = url::Url::parse(raw)
+            .map_err(|_| format!("Provider {key} is not a valid https:// URL."))?;
+        if parsed.scheme() != "https"
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(format!(
+                "Provider {key} must be a credential-free https:// URL."
+            ));
+        }
+        let Some(host) = parsed.host_str() else {
+            return Err(format!("Provider {key} is missing a host."));
+        };
+        let host_lower = host.to_ascii_lowercase();
+        let origin = match parsed.port() {
+            Some(port) => format!("https://{host_lower}:{port}"),
+            None => format!("https://{host_lower}"),
+        };
+        Ok(Some(origin))
+    }
+
     /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
     /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
     /// launch-arg folding).

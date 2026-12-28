@@ -4,8 +4,8 @@
 //! checks the route, the sender, the envelope and that nothing changed since the approval. It writes down that the offer
 //! is used, and only then decrypts. The caller's closure stores the value while this module owns the buffer and wipes it.
 //!
-//! No frame carries version 2 yet, and this machine does not advertise [goat2_contracts::SECRET_ENVELOPES_V2]. The change
-//! that adds the frame does both.
+//! Version 2 is carried over `/mesh/rpc` by `PeerRpcBody::{OpenProviderSecret, AnswerProviderSecret}`
+//! (`ui_remote_panels.provider_secret_envelope/1`) and advertised via [goat2_contracts::SECRET_ENVELOPES_V2].
 
 pub mod client;
 mod ledger;

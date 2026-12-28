@@ -18,7 +18,7 @@ impl EnvelopeDevice {
     /// Phone ids are 26 characters. The owner keeps this one for good, so a peer cannot send a long one.
     const MAX_ID_LEN: usize = 64;
 
-    fn is_well_formed(&self) -> bool {
+    pub fn is_well_formed(&self) -> bool {
         (1..=Self::MAX_ID_LEN).contains(&self.id.len())
             && self.id.bytes().all(|b| b.is_ascii_alphanumeric())
             && self.sign_pub.len() == 43

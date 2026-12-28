@@ -363,6 +363,19 @@ impl SharedMcpStdioPool {
             spec,
             slot: Mutex::new(Arc::clone(&slot)),
         };
+        if !created_new && !lease.spec.env_secret_refs.is_empty() {
+            let now_ms =
+                i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+                    .unwrap_or(i64::MAX);
+            if let Err(err) = secret_env::verify_secret_env_active(
+                &lease.spec,
+                self.state.secret_resolver.as_deref(),
+                now_ms,
+            ) {
+                self.evict_slot(&slot, "secretRef revoked or drifted", false);
+                return Err(err);
+            }
+        }
         if let Err(err) = self.ensure_slot_started(&slot, &handle).await {
             if created_new {
                 self.evict_slot(&slot, "initial spawn failed", false);

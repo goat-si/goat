@@ -32,6 +32,13 @@ impl<F: Fn() -> u64 + Send + Sync> ApprovalPolicy for ProtectedSettingsApprovalP
             return None;
         }
         let patch = args.get("patch")?.as_object()?;
+        // Refuse mixed patches carrying unshown keys so no setting is ever approved unseen.
+        if patch
+            .keys()
+            .any(|k| k != "computerUseEnabled" && k != "remoteLiveAccess")
+        {
+            return None;
+        }
         let enable_cua = patch.get("computerUseEnabled").and_then(Value::as_bool) == Some(true);
         let remote_live = patch.get("remoteLiveAccess").is_some();
         if !enable_cua && !remote_live {

@@ -34,6 +34,9 @@ pub enum ProviderSecretTarget {
         env_key: String,
         executable_sha256: String,
         argv_sha256: String,
+        /// Required when `durability == SecretDurability::Run`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
 }
 

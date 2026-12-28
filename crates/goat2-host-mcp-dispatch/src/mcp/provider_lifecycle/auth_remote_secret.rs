@@ -411,8 +411,10 @@ pub(super) async fn handle_sealed_remote_secret(
         }
     };
 
-    // 7. Send AnswerProviderSecret over the same stream; never auto-retry on unknown outcome.
+    // 7. Send AnswerProviderSecret over the same stream with its own dedicated deadline (longer
+    //    than the target's 30s driver verification limit); NEVER auto-retry on unknown outcome.
     let key = crate::control::command_key(caller, PATH, &args.client_request_id);
+    let answer_deadline = tokio::time::Instant::now() + Duration::from_secs(45);
     let answer_resp = match rpc_round_trip(
         &mut client,
         PeerRpcBody::AnswerProviderSecret {
@@ -421,12 +423,12 @@ pub(super) async fn handle_sealed_remote_secret(
             envelope: Box::new(sealed),
             device,
         },
-        deadline,
+        answer_deadline,
     )
     .await
     {
         Ok(resp) => resp,
-        Err(res) => {
+        Err(_) => {
             audit_lifecycle(
                 host,
                 caller,
@@ -436,7 +438,12 @@ pub(super) async fn handle_sealed_remote_secret(
                 "unknown_outcome",
                 json!({ "responseKind": args.response_kind }),
             );
-            return res;
+            return SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "unknown_outcome",
+                "The remote machine did not confirm whether the sealed provider credential was stored before the connection closed or timed out. Check provider status on the remote machine before retrying; do not auto-retry.",
+                false,
+            );
         }
     };
     let peer_machine = client.peer_machine.clone();
@@ -464,9 +471,9 @@ pub(super) async fn handle_sealed_remote_secret(
         SecretEnvelopeReceipt::Accepted => {
             let Some(state) = answer_reply.auth_state.map(|s| *s) else {
                 return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "invalid_remote_response",
-                    "Remote host accepted the sealed secret without returning authState.",
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "Remote host accepted the sealed secret without returning authState; check provider status before retrying.",
                     false,
                 );
             };

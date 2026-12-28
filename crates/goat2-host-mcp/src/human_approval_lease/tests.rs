@@ -1004,6 +1004,16 @@ fn protected_settings_policy_prep_classifies_cua_enable_and_remote_live_access_a
         .expect("changing remoteLiveAccess is R2");
     assert_eq!(live.risk_class, ApprovalRiskClass::R2);
     assert_eq!(live.state_revision, 19);
+
+    // P2-9: mixed patches carrying unshown keys are refused so no setting is approved unseen.
+    assert!(
+        policy
+            .describe(
+                SETTINGS_UPDATE_ACTION,
+                &json!({"patch": {"computerUseEnabled": true, "promptSuggestions": false}}),
+            )
+            .is_none()
+    );
 }
 
 #[test]
@@ -1027,4 +1037,43 @@ fn in_app_confirmation_on_unlocked_paired_device_approves_r2_to_r4_without_biome
         let started = lab.gate.start(permit).unwrap();
         started.finish(ExecutionOutcome::Succeeded).unwrap();
     }
+
+    // P2-8: InAppConfirmation from the requesting or target device MUST be refused (SelfApproval).
+    let req = call(UPDATE, RequestOrigin::Unattended);
+    let offer = lab.offer(&req);
+    let same_requester = Device::new(56);
+    lab.enroll(
+        &same_requester,
+        Some(UvMethod::InAppConfirmation),
+        &offer.requester.machine,
+    );
+    let self_approval = same_requester.answer(
+        &offer,
+        HumanApprovalDecision::Approve,
+        UvMethod::InAppConfirmation,
+    );
+    assert_eq!(
+        lab.gate.approve(&offer, &self_approval, req).unwrap_err(),
+        Refusal::SelfApproval
+    );
+
+    let req2 = call(UPDATE, RequestOrigin::Unattended);
+    let offer2 = lab.offer(&req2);
+    let same_target = Device::new(57);
+    lab.enroll(
+        &same_target,
+        Some(UvMethod::InAppConfirmation),
+        &offer2.target_node_id,
+    );
+    let target_approval = same_target.answer(
+        &offer2,
+        HumanApprovalDecision::Approve,
+        UvMethod::InAppConfirmation,
+    );
+    assert_eq!(
+        lab.gate
+            .approve(&offer2, &target_approval, req2)
+            .unwrap_err(),
+        Refusal::SelfApproval
+    );
 }
