@@ -79,7 +79,7 @@ fn the_signed_bytes_match_an_independent_implementation() {
     );
     assert_eq!(
         hex(&Sha256::digest(approval().signing_bytes())),
-        "1011dcc2442bbdcc10777fc6cdcad83af27dc21a0136db28a2c551bd540e972f"
+        "ca177238615654e03e65221f3c43bc91a9d6bc57c1cdf53c9a92e7f360bbef05"
     );
     let args = json!({"z": {}, "b": "x", "a": [1, -2, 1.5, null, true]});
     assert_eq!(

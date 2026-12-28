@@ -3,6 +3,8 @@
 //! - `POST /api/control/approvals/revoke`: ends one lease
 //! - `POST /api/control/approvals/undo`: takes one run back
 //!
+//! Only for this machine: a linked machine proves which machine it is, and no click of a person there.
+//!
 //! Each needs the UI token and passes [HttpGuard]. Agents have no such token, and the phone and peer routers do not
 //! mount these routes. Every answer is `no-store`.
 
@@ -136,14 +138,15 @@ async fn undo(
     // In a task of its own: a window that closes does not stop an undo between two steps.
     let host = routes.host.clone();
     let undone = tokio::spawn(async move { host.undo_control_run(body.receipt_id).await }).await;
-    let undone = undone.unwrap_or_else(|_| {
-        Err(SurfaceError::new(
+    let undone = match undone {
+        Ok(undone) => undone,
+        Err(_) => Err(SurfaceError::new(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             "GOAT cannot say whether the change was taken back. Check the settings.",
             false,
-        ))
-    });
+        )),
+    };
     routes.done(&headers, undone.map(|()| json!({ "ok": true })))
 }
 
