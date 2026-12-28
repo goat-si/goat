@@ -9,6 +9,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+#[cfg(unix)]
 use goat2_aside_acp::cli::{list_accounts, list_hosts, list_profiles};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::ext::{RevokeFolderGrantRequest, collect_diagnostics, revoke_folder_grant};

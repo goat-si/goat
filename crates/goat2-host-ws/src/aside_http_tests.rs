@@ -2,10 +2,12 @@ use super::*;
 use std::collections::HashSet;
 use std::path::Path;
 
+#[cfg(unix)]
 use axum::extract::Path as AxumPath;
 use axum::http::Request;
 use goat2_contracts::{BotProfile, MachineRef, ThreadId};
 use serde_json::Value;
+#[cfg(unix)]
 use tokio::net::TcpListener;
 use tower_service::Service;
 
@@ -92,6 +94,7 @@ impl WsHost for StubHost {
     }
 }
 
+#[cfg(unix)]
 async fn serve_mock_aside(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
