@@ -386,24 +386,6 @@ const INVITE_ENDS_KEPT: usize = 64;
 /// An invite lives 2 minutes (tight short-lived pairing window, well below Pen's 10-minute cap).
 const INVITE_LIFETIME_MS: u64 = 2 * 60_000;
 
-/// The relays a phone of this channel may dial (R-A): the one list the Pen node and the phone's own transport use too.
-pub fn allowed_relays(channel: PenChannel) -> Vec<String> {
-    goat2_pen_proto::wire::compiled_relays(match channel {
-        PenChannel::Release => goat2_pen_proto::wire::ChannelTag::Release,
-        PenChannel::Dev => goat2_pen_proto::wire::ChannelTag::Dev,
-    })
-}
-
-/// A relay's host as both lists compare it: lowercase, without the scheme and :443.
-fn relay_host(url: &str) -> Option<String> {
-    let lower = url.trim().to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("wss://"))?;
-    let host = rest.strip_suffix(":443").unwrap_or(rest);
-    (!host.is_empty() && !host.contains(['/', '@', ':', '?'])).then(|| host.to_owned())
-}
-
 /// 26 lowercase base32 characters from 16 random bytes (a phone id or a pairing id).
 fn random_id() -> String {
     let mut b = [0u8; 16];
@@ -1532,19 +1514,7 @@ impl Phones {
             PenChannel::Release => "goat2",
             PenChannel::Dev => "goat2-dev",
         };
-        let allowed: Vec<String> = allowed_relays(node.channel)
-            .iter()
-            .filter_map(|r| relay_host(r))
-            .collect();
-        let mut relays: Vec<&str> = Vec::new();
-        for r in &node.relays {
-            if relay_host(r).is_some_and(|h| allowed.contains(&h))
-                && !relays.iter().any(|k| relay_host(k) == relay_host(r))
-            {
-                relays.push(r);
-            }
-        }
-        relays.truncate(2);
+        let relays = relays::for_invite(&node);
         let direct_on = self.qr_direct();
         if relays.is_empty() && !direct_on {
             return Err(InviteError::NoRelay);
@@ -2464,6 +2434,10 @@ fn valid_stored(p: &StoredPhone) -> bool {
             .iter()
             .all(|scope| valid_scope(scope) && seen_scopes.insert(scope.as_str()))
 }
+
+#[path = "phones_relays.rs"]
+mod relays;
+pub use relays::allowed_relays;
 
 #[path = "phones_room_revocations.rs"]
 mod room_revocations;

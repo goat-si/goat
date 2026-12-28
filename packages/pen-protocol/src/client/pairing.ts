@@ -10,6 +10,12 @@ export const DEFAULT_PEN_RELAYS = Object.freeze([
   "wss://pen-relay.pos090001.workers.dev",
 ] as const);
 
+/**
+ * The relays that only stand by: a session dials one once every primary relay failed or stayed silent. The Rust clients
+ * read the same from `role=standby` in their compiled lists. No relay stands by today.
+ */
+export const STANDBY_PEN_RELAYS: ReadonlyArray<string> = Object.freeze([]);
+
 /** The schemes a GOAT 2 app build registers (packages/goat2-client/src/shared/mobileAppIdentity.ts APP_SCHEMES). */
 export const PAIR_LINK_SCHEMES = Object.freeze(["goat2", "goat2-dev", "goat2-preview"] as const);
 /** Legacy GOAT 1 schemes still accepted on scanned QR links while desktop/host binaries migrate. */
@@ -107,6 +113,16 @@ export function normalizeRelayOrigin(url: string): string | null {
   const host = (match[2] ?? "").toLowerCase();
   if (match[3] !== undefined && match[3] !== "443") return null;
   return HOST.test(host) ? "wss://" + host : null;
+}
+
+/** A node's relays with those that only stand by named apart, as `SessionOptions` in race.ts takes them. */
+export function withStandbyRelays(
+  relays: ReadonlyArray<string>,
+  standby: ReadonlyArray<string> = STANDBY_PEN_RELAYS,
+): { readonly relays: ReadonlyArray<string>; readonly standbyRelays: ReadonlyArray<string> } {
+  const marked = compiledOrigins(standby);
+  const standsBy = (url: string) => marked.has(normalizeRelayOrigin(url) ?? "");
+  return { relays, standbyRelays: relays.filter(standsBy) };
 }
 
 function compiledOrigins(compiled: ReadonlyArray<string>): Set<string> {

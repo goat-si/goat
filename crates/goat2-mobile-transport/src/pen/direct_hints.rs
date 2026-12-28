@@ -2,7 +2,9 @@
 //! protocol was shared with the Go cache (direct_addrs_share.go, deleted in mobile Pen L3-B). Only the writer
 //! and explicit cleanup operations ever wait on the file mutex.
 
+use super::dial_policy::DialPolicy;
 use super::identity::{encode_b64url, valid_node_id};
+use super::standby_backoff::{STANDBY_OFFLINE_FILE, StandbyFile};
 use super::wire::{ChannelTag, allowed_relays, is_allowed_qr_direct_ip};
 use base64::{
     Engine, alphabet,
@@ -190,7 +192,8 @@ impl FileData {
 }
 
 type Writer = dyn Fn(&Path, Option<&[u8]>) -> io::Result<()> + Send + Sync;
-fn write_file(path: &Path, data: Option<&[u8]>) -> io::Result<()> {
+/// Replaces `path` whole and owner-only (0600 on Unix), or removes it without `data`.
+pub(super) fn write_file(path: &Path, data: Option<&[u8]>) -> io::Result<()> {
     let Some(data) = data else {
         return match fs::remove_file(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -561,6 +564,12 @@ impl DirectHintStore {
                 // A load that panics must never leave the store loading forever or unwind out of the thread: it
                 // merges nothing, so the store starts empty and still honors every fence and write.
                 let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // The standby waits live beside this file and are read first: a dial waits for its hints, so it
+                    // finds both.
+                    let standby = path.with_file_name(STANDBY_OFFLINE_FILE);
+                    DialPolicy::process()
+                        .standby()
+                        .attach(Arc::new(StandbyFile::new(standby)));
                     let entries = FileData::load(&path, &loader.cfg);
                     (entries, (loader.cfg.now_ms)())
                 }));
@@ -777,6 +786,9 @@ impl DirectHintStore {
     }
     // A single barrier fences the entire sign-out before the loader or writer can block it.
     fn forget_batch(&self, nodes: &[String], cutoff: Option<i64>) -> io::Result<()> {
+        for node in nodes {
+            DialPolicy::process().forget_node(node);
+        }
         self.barrier(|s| {
             for node in nodes {
                 s.forget(node, cutoff);
@@ -784,6 +796,7 @@ impl DirectHintStore {
         })
     }
     pub fn clear(&self) -> io::Result<()> {
+        DialPolicy::process().forget_all();
         self.barrier(State::clear)
     }
     pub fn note_network_changed(&self) {
