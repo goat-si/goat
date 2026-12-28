@@ -1,5 +1,5 @@
-//! Webhook intake of the scheduled task service: the delivery consumer and the accept path that
-//! records a delivery and fires the task. Split out of scheduled_tasks/runner.rs (Wave F).
+//! Webhook intake of the scheduled task service: the accept path that records a delivery and fires
+//! the task ([super::webhook_consumer] feeds it). Split out of scheduled_tasks/runner.rs (Wave F).
 
 use super::*;
 
@@ -7,71 +7,32 @@ use goat2_host_ports::scheduled_tasks::semantic_filter;
 use goat2_host_ports::scheduled_tasks::webhook_routing::StoredWebhookDeliveryMode;
 use goat2_host_ports::scheduled_tasks::webhook_template;
 
-impl Runner {
-    /// Drain the durable gateway outbox. The host owns this task and restarts it on startup.
-    pub fn start_webhook_consumer(
-        &self,
-        host: &Host,
-        gateway: Arc<crate::gateway::store::GatewayStore>,
-    ) {
-        if self.app_event_catalog_source().is_none() {
-            self.install_app_event_catalog(Arc::new(crate::app_events::HostAppEventCatalog::new(
-                host,
-            )));
-        }
-        if let Some(source) = self.app_event_catalog_source() {
-            source.attach_gateway(Arc::clone(&gateway));
-        }
-        let service = self.clone();
-        let host_clone = host.clone();
-        let handle = tokio::spawn(async move {
-            while !host_clone.is_shutting_down() {
-                match gateway.pending_webhooks(64) {
-                    Ok(deliveries) => {
-                        for delivery in deliveries {
-                            if host_clone.is_shutting_down() {
-                                break;
-                            }
-                            // Claim before admitting: a batch read before an Auto-Hub transfer fence can not start
-                            // a delivery the transfer is about to export (B-02); a started one keeps retrying here.
-                            match gateway.claim_webhook(&delivery.delivery_id) {
-                                Ok(true) => {}
-                                Ok(false) => continue,
-                                Err(err) => {
-                                    tracing::warn!(
-                                        kind = err.kind(),
-                                        "webhook outbox claim failed"
-                                    );
-                                    continue;
-                                }
-                            }
-                            match service.accept_webhook(&host_clone, &delivery).await {
-                                Ok(()) => {
-                                    if let Err(err) =
-                                        gateway.complete_webhook(&delivery.delivery_id)
-                                    {
-                                        tracing::warn!(
-                                            kind = err.kind(),
-                                            "webhook outbox completion failed"
-                                        );
-                                    }
-                                }
-                                Err(err) => tracing::warn!(%err, "webhook admission deferred"),
-                            }
-                        }
-                    }
-                    Err(err) => tracing::warn!(kind = err.kind(), "webhook outbox read failed"),
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        });
-        host.track(&handle);
-    }
+/// What the consumer knows about a delivery besides the request.
+#[derive(Default)]
+pub(super) struct Intake<'a> {
+    /// A signature scheme verified the sender (a URL token alone does not).
+    pub(super) signature_verified: bool,
+    /// The burst this run stands for.
+    pub(super) burst: Option<&'a super::webhook_ledger::Window>,
+}
 
+impl Runner {
+    #[cfg(test)]
     pub(crate) async fn accept_webhook(
         &self,
         host: &Host,
         delivery: &crate::gateway::store::PendingWebhook,
+    ) -> Result<(), ScheduleError> {
+        self.admit_webhook(host, delivery, &Intake::default()).await
+    }
+
+    /// Records a delivery and, unless a filter or a check holds it back, runs or posts it. Safe to
+    /// repeat after an error or a restart.
+    pub(super) async fn admit_webhook(
+        &self,
+        host: &Host,
+        delivery: &crate::gateway::store::PendingWebhook,
+        intake: &Intake<'_>,
     ) -> Result<(), ScheduleError> {
         // The task and its routing are read under one store lock: a concurrent edit can never
         // pair the task as it was with routing as it is (or the other way round).
@@ -102,23 +63,7 @@ impl Runner {
         };
         let received_at_ms = i64::try_from(delivery.received_at_ms)
             .map_err(|_| ScheduleError::Internal("invalid webhook timestamp".into()))?;
-        let record = WebhookDeliveryRecord {
-            id: delivery.delivery_id.clone(),
-            task_id: task.id.clone(),
-            received_at_ms,
-            method: "POST".into(),
-            content_type: None,
-            body_bytes: delivery.body.len() as u64,
-            outcome: "pending".into(),
-            signature_verified: !goat2_host_ports::scheduled_tasks::is_owner_webhook(
-                &delivery.delivery_id,
-            ),
-            pending_window: Some(true),
-            firing_accepted: Some(false),
-            missing_fields: Vec::new(),
-            error: None,
-            request: None,
-        };
+        let record = pending_record(delivery, received_at_ms, intake.signature_verified);
         let (state, target) = self
             .store()
             .lock()
@@ -173,24 +118,14 @@ impl Runner {
             StoredSchedule::Webhook { filters, .. } => filters.as_deref().unwrap_or(&[]),
             _ => unreachable!(),
         };
-        let json_filtered = webhook_template::failed_filter(filters, delivery).is_some();
+        let filter_reason = crate::webhook_filter::first_failure(filters, delivery);
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let is_email = crate::email_trigger::is_email_webhook_delivery(delivery);
         let post = routing.delivery_mode == StoredWebhookDeliveryMode::Post;
-        // Capture mode keeps the first fresh request received after it was armed (the durable
-        // arming time; `updated_at_ms` only for a capture armed by an older host) as a sample,
-        // never runs, classifies or posts it (0 LLM) and switches itself off. A request queued
-        // before arming, or one already admitted before a restart, takes the normal path.
-        let armed_at = if task.schedule.capture_armed() {
-            self.store()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .capture_armed_at(&task.id)?
-                .or(Some(task.updated_at_ms))
-        } else {
-            None
-        };
-        if armed_at.is_some_and(|at| target.is_none() && received_at_ms >= at) {
+        // Capture mode keeps the first fresh request received after it was armed as a sample, never
+        // runs, classifies or posts it (0 LLM) and switches itself off. A request queued before
+        // arming, or one already admitted before a restart, takes the normal path.
+        if target.is_none() && self.captures(&task, received_at_ms)? {
             // The sample previews what this task would deliver: the bounded post for `post`.
             let (rendered, missing) = if post {
                 webhook_template::render_post(&task.prompt, delivery)
@@ -215,7 +150,7 @@ impl Runner {
             return Ok(());
         }
         // One renderer per delivery: a post never builds the (unbounded) framed run prompt.
-        let (prompt, missing) = if is_email {
+        let (mut prompt, missing) = if is_email {
             match crate::email_trigger::adapt_email_webhook_delivery(
                 &host.options().data_dir,
                 &task,
@@ -235,7 +170,15 @@ impl Runner {
         } else {
             webhook_template::render(&task.prompt, delivery, &nonce)
         };
-        let classify = routing.semantic_filter.as_ref().filter(|_| !json_filtered);
+        if let Some(burst) = intake.burst
+            && !post
+        {
+            prompt = format!("{prompt}\n\n{}", burst.prompt_note(&nonce));
+        }
+        let classify = routing
+            .semantic_filter
+            .as_ref()
+            .filter(|_| filter_reason.is_none());
         let semantic_reason = match classify {
             None => None,
             Some(filter) => {
@@ -260,7 +203,8 @@ impl Runner {
                 })
             }
         };
-        let filtered = json_filtered || semantic_reason.is_some();
+        let held_back = filter_reason.or(semantic_reason);
+        let filtered = held_back.is_some();
         {
             let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             let log = goat2_host_ports::scheduled_tasks::WebhookRequestLog::from_pending(
@@ -274,7 +218,7 @@ impl Runner {
                 filtered,
                 delivery.headers.get("content-type").map(String::as_str),
             )?;
-            if let Some(reason) = semantic_reason.as_deref() {
+            if let Some(reason) = held_back.as_deref() {
                 store.record_webhook_filter_reason(&delivery.delivery_id, reason)?;
             }
             store.prune_deliveries(&task.id)?;
@@ -283,11 +227,12 @@ impl Runner {
             return Ok(());
         }
         if post {
-            let text = if is_email {
-                clamp_chars(&prompt, webhook_template::MAX_POST_TEXT_CHARS)
-            } else {
-                prompt
-            };
+            let note = intake
+                .burst
+                .map(|burst| format!("\n\n{}", burst.post_note()))
+                .unwrap_or_default();
+            let room = webhook_template::MAX_POST_TEXT_CHARS - note.chars().count();
+            let text = format!("{}{note}", clamp_chars(&prompt, room));
             return self
                 .deliver_webhook_post(host, &task, &routing, &delivery.delivery_id, &text)
                 .await;
@@ -350,6 +295,87 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Whether capture mode keeps a request received at received_at_ms as its sample: it was armed
+    /// before (the durable arming time; updated_at_ms only for a capture armed by an older host).
+    pub(super) fn captures(
+        &self,
+        task: &TaskRecord,
+        received_at_ms: i64,
+    ) -> Result<bool, ScheduleError> {
+        if !task.schedule.capture_armed() {
+            return Ok(false);
+        }
+        let armed_at = self
+            .store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .capture_armed_at(&task.id)?;
+        Ok(received_at_ms >= armed_at.unwrap_or(task.updated_at_ms))
+    }
+
+    /// The maxDeliveryAgeMinutes of webhook task id, if it has one.
+    pub(super) fn max_delivery_age(&self, id: &str) -> Result<Option<u32>, ScheduleError> {
+        Ok(match self.get_task(id)?.map(|task| task.schedule) {
+            Some(StoredSchedule::Webhook {
+                max_delivery_age_minutes,
+                ..
+            }) => max_delivery_age_minutes,
+            _ => None,
+        })
+    }
+
+    /// Whether delivery id ended without starting anything, so its sender may send it again.
+    pub(super) fn webhook_start_failed(
+        &self,
+        task_id: &str,
+        id: &str,
+    ) -> Result<bool, ScheduleError> {
+        let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+        Ok(store
+            .get_delivery(task_id, id)?
+            .is_some_and(|record| record.outcome == "dispatch_failed"))
+    }
+
+    /// Ends a delivery that will not be tried again and records why. One whose input already reached
+    /// its thread is recorded as accepted instead, and a recorded outcome is never replaced.
+    pub(super) fn refuse_webhook(
+        &self,
+        host: &Host,
+        delivery: &crate::gateway::store::PendingWebhook,
+        signature_verified: bool,
+        reason: &str,
+    ) -> Result<(), ScheduleError> {
+        let received_at_ms = i64::try_from(delivery.received_at_ms).unwrap_or(i64::MAX);
+        let task = self.get_task(&delivery.webhook_id);
+        if matches!(task, Ok(None)) {
+            return self
+                .store()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .fail_orphan_webhook(&delivery.delivery_id, &delivery.webhook_id);
+        }
+        // An unreadable task still has its row, so the delivery can be logged under it.
+        let (state, target) = self
+            .store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .intake_webhook(&pending_record(
+                delivery,
+                received_at_ms,
+                signature_verified,
+            ))?;
+        if state != "pending" && state != "posting" {
+            return Ok(());
+        }
+        if let Ok(Some(task)) = &task
+            && let Some(target) = target.as_ref().or(task.bound_thread_id.as_ref())
+            && self.settle_prior_admission(host, task, delivery, target, received_at_ms)?
+        {
+            return Ok(());
+        }
+        self.finish_webhook_delivery(&delivery.delivery_id, false, Some(reason))
     }
 
     /// Settles a delivery whose input is already in the target thread's log (a previous pass
@@ -563,6 +589,28 @@ impl Runner {
                 self.finish_webhook_delivery(delivery_id, false, Some("post delivery failed"))
             }
         }
+    }
+}
+
+fn pending_record(
+    delivery: &crate::gateway::store::PendingWebhook,
+    received_at_ms: i64,
+    signature_verified: bool,
+) -> WebhookDeliveryRecord {
+    WebhookDeliveryRecord {
+        id: delivery.delivery_id.clone(),
+        task_id: delivery.webhook_id.clone(),
+        received_at_ms,
+        method: "POST".into(),
+        content_type: None,
+        body_bytes: delivery.body.len() as u64,
+        outcome: "pending".into(),
+        signature_verified,
+        pending_window: Some(true),
+        firing_accepted: Some(false),
+        missing_fields: Vec::new(),
+        error: None,
+        request: None,
     }
 }
 

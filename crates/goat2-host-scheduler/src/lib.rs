@@ -22,6 +22,7 @@ pub mod quiet;
 pub mod runner;
 pub mod team_routines;
 pub mod thread_event_trigger;
+mod webhook_filter;
 
 // Path aliases so moved files keep resolving `crate::...` paths cleanly.
 pub(crate) use goat2_host_core::{api, bot, core, gateway, util};
@@ -118,3 +119,5 @@ mod part8_autonomy_tests;
 mod semantic_webhook_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod webhook_durability_tests;
