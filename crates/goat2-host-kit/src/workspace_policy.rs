@@ -49,7 +49,12 @@ impl WorkspacePolicies {
                     "workspace policy requires absolute roots",
                 ));
             }
-            let real = fs::canonicalize(&entry.root)?;
+            // Removable volumes and deleted checkouts cannot grant exceptions.
+            // Keep the restriction by name and resolve again when they return.
+            let Ok(real) = fs::canonicalize(&entry.root) else {
+                entry.acknowledge_sensitive_root = false;
+                continue;
+            };
             if entry.acknowledge_sensitive_root
                 && goat2_engine_api::verbatim::plain_path(&real).as_ref() != entry.root
             {
@@ -99,7 +104,10 @@ pub fn for_path(path: &Path) -> WorkspacePolicy {
         if rule.entries.iter().any(|e| {
             e.untrusted_project
                 && (path.starts_with(&e.root)
-                    || real.as_ref().is_some_and(|p| p.starts_with(&e.root)))
+                    || real.as_ref().is_some_and(|p| {
+                        p.starts_with(&e.root)
+                            || fs::canonicalize(&e.root).is_ok_and(|now| p.starts_with(now))
+                    }))
         }) {
             return WorkspacePolicy {
                 untrusted_project: true,

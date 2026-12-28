@@ -363,7 +363,7 @@ fn tunnel_checks_every_head_including_early_bytes() {
 }
 
 #[test]
-fn replacing_rules_revokes_established_plaintext_tunnel() {
+fn ending_the_launch_revokes_established_plaintext_tunnel() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let port = address.port();
@@ -393,7 +393,60 @@ fn replacing_rules_revokes_established_plaintext_tunnel() {
     let mut got = vec![0; get.len()];
     upstream.read_exact(&mut got).unwrap();
     assert_eq!(got, get.as_bytes());
-    proxy.replace_rules(rules(&["new.test"], &[port]));
+    drop(proxy);
     client.write_all(get.as_bytes()).unwrap();
     assert_eq!(upstream.read(&mut got).unwrap(), 0);
+}
+
+fn tunnel_upload(payload: &[u8]) -> Vec<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(move |_, _| Ok(vec![address]), |_| true),
+    );
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+    write!(
+        client,
+        "CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{}\r\n",
+        credential(&proxy)
+    )
+    .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = [0; 12];
+    client.read_exact(&mut response).unwrap();
+    assert_eq!(&response, b"HTTP/1.1 200");
+    listener.set_nonblocking(true).unwrap();
+    let (mut upstream, _) = listener.accept().unwrap();
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    client.write_all(payload).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let mut got = Vec::new();
+    upstream.read_to_end(&mut got).unwrap();
+    got
+}
+
+#[test]
+fn a_short_record_prefix_never_enables_opaque_copy() {
+    assert!(
+        tunnel_upload(b"\x16\x03\x01\x00\x01\x01GET / HTTP/1.1\r\nHost: other.test\r\n\r\n")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_client_hello_is_followed_only_by_framed_records() {
+    let mut records = vec![22, 3, 1, 0, 45, 1, 0, 0, 41, 3, 3];
+    records.extend([0; 32]);
+    records.extend([0, 0, 2, 0, 47, 1, 0]);
+    records.extend([23, 3, 3, 0, 3, 1, 2, 3]);
+    assert_eq!(tunnel_upload(&records), records);
+    let mut invalid = records.clone();
+    invalid.extend(b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
+    assert_eq!(tunnel_upload(&invalid), records);
 }

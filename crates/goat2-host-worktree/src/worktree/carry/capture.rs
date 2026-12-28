@@ -1023,3 +1023,37 @@ mod tests {
         assert!(capture_snapshot(&Git::default(), dir.path()).await.is_err());
     }
 }
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+    #[tokio::test]
+    async fn snapshot_apply_uses_explicit_whitespace_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::default();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "apply.whitespace", "error"],
+        ] {
+            git.run(OP, dir.path(), args, GitOptions::default())
+                .await
+                .unwrap();
+        }
+        let patch = "diff --git a/name b/name\nnew file mode 100644\n--- /dev/null\n+++ b/name\n@@ -0,0 +1 @@\n+trailing \n";
+        run(
+            &git,
+            dir.path(),
+            &["apply", "-"],
+            GitOptions {
+                stdin: Some(patch.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("name")).unwrap(),
+            b"trailing \n"
+        );
+    }
+}

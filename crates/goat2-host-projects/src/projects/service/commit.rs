@@ -26,7 +26,13 @@ impl Projects {
         id: &ProjectId,
         root: &Path,
     ) -> Result<(), ProjectsError> {
-        if !paths::sensitive(root, self.options.home.as_deref()) {
+        let fallback = self
+            .options
+            .home
+            .is_none()
+            .then(goat2_engine_api::home::home_dir)
+            .flatten();
+        if !paths::sensitive(root, self.options.home.as_deref().or(fallback.as_deref())) {
             return Ok(());
         }
         if self.policies.acknowledged(root) {

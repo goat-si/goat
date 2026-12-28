@@ -50,3 +50,20 @@ fn validates_every_address_and_only_excepted_private_ips() {
     }
     assert!(checked(vec![], 80, &[]).is_err());
 }
+
+#[tokio::test]
+async fn literal_redirect_is_validated_without_a_dns_lookup() {
+    let sent = Cell::new(0);
+    let result = follow(
+        "http://8.8.8.8/a",
+        &[],
+        |_| std::future::ready(Err(FetchError::Resolution)),
+        |_, _| {
+            sent.set(sent.get() + 1);
+            std::future::ready(Ok(Hop::<()>::Redirect("http://[fe80::1]/".into())))
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(FetchError::ForbiddenAddress)));
+    assert_eq!(sent.get(), 1);
+}

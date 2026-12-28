@@ -270,6 +270,7 @@ pub(super) fn sensitive(root: &Path, home: Option<&Path>) -> bool {
         .to_string_lossy()
         .replace('\\', "/")
         .to_ascii_lowercase();
+    let lower = lower.strip_prefix("//?/").unwrap_or(&lower);
     if lower.as_bytes().get(1) == Some(&b':') {
         let first = lower.split('/').nth(1).unwrap_or_default();
         return first == "windows" || first.starts_with("program files");
@@ -286,7 +287,7 @@ pub(super) fn sensitive(root: &Path, home: Option<&Path>) -> bool {
         "/private/var",
     ]
     .iter()
-    .any(|tree| Path::new(&lower).starts_with(tree))
+    .any(|tree| Path::new(lower).starts_with(tree))
 }
 
 /// Resolve the existing part before any create-if-missing side effect.
@@ -317,4 +318,32 @@ pub(super) fn prospective_root(
     Err(WorkspaceRootError::NotExists {
         normalized: raw.to_owned(),
     })
+}
+
+#[test]
+fn system_tree_policy_observes_component_boundaries() {
+    #[cfg(unix)]
+    for tree in [
+        "/", "/System", "/usr/lib", "/bin", "/sbin", "/etc", "/var/log", "/Library",
+    ] {
+        assert!(sensitive(Path::new(tree), None), "{tree}");
+    }
+    #[cfg(unix)]
+    for allowed in [
+        "/usr-project",
+        "/various",
+        "/home/user/repo",
+        "/work/Library",
+    ] {
+        assert!(!sensitive(Path::new(allowed), None), "{allowed}");
+    }
+    #[cfg(windows)]
+    for tree in [
+        r"C:\",
+        r"C:\Windows\system32",
+        r"D:\PROGRAM FILES (x86)\app",
+        r"\\?\C:\Program Files\app",
+    ] {
+        assert!(sensitive(Path::new(tree), None), "{tree}");
+    }
 }

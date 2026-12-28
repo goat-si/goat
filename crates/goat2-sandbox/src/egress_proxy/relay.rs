@@ -51,7 +51,8 @@ impl Activity {
 #[derive(Clone, Copy)]
 pub(crate) enum Upload<'a> {
     Inspect(&'a super::ProxyServer, &'a super::Target, &'a [u8]),
-    /// Everything the client sends, then its end of stream.
+    /// A named loopback forwarder, outside the HTTP proxy.
+    #[cfg(target_os = "linux")]
     Tunnel,
     /// Exactly this many bytes. Whatever follows is never forwarded.
     Exactly(u64),
@@ -78,6 +79,7 @@ pub fn relay(client: &TcpStream, server: &TcpStream, upload: Upload<'_>) -> io::
                 Upload::Inspect(proxy, target, early) => {
                     inspect(client, server, proxy, target, early, &activity)
                 }
+                #[cfg(target_os = "linux")]
                 Upload::Tunnel => copy(client, server, u64::MAX, &activity),
                 Upload::Exactly(bytes) => copy(client, server, bytes, &activity),
             };
@@ -141,7 +143,7 @@ fn copy(
 }
 
 /// Never pass a partial HTTP head upstream. The first TLS handshake starts an
-/// opaque tunnel. Plain HTTP stays in inspected mode for the whole connection.
+/// record stream. Plain HTTP stays in inspected mode for the whole connection.
 fn inspect(
     mut client: &TcpStream,
     mut server: &TcpStream,
@@ -164,12 +166,22 @@ fn inspect(
             left -= count as u64;
             continue;
         }
-        if first && pending.starts_with(&[22, 3]) && pending.len() >= 5 {
-            if pending[2] > 4 || !proxy.permits(target) {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            server.write_all(&pending)?;
-            return copy(client, server, u64::MAX, activity);
+        if first && pending.first() == Some(&22) {
+            client.set_read_timeout(Some(super::HEAD_DEADLINE))?;
+            let mut handshake = true;
+            return super::tls::forward(
+                pending.as_slice().chain(client),
+                server,
+                || proxy.permits(target),
+                || {
+                    activity.note();
+                    if handshake {
+                        client.set_read_timeout(Some(IDLE))?;
+                        handshake = false;
+                    }
+                    Ok(())
+                },
+            );
         }
         if let Some(end) = super::head_end(&pending) {
             let body = (end <= super::MAX_HEAD_BYTES)

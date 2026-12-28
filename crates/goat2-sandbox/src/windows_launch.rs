@@ -260,6 +260,7 @@ pub fn run_windows_launch(
     started.verify(&container, &capabilities, &job)?;
     let code = started.resume_and_wait()?;
     if let Some(server) = proxy {
+        server.revoke();
         let until = Instant::now() + DRAIN;
         std::thread::sleep(Duration::from_millis(20));
         while server.active() > 0 && Instant::now() < until {

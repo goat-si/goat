@@ -276,6 +276,7 @@ fn inherited_distrust_blocks_local_skills_and_instructions() {
     );
     assert!(super::discover_workspace_instruction_files(&child, &["AGENTS.md"], 1024).is_empty());
     assert!(super::read_workspace_instruction_file(&child, Path::new("AGENTS.md"), 1024).is_err());
+    assert!(super::read_workspace_instruction_head(&child, Path::new("AGENTS.md"), 1024).is_err());
 }
 
 #[test]

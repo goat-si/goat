@@ -14,6 +14,7 @@ mod dial;
 mod http;
 mod relay;
 mod rules;
+mod tls;
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
@@ -136,7 +137,7 @@ fn base64(bytes: &[u8]) -> String {
 /// What every connection to the proxy shares.
 #[derive(Debug)]
 pub(crate) struct ProxyServer {
-    rules: std::sync::RwLock<EgressRules>,
+    rules: EgressRules,
     token: ProxyToken,
     dialer: Dialer,
     waiting: Arc<AtomicUsize>,
@@ -151,7 +152,7 @@ impl ProxyServer {
 
     fn with_dialer(rules: EgressRules, token: ProxyToken, dialer: Dialer) -> Arc<Self> {
         Arc::new(Self {
-            rules: std::sync::RwLock::new(rules),
+            rules,
             token,
             dialer,
             waiting: Arc::default(),
@@ -185,9 +186,14 @@ impl ProxyServer {
         });
     }
 
+    /// The launch owns one immutable allowlist. Revoke it before draining
+    /// existing connections so no further requests can use that grant.
+    pub(crate) fn revoke(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
     fn permits(&self, target: &Target) -> bool {
-        !self.stopped.load(Ordering::SeqCst)
-            && self.rules.read().is_ok_and(|rules| rules.allows(target))
+        !self.stopped.load(Ordering::SeqCst) && self.rules.allows(target)
     }
 
     fn answer(&self, client: TcpStream, waiting: Slot) {
@@ -370,15 +376,6 @@ impl EgressProxy {
         self.port
     }
 
-    /// Subsequent request heads, even in existing plaintext tunnels, use these rules.
-    pub fn replace_rules(&self, rules: EgressRules) {
-        *self
-            .server
-            .rules
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = rules;
-    }
-
     /// The value for the program's proxy variables. It holds the credential.
     pub fn url(&self) -> String {
         self.server.token.url(self.port)
@@ -387,7 +384,7 @@ impl EgressProxy {
 
 impl Drop for EgressProxy {
     fn drop(&mut self) {
-        self.server.stopped.store(true, Ordering::SeqCst);
+        self.server.revoke();
         // Wake the accepting threads, so they see it.
         for address in &self.addresses {
             let _ = TcpStream::connect_timeout(address, Duration::from_millis(200));
