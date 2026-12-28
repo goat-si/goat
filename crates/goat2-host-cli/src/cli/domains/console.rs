@@ -3,7 +3,11 @@
 //! Lines are read on a thread of their own, so a command can wait for a line and for the host at once. A secret is read
 //! with the terminal's echo off. The echo comes back when the console is dropped, whatever ended the command.
 
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::io::{BufRead as _, Write as _};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
@@ -16,6 +20,12 @@ pub(super) struct Console {
     in_thread: bool,
     reader: Option<Reader>,
     echo: Echo,
+    #[cfg(test)]
+    said: Option<Arc<Mutex<Vec<String>>>>,
+    #[cfg(test)]
+    scripted_lines: Option<VecDeque<String>>,
+    #[cfg(test)]
+    asked_scripted: bool,
 }
 
 struct Reader {
@@ -63,6 +73,30 @@ impl Console {
             in_thread: detect_thread_env_var(env).is_some(),
             reader: None,
             echo: Echo::default(),
+            #[cfg(test)]
+            said: None,
+            #[cfg(test)]
+            scripted_lines: None,
+            #[cfg(test)]
+            asked_scripted: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        can_type: bool,
+        in_thread: bool,
+        said: Option<Arc<Mutex<Vec<String>>>>,
+        lines: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            can_type,
+            in_thread,
+            reader: None,
+            echo: Echo::default(),
+            said,
+            scripted_lines: lines.map(VecDeque::from),
+            asked_scripted: false,
         }
     }
 
@@ -76,11 +110,28 @@ impl Console {
     }
 
     pub(super) fn say(&self, text: &str) {
+        #[cfg(test)]
+        if let Some(said) = &self.said {
+            said.lock().expect("test console log").push(text.to_owned());
+            return;
+        }
         eprintln!("{text}");
     }
 
     /// Asks for one line, which [Self::line] returns. hidden turns the echo off before the prompt shows.
     pub(super) fn ask(&mut self, prompt: &str, hidden: bool) -> Result<(), CliOutcome> {
+        #[cfg(test)]
+        if self.scripted_lines.is_some() {
+            if let Some(said) = &self.said
+                && !prompt.is_empty()
+            {
+                said.lock()
+                    .expect("test console log")
+                    .push(prompt.to_owned());
+            }
+            self.asked_scripted = true;
+            return Ok(());
+        }
         let echo = if hidden {
             self.echo.off()
         } else {
@@ -104,6 +155,19 @@ impl Console {
 
     /// The line asked for. Never ends while none was asked for.
     pub(super) async fn line(&mut self) -> Result<String, CliOutcome> {
+        #[cfg(test)]
+        if let Some(lines) = self.scripted_lines.as_mut() {
+            if !self.asked_scripted {
+                return std::future::pending().await;
+            }
+            self.asked_scripted = false;
+            return lines.pop_front().ok_or_else(|| {
+                CliOutcome::error(
+                    "interactive_terminal_required",
+                    "the terminal closed before an answer was typed",
+                )
+            });
+        }
         let Some(reader) = self.reader.as_mut().filter(|r| r.waiting) else {
             return std::future::pending().await;
         };

@@ -41,7 +41,8 @@ pub enum ProviderCommand {
         host: Option<String>,
     },
     Login {
-        account: String,
+        account: Option<String>,
+        resume: Option<String>,
         handoff: Option<SignInHandoff>,
         host: Option<String>,
     },
@@ -115,11 +116,12 @@ you gave it, else what its sign-in says it is.
     },
     Topic {
         name: "login",
-        usage: "provider login <account> [--handoff browser|aside] [--host <host>]",
+        usage: "provider login [<account>] [--resume <flow_id>] [--handoff browser|aside] [--host <host>]",
         text: "Signs an account in and waits until GOAT has checked which account it is. An account another entry
-already uses is refused, and the command says which entry that is. Ctrl-C cancels the sign-in.
+already uses is refused, and the command says which entry that is. Ctrl-C cancels a sign-in started here.
 A key or code is typed at the terminal, where it is not shown. No option takes one.
 
+  --resume <flow_id>            Resume and complete a pending sign-in flow by its flow id.
   --handoff browser             Open the sign-in page in this machine's browser.
   --handoff aside               Open it in Aside.",
         host: true,
@@ -402,8 +404,24 @@ pub(super) fn parse_provider_accounts(
             }
         }
         "login" => {
-            let read = Words::read("login", args, json, &["--handoff"], &[])?;
-            let [account] = read.exactly()?;
+            let read = Words::read("login", args, json, &["--handoff", "--resume"], &[])?;
+            let resume = match read.value("--resume") {
+                None => None,
+                Some(raw) => {
+                    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                        return Err(invalid(
+                            "--resume flow id must not contain whitespace or control characters",
+                            json,
+                        ));
+                    }
+                    Some(raw.to_owned())
+                }
+            };
+            let account = match (resume.is_some(), &read.words[..]) {
+                (true, []) => None,
+                (_, [one]) if !one.trim().is_empty() => Some(one.trim().to_owned()),
+                _ => return Err(read.wrong()),
+            };
             let handoff = match read.value("--handoff") {
                 None => None,
                 Some("browser") => Some(SignInHandoff::Browser),
@@ -412,6 +430,7 @@ pub(super) fn parse_provider_accounts(
             };
             ProviderCommand::Login {
                 account,
+                resume,
                 handoff,
                 host: read.host(),
             }

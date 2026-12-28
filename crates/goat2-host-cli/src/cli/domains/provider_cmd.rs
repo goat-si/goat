@@ -10,12 +10,13 @@ use std::time::Duration;
 use goat2_contracts::account_settings::{MAX_TAKEN_ACCOUNT_IDS, next_account_id};
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, MachineRef, ProviderAccountEdit, ProviderAuthPhase,
-    ProviderConfigPatch, ProviderInstanceId, RunningSessionSwitchPolicy, ServerProviderEntry,
+    ProviderAuthState, ProviderConfigPatch, ProviderInstanceId, RunningSessionSwitchPolicy,
+    ServerProviderEntry,
 };
 use serde_json::{Value, json};
 
 use super::console::Console;
-use super::sign_in;
+use super::sign_in::{self, NeedsPersonHandoff, SignInResult};
 use crate::cli::CliOutcome;
 use crate::cli::args::{PolicyChange, ProviderCommand, SignInHandoff};
 use crate::cli::client::{
@@ -56,31 +57,47 @@ enum Needs {
 
 /// Runs one account command against the running host of data_dir.
 pub async fn execute(data_dir: &Path, command: &ProviderCommand, json: bool) -> CliOutcome {
+    execute_with_console(data_dir, command, &|| Console::open(json)).await
+}
+
+pub(super) async fn execute_with_console(
+    data_dir: &Path,
+    command: &ProviderCommand,
+    make_console: &dyn Fn() -> Console,
+) -> CliOutcome {
     let mut client = match HostClient::connect(data_dir).await {
         Ok(client) => client,
         Err(err) => return err,
     };
-    let answer = run(&mut client, command, json).await;
+    let answer = run(&mut client, command, make_console).await;
     let secrets = client.secrets().to_vec();
     client.send_close().await;
     match answer {
-        Ok(mut value) => {
+        Ok(CliOutcome::Applied(mut value)) => {
             crate::control::redact_value(&mut value, &secrets);
             CliOutcome::Applied(value)
         }
-        Err(err) => err,
+        Ok(CliOutcome::NeedsPerson(mut value)) => {
+            crate::control::redact_value(&mut value, &secrets);
+            CliOutcome::NeedsPerson(value)
+        }
+        Ok(other) | Err(other) => other,
     }
 }
 
-async fn run(client: &mut HostClient, command: &ProviderCommand, json: bool) -> Answer {
+async fn run(
+    client: &mut HostClient,
+    command: &ProviderCommand,
+    make_console: &dyn Fn() -> Console,
+) -> Result<CliOutcome, CliOutcome> {
     let (host, needs) = match command {
         ProviderCommand::Help { topic } => {
             let help = crate::cli::args::provider_help(topic.as_deref());
-            return Ok(json!({ "help": help }));
+            return Ok(CliOutcome::Applied(json!({ "help": help })));
         }
         ProviderCommand::List {
             all_hosts: true, ..
-        } => return list_all(client).await,
+        } => return list_all(client).await.map(CliOutcome::Applied),
         ProviderCommand::List { host, .. }
         | ProviderCommand::Logout { host, .. }
         | ProviderCommand::Remove { host, .. }
@@ -100,10 +117,12 @@ async fn run(client: &mut HostClient, command: &ProviderCommand, json: bool) -> 
     require(client, machine.as_ref(), needs).await?;
     let on = On {
         machine: machine.as_ref(),
-        json,
+        make_console,
     };
-    let mut answer = match command {
-        ProviderCommand::Help { .. } | ProviderCommand::List { .. } => on.list(client).await?,
+    let mut outcome = match command {
+        ProviderCommand::Help { .. } | ProviderCommand::List { .. } => {
+            CliOutcome::Applied(on.list(client).await?)
+        }
         ProviderCommand::Add {
             driver,
             alias,
@@ -111,32 +130,51 @@ async fn run(client: &mut HostClient, command: &ProviderCommand, json: bool) -> 
             ..
         } => on.add(client, driver, alias.as_deref(), *login).await?,
         ProviderCommand::Login {
-            account, handoff, ..
-        } => on.login(client, account, *handoff).await?,
-        ProviderCommand::Logout { account, .. } => on.logout(client, account).await?,
+            account,
+            resume,
+            handoff,
+            ..
+        } => {
+            on.login(client, account.as_deref(), resume.as_deref(), *handoff)
+                .await?
+        }
+        ProviderCommand::Logout { account, .. } => {
+            CliOutcome::Applied(on.logout(client, account).await?)
+        }
         ProviderCommand::Use {
             driver,
             account,
             move_threads,
             ..
-        } => {
+        } => CliOutcome::Applied(
             on.use_account(client, driver, account, *move_threads)
-                .await?
-        }
+                .await?,
+        ),
         ProviderCommand::Pause {
             account, paused, ..
-        } => on.pause(client, account, *paused).await?,
-        ProviderCommand::Rename { account, name, .. } => on.rename(client, account, name).await?,
+        } => CliOutcome::Applied(on.pause(client, account, *paused).await?),
+        ProviderCommand::Rename { account, name, .. } => {
+            CliOutcome::Applied(on.rename(client, account, name).await?)
+        }
         ProviderCommand::Order {
             driver, accounts, ..
-        } => on.order(client, driver, accounts).await?,
-        ProviderCommand::Remove { account, yes, .. } => on.remove(client, account, *yes).await?,
-        ProviderCommand::Policy { change, .. } => on.policy(client, change).await?,
+        } => CliOutcome::Applied(on.order(client, driver, accounts).await?),
+        ProviderCommand::Remove { account, yes, .. } => {
+            CliOutcome::Applied(on.remove(client, account, *yes).await?)
+        }
+        ProviderCommand::Policy { change, .. } => {
+            CliOutcome::Applied(on.policy(client, change).await?)
+        }
     };
     if let Some(machine) = &machine {
-        answer["machine"] = json!(machine);
+        match &mut outcome {
+            CliOutcome::Applied(value) | CliOutcome::NeedsPerson(value) => {
+                value["machine"] = json!(machine);
+            }
+            _ => {}
+        }
     }
-    Ok(answer)
+    Ok(outcome)
 }
 
 /// Refuses before anything is sent: an older host does not know the frames, or runs one that names another machine
@@ -173,10 +211,50 @@ async fn require(
 /// The machine a command acts on.
 struct On<'a> {
     machine: Option<&'a MachineRef>,
-    json: bool,
+    make_console: &'a dyn Fn() -> Console,
 }
 
 impl On<'_> {
+    fn needs_person_payload(
+        &self,
+        account: &ServerProviderEntry,
+        handoff: &NeedsPersonHandoff,
+    ) -> Value {
+        let there = self
+            .machine
+            .map(|m| format!(" --host {}", m.node_id))
+            .unwrap_or_default();
+        let resume_command = handoff.flow_id.as_deref().map(|flow_id| {
+            format!(
+                "goat2 provider login {} --resume {flow_id}{there}",
+                account.instance_id
+            )
+        });
+        let instructions = match (&handoff.flow_id, &resume_command) {
+            (Some(flow_id), Some(cmd)) => format!(
+                "This sign-in needs a person at a terminal {}. The sign-in flow ({flow_id}) was left active. Complete it in Settings > Providers in GOAT, or run `{cmd}` in your own terminal.",
+                handoff.reason
+            ),
+            _ => format!(
+                "This sign-in needs a person at a terminal {}. The sign-in flow was left active. Complete it in Settings > Providers in GOAT, or run `goat2 provider login {}{there}` in your own terminal.",
+                handoff.reason, account.instance_id
+            ),
+        };
+        let mut payload = json!({
+            "signedIn": false,
+            "needs_person": true,
+            "flowId": handoff.flow_id,
+            "origin": handoff.origin,
+            "account": account_ref(account),
+            "instructions": instructions,
+            "message": instructions,
+        });
+        if let Some(cmd) = resume_command {
+            payload["resumeCommand"] = json!(cmd);
+        }
+        payload
+    }
+
     async fn list(&self, client: &mut HostClient) -> Answer {
         let providers = client.providers_of(self.machine).await?;
         let settings = client.settings_of(self.machine).await?;
@@ -189,7 +267,7 @@ impl On<'_> {
         driver: &str,
         alias: Option<&str>,
         login: bool,
-    ) -> Answer {
+    ) -> Result<CliOutcome, CliOutcome> {
         let providers = client.providers_of(self.machine).await?;
         let driver = resolve_driver(&providers, driver)?;
         if driver == ACP_REGISTRY {
@@ -244,45 +322,57 @@ impl On<'_> {
             "account": {"instanceId": id, "driver": driver, "alias": alias},
         });
         if login {
-            let signed_in = self.sign_in(client, id.as_str(), None).await;
-            if let Err(why) = signed_in {
-                let there = self
-                    .machine
-                    .map(|m| format!(" --host {}", m.node_id))
-                    .unwrap_or_default();
-                let added = alias.map_or_else(|| id.to_string(), |alias| format!("{alias} ({id})"));
-                return Err(with_note(
-                    why,
-                    &format!(
-                        "{added} was added and is not signed in. Try again with goat2 provider login {id}{there}, or remove it with goat2 provider remove {id}{there}."
-                    ),
-                ));
-            }
-            answer["signedIn"] = true.into();
-            // The sign-in said who it is. It worked, so a list that cannot be read now only leaves the name out.
-            if let Ok(providers) = client.providers_of(self.machine).await
-                && let Some(account) = providers.iter().find(|p| p.instance_id == id)
-            {
-                answer["account"] = account_ref(account);
+            let providers = client.providers_of(self.machine).await?;
+            let account = resolve_account(&providers, id.as_str())?;
+            let signed_in = self.sign_in(client, account, None, None).await;
+            match signed_in {
+                Ok(SignInResult::SignedIn) => {
+                    answer["signedIn"] = true.into();
+                    // The sign-in said who it is. It worked, so a list that cannot be read now only leaves the name out.
+                    if let Ok(providers) = client.providers_of(self.machine).await
+                        && let Some(account) = providers.iter().find(|p| p.instance_id == id)
+                    {
+                        answer["account"] = account_ref(account);
+                    }
+                }
+                Ok(SignInResult::NeedsPerson(handoff)) => {
+                    let mut payload = self.needs_person_payload(account, &handoff);
+                    payload["added"] = true.into();
+                    return Ok(CliOutcome::NeedsPerson(payload));
+                }
+                Err(why) => {
+                    let there = self
+                        .machine
+                        .map(|m| format!(" --host {}", m.node_id))
+                        .unwrap_or_default();
+                    let added =
+                        alias.map_or_else(|| id.to_string(), |alias| format!("{alias} ({id})"));
+                    return Err(with_note(
+                        why,
+                        &format!(
+                            "{added} was added and is not signed in. Try again with goat2 provider login {id}{there}, or remove it with goat2 provider remove {id}{there}."
+                        ),
+                    ));
+                }
             }
         }
-        Ok(answer)
+        Ok(CliOutcome::Applied(answer))
     }
 
     async fn sign_in(
         &self,
         client: &mut HostClient,
-        id: &str,
+        account: &ServerProviderEntry,
         handoff: Option<SignInHandoff>,
-    ) -> Result<(), CliOutcome> {
-        let providers = client.providers_of(self.machine).await?;
-        let account = resolve_account(&providers, id)?;
-        let console = Console::open(self.json);
+        resume_flow: Option<ProviderAuthState>,
+    ) -> Result<SignInResult, CliOutcome> {
+        let console = (self.make_console)();
         Box::pin(sign_in::run(
             client,
             self.machine,
             account,
             handoff,
+            resume_flow,
             console,
         ))
         .await
@@ -291,14 +381,83 @@ impl On<'_> {
     async fn login(
         &self,
         client: &mut HostClient,
-        wanted: &str,
+        wanted: Option<&str>,
+        resume: Option<&str>,
         handoff: Option<SignInHandoff>,
-    ) -> Answer {
+    ) -> Result<CliOutcome, CliOutcome> {
         let providers = client.providers_of(self.machine).await?;
-        let account = resolve_account(&providers, wanted)?;
-        self.sign_in(client, account.instance_id.as_str(), handoff)
-            .await?;
-        Ok(json!({ "signedIn": true, "account": account_ref(account) }))
+        let there = self
+            .machine
+            .map(|m| format!(" --host {}", m.node_id))
+            .unwrap_or_default();
+        let (account, resume_flow) = match resume {
+            Some(flow_id) => {
+                let account = match wanted {
+                    Some(wanted) => {
+                        let account = resolve_account(&providers, wanted)?;
+                        let matches_flow = account
+                            .auth_flow
+                            .as_ref()
+                            .is_some_and(|flow| flow.flow_id.as_deref() == Some(flow_id));
+                        if !matches_flow {
+                            return Err(CliOutcome::error(
+                                "sign_in_flow_not_found",
+                                format!(
+                                    "no active sign-in flow '{flow_id}' for {}. Start a new sign-in with goat2 provider login {}{there}.",
+                                    describe_account(account),
+                                    account.instance_id
+                                ),
+                            ));
+                        }
+                        account
+                    }
+                    None => providers
+                        .iter()
+                        .find(|p| {
+                            p.auth_flow
+                                .as_ref()
+                                .is_some_and(|flow| flow.flow_id.as_deref() == Some(flow_id))
+                        })
+                        .ok_or_else(|| {
+                            CliOutcome::error(
+                                "sign_in_flow_not_found",
+                                format!(
+                                    "no active sign-in flow '{flow_id}' found. Run goat2 provider list{there} to see accounts, or start a new sign-in with goat2 provider login <account>{there}."
+                                ),
+                            )
+                        })?,
+                };
+                let flow = account.auth_flow.clone().ok_or_else(|| {
+                    CliOutcome::error(
+                        "sign_in_flow_not_found",
+                        format!("no active sign-in flow '{flow_id}' found."),
+                    )
+                })?;
+                (account, Some(flow))
+            }
+            None => {
+                let wanted = wanted.ok_or_else(|| {
+                    CliOutcome::error(
+                        "invalid_arguments",
+                        "usage: goat2 provider login [<account>] [--resume <flow_id>] [--handoff browser|aside] [--host <host>]",
+                    )
+                })?;
+                (resolve_account(&providers, wanted)?, None)
+            }
+        };
+        match self.sign_in(client, account, handoff, resume_flow).await? {
+            SignInResult::SignedIn => {
+                let mut answer = json!({ "signedIn": true, "account": account_ref(account) });
+                if let Some(flow_id) = resume {
+                    answer["resumed"] = true.into();
+                    answer["flowId"] = json!(flow_id);
+                }
+                Ok(CliOutcome::Applied(answer))
+            }
+            SignInResult::NeedsPerson(handoff) => Ok(CliOutcome::NeedsPerson(
+                self.needs_person_payload(account, &handoff),
+            )),
+        }
     }
 
     async fn logout(&self, client: &mut HostClient, wanted: &str) -> Answer {
@@ -437,7 +596,7 @@ impl On<'_> {
                 .machine
                 .map(|m| format!(" from {}", m.name))
                 .unwrap_or_default();
-            let mut console = Console::open(self.json);
+            let mut console = (self.make_console)();
             if !console.can_type() {
                 return Err(CliOutcome::error(
                     "confirmation_required",

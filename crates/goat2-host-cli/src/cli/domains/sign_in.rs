@@ -22,6 +22,21 @@ use crate::cli::client::{HostClient, describe_account, map_command_error, scrub_
 
 const CANCEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A sign-in flow paused for a human outside an agent thread shell, left active on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NeedsPersonHandoff {
+    pub(super) flow_id: Option<String>,
+    pub(super) origin: Option<String>,
+    pub(super) reason: String,
+}
+
+/// Outcome of following a sign-in flow until it succeeds or hands off to a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SignInResult {
+    SignedIn,
+    NeedsPerson(NeedsPersonHandoff),
+}
+
 /// What a typed line answers.
 #[derive(Clone)]
 enum Asked {
@@ -125,14 +140,17 @@ fn end_of(
     }
 }
 
-/// Signs account in on machine and returns when the host has checked the sign-in, or with the reason it failed.
+/// Signs account in on machine (or resumes `resume_flow`) and returns when the host has checked
+/// the sign-in, when an agent thread shell must hand off non-destructively to a person, or with
+/// the reason it failed.
 pub(super) async fn run(
     client: &mut HostClient,
     machine: Option<&MachineRef>,
     account: &ServerProviderEntry,
     handoff: Option<SignInHandoff>,
+    resume_flow: Option<ProviderAuthState>,
     console: Console,
-) -> Result<(), CliOutcome> {
+) -> Result<SignInResult, CliOutcome> {
     let sub_id = client.next_id("sign-in");
     // Before the start, so no state of the flow is missed.
     let subscribe = ClientFrame::SubscribeProviders {
@@ -140,15 +158,21 @@ pub(super) async fn run(
         machine: machine.cloned(),
     };
     client.send_frame(&subscribe).await?;
-    let start_id = client.next_id("sign-in-start");
-    let start = ClientFrame::ProviderAuthStart {
-        req_id: start_id.clone(),
-        client_request_id: client.next_id("req"),
-        instance_id: account.instance_id.clone(),
-        method_id: None,
-        machine: machine.cloned(),
+    let (start_id, mut flow, mut on_feed, begun_here) = match resume_flow {
+        Some(existing) => (None, Some(existing), true, false),
+        None => {
+            let start_id = client.next_id("sign-in-start");
+            let start = ClientFrame::ProviderAuthStart {
+                req_id: start_id.clone(),
+                client_request_id: client.next_id("req"),
+                instance_id: account.instance_id.clone(),
+                method_id: None,
+                machine: machine.cloned(),
+            };
+            client.send_frame(&start).await?;
+            (Some(start_id), None, false, true)
+        }
     };
-    client.send_frame(&start).await?;
 
     let mut sign_in = SignIn {
         machine,
@@ -159,12 +183,9 @@ pub(super) async fn run(
         asked_step: None,
         page_shown: None,
         printed: 0,
-        begun_here: true,
+        begun_here,
     };
     let mut providers: Vec<ServerProviderEntry> = Vec::new();
-    // This sign-in, once its start was answered, and whether the feed showed it since.
-    let mut flow: Option<ProviderAuthState> = None;
-    let mut on_feed = false;
     let mut answer_id: Option<String> = None;
     // From the first wait on, Ctrl-C ends the sign-in here: by default it would end the process with the terminal's
     // echo off and the sign-in still open. Polled first, so it is set up before anything is asked.
@@ -172,11 +193,15 @@ pub(super) async fn run(
     loop {
         if let Some(state) = &flow {
             if let Some(end) = end_of(state, &providers) {
-                return end;
+                return end.map(|()| SignInResult::SignedIn);
             }
-            if let Err(why) = sign_in.show(state).await {
-                sign_in.cancel(client, state).await;
-                return Err(why);
+            match sign_in.show(state).await {
+                Ok(Some(handoff)) => return Ok(SignInResult::NeedsPerson(handoff)),
+                Ok(None) => {}
+                Err(why) => {
+                    sign_in.cancel(client, state).await;
+                    return Err(why);
+                }
             }
         }
         let frame = tokio::select! {
@@ -195,9 +220,12 @@ pub(super) async fn run(
                     ));
                 };
                 let ended = sign_in.cancel(client, state).await;
-                return ended.and_then(|state| end_of(&state, &providers)).unwrap_or_else(|| {
-                    Err(CliOutcome::error("sign_in_cancelled", "The sign-in was cancelled."))
-                });
+                return ended
+                    .and_then(|state| end_of(&state, &providers))
+                    .map(|res| res.map(|()| SignInResult::SignedIn))
+                    .unwrap_or_else(|| {
+                        Err(CliOutcome::error("sign_in_cancelled", "The sign-in was cancelled."))
+                    });
             }
             frame = client.next_host_frame_opt(None) => frame?,
             line = sign_in.console.line() => {
@@ -255,7 +283,7 @@ pub(super) async fn run(
                 ok,
                 value,
                 error,
-            } if req_id == start_id => {
+            } if start_id.as_deref() == Some(req_id.as_str()) => {
                 if !ok {
                     return Err(map_command_error(error, client.secrets()));
                 }
@@ -302,9 +330,9 @@ pub(super) async fn run(
                 code,
                 message,
             } if sub.as_ref().is_none_or(|s| *s == sub_id)
-                && req
-                    .as_ref()
-                    .is_none_or(|r| *r == start_id || Some(r) == answer_id.as_ref()) =>
+                && req.as_ref().is_none_or(|r| {
+                    start_id.as_deref() == Some(r.as_str()) || Some(r) == answer_id.as_ref()
+                }) =>
             {
                 return Err(CliOutcome::error(
                     code,
@@ -317,18 +345,34 @@ pub(super) async fn run(
 }
 
 impl SignIn<'_> {
+    fn needs_person_handoff(
+        &self,
+        state: &ProviderAuthState,
+        page: Option<&str>,
+        why: &str,
+    ) -> NeedsPersonHandoff {
+        NeedsPersonHandoff {
+            flow_id: state.flow_id.clone(),
+            origin: page.map(origin_of),
+            reason: why.to_owned(),
+        }
+    }
+
     /// Tells the person what the flow waits for. What was said already is not said again.
-    async fn show(&mut self, state: &ProviderAuthState) -> Result<(), CliOutcome> {
+    async fn show(
+        &mut self,
+        state: &ProviderAuthState,
+    ) -> Result<Option<NeedsPersonHandoff>, CliOutcome> {
         if state.phase != ProviderAuthPhase::Waiting {
             // A provider that refused what was typed can wait on the same step again.
             self.asked_step = None;
-            return Ok(());
+            return Ok(None);
         }
         let page = page_of(state).map(str::to_owned);
         let Some(step) = step_of(state) else {
             return match page {
-                Some(page) => self.show_page(&page, None).await,
-                None => Ok(()),
+                Some(page) => self.show_page(&page, None).await.map(|()| None),
+                None => Ok(None),
             };
         };
         let id = step_id(step).to_owned();
@@ -340,16 +384,24 @@ impl SignIn<'_> {
                 ..
             } => {
                 if !self.is_new_step(&id) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if !can_type {
+                    if self.console.in_thread() {
+                        return Ok(Some(self.needs_person_handoff(
+                            state,
+                            Some(url.as_str()),
+                            "to allow the sign-in page",
+                        )));
+                    }
                     return Err(needs_terminal("to allow the sign-in page"));
                 }
                 let origin = origin_of(url);
                 let prompt =
                     format!("Allow this provider to open its sign-in page on {origin}? [y/N] ");
                 self.asked = Some(Asked::Consent { step: id });
-                self.console.ask(&prompt, false)
+                self.console.ask(&prompt, false)?;
+                Ok(None)
             }
             ProviderAuthInteraction::Browser {
                 accepts_callback, ..
@@ -361,13 +413,15 @@ impl SignIn<'_> {
                     self.console.say(
                         "If the browser ends on an address it cannot open, paste that address here (it is not shown).",
                     );
-                    return Ok(());
+                    return Ok(None);
                 }
-                self.show_page_of(page, None).await
+                self.show_page_of(page, None).await?;
+                Ok(None)
             }
             ProviderAuthInteraction::DeviceCode { user_code, .. } => {
                 let code = plain(user_code);
-                self.show_page_of(page, Some(&code)).await
+                self.show_page_of(page, Some(&code)).await?;
+                Ok(None)
             }
             ProviderAuthInteraction::Terminal { output, .. } => {
                 // Hidden before the first prompt: what is typed here may be a sign-in code.
@@ -392,16 +446,27 @@ impl SignIn<'_> {
                     }
                     self.printed = output.len();
                 }
-                Ok(())
+                Ok(None)
             }
             ProviderAuthInteraction::Credentials { fields, .. } => {
                 if !self.is_new_step(&id) {
-                    return Ok(());
+                    return Ok(None);
                 }
+                // Open/display any sign-in page before checking whether this terminal can type,
+                // so operators still get the browser/Aside tab opened on credential/code flows.
+                self.show_page_of(page.clone(), None).await?;
                 if !can_type {
+                    if self.console.in_thread() {
+                        return Ok(Some(self.needs_person_handoff(
+                            state,
+                            page.as_deref(),
+                            "to type the key",
+                        )));
+                    }
                     return Err(needs_terminal("to type the key"));
                 }
-                self.ask_field(id, fields.clone(), BTreeMap::new())
+                self.ask_field(id, fields.clone(), BTreeMap::new())?;
+                Ok(None)
             }
         }
     }
@@ -611,4 +676,167 @@ fn origin_of(page: &str) -> String {
         |_| "its own site".to_owned(),
         |url| url.origin().ascii_serialization(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn test_account() -> ServerProviderEntry {
+        serde_json::from_value(json!({
+            "instanceId": "claudeAgent",
+            "driver": "claudeAgent",
+            "enabled": true,
+            "capabilities": goat2_host_engines::engine::codex::codex_capabilities(),
+            "probe": {
+                "installed": true,
+                "version": "1.0.0",
+                "status": "ready",
+                "auth": {"status": "unauthenticated"},
+                "models": [],
+                "checkedAt": "2026-12-28T00:00:00Z",
+            },
+        }))
+        .unwrap()
+    }
+
+    fn credentials_state(url: Option<&str>) -> ProviderAuthState {
+        serde_json::from_value(json!({
+            "instanceId": "claudeAgent",
+            "phase": "waiting",
+            "flowId": "flow-cred-1",
+            "authorizationUrl": url,
+            "expiresAt": null,
+            "message": null,
+            "interaction": {
+                "type": "credentials",
+                "id": "cred-step-1",
+                "fields": [{"name": "code", "label": "Authorization code", "secret": true}],
+            },
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn credentials_branch_shows_page_before_can_type_check() {
+        let account = test_account();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let console = Console::for_test(false, false, Some(said.clone()), None);
+        let mut sign_in = SignIn {
+            machine: None,
+            account: &account,
+            handoff: None,
+            console,
+            asked: None,
+            asked_step: None,
+            page_shown: None,
+            printed: 0,
+            begun_here: true,
+        };
+        let url = "https://claude.ai/oauth/authorize?client_id=goat&state=s1";
+        let state = credentials_state(Some(url));
+        let res = sign_in.show(&state).await;
+        assert_eq!(
+            sign_in.page_shown.as_deref(),
+            Some(url),
+            "Credentials branch must call show_page_of before can_type check"
+        );
+        let output = said.lock().unwrap().join("\n");
+        assert!(
+            output.contains(url),
+            "expected sign-in URL to be displayed before can_type failure, got: {output}"
+        );
+        assert!(
+            matches!(
+                res,
+                Err(CliOutcome::Error { ref code, .. }) if code == "interactive_terminal_required"
+            ),
+            "non-thread non-TTY must still fail with interactive_terminal_required, got: {res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn credentials_branch_in_thread_returns_needs_person_with_origin_only() {
+        let account = test_account();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let console = Console::for_test(false, true, Some(said.clone()), None);
+        let mut sign_in = SignIn {
+            machine: None,
+            account: &account,
+            handoff: None,
+            console,
+            asked: None,
+            asked_step: None,
+            page_shown: None,
+            printed: 0,
+            begun_here: true,
+        };
+        let url = "https://claude.ai/oauth/authorize?client_id=goat&state=secret-state-token";
+        let state = credentials_state(Some(url));
+        let handoff = sign_in
+            .show(&state)
+            .await
+            .expect("agent thread shell must return non-destructive handoff")
+            .expect("expected NeedsPersonHandoff");
+        assert_eq!(sign_in.page_shown.as_deref(), Some(url));
+        assert_eq!(handoff.flow_id.as_deref(), Some("flow-cred-1"));
+        assert_eq!(handoff.origin.as_deref(), Some("https://claude.ai"));
+        let output = said.lock().unwrap().join("\n");
+        assert!(output.contains("https://claude.ai"), "{output}");
+        assert!(
+            !output.contains("secret-state-token"),
+            "thread output must never leak full OAuth URL: {output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_consent_in_thread_returns_needs_person_without_opening_page() {
+        let account = test_account();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let console = Console::for_test(false, true, Some(said.clone()), None);
+        let mut sign_in = SignIn {
+            machine: None,
+            account: &account,
+            handoff: None,
+            console,
+            asked: None,
+            asked_step: None,
+            page_shown: None,
+            printed: 0,
+            begun_here: true,
+        };
+        let state: ProviderAuthState = serde_json::from_value(json!({
+            "instanceId": "claudeAgent",
+            "phase": "waiting",
+            "flowId": "flow-consent-1",
+            "authorizationUrl": "https://consent.example.com/auth?token=secret-tok",
+            "expiresAt": null,
+            "message": null,
+            "interaction": {
+                "type": "browser",
+                "id": "consent-step",
+                "url": "https://consent.example.com/auth?token=secret-tok",
+                "requiresConsent": true,
+            },
+        }))
+        .unwrap();
+        let handoff = sign_in
+            .show(&state)
+            .await
+            .expect("agent thread shell must return non-destructive handoff")
+            .expect("expected NeedsPersonHandoff");
+        assert_eq!(
+            sign_in.page_shown, None,
+            "must not open page before human consent"
+        );
+        assert_eq!(handoff.flow_id.as_deref(), Some("flow-consent-1"));
+        assert_eq!(
+            handoff.origin.as_deref(),
+            Some("https://consent.example.com")
+        );
+    }
 }
