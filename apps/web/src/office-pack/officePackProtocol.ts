@@ -5,8 +5,8 @@ export type OfficePackRequest = {
   readonly pack: OfficePackId;
   /** Hashes the stored files first: an engine just refused one of them. */
   readonly recheck: boolean;
-  /** The worker before this one went silent. If its lock is still held, this one does without the folder. */
-  readonly afterFreeze: boolean;
+  /** A worker went silent before. This one takes no lock and leaves the folder alone: either may be what froze. */
+  readonly withoutStorage: boolean;
 };
 
 /** Every reply also says that the worker still runs. The page ends one that goes silent (officePackSession.ts). */

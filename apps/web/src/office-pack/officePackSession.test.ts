@@ -31,12 +31,17 @@ describe("a pack download that goes silent", () => {
     expect(workers[0]!.terminate).toHaveBeenCalledTimes(1);
 
     session.retry();
-    expect(workers.map((worker) => worker.postMessage.mock.calls[0]![0].afterFreeze)).toEqual([false, true]);
+    expect(workers.map((worker) => worker.postMessage.mock.calls[0]![0].withoutStorage)).toEqual([false, true]);
     say(progress(99), 0);
     expect(session.snapshot().status).toBe("checking");
     say(ready);
     vi.advanceTimersByTime(600_000);
     expect(session.snapshot().status).toBe("ready");
+
+    // Until the app starts again, even when a file has to come once more.
+    session.reportDamaged();
+    session.retry();
+    expect(workers[2]!.postMessage.mock.calls[0]![0]).toEqual({ pack: "office", recheck: true, withoutStorage: true });
   });
 
   it("is also ended when the worker never says anything", () => {

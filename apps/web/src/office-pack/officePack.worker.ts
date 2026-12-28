@@ -136,18 +136,21 @@ async function followOtherWindow({ pack }: OfficePackRequest, turn: AbortSignal)
   }
 }
 
-self.addEventListener("message", (event: MessageEvent<OfficePackRequest>) => {
-  // Two windows share one folder: the second waits, then finds the files there.
-  const turn = new AbortController();
+async function start(request: OfficePackRequest): Promise<void> {
+  if (request.withoutStorage) return run(request);
   reply({ type: "waiting" });
-  void followOtherWindow(event.data, turn.signal).catch(() => undefined);
-  void navigator.locks
-    .request(LOCK, { ifAvailable: event.data.afterFreeze }, (lock) => {
-      turn.abort();
-      holdsLock = lock !== null;
-      return run(event.data);
-    })
-    .catch((cause: unknown) =>
-      reply({ type: "error", code: cause instanceof OfficePackError ? cause.code : "office-pack-interrupted" }),
-    );
+  const turn = new AbortController();
+  // Two windows share one folder: the second waits, then finds the files there.
+  void followOtherWindow(request, turn.signal).catch(() => undefined);
+  return navigator.locks.request(LOCK, () => {
+    turn.abort();
+    holdsLock = true;
+    return run(request);
+  });
+}
+
+self.addEventListener("message", (event: MessageEvent<OfficePackRequest>) => {
+  void start(event.data).catch((cause: unknown) =>
+    reply({ type: "error", code: cause instanceof OfficePackError ? cause.code : "office-pack-interrupted" }),
+  );
 });

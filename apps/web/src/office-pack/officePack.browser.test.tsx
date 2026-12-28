@@ -65,8 +65,11 @@ const realWorker = () => new Worker(new URL("./officePack.worker.ts", import.met
 /** The real worker, with a fault put in before it starts. */
 function faultyWorker(fault: string): () => Worker {
   const script = (source: string) => URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  const worker = new URL("./officePack.worker.ts?worker_file&type=module", import.meta.url).href;
-  const source = script(`import "${script(fault)}"; import "${worker}";`);
+  // Not written as new URL("...", import.meta.url): Vite would turn that into a file address instead of the script.
+  const worker = import.meta.url.replace(/[^/]*$/, "officePack.worker.ts?worker_file&type=module");
+  // A script from a blob has no address of its own that a path could be resolved against.
+  const paths = `const { fetch } = self; self.fetch = (path, init) => fetch(new URL(path, "${location.origin}"), init);`;
+  const source = script(`import "${script(paths + fault)}"; import "${worker}";`);
   return () => new Worker(source, { type: "module" });
 }
 
@@ -185,6 +188,8 @@ describe("Office viewer pack in the browser", () => {
       const snapshot = session.snapshot();
       if (snapshot.status !== "ready") throw new Error("not ready");
       expect(await verifiedPackBytes(file!, snapshot.files[file!.name]!)).toBeDefined();
+      // The window that froze does without the folder although the lock is free again.
+      expect(snapshot.saved).toBe(session === second);
     }
   }, 120_000);
 

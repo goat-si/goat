@@ -37,7 +37,8 @@ export function createOfficePackSession(
   let snapshot: OfficePackSnapshot = { status: "checking" };
   let worker: Worker | null = null;
   let recheck = false;
-  let afterFreeze = false;
+  // Set by a freeze and kept until the app starts again. A frozen worker can keep its lock even after its end.
+  let withoutStorage = false;
   let stopWatch = () => {};
   const listeners = new Set<() => void>();
   const publish = (next: OfficePackSnapshot) => {
@@ -65,7 +66,7 @@ export function createOfficePackSession(
     stopWatch = visibleInterval(() => {
       silent += tickMs;
       if (silent < limit) return;
-      afterFreeze = true;
+      withoutStorage = true;
       settle({ status: "error", code: "office-pack-interrupted" });
     }, tickMs);
     active.addEventListener("message", (event: MessageEvent<OfficePackReply>) => {
@@ -78,14 +79,13 @@ export function createOfficePackSession(
         publish({ status: "downloading", receivedBytes: message.receivedBytes, totalBytes: message.totalBytes });
       } else if (message.type === "ready") {
         recheck = false;
-        afterFreeze = false;
         settle({ status: "ready", files: message.files, saved: message.saved });
       } else {
         settle({ status: "error", code: message.code });
       }
     });
     active.addEventListener("error", () => settle({ status: "error", code: "office-pack-interrupted" }));
-    active.postMessage({ pack, recheck, afterFreeze } satisfies OfficePackRequest);
+    active.postMessage({ pack, recheck, withoutStorage } satisfies OfficePackRequest);
   };
 
   return {
