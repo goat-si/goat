@@ -874,3 +874,218 @@ fn aside_round2_hardening_covers_compound_tools_multiline_paths_billing_priority
         Some(401)
     );
 }
+
+#[test]
+fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_and_scoped_reset() {
+    use goat2_engine_api::AccountErrorCode as C;
+
+    // P1-1: Unrelated errors containing 401/token/auth/unauthorized must NEVER emit AuthRequired or 401.
+    for err in [
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "prompt is too long: 240123 tokens > 200000 maximum".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "Unexpected token < in JSON at position 4012".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "request req_84017 timed out while loading the OAuth page".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "Failed to fetch https://api.github.com/user: 401 Unauthorized".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "GitHub API error: 401 Unauthorized".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "browser_navigate: HTTP 401 Unauthorized".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        // P3-1: Scoped npm packages, file:line:col, MCPServerError, and third-party server prose.
+        PromptError {
+            code: -32603,
+            message: "Cannot find package '@upstash/ratelimit'".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "rate_limit.rs:12:3 parse error".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Server stripe returned insufficient credits".into(),
+            data: None,
+        },
+        PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: "MCPServerError stripe: too_many_requests".into(),
+            data: Some(json!({"kind": "rate_limited"})),
+        },
+    ] {
+        assert_eq!(
+            classify_aside_prompt_auth_error(&err),
+            None,
+            "unexpected auth for {err:?}"
+        );
+        assert_eq!(
+            classify_aside_prompt_usage_limit(&err, &[]),
+            None,
+            "unexpected usage limit for {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("aside", &err, false, None, 0),
+            None,
+            "unexpected account signal for {err:?}"
+        );
+    }
+
+    // P2-1: Provider/request/model/turn "failed:" and "Tool use rate limit exceeded" must NOT be dropped.
+    for (msg, want_code) in [
+        ("Request failed: 429 Too Many Requests", C::RateLimit),
+        (
+            "Model request failed: Weekly credits exhausted",
+            C::CreditsDepleted,
+        ),
+        ("Turn failed: insufficient-credits", C::CreditsDepleted),
+        ("Tool use rate limit exceeded", C::RateLimit),
+    ] {
+        let err = PromptError {
+            code: -32603,
+            message: msg.into(),
+            data: None,
+        };
+        assert!(
+            classify_aside_prompt_usage_limit(&err, &[]).is_some(),
+            "Aside must classify: {msg}"
+        );
+        assert_eq!(
+            prompt_account_signal("aside", &err, false, None, 0).and_then(|s| s.code),
+            Some(want_code),
+            "Aside account signal for: {msg}"
+        );
+    }
+    for grok_msg in [
+        "Request failed: 429 Too Many Requests",
+        "API request failed: rate limit exceeded",
+        "Tool use rate limit exceeded",
+    ] {
+        let err = PromptError {
+            code: -32603,
+            message: grok_msg.into(),
+            data: None,
+        };
+        assert!(
+            classify_prompt_usage_limit("Grok", &err, &[]).is_some(),
+            "Grok must classify: {grok_msg}"
+        );
+    }
+
+    // P2-2: Multi-line trailing upgrade / request-ID / resets lines keep CreditsDepleted.
+    for msg in [
+        "Weekly credits exhausted\nUpgrade to Pro for more",
+        "Weekly credits exhausted\nRequest ID: req_123",
+        "Weekly credits exhausted\nResets Monday",
+    ] {
+        let err = PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: msg.into(),
+            data: Some(json!({"kind": "rate_limited"})),
+        };
+        let (usage_msg, _) = classify_aside_prompt_usage_limit(&err, &[])
+            .unwrap_or_else(|| panic!("Aside must classify multiline credits: {msg}"));
+        assert!(
+            usage_msg.contains("Aside usage limit reached"),
+            "{usage_msg}"
+        );
+        assert_eq!(
+            prompt_account_signal("aside", &err, false, None, 0).and_then(|s| s.code),
+            Some(C::CreditsDepleted),
+            "{msg}"
+        );
+    }
+
+    // P2-3: Reset timestamp must come only from the selected line + trailing detail lines,
+    // never from an earlier leaked stderr line.
+    let leaked_ts = PromptError {
+        code: ASIDE_RATE_LIMITED_CODE,
+        message: "session token expired 2031-01-01T00:00:00Z\nWeekly credits exhausted".into(),
+        data: Some(json!({"kind": "rate_limited"})),
+    };
+    let (_, reset_at) = classify_aside_prompt_usage_limit(&leaked_ts, &[]).unwrap();
+    assert_eq!(
+        reset_at, None,
+        "earlier line timestamp must not leak into reset_at"
+    );
+    let sig = prompt_account_signal("aside", &leaked_ts, false, None, 0).unwrap();
+    assert_eq!(sig.code, Some(C::CreditsDepleted));
+    assert_eq!(sig.reset_at_ms, None);
+
+    // Trailing detail line timestamp IS still extracted.
+    let trailing_ts = PromptError {
+        code: ASIDE_RATE_LIMITED_CODE,
+        message: "Weekly credits exhausted\nResets at 2026-12-30T00:00:00Z\nRequest ID: req_123"
+            .into(),
+        data: Some(json!({"kind": "rate_limited"})),
+    };
+    let (_, valid_reset) = classify_aside_prompt_usage_limit(&trailing_ts, &[]).unwrap();
+    assert_eq!(valid_reset.as_deref(), Some("2026-12-30T00:00:00Z"));
+    let trailing_sig = prompt_account_signal("aside", &trailing_ts, false, None, 0).unwrap();
+    assert_eq!(trailing_sig.code, Some(C::CreditsDepleted));
+    assert!(trailing_sig.reset_at_ms.is_some());
+
+    // P3-2: Multi-word connected provider names & bare "The sign-in has expired.".
+    let spaced_provider = PromptError {
+        code: ASIDE_AUTH_REQUIRED_CODE,
+        message: "The OpenAI Codex sign-in has expired.".into(),
+        data: Some(json!({"kind": "auth_required"})),
+    };
+    let spaced_msg = classify_aside_prompt_auth_error(&spaced_provider).unwrap();
+    assert!(
+        spaced_msg.contains("OpenAI Codex"),
+        "expected OpenAI Codex in message: {spaced_msg}"
+    );
+    assert_eq!(
+        prompt_account_signal("aside", &spaced_provider, false, None, 0),
+        None
+    );
+
+    let bare_the_expired = PromptError {
+        code: ASIDE_AUTH_REQUIRED_CODE,
+        message: "The sign-in has expired.".into(),
+        data: Some(json!({"kind": "auth_required"})),
+    };
+    let bare_msg = classify_aside_prompt_auth_error(&bare_the_expired).unwrap();
+    assert!(
+        !bare_msg.contains("The the "),
+        "malformed message: {bare_msg}"
+    );
+    assert_eq!(
+        prompt_account_signal("aside", &bare_the_expired, false, None, 0)
+            .and_then(|s| s.http_status),
+        Some(401)
+    );
+
+    // P3-3: "Open Aside and sign in first" (without browser-closed prefix) must not be dropped as file open.
+    let open_aside_sign_in = PromptError {
+        code: ASIDE_AUTH_REQUIRED_CODE,
+        message: "Open Aside and sign in first".into(),
+        data: Some(json!({"kind": "signed_out"})),
+    };
+    assert!(classify_aside_prompt_auth_error(&open_aside_sign_in).is_some());
+    assert_eq!(
+        prompt_account_signal("aside", &open_aside_sign_in, false, None, 0)
+            .and_then(|s| s.http_status),
+        Some(401)
+    );
+}
