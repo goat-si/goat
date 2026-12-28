@@ -1525,3 +1525,44 @@ async fn a_finished_sign_in_is_compared_before_and_after_its_next_check() {
     f.refresh("work").await;
     assert_eq!(f.outcome(KYC09, &ended), matched("work"));
 }
+
+/// The sibling said who it is, then its own sign-in ended and can have saved another account.
+#[tokio::test]
+async fn what_a_sibling_said_is_dropped_when_its_sign_in_ends_during_the_check() {
+    let f = fixture(CLAUDE);
+    f.signed_in("personal", KYC02).await;
+    f.instance("personal", |i| i.enabled = false);
+    f.refresh("personal").await;
+    let flow = f.start("personal").await.flow_id.unwrap();
+    // The default entry is asked too and holds the check up.
+    let gate = f.driver.hold(CLAUDE);
+    let asked = f.driver.probes_of("personal");
+    f.next("work", KYC02);
+    f.start("work").await;
+    f.finish("work");
+    eventually("the sibling is asked", || {
+        f.driver.probes_of("personal") > asked
+    })
+    .await;
+    let cancelled = f.providers().auth_cancel(&f.host, "personal", &flow);
+    cancelled.await.unwrap();
+    gate.add_permits(100);
+    let ended = f.ended("work").await;
+    assert_refused(&ended, "personal");
+    let unchecked = unconfirmed("personal", UnconfirmedReason::NotChecked);
+    assert_eq!(f.outcome(KYC02, &ended), unchecked);
+}
+
+#[tokio::test]
+async fn an_entry_that_signed_out_casts_no_doubt_on_its_old_address() {
+    let f = fixture(CODEX);
+    f.signed_in("personal", "ana@example.com#own").await;
+    f.signed_in("work", "ana@example.com#team").await;
+    f.instance("work", |i| i.enabled = false);
+    f.refresh("work").await;
+    let several = unconfirmed("personal", UnconfirmedReason::SeveralWorkspaces);
+    assert_eq!(f.switch("personal", ANA), Err(several));
+    let out = f.providers().auth_logout(&f.host, "work").await.unwrap();
+    assert_eq!(out.phase, ProviderAuthPhase::Idle);
+    assert_eq!(f.switch("personal", ANA), Ok(()));
+}

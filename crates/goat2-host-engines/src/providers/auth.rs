@@ -782,6 +782,7 @@ impl Providers {
         });
         host.track(&task);
         if signed_out(&result) {
+            sign_in_check::forget_last_sign_in(&mut self.locked(), instance_id);
             self.promote_next_open_default_after_logout(&instance.driver, instance_id);
         }
         result

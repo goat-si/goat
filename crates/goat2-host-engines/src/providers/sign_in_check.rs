@@ -51,6 +51,8 @@ pub(super) struct SignInChecks {
     last_read: HashMap<String, ServerProviderAuth>,
     /// Per instance, the newest check that had begun when its last sign-in was open or ended.
     flow_checks: HashMap<String, u64>,
+    /// Per instance, how often a sign-in opened, moved on or ended.
+    moves: HashMap<String, u64>,
     /// Per instance, the sibling a refused sign-in was compared with, when the host had to ask who that is.
     refused: HashMap<String, Refused>,
     /// Per provider, held while one check compares and ends.
@@ -128,6 +130,8 @@ struct Reading {
     siblings: HashMap<String, (u64, Account)>,
     /// The usage epoch of every sibling when the host looked for the ones to ask.
     sibling_epochs: HashMap<String, u64>,
+    /// [SignInChecks::moves] then.
+    moves: HashMap<String, u64>,
 }
 
 fn is_open(state: &State, instance_id: &str, flow_id: Option<&str>) -> bool {
@@ -218,9 +222,15 @@ pub(super) fn sign_in_moved(state: &mut State, instance_id: &str) {
     let checks = &mut state.sign_in_checks;
     checks.confirmed.remove(instance_id);
     checks.flow_checks.insert(instance_id.to_owned(), begun);
+    *checks.moves.entry(instance_id.to_owned()).or_default() += 1;
     checks
         .refused
         .retain(|_, refused| refused.sibling != instance_id);
+}
+
+/// The instance signed out, so its last account is nobody's concern any more.
+pub(super) fn forget_last_sign_in(state: &mut State, instance_id: &str) {
+    state.sign_in_checks.last_read.remove(instance_id);
 }
 
 /// Whether the check that lands now began after the instance's last sign-in was over. It is the newest one, or it lands
@@ -740,6 +750,7 @@ impl Providers {
             account,
             siblings: HashMap::new(),
             sibling_epochs: HashMap::new(),
+            moves: HashMap::new(),
         };
         // An account without a name, or without the id it needs, compares with nothing, itself included.
         let account = &reading.account;
@@ -751,6 +762,7 @@ impl Providers {
             if duplicate_of(&state, &own, &reading.account, &reading.siblings).is_some() {
                 return Some(reading);
             }
+            reading.moves.clone_from(&state.sign_in_checks.moves);
             reading.sibling_epochs = siblings(&state, &own)
                 .map(|s| (s.instance_id.clone(), epoch_of(&state, &s.instance_id)))
                 .collect();
@@ -811,7 +823,11 @@ impl Providers {
                         check.deciding = true;
                     }
                     s.sign_in_checks.refused.remove(id);
-                    if let Some((epoch, account)) = reading.siblings.remove(&sibling.instance_id) {
+                    let id_there = &sibling.instance_id;
+                    let moved = s.sign_in_checks.moves.get(id_there) != reading.moves.get(id_there);
+                    if let Some((epoch, account)) = reading.siblings.remove(id_there)
+                        && !moved
+                    {
                         let refused = Refused {
                             flow_id: succeeded.flow_id.clone(),
                             sibling: sibling.instance_id.clone(),
