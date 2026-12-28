@@ -46,8 +46,11 @@ Baseline `531bb3e7db`, read on 2026-12-29. Paths are under `crates/goat2-host-en
    confirmed, "nobody has it" is not claimed.
 8. **One address with several workspaces needs the account id.** Without it, all three calls answer unconfirmed when
    another entry has the same address and is not known to be the same account.
-9. **An account id counts only from the check that produced the row.** A Codex session can repeat the id of the account
-   before, and a failed limits read keeps the old one.
+9. **An account id counts only from a check, never from a session.** A Codex session can repeat the id of the account
+   before, and a failed limits read keeps the old one. The id is kept with the check, so a session does not hide it. The
+   first item under Limits is the exception.
+10. **An entry that cannot be confirmed now can still cast doubt.** When it had the expected address at its last certain
+    reading, the address alone is not enough for another entry (decision 8). A sign-out ends that.
 
 ## Plan audit
 
@@ -61,9 +64,46 @@ Round 1 (independent, `claude-opus-5-6` at high, 2026-12-29): NEAR-PASS, no P0, 
   open account. Also declined: a masked address rule for cooldown keys, since an entry without a key keeps its cooldowns
   just the same.
 
+## Code review
+
+Independent, `claude-opus-5-6` at high, read only, 2026-12-29.
+
+- Round 1 on `2381db7632`: NEAR-PASS, no P0, one P1, four P2. P1: after a cancelled sign-in the record of the sign-in
+  before still confirmed the old account. Fixed in `4aade5c3e7` with three of the P2: a session hid the account id, a
+  failed check of another entry removed the doubt of decision 8, and a check from before a sign-in counted as a later one.
+  The fourth P2 is the first item under Limits.
+- Round 2 on `4aade5c3e7`: PASS, no P0 or P1, four P2. Fixed in `0a1c8884d8`, which no reviewer has read: what an entry
+  said is dropped when its own sign-in ends during the check, and a sign-out ends the doubt of decision 10. This entry
+  answers the third. The fourth is the second item under Limits.
+
+## Verification Proofs
+
+Observed on 2026-12-29 on macOS.
+
+- Failing first on `531bb3e7db`: `a_masked_address_is_nobodys_address` and
+  `the_default_does_not_move_by_itself_to_an_entry_that_is_signing_in`.
+- The new calls have no old behaviour to fail on, so the code was broken on purpose, one place at a time: compare masked
+  labels, skip the confirmation of the default switch, call every duplicate satisfied, take the last reported account id,
+  keep the row after a sign-in opened, ignore several workspaces. Tests failed each time.
+- Five tests failed on the source of `2381db7632` and pass with `4aade5c3e7`. Two more failed before `0a1c8884d8`.
+- On `0a1c8884d8`: `scripts/disk-preflight.sh`, `cargo clippy --locked --all-targets -p goat2-host-engines -- -D warnings`,
+  `cargo fmt --all -- --check` and `cargo check --workspace --all-targets --locked` pass, with 0 `.dSYM`. The `goat2-host`
+  suites `account_health`, `provider_account_edits` and `provider_accounts_mcp` pass (22 tests).
+- `cargo test --locked -p goat2-host-engines providers::` on `0a1c8884d8`: one run had 2 failures, then four runs of the
+  library tests passed with 459 tests each. The two were
+  `codex_verifies_cli_identity_and_rejects_other_binaries` and
+  `cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install`. Both start a script under a two second limit
+  in files this change does not touch, and the load was above 20 on 16 cores. That load is the cause is inferred.
+- NOT RUN: the full `goat2-host` suite, a real provider sign-in, Linux and Windows.
+
 ## Limits
 
+- A check stores its row first and its limits a moment later. When a second check of the entry lands in between and reads
+  no limits, the first one's account id counts for the second. It takes a change of workspace outside GOAT in that moment
+  to confirm the wrong one. The fix belongs in `refresh.rs`, outside this change.
+- After a cancelled sign-in on an entry without a result, the first good check can be passed over. The entry stays
+  unconfirmed until the next one.
+- The identity is the one of the host's last check. An account changed outside GOAT is seen at the next check.
 - The three calls that take an expectation have no caller in the product yet. The wire contracts and the tool layer are
   outside this change; the Control Registry work passes the expectation in. The shared matching, the masked address rule
   and the automatic move are live now.
-- The identity is the one of the host's last check. An account changed outside GOAT is seen at the next check.
