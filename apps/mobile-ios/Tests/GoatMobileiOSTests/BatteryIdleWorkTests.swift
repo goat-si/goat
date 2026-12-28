@@ -62,6 +62,26 @@ final class BatteryIdleWorkTests: XCTestCase {
         XCTAssertTrue(ThreadRowView.isMachineOnline("other", in: [machine(.offline)]), "A machine the list does not know")
     }
 
+    #if canImport(UIKit)
+    func testTheRescueOfABlankFeedWaitsForTheForeground() async throws {
+        let center = NotificationCenter()
+        await ChatFeedBlankRescue.waitForForeground(isInBackground: false, center: center)
+        var isBack = false
+        let rescue = Task { @MainActor in
+            await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center)
+            isBack = true
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(isBack)
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        await rescue.value
+        XCTAssertTrue(isBack)
+        let left = Task { @MainActor in await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center) }
+        left.cancel()
+        await left.value
+    }
+    #endif
+
     // MARK: - Quick looks
 
     func testAQuickLookNeverRefusesWhatTheRealCheckFinds() {
@@ -194,6 +214,24 @@ final class BatteryStreamingRedrawTests: XCTestCase {
         if #available(iOS 27.0, *) { XCTAssertLessThan(drawn(in: view).count, 45) }
         show(paragraphs(240, last: "The end grows by some words again"), live: live, isFinished: true)
         XCTAssertEqual(drawn(in: view).count, 240, "All of it is there once it is finished")
+        CATransaction.flush()
+        for part in [0, 0.5, 1] {
+            scroll.contentOffset.y = end * part
+            XCTAssertEqual(waiting(in: view), 0, "Scrolling a finished reply draws nothing again")
+        }
+    }
+
+    func testAHigherWindowShowsNoBlankPart() throws {
+        window.frame.size.height = 300
+        let live = ThreadMarkdownLiveProse()
+        show(paragraphs(240, last: "The end"), live: live)
+        show(paragraphs(240, last: "The end grows"), live: live)
+        let view = try textView()
+        try assertNothingIsBlank(view, "low")
+        window.frame.size.height = 1_200
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(try scroll(around: view).bounds.height, 1_000)
+        try assertNothingIsBlank(view, "high")
     }
 
     func testOnlyATextWithShapesDrawsItsBackground() throws {

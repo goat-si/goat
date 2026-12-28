@@ -73,10 +73,10 @@ extension ChatFeedBlankRescue {
     /// Returns at once in the foreground. In the background nobody sees the feed and it may lay no rows out, so a rescue would
     /// go on for nothing. It waits there without a timer. Also returns when its task is cancelled.
     @MainActor
-    static func waitForForeground() async {
+    static func waitForForeground(isInBackground: Bool? = nil, center: NotificationCenter = .default) async {
         #if canImport(UIKit)
-        guard UIApplication.shared.applicationState == .background else { return }
-        for await _ in NotificationCenter.default.notifications(named: UIApplication.willEnterForegroundNotification).map({ _ in () }) { return }
+        guard isInBackground ?? (UIApplication.shared.applicationState == .background) else { return }
+        for await _ in center.notifications(named: UIApplication.willEnterForegroundNotification).map({ _ in () }) { return }
         #endif
     }
 

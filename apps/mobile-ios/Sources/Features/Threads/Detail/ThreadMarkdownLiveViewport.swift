@@ -36,12 +36,25 @@ final class ThreadMarkdownLiveViewport {
         }
     }
 
-    /// The reply is finished, or it paused.
+    /// The reply paused.
     func drawEverything() {
+        let wasPart = drawn != nil
+        forget()
+        if wasPart { layOut() }
+    }
+
+    /// The reply is finished. The view does not ask for the bounds any more, so nothing here may act on a scroll either.
+    func finish() {
+        drawEverything()
+        detach()
+    }
+
+    /// The text is about to go, so nothing is drawn for it.
+    func forget() {
         rest?.cancel()
         rest = nil
         isNarrow = false
-        if drawn != nil { layOut() }
+        drawn = nil
     }
 
     /// The view left its place.
@@ -80,6 +93,8 @@ final class ThreadMarkdownLiveViewport {
         self.scroll = scroll
         observations = [
             scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUp() } },
+            // The window got higher at the same offset.
+            scroll.observe(\.bounds) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUp() } },
             // Another row got a new height. The rows get their places after this.
             scroll.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUpLater() } },
         ]

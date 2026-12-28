@@ -26,7 +26,13 @@ final class GoatSelectableProseUITextView: UITextView {
 
     /// The reply is still being written, so only the part near the screen is drawn with each piece.
     var isGrowing = false {
-        didSet { if oldValue, !isGrowing { liveViewport.drawEverything() } }
+        didSet { if oldValue, !isGrowing { liveViewport.finish() } }
+    }
+
+    func stopGrowingWithoutDrawing() {
+        guard isGrowing else { return }
+        liveViewport.forget()
+        isGrowing = false
     }
 
     @available(iOS 27.0, *)
@@ -47,8 +53,9 @@ final class GoatSelectableProseUITextView: UITextView {
     }
 
     /// TextKit draws the paragraphs in the viewport. setNeedsDisplay() would also draw this view's own layer, which is as high
-    /// as the reply and empty without shapes.
+    /// as the reply and empty without shapes. Before iOS 27 the viewport is the whole reply, and everything is drawn as it was.
     func textGrew(by addition: NSAttributedString) {
+        guard #available(iOS 27.0, *) else { return textWasReplaced() }
         if isGrowing { liveViewport.textChanged() }
         if !drawsShapes { drawsShapes = Self.hasShapes(addition) }
         redrawShapes()
@@ -236,7 +243,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.isScrollEnabled = false
         view.backgroundColor = .clear
         // Not .redraw: that draws every paragraph again whenever a growing reply gets a line. See layoutSubviews.
-        view.contentMode = .topLeft
+        if #available(iOS 27.0, *) { view.contentMode = .topLeft } else { view.contentMode = .redraw }
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.maximumNumberOfLines = 0
@@ -277,7 +284,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             uiView.resignFirstResponder()
         }
         uiView.delegate = nil
-        uiView.isGrowing = false
+        uiView.stopGrowingWithoutDrawing()
         uiView.selectedTextRange = nil
         uiView.attributedText = nil
         uiView.quoteFillColor = .clear
