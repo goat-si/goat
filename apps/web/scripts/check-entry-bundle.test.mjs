@@ -172,14 +172,14 @@ test("board handoff facade enforces its own chunk budget and entry isolation", (
   assert.match(featureChunkReport(bundle, [feature]).problems[0], /entry closure/);
 });
 
-test("workers use the main grammar catalog and ship only the full spreadsheet engine", () => {
-  const files = ["assets/typescript-a1.js", "assets/xlsx_wasm_bg-b2.wasm"];
+test("workers use the main grammar catalog and ship no document engine, which the viewer packs hold", () => {
+  const files = ["assets/typescript-a1.js", "assets/ghostty-vt-b2.wasm"];
+  const engine = "unexpected document engine: it belongs to a viewer pack";
   assert.deepEqual(workerAssetProblems(files), []);
-  assert.deepEqual(workerAssetProblems([...files, "assets/typescript-c3.js", "assets/xlsx_wasm_lean_bg-d4.wasm"]), [
-    "expected one shared TypeScript grammar",
-    "unexpected lean spreadsheet engine",
-  ]);
-  assert.deepEqual(workerAssetProblems([]), ["expected one shared TypeScript grammar", "expected the full spreadsheet engine"]);
+  for (const name of ["docx_edit_bg", "docx_parse_bg", "xlsx_wasm_bg", "xlsx_wasm_lean_bg", "pptx_wasm_bg", "ooxml_opc_bg", "rhwp_bg"]) {
+    assert.deepEqual(workerAssetProblems([...files, "assets/" + name + "-c3.wasm"]), [engine], name);
+  }
+  assert.deepEqual(workerAssetProblems([]), ["expected one shared TypeScript grammar"]);
 });
 
 test("a script with a character outside ASCII is named with its place", () => {
