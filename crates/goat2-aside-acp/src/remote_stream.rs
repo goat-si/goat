@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::errors::{AsideError, sanitize_error_text};
 use crate::prompt::remote_content;
@@ -69,32 +72,43 @@ impl EarlyEnd {
 
 type Asking<'a> = Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>>;
 
+/// An open connection to a session's stream.
+pub(crate) type SessionSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
 impl RemoteControlClient {
-    /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
-    /// and non-blocking interactive suspension handling so `session/cancel` is observed immediately.
-    pub async fn run_streaming_turn(
+    /// Opens the stream of a session, which starts no work in it. None when the turn was cancelled first.
+    pub(crate) async fn open_session_socket(
         &self,
-        mut req: RemoteTurnRequest<'_>,
+        host_id: &str,
+        aside_session_id: &str,
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Result<Option<SessionSocket>, AsideError> {
+        if *cancel_rx.borrow() {
+            return Ok(None);
+        }
+        let request = self.bayside_ws_request(host_id, aside_session_id)?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        tokio::select! {
+            () = raised(cancel_rx) => Ok(None),
+            res = tokio_tungstenite::connect_async_with_config(request, Some(limits), false) => {
+                res.map(|(socket, _)| Some(socket)).map_err(connect_error)
+            }
+        }
+    }
+
+    /// Stream one turn over an open `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
+    /// and non-blocking interactive suspension handling so `session/cancel` is observed immediately.
+    pub(crate) async fn run_streaming_turn(
+        &self,
+        req: RemoteTurnRequest<'_>,
+        socket: SessionSocket,
     ) -> Result<(String, String), AsideError> {
         if *req.cancel_rx.borrow() {
             return Ok((String::new(), CANCELLED.to_owned()));
         }
-        let ws_url = self.bayside_ws_url(req.host_id, req.aside_session_id)?;
-        let limits = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
-        let (ws_stream, _) = tokio::select! {
-            _ = raised(&mut req.cancel_rx) => {
-                return Ok((String::new(), CANCELLED.to_owned()));
-            }
-            res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
-                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
-            }
-        };
-        if *req.cancel_rx.borrow() {
-            return Ok((String::new(), CANCELLED.to_owned()));
-        }
-        let (sink, stream) = ws_stream.split();
+        let (sink, stream) = socket.split();
         self.follow_turn(req, sink, stream).await
     }
 
@@ -631,6 +645,16 @@ impl RemoteControlClient {
                     .await;
             }
         }
+    }
+}
+
+/// Why no connection was opened. A refused token is a sign-in problem, and Aside is reachable then.
+fn connect_error(error: WsError) -> AsideError {
+    match error {
+        WsError::Http(reply) if reply.status() == StatusCode::UNAUTHORIZED => {
+            AsideError::auth("Aside Remote Control refused the API token. Enter a valid one.")
+        }
+        error => AsideError::offline(error.to_string()),
     }
 }
 

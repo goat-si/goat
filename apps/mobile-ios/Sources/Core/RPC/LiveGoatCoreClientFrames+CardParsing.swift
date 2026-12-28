@@ -59,10 +59,14 @@ extension LiveGoatCoreClientFrames {
             environmentID: envID, transportEnvironmentID: environmentID, engineObj: engineObj, engineRefObj: obj["engineRef"] as? [String: Any]
         )
 
+        let mappedDriver = resolvedProvider.rawInstanceID.flatMap {
+            threadList.mappedDriver(forInstanceID: $0, environmentID: envID, transportEnvironmentID: environmentID)
+        }
         let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: rawID)
         let parsedLife = LiveThreadListCatalogStore.parseLifecycleRecord(
             from: obj, transportEnvironmentID: environmentID, rawThreadID: rawID, status: status,
-            branch: currentBranch, providerInstanceID: resolvedProvider.rawInstanceID, updatedAtMs: parsedUpdatedMs ?? 0
+            branch: currentBranch, providerInstanceID: resolvedProvider.rawInstanceID, updatedAtMs: parsedUpdatedMs ?? 0,
+            resolvedDriver: mappedDriver
         )
         let lifecycle: LiveThreadCardLifecycleRecord = (isDirect && parsedLife.remoteMachineNodeID != nil)
             ? LiveThreadCardLifecycleRecord(
@@ -75,7 +79,10 @@ extension LiveGoatCoreClientFrames {
                 latestUserMessageAtMs: parsedLife.latestUserMessageAtMs, latestRunCompletedAtMs: parsedLife.latestRunCompletedAtMs,
                 updatedAtMs: parsedLife.updatedAtMs, branch: parsedLife.branch, remoteMachineNodeID: nil, remoteMachineName: nil,
                 autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID,
-                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID, isKeptActive: parsedLife.isKeptActive
+                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID, isKeptActive: parsedLife.isKeptActive,
+                autoReviewExplicit: parsedLife.autoReviewExplicit, runtimeMode: parsedLife.runtimeMode,
+                engineRefDriver: parsedLife.engineRefDriver, isFenced: parsedLife.isFenced,
+                autoReviewActive: parsedLife.autoReviewActive
             )
             : parsedLife
 

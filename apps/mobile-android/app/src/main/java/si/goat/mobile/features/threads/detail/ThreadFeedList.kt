@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.runtime.DisposableEffect
+import si.goat.mobile.designsystem.components.fitsClipboard
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
@@ -129,7 +130,7 @@ internal fun ThreadFeedList(
         { key, text ->
             actions.onCopy(text)
             haptics.selection()
-            copiedKey = key
+            if (fitsClipboard(text)) copiedKey = key
         }
     }
     val onToggleHaptic: () -> Unit = remember(haptics) { { haptics.selection() } }

@@ -57,6 +57,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.PullRequestBadgeState
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadChildKindBadge
+import si.goat.mobile.features.threads.detail.ThreadAutoReviewBadge
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.navigation.GoatRoute
@@ -207,6 +208,10 @@ internal fun CardMetadataLine(
                     modifier = Modifier.size(12.dp),
                 )
             }
+        }
+
+        if (entry.autoReviewActive) {
+            ThreadAutoReviewBadge(active = true, colors = colors)
         }
 
         if (prControl != null) {

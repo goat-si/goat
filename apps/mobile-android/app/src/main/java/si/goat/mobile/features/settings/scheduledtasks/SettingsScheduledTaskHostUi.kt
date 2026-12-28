@@ -1,11 +1,6 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Context
-import android.os.Build
-import android.os.PersistableBundle
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -17,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Lock
@@ -53,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import java.util.Calendar
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.localizedSettingsText
@@ -183,12 +179,12 @@ internal fun WebhookSecretOnceSheet(secret: String, onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(secret, style = GoatTokens.MonoStyle, color = colors.foreground)
             }
             OutlinedButton(
                 onClick = {
-                    copySensitiveText(context, secret)
+                    context.copyText("Webhook signing secret", secret, sensitive = true)
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
@@ -200,15 +196,6 @@ internal fun WebhookSecretOnceSheet(secret: String, onClose: () -> Unit) {
             ) { Text(localizedSettingsText("Done")) }
         }
     }
-}
-
-private fun copySensitiveText(context: Context, text: String) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-    val clip = ClipData.newPlainText("Webhook signing secret", text)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
-    }
-    clipboard.setPrimaryClip(clip)
 }
 
 /** "09:30" shown in the phone's time format, or the text as typed when it is not a time. */

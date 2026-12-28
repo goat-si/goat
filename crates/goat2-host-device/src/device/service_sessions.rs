@@ -539,6 +539,7 @@ impl DeviceService {
         let pre_boot_id = device.id.clone();
 
         if !device.booted && input.boot.unwrap_or(true) {
+            operations::refuse_physical_ios("boot", &device)?;
             let booting = BootingDevice {
                 device: device.clone(),
                 thread_id: input.thread_id.clone(),

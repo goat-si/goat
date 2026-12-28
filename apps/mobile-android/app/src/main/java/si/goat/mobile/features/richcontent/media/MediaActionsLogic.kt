@@ -1,7 +1,6 @@
 package si.goat.mobile.features.richcontent.media
 
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
@@ -11,6 +10,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.setClip
 import si.goat.mobile.features.richcontent.RichContentSharing
 import java.io.File
 import java.net.URI
@@ -369,7 +369,7 @@ internal object MediaFileActions {
         }.getOrNull()
     }
 
-    /** Copies a raster image to Android [ClipboardManager] via a FileProvider `content://` URI. */
+    /** Copies a raster image to the clipboard via a FileProvider `content://` URI. */
     suspend fun copyImageToClipboard(
         context: Context,
         fileName: String,
@@ -380,14 +380,12 @@ internal object MediaFileActions {
         if (!isCopyableRasterImage(mimeType) || bytes.isEmpty()) return false
         val uri = writeContentUri(context, fileName, mimeType, bytes, io) ?: return false
         return runCatching {
-            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
             val clip = ClipData.newUri(
                 context.contentResolver,
                 ensureMediaFileName(fileName, mimeType),
                 uri,
             )
-            clipboard.setPrimaryClip(clip)
-            true
+            context.setClip(clip, notify = false)
         }.getOrDefault(false)
     }
 

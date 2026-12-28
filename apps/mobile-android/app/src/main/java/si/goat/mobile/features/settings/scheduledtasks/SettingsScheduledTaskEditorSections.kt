@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.settings.AttachedLiveSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,11 +39,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -398,7 +397,7 @@ internal fun ScheduledTaskWebhookFields(
     viewModel: SettingsScheduledTaskEditorViewModel,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val schedule = draft.schedule
     val task = draft.task
     val canOperate = state.activeEnvironment?.canOperate == true
@@ -425,7 +424,7 @@ internal fun ScheduledTaskWebhookFields(
             ) else Column(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) { clipboard.setText(AnnotatedString(webhookUrl)) }
+                    .clickable(role = Role.Button) { clipboard.copy(webhookUrl) }
                     .padding(vertical = 4.dp),
             ) {
                 Text(localizedSettingsText("Webhook URL"), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)

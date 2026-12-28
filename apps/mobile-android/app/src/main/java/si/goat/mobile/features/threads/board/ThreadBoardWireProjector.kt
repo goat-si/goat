@@ -326,7 +326,7 @@ internal object MobileWireBoardProjector {
         return BoardPlanView(
             goal = goal, revision = planObj.optLong("revision", 0L),
             readOnly = planObj.optBoolean("readOnly", planObj.optBoolean("read_only", readOnly)),
-            tombstoned = planObj.optBoolean("tombstoned", tombstoned), outcomes = outcomes,
+            tombstoned = planObj.optBoolean("tombstoned", tombstoned), outcomes = deduplicateBoardOutcomes(outcomes),
         )
     }
 

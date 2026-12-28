@@ -1,7 +1,5 @@
 package si.goat.mobile.features.richcontent
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -10,6 +8,8 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.designsystem.components.CLIPBOARD_WHOLE_FILE
+import si.goat.mobile.designsystem.components.copyText
 
 /**
  * Share, copy and save for rich content, the Android form of RN `Share.share`, `Clipboard.setStringAsync`
@@ -38,12 +38,9 @@ object RichContentSharing {
         },
     )
 
-    /** RN `Clipboard.setStringAsync`. */
-    fun copyText(context: Context, text: String, label: String = "GOAT"): Boolean = runCatching {
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        true
-    }.getOrDefault(false)
+    /** RN `Clipboard.setStringAsync`, also for the text of a whole file. The caller says when it fails. */
+    fun copyText(context: Context, text: String, label: String = "GOAT"): Boolean =
+        context.copyText(label, text, maxBytes = CLIPBOARD_WHOLE_FILE, notify = false)
 
     /** RN `Sharing.shareAsync(file.uri)`: writes [bytes] under [fileName] and opens the share sheet. */
     fun shareBytes(context: Context, fileName: String, mimeType: String, bytes: ByteArray): Boolean = runCatching {

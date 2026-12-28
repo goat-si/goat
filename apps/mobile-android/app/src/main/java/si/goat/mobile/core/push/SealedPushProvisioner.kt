@@ -3,6 +3,7 @@ package si.goat.mobile.core.push
 import java.util.UUID
 import org.json.JSONException
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreLog
 
 /**
  * Gets this phone its push keys, one per paired computer (push_seal_key, capability push_seal/1). A computer seals with
@@ -18,12 +19,17 @@ internal class SealedPushProvisioner(private val store: SealedPushStore) {
     /** The latest request to each paired computer. */
     private val asked = HashMap<String, Ask>()
 
-    /** The first request on a socket; null when it was asked already. */
+    /** The first request on a socket; null when it was asked already or the store cannot be read. */
     @Synchronized
     fun begin(socketId: String, pairedAs: String, accountId: String, deviceId: String): String? {
         if (asked[pairedAs]?.let { it.socketId == socketId && it.accountId == accountId && it.deviceId == deviceId } == true) return null
-        val known = store.keys().filter { it.pairedAs == pairedAs && it.accountId == accountId && it.deviceId == deviceId }
-            .sortedByDescending { it.epoch }.firstOrNull { store.hasLedger(it.kid) }?.kid
+        val known = try {
+            store.keys().filter { it.pairedAs == pairedAs && it.accountId == accountId && it.deviceId == deviceId }
+                .sortedByDescending { it.epoch }.firstOrNull { store.hasLedger(it.kid) }?.kid
+        } catch (refused: Exception) {
+            storeRefused(refused)
+            return null
+        }
         return ask(socketId, pairedAs, accountId, deviceId, known, 1)
     }
 
@@ -45,6 +51,9 @@ internal class SealedPushProvisioner(private val store: SealedPushStore) {
             return ask(socketId, pairedAs, ask.accountId, ask.deviceId, key.kid, ask.count + 1)
         } catch (_: JSONException) {
             return null
+        } catch (refused: Exception) {
+            storeRefused(refused)
+            return null
         }
     }
 
@@ -54,11 +63,18 @@ internal class SealedPushProvisioner(private val store: SealedPushStore) {
         asked.remove(pairedAs)
     }
 
-    /** The computer is no longer paired. */
-    fun forget(pairedAs: String) {
+    /** The computer is no longer paired. False when its keys are still there, with which its alerts would still open. */
+    fun forget(pairedAs: String): Boolean {
         retract(pairedAs)
-        store.prune(pairedAs, count = 0)
+        return try {
+            store.prune(pairedAs, count = 0)
+        } catch (refused: Exception) {
+            storeRefused(refused)
+            false
+        }
     }
+
+    private fun storeRefused(refused: Exception) = GoatCoreLog.w("The store of push keys refused: ${refused.javaClass.simpleName}")
 
     private fun ask(socketId: String, pairedAs: String, accountId: String, deviceId: String, knownKid: String?, count: Int): String {
         val next = Ask(socketId, "push-seal-" + UUID.randomUUID(), accountId, deviceId, knownKid, count)

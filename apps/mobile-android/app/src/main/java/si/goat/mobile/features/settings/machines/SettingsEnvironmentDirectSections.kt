@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -97,7 +97,7 @@ internal fun EnvironmentDirectConnectionSection(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = stringResource(R.string.b22_direct_cause_code, cause.code),
                         style = GoatTokens.MonoStyle,
@@ -114,7 +114,7 @@ internal fun EnvironmentDirectConnectionSection(
                 )
             }
             if (direct.relays.isNotEmpty()) {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = stringResource(R.string.b22_direct_relays, direct.relays.joinToString(", ")),
                         style = MaterialTheme.typography.bodySmall,
@@ -237,7 +237,7 @@ internal fun EnvironmentDirectModeSection(
                 )
             }
             notes.forEach { note ->
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = directModeNoteText(note, detail.label),
                         style = MaterialTheme.typography.bodyMedium,

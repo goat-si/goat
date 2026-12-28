@@ -1,9 +1,8 @@
 package si.goat.mobile.features.prs.thread
 
-import android.content.ClipData
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -316,6 +315,5 @@ private fun LinkPullRequestDialog(
 }
 
 private fun copyToClipboard(context: Context, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText("Pull request link", text))
+    context.copyText("Pull request link", text)
 }

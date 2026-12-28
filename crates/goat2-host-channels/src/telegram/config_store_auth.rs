@@ -6,6 +6,8 @@ use rand::Rng;
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::link_revocation::{self, CodeTable, LinkScope};
+
 use super::config_store::{
     IssuedTelegramLinkCode, RedeemTelegramLinkOutcome, TELEGRAM_LINK_LOCKOUT_MS,
     TELEGRAM_LINK_MAX_ATTEMPTS, TelegramConfigStore, TelegramConfigStoreError, TelegramUserLink,
@@ -16,6 +18,8 @@ const LINK_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LINK_CODE_LEN: usize = 12;
 
 impl TelegramConfigStore {
+    /// Links a person. False when the owner unlinked them a moment ago
+    /// ([crate::link_revocation]): nothing is linked then.
     pub fn link_user(
         &self,
         connection_id: &str,
@@ -24,7 +28,7 @@ impl TelegramConfigStore {
         runtime_mode_ceiling: RuntimeMode,
         display_name: Option<&str>,
         linked_at_ms: u64,
-    ) -> Result<(), TelegramConfigStoreError> {
+    ) -> Result<bool, TelegramConfigStoreError> {
         let cid = connection_id.trim();
         let uid = external_user_id.trim();
         let aid = account_id.trim();
@@ -34,6 +38,9 @@ impl TelegramConfigStore {
             ));
         }
         let conn = self.lock();
+        if link_revocation::refuses_link(&conn, person(cid, uid), linked_at_ms)? {
+            return Ok(false);
+        }
         conn.execute(
             "INSERT OR REPLACE INTO telegram_user_links (
                 connection_id, external_user_id, account_id, runtime_mode_ceiling,
@@ -49,7 +56,7 @@ impl TelegramConfigStore {
             ],
         )?;
         self.maybe_maintain_locked(&conn);
-        Ok(())
+        Ok(true)
     }
 
     pub fn lookup_linked_user(
@@ -86,12 +93,14 @@ impl TelegramConfigStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    /// Atomically removes a linked user AND purges all queued `pending` outbox messages destined
+    /// Atomically removes a linked user, refuses new links of them for a while
+    /// ([crate::link_revocation]) AND purges all queued `pending` outbox messages destined
     /// for that user (matching `target_external_user_id` or DM `chat_id`).
     pub fn unlink_user_and_purge_outbox(
         &self,
         connection_id: &str,
         external_user_id: &str,
+        now_ms: u64,
     ) -> Result<(bool, usize), TelegramConfigStoreError> {
         let cid = connection_id.trim();
         let uid = external_user_id.trim();
@@ -101,6 +110,7 @@ impl TelegramConfigStore {
             "DELETE FROM telegram_user_links WHERE connection_id = ?1 AND external_user_id = ?2",
             params![cid, uid],
         )?;
+        link_revocation::revoke(&tx, CodeTable::Telegram, person(cid, uid), now_ms)?;
         let purged = tx.execute(
             "DELETE FROM telegram_outbox
              WHERE connection_id = ?1 AND status = 'pending'
@@ -159,7 +169,8 @@ impl TelegramConfigStore {
     }
 
     /// Atomically redeems a link code in an `IMMEDIATE` transaction, enforcing a strict 5-attempt
-    /// brute-force lockout per `(connection_id, external_user_id)`.
+    /// brute-force lockout per `(connection_id, external_user_id)`. A person unlinked a moment
+    /// ago is locked out until their marker ends, without using up the code.
     pub fn redeem_link_code(
         &self,
         connection_id: &str,
@@ -178,6 +189,11 @@ impl TelegramConfigStore {
         let now_i64 = u64_to_i64(now_ms);
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(until) = link_revocation::revoked_until(&tx, person(cid, uid), now_ms)? {
+            return Ok(RedeemTelegramLinkOutcome::LockedOut {
+                retry_after_ms: until - now_ms,
+            });
+        }
 
         let attempt_row: Option<(i64, i64)> = tx
             .query_row(
@@ -283,6 +299,14 @@ impl TelegramConfigStore {
         tx.commit()?;
         self.maybe_maintain_locked(&conn);
         Ok(RedeemTelegramLinkOutcome::Linked { account_id })
+    }
+}
+
+fn person<'a>(connection_id: &'a str, external_user_id: &'a str) -> LinkScope<'a> {
+    LinkScope {
+        connection_id,
+        scope_id: "",
+        external_user_id,
     }
 }
 

@@ -730,6 +730,21 @@ pub async fn erase_device(
     Ok(())
 }
 
+/// The hub and `xcrun simctl` serve simulators only. A physical iPhone goes through CoreDevice.
+pub(super) fn refuse_physical_ios(
+    operation: &'static str,
+    device: &DeviceSummary,
+) -> Result<(), DeviceError> {
+    if device.physical && device.platform == DevicePlatform::Ios {
+        return Err(DeviceError::action_unavailable(
+            operation,
+            device.platform,
+            "unsupported",
+        ));
+    }
+    Ok(())
+}
+
 /// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` (iOS) or
 /// `adb exec-out screencap -p` (Android) when the hub rejects the request (`hub_rejected`).
 pub async fn screenshot(
@@ -737,6 +752,7 @@ pub async fn screenshot(
     origin: &str,
     device: &DeviceSummary,
 ) -> Result<DeviceScreenshot, DeviceError> {
+    refuse_physical_ios("screenshot", device)?;
     let device_id = device.id.clone();
     let platform = device.platform;
     screenshot_with_fallback(http, origin, device, move || async move {

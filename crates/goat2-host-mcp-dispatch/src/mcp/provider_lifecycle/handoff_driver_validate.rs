@@ -16,6 +16,8 @@ use super::{
 const MAX_CALLBACK_URL_UTF16: usize = 16_384;
 /// Maximum `state` parameter length in characters.
 const MAX_STATE_CHARS: usize = 512;
+/// Longest suffix that ChatGPT's onboarding may add to `state`.
+const MAX_STATE_SUFFIX_BYTES: usize = 64;
 /// Maximum `flow_id` length in characters.
 const MAX_FLOW_ID_CHARS: usize = 128;
 
@@ -159,8 +161,7 @@ pub(super) fn validate_against_session(
     if !valid_state_value(actual_state.as_str()) {
         return Some(HandoffRejectReason::StateMismatch);
     }
-    let actual_state_hash = hash_state(actual_state.as_str());
-    if !ct_eq_32(&session.expected_state_hash, &actual_state_hash) {
+    if !state_matches(session, actual_state.as_str()) {
         return Some(HandoffRejectReason::StateMismatch);
     }
     if parsed.has_error {
@@ -195,7 +196,12 @@ pub(super) fn validate_against_session(
 }
 
 pub(super) fn build_delivery(session: ArmedSession, parsed: ParsedCallback) -> HandoffDelivery {
-    let client_request_id = format!("handoff:{}", session.flow_id);
+    // Each claim is its own request: a page that is opened again later brings another code.
+    let client_request_id = format!(
+        "handoff:{}:{}",
+        session.flow_id,
+        uuid::Uuid::new_v4().simple()
+    );
     match session.target {
         HandoffDeliveryTarget::CredentialCode {
             instance_id,
@@ -236,13 +242,34 @@ pub(super) fn build_delivery(session: ArmedSession, parsed: ParsedCallback) -> H
 /// Domain-separated SHA-256 digest of OAuth `state` (enables constant-time verification and
 /// replay detection without ever storing plaintext `state`).
 pub(super) fn hash_state(state: &str) -> [u8; 32] {
+    hash_state_bytes(state.as_bytes())
+}
+
+fn hash_state_bytes(state: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(STATE_HASH_DOMAIN);
-    hasher.update(state.as_bytes());
+    hasher.update(state);
     let digest = hasher.finalize();
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     out
+}
+
+/// Whether `actual` is the session's state, or that whole state with 1 to 64 more of `[A-Za-z0-9_-]` where the session
+/// allows a suffix (the rule of `goat2_engine_api::loopback_callback`).
+fn state_matches(session: &ArmedSession, actual: &str) -> bool {
+    let whole = ct_eq_32(&session.expected_state_hash, &hash_state(actual));
+    let Some(len) = session.suffixed_state_len else {
+        return whole;
+    };
+    let Some((state, suffix)) = actual.as_bytes().split_at_checked(len) else {
+        return false;
+    };
+    let suffix_ok = (1..=MAX_STATE_SUFFIX_BYTES).contains(&suffix.len())
+        && suffix
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    whole || (suffix_ok && ct_eq_32(&session.expected_state_hash, &hash_state_bytes(state)))
 }
 
 /// Constant-time equality over fixed 32-byte digests (no early exit, no length oracle).

@@ -268,11 +268,12 @@ public struct NotesRouteView: View {
     }
 
     private func noteRowsList(hubID: String) -> some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(viewModel.rows.enumerated()), id: \.element.id) { index, row in
+        let rows = viewModel.rows
+        return LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading, spacing: 8) {
                     let currentGroup = row.localizedGroupLabel(locale: effectiveLocale)
-                    if index == 0 || viewModel.rows[index - 1].localizedGroupLabel(locale: effectiveLocale) != currentGroup {
+                    if rows.startsGroup(at: index, by: { $0.localizedGroupLabel(locale: effectiveLocale) }) {
                         Text(currentGroup)
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(palette.foreground.color)

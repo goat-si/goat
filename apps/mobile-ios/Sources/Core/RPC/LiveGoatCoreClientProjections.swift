@@ -581,7 +581,8 @@ enum LiveGoatCoreClientProjections {
             return val >= 0 ? UInt64(val) : nil
         }
         if let str = value as? String {
-            return UInt64(str)
+            // No more than a number can be above, so that callers can turn it into an Int.
+            return UInt64(str).flatMap { $0 <= UInt64(Int64.max) ? $0 : nil }
         }
         return nil
     }

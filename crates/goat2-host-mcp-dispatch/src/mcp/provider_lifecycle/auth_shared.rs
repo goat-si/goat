@@ -409,10 +409,10 @@ thread_local! {
 }
 
 /// Gives back what the thread had before when it is dropped.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) struct AsideForTest(Option<Option<PathBuf>>);
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 impl Drop for AsideForTest {
     fn drop(&mut self) {
         ASIDE.replace(self.0.take());
@@ -420,7 +420,7 @@ impl Drop for AsideForTest {
 }
 
 /// Let this thread find program as Aside, or none, so no test opens the person's own.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn aside_for_this_thread(program: Option<PathBuf>) -> AsideForTest {
     AsideForTest(ASIDE.replace(Some(program)))
 }

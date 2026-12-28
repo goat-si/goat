@@ -12,5 +12,5 @@ internal fun memoryRootLabel(path: String): String = path.trim().replaceFirst(HO
 
 internal val memoryRootsSaver: Saver<SnapshotStateMap<String, String>, Any> = listSaver(
     save = { roots -> roots.flatMap { listOf(it.key, it.value) } },
-    restore = { saved -> mutableStateMapOf<String, String>().apply { saved.chunked(2) { (id, root) -> put(id, root) } } },
+    restore = { saved -> mutableStateMapOf<String, String>().apply { saved.chunked(2).filter { it.size == 2 }.forEach { (id, root) -> put(id, root) } } },
 )

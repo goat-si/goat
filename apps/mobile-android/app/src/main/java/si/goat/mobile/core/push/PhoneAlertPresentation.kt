@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
@@ -233,7 +234,7 @@ internal object PhoneAlertGroups {
     @Synchronized
     fun cancelIf(context: Context, covered: (Notification) -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val listed = manager.activeNotifications.filter { it.tag !in recent }.map { Triple(it.tag, it.id, it.notification) }
+        val listed = manager.listed().filter { it.tag !in recent }.map { Triple(it.tag, it.id, it.notification) }
         val posted = recent.mapNotNull { (tag, last) -> last.notification?.let { Triple(tag, last.id, it) } }
         cancel(context, (listed + posted).filter { covered(it.third) }.map { it.first to it.second })
     }
@@ -253,10 +254,13 @@ internal object PhoneAlertGroups {
         if (tag == null || event == null) return false
         val last = recent[tag]
         val shown = if (last != null) last.notification else {
-            context.getSystemService(NotificationManager::class.java)?.activeNotifications?.firstOrNull { it.tag == tag }?.notification
+            context.getSystemService(NotificationManager::class.java)?.listed()?.firstOrNull { it.tag == tag }?.notification
         }
         return shown?.extras?.getString(EVENT)?.let { it != event } ?: false
     }
+
+    /** Asks another process, which can be away or answer with more than fits. [recent] still knows the latest ones then. */
+    private fun NotificationManager.listed(): List<StatusBarNotification> = runCatching { activeNotifications.toList() }.getOrDefault(emptyList())
 
     internal fun forgetForTests() = recent.clear()
 
@@ -268,7 +272,7 @@ internal object PhoneAlertGroups {
 
     /** The alerts that are shown, or will be once Android has caught up. */
     private fun shown(manager: NotificationManager): Map<String?, Notification> {
-        val listed = manager.activeNotifications.associate { it.tag to it.notification }
+        val listed = manager.listed().associate { it.tag to it.notification }
         // One that is not listed after a second was swiped away. Before that a summary too many is mended by the next
         // change, while removing one would take its alerts with it.
         val now = SystemClock.elapsedRealtime()

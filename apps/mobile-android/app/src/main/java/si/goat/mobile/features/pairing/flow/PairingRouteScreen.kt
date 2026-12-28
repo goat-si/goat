@@ -3,6 +3,7 @@ package si.goat.mobile.features.pairing.flow
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.mutableIntStateOf
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.navigation.GoatBeforeRemove
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -331,7 +332,7 @@ fun PairingRouteScreen(
     // Below the section, so its field is on the page when this runs. The end of the page is known after the next frame.
     LaunchedEffect(revealsLinkField, state.advancedExpanded) {
         if (!revealsLinkField || !state.advancedExpanded) return@LaunchedEffect
-        linkFocus.requestFocus()
+        linkFocus.requestFocusWhenShown()
         withFrameNanos { }
         scope.launch { scroll.animateScrollTo(scroll.maxValue) }
         revealsLinkField = false

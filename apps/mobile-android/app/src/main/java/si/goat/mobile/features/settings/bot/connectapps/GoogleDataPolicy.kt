@@ -66,12 +66,14 @@ internal data class HostAiTransfer(
     companion object {
         /** Reads GoogleAiTransferState of the shared core, which has already settled policies this version does not know. */
         fun parse(state: JSONObject): HostAiTransfer {
-            val branch = AiTransferBranch.entries.firstOrNull { it.wire == state.getString("policy") } ?: AiTransferBranch.PERSONAL_PLAN_CONFIRM
+            // A ruling without a policy cannot be read, so nothing goes out on it.
+            val branch = if (state.isNull("policy")) AiTransferBranch.BLOCKED
+            else AiTransferBranch.entries.firstOrNull { it.wire == state.optString("policy") } ?: AiTransferBranch.PERSONAL_PLAN_CONFIRM
             val reason = if (branch == AiTransferBranch.BLOCKED) AiBlockReason.of(state.string("reason")) else null
             val fingerprint = state.optJSONObject("fingerprint")
             return HostAiTransfer(
                 branch, reason, fingerprint?.string("providerId"), state.string("providerInstanceId"), fingerprint?.string("hostFingerprint"),
-                canAttestPaidKey = reason == AiBlockReason.GEMINI_KEY_BILLING && state.getBoolean("canAttestPaidGeminiKey") && !state.getBoolean("paidGeminiKeyAttested"),
+                canAttestPaidKey = reason == AiBlockReason.GEMINI_KEY_BILLING && state.optBoolean("canAttestPaidGeminiKey") && !state.optBoolean("paidGeminiKeyAttested", true),
             )
         }
     }

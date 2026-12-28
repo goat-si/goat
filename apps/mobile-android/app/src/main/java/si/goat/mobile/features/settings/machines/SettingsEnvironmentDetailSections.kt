@@ -15,7 +15,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.ArrowCircleUp
@@ -45,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -397,7 +397,7 @@ internal fun EnvironmentProvidersSection(
                 Text(versionLine, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 val updateState = provider.updateState
                 if (updateState != null && updateState.status != "idle") {
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(
                             updateState.message ?: localizedSettingsText("Update ${updateState.status}"),
                             style = MaterialTheme.typography.bodySmall,
@@ -406,12 +406,12 @@ internal fun EnvironmentProvidersSection(
                     }
                 }
                 provider.compatibilityMessage?.let {
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
                 (provider.unavailableReason ?: provider.message)?.let {
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                     }
                 }
