@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import java.util.UUID
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -457,7 +458,7 @@ object ComposerContextWireCodec {
     }
 
     /** Ids that differ only in characters a mention cannot hold stay apart. */
-    internal fun tabMentionId(tabId: String): String = safeMentionId("tab", tabId) + "_" + Integer.toHexString(tabId.hashCode())
+    internal fun tabMentionId(tabId: String): String = safeMentionId("tab", tabId) + "_" + UUID.nameUUIDFromBytes(tabId.toByteArray()).toString().replace("-", "")
 
     internal fun safeMentionId(prefix: String, seed: String, usedIds: Set<String> = emptySet(), index: Int = 0): String {
         val cleaned = buildString {

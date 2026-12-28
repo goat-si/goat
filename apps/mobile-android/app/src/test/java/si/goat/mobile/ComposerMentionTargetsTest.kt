@@ -138,6 +138,9 @@ class ComposerMentionTargetsTest {
         val first = ComposerContextWireCodec.prepareForWire(tabs.suggestions.first().insertText, records)
         assertEquals(listOf("a.b"), first.contextRecords.map { (it as ComposerContextWireRecord.Tab).tabId })
         assertTrue(first.text, "https://one.example" in first.text)
+        val long = listOf("Aa", "BB").map { ComposerContextWireCodec.tabMentionId("a".repeat(64) + it) }
+        assertEquals("Long ids with one string hash", 2, long.toSet().size)
+        assertTrue(long.all { it.length <= 128 })
         val typed = records.joinToString(" ") { it.mentionId }
         assertTrue("A mention that was deleted", ComposerContextWireCodec.prepareForWire("About $typed", records).contextRecords.isEmpty())
     }
