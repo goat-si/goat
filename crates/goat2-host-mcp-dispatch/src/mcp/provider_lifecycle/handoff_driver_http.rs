@@ -493,7 +493,7 @@ pub fn render_http_callback_response(outcome: HandoffOutcome) -> String {
             reason: HandoffRejectReason::HostUnreachable,
         } => (
             "503 Service Unavailable",
-            "GOAT could not reach the machine you are signing in. Return to GOAT and start again once it is back.",
+            "GOAT could not reach the machine you are signing in. Return to GOAT, cancel this sign-in and start a new one once the machine is back.",
         ),
         HandoffOutcome::Rejected { .. } => (
             "400 Bad Request",

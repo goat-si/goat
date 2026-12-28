@@ -73,13 +73,19 @@ async fn comes_back_with(port: u16, suffix: &str) -> Option<String> {
     let get = format!(
         "GET /cb?code={CODE}&state={STATE}{port}{suffix} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
     );
-    // Another test can have the port by now. Its listener does not answer this.
     stream.write_all(get.as_bytes()).await.ok()?;
     let mut page = String::new();
     let read = stream.read_to_string(&mut page);
     tokio::time::timeout(PATIENCE, read).await.ok()?.ok()?;
     assert!(!page.contains("SECRET-STATE"), "{page}");
     Some(page)
+}
+
+/// Nothing takes this callback any more. Another test can have the port by now, and its listener refuses the state.
+async fn is_closed(port: u16) -> bool {
+    !comes_back(port)
+        .await
+        .is_some_and(|page| page.contains("200 OK"))
 }
 
 async fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -132,7 +138,7 @@ async fn the_callback_of_another_machines_page_is_taken_here_and_sent_on_once() 
         status(&here).await["callbackHandoff"],
         json!({"outcome": "accepted"})
     );
-    assert!(comes_back(port).await.is_none(), "the listener is closed");
+    assert!(is_closed(port).await, "the listener is closed");
     here.host.shutdown().await;
 }
 
@@ -270,7 +276,7 @@ async fn a_lost_answer_is_an_unknown_outcome_and_the_callback_is_not_sent_again(
     assert_eq!(shown["callbackHandoff"], replayed, "{shown}");
     assert_eq!(shown["browserOpened"], false);
     assert_eq!(here.aside.starts(), starts);
-    assert!(comes_back(port).await.is_none());
+    assert!(is_closed(port).await);
     assert_eq!(there.callbacks.lock().unwrap().len(), 1);
     here.host.shutdown().await;
 }
@@ -286,7 +292,7 @@ async fn a_page_that_comes_back_too_late_finds_nobody_until_it_is_opened_again()
     // The listener reads the time when something wakes it.
     drop(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     until("the listener is closed", || is_free(port)).await;
-    assert!(comes_back(port).await.is_none());
+    assert!(is_closed(port).await);
     let shown = status(&here).await;
     assert_eq!(shown["callbackHandoff"], json!({"outcome": "expired"}));
     assert!(there.callbacks.lock().unwrap().is_empty());
@@ -345,7 +351,7 @@ async fn a_sign_in_on_this_machine_is_left_to_its_own_provider() {
     assert_eq!(shown["browserOpened"], true, "{shown}");
     assert_eq!(shown["acceptsCallback"], true);
     assert!(shown.get("callbackHandoff").is_none(), "{shown}");
-    assert!(comes_back(port).await.is_none());
+    assert!(is_closed(port).await);
     here.host.shutdown().await;
 }
 
@@ -366,7 +372,7 @@ async fn a_cancel_a_sign_out_and_a_newer_sign_in_close_the_listener() {
     }
     let (older, _) = opened(&here, &there, "older").await;
     let (newer, _) = opened(&here, &there, "newer").await;
-    assert!(comes_back(older).await.is_none());
+    assert!(is_closed(older).await);
     assert!(comes_back(newer).await.unwrap().contains("200 OK"));
     let sent = there.callbacks.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
