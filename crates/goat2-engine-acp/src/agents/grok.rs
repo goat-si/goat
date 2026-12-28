@@ -519,9 +519,6 @@ impl AcpFlavor for Grok {
         grok_auth::is_prompt_auth_error(error)
             .then(|| "Sign in with Grok or configure XAI_API_KEY in provider settings.".into())
     }
-    fn reads_account_failures(&self) -> bool {
-        true
-    }
     fn prompt_usage_limit(
         &self,
         error: &PromptError,

@@ -487,11 +487,6 @@ impl AcpFlavor for Antigravity {
         crate::agents::antigravity_recovery::classify_prompt_error(error)
             .is_some_and(|plan| plan.retire_session)
     }
-    /// None is an answer too: a full model or a passing 401 comes with the words and the status of a
-    /// used-up quota or an ended sign-in.
-    fn reads_account_failures(&self) -> bool {
-        true
-    }
     fn prompt_usage_limit(
         &self,
         error: &crate::flavor::PromptError,
