@@ -810,6 +810,8 @@ mod protocol_v2_tests;
 #[cfg(test)]
 mod question_handoff_tests;
 #[cfg(test)]
+mod skill_prompt_tests;
+#[cfg(test)]
 mod url_completion_tests;
 #[cfg(test)]
 mod workspace_trust_tests;

@@ -3,8 +3,9 @@
 //! workspace). Without it the host's workspace refresh gets `Unsupported` and fx shows no skills.
 use goat2_contracts::{ProviderInstanceId, ServerProviderSkill};
 use goat2_engine_acp::AcpEngineFactory;
+use goat2_engine_acp::agents::aside::Aside;
 use goat2_engine_acp::agents::fx::Fx;
-use goat2_engine_acp::agents::grok::Grok;
+use goat2_engine_acp::agents::skill_access::WorkspaceTrust;
 use goat2_engine_api::{EngineError, EngineFactory, LaunchSpec, ProviderTarget};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,7 +40,7 @@ async fn fx_workspace_probe_lists_fx_skills_for_the_cwd() {
         &work.join(".fx/skills/alpha"),
         "---\nname: alpha\ndescription: Alpha skill\n---\n",
     );
-    let factory = AcpEngineFactory::new(Arc::new(Fx::default()));
+    let factory = fx(WorkspaceTrust::new(|_| true));
     let result = factory
         .probe_workspace(
             &target("fx", Some(&home_path.to_string_lossy())),
@@ -60,10 +61,34 @@ async fn fx_workspace_probe_lists_fx_skills_for_the_cwd() {
     assert!(alpha.enabled);
     assert_eq!(alpha.description.as_deref(), Some("Alpha skill"));
     assert!(Path::new(&alpha.path).ends_with(".fx/skills/alpha/SKILL.md"));
+    assert_eq!(alpha.harness_id.as_deref(), Some("fx"));
+    assert_eq!(alpha.source, Some(goat2_contracts::SkillSource::Agents));
     // Slash commands stay the machine's: fx has no cwd-specific commands.
     assert!(result.slash_commands.is_none());
     assert!(!result.slash_commands_pending);
     assert!(!result.checked_at.is_empty());
+
+    // Only the person's own skills where the workspace is not trusted.
+    let theirs = work.clone();
+    let factory = fx(WorkspaceTrust::new(move |path| !path.starts_with(&theirs)));
+    let result = factory
+        .probe_workspace(
+            &target("fx", Some(&home_path.to_string_lossy())),
+            &work.to_string_lossy(),
+        )
+        .await
+        .expect("fx answers a workspace probe");
+    let names: Vec<String> = (result.skills.into_iter().flatten())
+        .map(|skill| skill.name)
+        .collect();
+    assert_eq!(names, ["managed"]);
+}
+
+fn fx(trust: WorkspaceTrust) -> AcpEngineFactory {
+    AcpEngineFactory::new(Arc::new(Fx {
+        workspace_trust: trust,
+        ..Fx::default()
+    }))
 }
 
 #[tokio::test]
@@ -71,7 +96,7 @@ async fn fx_workspace_probe_without_skills_is_an_empty_list() {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("empty");
     std::fs::create_dir_all(&work).unwrap();
-    let factory = AcpEngineFactory::new(Arc::new(Fx::default()));
+    let factory = fx(WorkspaceTrust::new(|_| true));
     let result = factory
         .probe_workspace(
             &target("fx", Some(&home.path().to_string_lossy())),
@@ -89,7 +114,7 @@ async fn fx_workspace_probe_with_a_blank_instance_home_finds_nothing() {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("code/app");
     write_skill(&work.join(".fx/skills/alpha"), "---\nname: alpha\n---\n");
-    let factory = AcpEngineFactory::new(Arc::new(Fx::default()));
+    let factory = fx(WorkspaceTrust::new(|_| true));
     let result = factory
         .probe_workspace(&target("fx", Some("  ")), &work.to_string_lossy())
         .await
@@ -100,10 +125,10 @@ async fn fx_workspace_probe_with_a_blank_instance_home_finds_nothing() {
 #[tokio::test]
 async fn flavors_without_workspace_discovery_stay_unsupported() {
     let home = tempfile::tempdir().unwrap();
-    let factory = AcpEngineFactory::new(Arc::new(Grok::default()));
+    let factory = AcpEngineFactory::new(Arc::new(Aside::default()));
     let result = factory
         .probe_workspace(
-            &target("grok", Some(&home.path().to_string_lossy())),
+            &target("aside", Some(&home.path().to_string_lossy())),
             &home.path().to_string_lossy(),
         )
         .await;

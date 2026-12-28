@@ -550,6 +550,32 @@ pub(crate) fn probe_spec(
     }
 }
 
+/// The skills the instance offers in every folder: what its flavor lists for the home folder, without the
+/// ones of a project kept there. None when it cannot tell, so the host keeps the list it has.
+pub(crate) async fn machine_skills(
+    factory: &crate::engine::AcpEngineFactory,
+    config: &ProbeConfig,
+    program: &std::path::Path,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    let flavor = Arc::clone(factory.flavor());
+    let mut launch = config.launch.clone().unwrap_or_default();
+    launch.binary = Some(program.to_owned());
+    let home = PathBuf::from(crate::agents::skill_access::launch_home(&launch.env)?);
+    let instance = config.instance_id.as_deref().unwrap_or(flavor.driver());
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: goat2_contracts::ProviderInstanceId::new(instance),
+        launch: Some(launch),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let listed = tokio::task::spawn_blocking(move || flavor.workspace_skills(&target, &home));
+    let mut skills = listed.await.ok()??;
+    skills.retain(|skill| skill.scope.as_deref() != Some("project"));
+    Some(skills)
+}
+
 /// The flavor's command with the instance launch applied, as the driver's `launch_for` does.
 pub(crate) fn effective_command(
     factory: &crate::engine::AcpEngineFactory,

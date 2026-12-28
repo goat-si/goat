@@ -1,4 +1,4 @@
-//! Grok skills for the `$name` prompt rewrite.
+//! Grok skills for the `$name` prompt rewrite and the `$` picker.
 //!
 //! Ported from v1 `packages/provider-grok/src/server/skills.ts:1-146` (`leadingGrokSkillMention`,
 //! `decodeGrokInspectSkills`, `discoverGrokSkills`), `probeEnvironment.ts:1-5`
@@ -8,13 +8,16 @@
 //! composer inserts `$name`, so a leading `$name` naming an enabled skill becomes `/name`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use goat2_contracts::{ServerProviderSkill, SkillSource};
+use goat2_engine_api::ProviderTarget;
 use regex::Regex;
 use serde_json::Value;
 
+use super::skill_access::launch_home;
 use crate::flavor::PromptContext;
 use crate::process::Launch;
 
@@ -58,46 +61,90 @@ pub fn leading_skill_mention(text: &str) -> Option<(String, String)> {
     Some((name.to_owned(), tail.to_owned()))
 }
 
-/// One skill from `grok inspect --json` (v1 `ServerProviderSkill`, the fields the rewrite reads).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One skill from `grok inspect --json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrokSkill {
     pub name: String,
     pub path: String,
     pub enabled: bool,
+    /// What runs it as `/<command>`: its name, or what Grok says it is invocable as. None when another
+    /// command holds the name and Grok gives no other.
+    pub command: Option<String>,
+    pub description: Option<String>,
+    pub scope: Option<String>,
+    pub plugin_name: Option<String>,
 }
 
-/// v1 `decodeGrokInspectSkills` (skills.ts:46-88): skills with a name and a source path, the last
-/// entry of a name winning, sorted by name.
+impl GrokSkill {
+    fn listed(self) -> ServerProviderSkill {
+        let enabled = self.enabled && self.command.is_some();
+        let command = self.command.unwrap_or_else(|| self.name.clone());
+        ServerProviderSkill {
+            aliases: (command != self.name).then(|| vec![self.name]),
+            name: command,
+            description: self.description,
+            path: self.path,
+            scope: self.scope,
+            enabled,
+            source: Some(SkillSource::Agents),
+            harness_id: Some("grok".to_owned()),
+            plugin_name: self.plugin_name,
+            ..Default::default()
+        }
+    }
+}
+
+/// v1 `decodeGrokInspectSkills` (skills.ts:46-88): skills with a name and a source path, sorted by
+/// name. The last entry of a name wins, unless Grok invokes each as something else. Disabled skills
+/// are left out.
 pub fn decode_inspect_skills(stdout: &str) -> Option<Vec<GrokSkill>> {
     let parsed: Value = serde_json::from_str(stdout).ok()?;
     let entries = parsed.as_object()?.get("skills")?.as_array()?;
-    let mut by_name = BTreeMap::new();
+    let mut by_command = BTreeMap::new();
     for entry in entries.iter().filter_map(Value::as_object) {
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let path = entry
-            .get("source")
-            .and_then(Value::as_object)
-            .and_then(|s| s.get("path"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if name.is_empty() || path.is_empty() {
+        let source = entry.get("source").and_then(Value::as_object);
+        let of_source = |key: &str| source.and_then(|s| text(s.get(key)));
+        let (Some(name), Some(path)) = (text(entry.get("name")), of_source("path")) else {
+            continue;
+        };
+        if entry.get("disabled") == Some(&Value::Bool(true)) {
             continue;
         }
-        by_name.insert(
-            name.to_owned(),
+        let command = match text(entry.get("invocableAs")) {
+            Some(command) => Some(command.trim_start_matches('/').to_owned()),
+            None if collides(entry.get("collidesWith")) => None,
+            None => Some(name.clone()),
+        }
+        .filter(|command| !command.is_empty() && !command.contains(js_space));
+        by_command.insert(
+            (name.clone(), command.clone()),
             GrokSkill {
-                name: name.to_owned(),
-                path: path.to_owned(),
+                path,
                 enabled: entry.get("userInvocable") != Some(&Value::Bool(false)),
+                command,
+                description: text(entry.get("description")),
+                scope: of_source("type")
+                    .and_then(|scope| crate::probe::registry::skill_scope(&scope)),
+                plugin_name: text(entry.get("pluginName")).or_else(|| of_source("pluginName")),
+                name,
             },
         );
     }
-    Some(by_name.into_values().collect())
+    Some(by_command.into_values().collect())
+}
+
+fn text(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn collides(with: Option<&Value>) -> bool {
+    match with {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::String(name)) => !name.trim().is_empty(),
+        Some(Value::Array(names)) => !names.is_empty(),
+        Some(_) => true,
+    }
 }
 
 fn lookup(launch_env: &[(String, String)], name: &str) -> Option<String> {
@@ -163,6 +210,9 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
             .env_remove_prefixes
             .iter()
             .any(|prefix| goat2_engine_api::process::env_prefix_matches(&text, prefix))
+            || super::grok_slots::SCRUBBED_ENV_PREFIXES
+                .iter()
+                .any(|prefix| text.starts_with(prefix.trim_end_matches('*')))
             || goat2_engine_api::process::is_host_identity_env_key(&text)
             || goat2_engine_api::process::is_mcp_auth_env_key(&text)
         {
@@ -205,10 +255,68 @@ pub async fn rewrite_skill_mention(text: String, context: PromptContext) -> Stri
         return text;
     };
     match discover_skills(&context.program, &context).await {
-        Some(skills) if skills.iter().any(|s| s.enabled && s.name == name) => {
-            format!("/{name}{rest}")
-        }
-        _ => text,
+        Some(skills) => match command_of(&skills, &name) {
+            Some(command) => format!("/{command}{rest}"),
+            None => text,
+        },
+        None => text,
+    }
+}
+
+/// The command of the skill typed as `name`: the one that runs as that, else the only one called that.
+fn command_of<'a>(skills: &'a [GrokSkill], name: &str) -> Option<&'a str> {
+    let enabled = || skills.iter().filter(|skill| skill.enabled);
+    let mut commands = enabled().filter(|s| s.name == name);
+    enabled()
+        .find(|skill| skill.command.as_deref() == Some(name))
+        .or_else(|| commands.next().filter(|_| commands.next().is_none()))?
+        .command
+        .as_deref()
+}
+
+impl super::grok::Grok {
+    /// What `grok inspect` lists in `cwd` for `target`. Where the host does not trust `cwd`, Grok looks from
+    /// the home folder instead and no project skill is kept, so nothing in the workspace is read. None when
+    /// Grok gives no list: the host then keeps the one it has.
+    ///
+    /// Blocks on the child, so it needs a thread of its own inside a runtime (the factory's).
+    pub(super) fn list_skills(
+        &self,
+        target: &ProviderTarget,
+        cwd: &Path,
+    ) -> Option<Vec<ServerProviderSkill>> {
+        let trust = &self.workspace_trust;
+        let trusted = trust.trusts(cwd);
+        let folder = if trusted {
+            cwd.to_owned()
+        } else {
+            let env = target.launch.as_ref().map(|launch| launch.env.clone());
+            let Some(home) = launch_home(&env.unwrap_or_default()) else {
+                return Some(Vec::new());
+            };
+            PathBuf::from(home)
+        };
+        let mut spec = crate::probe::probe_spec(&folder, None);
+        spec.engine.provider_instance_id = target.instance_id.clone();
+        spec.instance = Some(target.clone());
+        let launch = crate::engine::launch_for(self, &spec).ok()?;
+        let context = PromptContext {
+            cwd: folder.to_string_lossy().into_owned(),
+            program: PathBuf::from(&launch.program),
+            launch_env: (launch.env_set.iter())
+                .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+                .collect(),
+        };
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let skills = runtime.block_on(discover_skills(&context.program, &context))?;
+        Some(
+            skills
+                .into_iter()
+                .filter(|skill| trusted || skill.scope.as_deref() != Some("project"))
+                .filter(|skill| !trust.refuses(Path::new(&skill.path)))
+                .map(GrokSkill::listed)
+                .collect(),
+        )
     }
 }
 
@@ -280,6 +388,47 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+        }
+    }
+
+    /// A disabled skill does not run, and a name that another command holds runs only as what Grok
+    /// says it is invocable as.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mention_runs_what_grok_can_invoke() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_grok(
+            dir.path(),
+            r#"cat <<'JSON'
+{"skills":[
+{"name":"off","source":{"path":"/s/off","type":"user"},"disabled":true},
+{"name":"review","source":{"path":"/s/review","type":"user"},"collidesWith":"review","invocableAs":"/user:review"},
+{"name":"blocked","source":{"path":"/s/blocked","type":"user"},"collidesWith":"blocked"},
+{"name":"twice","source":{"path":"/a/twice","type":"user"},"invocableAs":"user:twice"},
+{"name":"twice","source":{"path":"/b/twice","type":"plugin"},"invocableAs":"tools:twice"},
+{"name":"plain","source":{"path":"/s/plain","type":"user"},"collidesWith":null}
+]}
+JSON"#,
+        );
+        let context = context(
+            dir.path(),
+            &program,
+            &[("GOAT_GROK_PROBE_TIMEOUT_MS", "60000")],
+        );
+        for (typed, sent) in [
+            ("$off now", "$off now"),
+            ("$review now", "/user:review now"),
+            ("$user:review", "/user:review"),
+            ("$blocked now", "$blocked now"),
+            ("$twice", "$twice"),
+            ("$tools:twice go", "/tools:twice go"),
+            ("$plain", "/plain"),
+        ] {
+            assert_eq!(
+                rewrite_skill_mention(typed.into(), context.clone()).await,
+                sent,
+                "{typed}"
+            );
         }
     }
 

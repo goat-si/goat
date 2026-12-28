@@ -12,8 +12,11 @@
 //!   record of each copy (`copyAntigravityUserRuleFiles`, :13-64), called at
 //!   `antigravityAuthSupport.ts:499-509`.
 //!
-//! Only these five fixed names are ever linked: credentials, MCP servers, hooks, settings and every
-//! other file of `~/.gemini` stay out of the profile (v1 :250-254). GOAT never writes through a
+//! - plugins (GOAT 2): `config/plugins` and `config/plugins.json`, which `agy` reads beside the skills.
+//!   A plugin the person installed brings its own hooks and MCP servers, as it does in `agy` itself.
+//!
+//! Only these seven fixed names are ever linked: credentials, the MCP servers, hooks and settings kept
+//! outside a plugin, and every other file of `~/.gemini` stay out (v1 :250-254). GOAT never writes through a
 //! link, never replaces a file or a non-empty folder the profile already holds, and reads no token
 //! file (the Antigravity terms rule of 610b3ab7d66: GOAT reaches Antigravity only through the
 //! unmodified CLI and makes no direct token calls).
@@ -21,18 +24,24 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// v1 `ruleFiles` (antigravityUserRules.ts:7).
-pub const USER_RULE_FILES: [&str; 3] = ["AGENTS.md", "GEMINI.md", "config/skills.json"];
+/// v1 `ruleFiles` (antigravityUserRules.ts:7), and the plugins the person registered.
+pub const USER_RULE_FILES: [&str; 4] = [
+    "AGENTS.md",
+    "GEMINI.md",
+    "config/skills.json",
+    "config/plugins.json",
+];
 
 /// v1 the record of rule copies on Windows (antigravityUserRules.ts:21).
 pub const RULE_COPIES_RECORD: &str = ".goat-rule-copies.json";
 
 /// v1 `antigravityUserSkillDirectories` (AntigravitySkills.ts:37-45): the two skill folders the agent
-/// reads under a `GEMINI_HOME`.
-pub fn user_skill_directories(gemini_home: &Path) -> [PathBuf; 2] {
+/// reads under a `GEMINI_HOME`, and its plugin folder.
+pub fn user_skill_directories(gemini_home: &Path) -> [PathBuf; 3] {
     [
         gemini_home.join("config").join("skills"),
         gemini_home.join("antigravity-cli").join("skills"),
+        gemini_home.join("config").join("plugins"),
     ]
 }
 
@@ -70,7 +79,7 @@ pub fn link_user_skills(profile: &Path, user_home: &Path) -> Vec<&'static str> {
     let targets = user_skill_directories(&user_home.join(".gemini"));
     for (link, target) in links.iter().zip(targets.iter()) {
         if link_skill_directory(link, target).is_err() {
-            warnings.push("Antigravity user skills are not linked into the profile.");
+            warnings.push("Antigravity user skills or plugins are not linked into the profile.");
         }
     }
     warnings
@@ -301,6 +310,8 @@ mod tests {
         write(&gemini.join("AGENTS.md"), "agents rules");
         write(&gemini.join("GEMINI.md"), "gemini rules");
         write(&gemini.join("config/skills.json"), r#"{"entries":[]}"#);
+        write(&gemini.join("config/plugins.json"), r#"{"entries":[]}"#);
+        write(&gemini.join("config/plugins/tools/plugin.json"), "{}");
         write(
             &gemini.join("config/skills/review/SKILL.md"),
             "---\nname: review\n---\n",
@@ -326,12 +337,14 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const LINKED: [&str; 5] = [
+    const LINKED: [&str; 7] = [
         "AGENTS.md",
         "GEMINI.md",
         "config/skills.json",
+        "config/plugins.json",
         "config/skills",
         "antigravity-cli/skills",
+        "config/plugins",
     ];
 
     /// Every entry of `dir`, relative, without following links.
@@ -411,6 +424,7 @@ mod tests {
             "agents rules"
         );
         assert!(profile.join("config/skills/review/SKILL.md").is_file());
+        assert!(profile.join("config/plugins/tools/plugin.json").is_file());
         assert!(
             profile
                 .join("antigravity-cli/skills/plan/SKILL.md")
@@ -443,6 +457,8 @@ mod tests {
                 "antigravity-cli",
                 "antigravity-cli/skills",
                 "config",
+                "config/plugins",
+                "config/plugins.json",
                 "config/skills",
                 "config/skills.json",
             ]

@@ -135,6 +135,7 @@ async fn all_acp_flavors_generate_text_isolated_and_delete_ephemeral_sessions() 
     let fx = AcpEngineFactory::new(Arc::new(Fx {
         binary_path: Some(MOCK.to_owned()),
         default_model: None,
+        ..Fx::default()
     }));
     let answer = fx
         .generate_text(

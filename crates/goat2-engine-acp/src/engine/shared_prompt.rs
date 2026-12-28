@@ -82,7 +82,7 @@ impl Shared {
         if authored
             && let Some(rest) = text.strip_prefix('$')
             && let Some(name) = rest.split(char::is_whitespace).next()
-            && crate::probe::registry::is_tagged_skill(
+            && let Some(command) = crate::probe::registry::skill_command(
                 self.state()
                     .available_commands
                     .as_deref()
@@ -90,7 +90,7 @@ impl Shared {
                 name,
             )
         {
-            text = format!("/{rest}");
+            text = format!("/{command}{}", &rest[name.len()..]);
         }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();

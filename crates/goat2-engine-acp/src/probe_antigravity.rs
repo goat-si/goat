@@ -270,6 +270,38 @@ async fn probe_catalog_model_thinking(
     }
 }
 
+/// Give the runtime a moment to list its commands, which it does some time after it opened the session:
+/// without them the row shows none until a chat starts. Ends early on a sign-out.
+async fn wait_for_commands(
+    factory: &AcpEngineFactory,
+    session: &crate::engine::AcpSession,
+    wake: &tokio::sync::Notify,
+    check_deadline: tokio::time::Instant,
+) {
+    let left = check_deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(super::PROBE_SESSION_DELETE_TIMEOUT + CATALOG_CLEANUP_MARGIN);
+    let grace = factory.advertisement_graces.1.min(left);
+    let listed = session.wait_for_advertisements(std::time::Duration::ZERO, grace);
+    tokio::pin!(listed);
+    loop {
+        let signed_out_now = wake.notified();
+        tokio::pin!(signed_out_now);
+        signed_out_now.as_mut().enable();
+        if matches!(
+            factory.flavor().observed_account(),
+            Some(ObservedAccount::SignedOut)
+        ) {
+            return;
+        }
+        tokio::select! {
+            biased;
+            () = &mut signed_out_now => {}
+            () = &mut listed => return,
+        }
+    }
+}
+
 /// [check_catalog] without its bound; a started session is kept in `started` for the caller.
 async fn run_catalog_check(
     factory: &AcpEngineFactory,
@@ -316,6 +348,7 @@ async fn run_catalog_check(
                             per_model_timeout,
                         )
                         .await;
+                        wait_for_commands(factory, &acp.session, &wake, check_deadline).await;
                         let _ = acp
                             .session
                             .delete_session(super::PROBE_SESSION_DELETE_TIMEOUT)
@@ -858,6 +891,8 @@ fn check_provider(
             let effective_label = plan
                 .filter(|p| !p.eq_ignore_ascii_case("Google OAuth"))
                 .unwrap_or_else(|| label.to_owned());
+            let accounts = factory.flavor().antigravity_accounts().unwrap_or_default();
+            let profile = factory.flavor().account_profile();
             ProviderProbeResult {
                 version: version.or(known_version),
                 catalog_freshness: Some(
@@ -871,13 +906,8 @@ fn check_provider(
                 ),
                 catalog_fetched_at: fetched_at,
                 models,
-                slash_commands: Some(
-                    factory
-                        .flavor()
-                        .antigravity_accounts()
-                        .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
-                        .unwrap_or_default(),
-                ),
+                slash_commands: Some(accounts.commands(&profile)),
+                skills: Some(accounts.skills(&profile)),
                 auth: ServerProviderAuth {
                     auth_type: Some(method.clone()),
                     source: Some(if uses_credentials {

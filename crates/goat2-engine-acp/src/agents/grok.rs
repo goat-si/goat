@@ -59,6 +59,8 @@ pub struct Grok {
     pub slot_resolver: Option<GrokSlotResolver>,
     /// Instance id bound by [AcpFlavor::with_target] (defaults to `"grok"`).
     pub target_instance_id: Option<String>,
+    /// Which workspaces may offer skills of their own.
+    pub workspace_trust: super::skill_access::WorkspaceTrust,
 }
 
 impl std::fmt::Debug for Grok {
@@ -569,6 +571,13 @@ impl AcpFlavor for Grok {
     /// `promptCapabilities.image: false`.
     fn supports_image_prompts(&self, _: &InitializeInfo) -> bool {
         true
+    }
+    fn workspace_skills(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &std::path::Path,
+    ) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+        self.list_skills(target, cwd)
     }
     /// v1 `rewriteUserText` (adapter.ts:365-383).
     fn rewrite_user_text_for(

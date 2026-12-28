@@ -5,6 +5,7 @@
 //!
 //! v1 reads `grok --version` and `grok models`, then an ACP `initialize` only: never `authenticate`
 //! or `session/new`, so the check cannot open a browser login or boot workspace MCP servers.
+//! GOAT 2 also runs `grok inspect --json` from the home folder for the skills of the machine row.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -446,6 +447,7 @@ struct Snapshot {
     enabled: bool,
     binary_path: Option<String>,
     models: Vec<ServerProviderModel>,
+    skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
 }
 
 impl Snapshot {
@@ -472,7 +474,7 @@ impl Snapshot {
         };
         ProviderProbeResult {
             slash_commands: None,
-            skills: None,
+            skills: self.skills.clone(),
             installed,
             version,
             installed_version: None,
@@ -527,6 +529,7 @@ pub async fn check_grok_provider_status(
         enabled: config.enabled,
         binary_path: None,
         models: fallback.clone(),
+        skills: None,
     };
     if !config.enabled {
         return snapshot.build(
@@ -745,17 +748,20 @@ pub async fn check_grok_provider_status(
         None
     };
 
+    let acp_args = GROK_PROBE_ACP_ARGS.map(str::to_owned);
     let acp = tokio::time::timeout(
         resolve_provider_probe_timeout("grok", GROK_ACP_INITIALIZE_TIMEOUT_MS, &environment),
         acp_initialize_only(
             &program,
-            &GROK_PROBE_ACP_ARGS.map(str::to_owned),
+            &acp_args,
             &probe_env,
             Some(&spawn_cwd),
             grok_initialize_params(),
         ),
-    )
-    .await;
+    );
+    let machine_skills = super::machine_skills(factory, config, &program);
+    let (acp, skills) = tokio::join!(acp, machine_skills);
+    snapshot.skills = skills;
     let (acp_failed, acp_models) = match acp {
         Ok(Ok(initialized)) => (
             false,
