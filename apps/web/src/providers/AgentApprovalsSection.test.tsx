@@ -132,7 +132,7 @@ describe("AgentApprovalsSection", () => {
       receipt({ receiptId: "lost", targetNode: "Server", status: "unknown_outcome" }),
       final,
     ];
-    const { container, get, click } = await mount(<AgentApprovalsSection receipts={receipts} onUndoReceipt={onUndoReceipt} />);
+    const { container, render, get, click } = await mount(<AgentApprovalsSection receipts={receipts} onUndoReceipt={onUndoReceipt} />);
     const ids = [...container.querySelectorAll("[data-approval-receipt]")].map((row) => row.getAttribute("data-approval-receipt"));
     expect(ids).toEqual(["rcpt-1", "no", "lost", "final", "old"]);
     expect([...container.querySelectorAll("[data-approval-undo]")].map((b) => b.getAttribute("data-approval-undo"))).toEqual(["rcpt-1"]);
@@ -141,7 +141,13 @@ describe("AgentApprovalsSection", () => {
     expect(get('[data-approval-receipt="lost"]')?.textContent).toContain("Server did not confirm the result");
     expect(get('[data-approval-receipt="rcpt-1"] time')?.getAttribute("datetime")).toBe("2026-12-29T02:59:00.000Z");
     await click('[data-approval-undo="rcpt-1"]');
+    // It worked, but the list still has the old receipt: the button waits for the new one and cannot fire again.
+    expect(get('[data-approval-undo="rcpt-1"]')?.textContent).toBe("Undoing…");
+    await click('[data-approval-undo="rcpt-1"]');
     expect(onUndoReceipt).toHaveBeenCalledExactlyOnceWith("rcpt-1");
+    await render(<AgentApprovalsSection receipts={[receipt({ undo: "undone" })]} onUndoReceipt={onUndoReceipt} />);
+    expect(label("rcpt-1")).toBe("Undone");
+    expect(get('[data-approval-undo="rcpt-1"]')).toBeNull();
   });
 
   it("keeps a long history behind one button", async () => {
@@ -176,19 +182,26 @@ describe("AgentApprovalsMain", () => {
   const grant = { grantId: "g1", accountId: "me@example.com", connectorId: "gmail", action: "send_email", recipientOrTarget: "team@example.com", createdAtMs: NOW };
   const other = { ...grant, grantId: "g2", recipientOrTarget: "boss@example.com" };
 
-  function stubHost(revokeStatus = 200) {
-    let grants = [grant, other];
+  const botAllow = { botId: "bot-1", connectorId: "gmail", accountId: "me@example.com", toolName: "search_mail" };
+
+  function stubHost(revokeStatus = 200, first: { readonly grants?: ReadonlyArray<typeof grant>; readonly botAllows?: ReadonlyArray<typeof botAllow> } = {}) {
+    let grants = first.grants ?? [grant, other];
+    let botAllows = first.botAllows;
     const calls: Array<{ readonly url: string; readonly body: unknown }> = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.includes("/bot-readonly-allows/revoke")) {
+        botAllows = [];
+        return new Response("{}");
+      }
       if (url.includes("/standing-grants/revoke")) {
         if (revokeStatus !== 200) return new Response(JSON.stringify({ code: "unavailable" }), { status: revokeStatus });
         const { grantId } = JSON.parse(String(init?.body)) as { grantId: string };
         grants = grants.filter((g) => g.grantId !== grantId);
         return new Response("{}");
       }
-      const snapshot = { connectors: [{ id: "gmail", displayName: "Gmail" }], standingGrants: grants } as unknown as ConnectorsSnapshot;
+      const snapshot = { connectors: [{ id: "gmail", displayName: "Gmail" }], standingGrants: grants, botReadOnlyAllows: botAllows } as unknown as ConnectorsSnapshot;
       return new Response(JSON.stringify(snapshot));
     }));
     return calls;
@@ -208,6 +221,18 @@ describe("AgentApprovalsMain", () => {
     await settle();
     expect(calls.find((c) => c.url.endsWith("/api/connectors/standing-grants/revoke"))?.body).toEqual({ grantId: "g1" });
     expect([...container.querySelectorAll("[data-approval-standing]")].map((r) => r.getAttribute("data-approval-standing"))).toEqual(["g2"]);
+  });
+
+  it("lists what one bot may always do, and revokes exactly that", async () => {
+    const calls = stubHost(200, { grants: [], botAllows: [botAllow] });
+    const { get, click } = await mount(<AgentApprovalsMain remoteMachineId={null} bots={[{ id: "bot-1", name: "Reviewer" }]} />);
+    await settle();
+    expect(get("[data-approvals-empty]")).toBeNull();
+    expect(get("[data-approval-standing]")?.textContent).toContain("Gmailsearch_mailme@example.com · Only for Reviewer");
+    await click("[data-approval-revoke]");
+    await settle();
+    expect(calls.find((c) => c.url.endsWith("/api/connectors/bot-readonly-allows/revoke"))?.body).toEqual(botAllow);
+    expect(get("[data-approvals-empty]")?.textContent).toContain("Rules for single tools are in Skills & MCP");
   });
 
   it("keeps the row and says so when the host refuses the revoke", async () => {

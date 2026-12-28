@@ -39,7 +39,9 @@ impl PlanRisk {
 pub struct RequiredAction {
     /// The control path, for example `environment.settings_update`.
     pub path: String,
-    /// The Pen 2 capability the machine must advertise (`MESH_CAP_*`). None when every host can do it.
+    /// The Pen 2 capability the machine must advertise (`MESH_CAP_*`). None when every host can do it. It must be
+    /// one of `MESH_CAPABILITIES`, which a host lists in its status. One that a host adds only to its hello
+    /// (`hello_for_host`) is not visible here and would look missing everywhere.
     pub capability: Option<String>,
     /// The action ends or disturbs running work (a restart, an update), so the machine must have none.
     pub needs_idle: bool,
@@ -81,7 +83,8 @@ pub struct ReportedStatus {
     pub server_version: String,
     pub protocol: ProtocolRange,
     pub capabilities: BTreeSet<String>,
-    /// Runs that work or wait on a person. An action with [RequiredAction::needs_idle] would lose them.
+    /// Runs and subagents that work, and runs that wait on a person. An action with [RequiredAction::needs_idle]
+    /// would lose them. The target checks again before it acts, because a run can start after this status.
     pub active_runs: u32,
     /// The machine reported normal pressure and disk space. False also when it reported neither.
     pub healthy: bool,
@@ -89,12 +92,17 @@ pub struct ReportedStatus {
 
 impl From<&PeerHostStatus> for ReportedStatus {
     fn from(status: &PeerHostStatus) -> Self {
-        let running = status
-            .admission
+        // Three counts of the same work, so the largest one and not their sum: a waiting run can also hold a slot.
+        let threads = status
+            .threads
+            .running
+            .saturating_add(status.threads.waiting)
+            .saturating_add(status.threads.subagents_running);
+        let work = status
+            .work
             .as_ref()
-            .map_or(0, |a| a.running)
-            .max(status.work.as_ref().map_or(0, |w| w.running))
-            .max(status.threads.running);
+            .map_or(0, |w| w.running.saturating_add(w.attention));
+        let slots = status.admission.as_ref().map_or(0, |a| a.running);
         let calm = status
             .pressure
             .as_ref()
@@ -110,10 +118,20 @@ impl From<&PeerHostStatus> for ReportedStatus {
                 max: status.protocol_version,
             },
             capabilities: status.capabilities.iter().cloned().collect(),
-            active_runs: running.saturating_add(status.threads.waiting),
+            active_runs: threads.max(work).max(slots),
             healthy: calm && room,
         }
     }
+}
+
+/// Why this host does not talk to a machine, whatever Pen says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkHold {
+    /// A person switched it off here. It can still read online while Pen sees it.
+    SwitchedOff,
+    /// Its identity was refused (it named another device id than the one bound to its Pen node), so no call to it is
+    /// allowed until a person reviews that.
+    IdentityRefused,
 }
 
 /// One machine as this host knows it now.
@@ -124,6 +142,7 @@ pub struct HostSnapshot {
     /// The machine that runs the preflight.
     pub is_local: bool,
     pub state: MachineState,
+    pub hold: Option<LinkHold>,
     /// None when the machine has not answered a status request lately, so what it can do now is not known.
     pub reported: Option<ReportedStatus>,
 }
@@ -170,11 +189,15 @@ pub struct RunConflict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemediationCode {
+    SwitchOn,
+    ReviewIdentity,
     StartGoat,
     BringOnline,
     RestoreAccess,
     UpdateRemote,
     UpdateThisHost,
+    /// The versions do not match and which side is older is not known.
+    UpdateOlderHost,
     WaitForStatus,
     WaitForRuns,
 }
@@ -330,6 +353,25 @@ fn check(
     };
 
     // Where the machine cannot be reached, its last status proves nothing about now, so no other gap is listed.
+    match host.hold {
+        Some(LinkHold::SwitchedOff) => {
+            hold(
+                HostReadiness::Offline,
+                RemediationCode::SwitchOn,
+                format!("Switch on {name} in Fleet on this machine. Nothing was sent there."),
+            );
+            return entry;
+        }
+        Some(LinkHold::IdentityRefused) => {
+            hold(
+                HostReadiness::Offline,
+                RemediationCode::ReviewIdentity,
+                format!("Review the identity of {name} in Machines. Nothing was sent there."),
+            );
+            return entry;
+        }
+        None => {}
+    }
     match &host.state {
         MachineState::Online | MachineState::UpdateNeeded => {}
         MachineState::GoatOff => {
@@ -360,23 +402,29 @@ fn check(
 
     let reported = host.reported.as_ref();
     let theirs = reported.map(|r| r.protocol);
-    if host.state == MachineState::UpdateNeeded || theirs.is_some_and(|t| !t.overlaps(ours)) {
-        // The peer may be the newer one. Then the update belongs here.
-        let (code, message) = if theirs.is_some_and(|t| t.min > ours.max) {
-            (
+    // A range that overlaps is from before the machine was refused, so it does not say what the gap is.
+    let apart = theirs.filter(|t| !t.overlaps(ours));
+    if host.state == MachineState::UpdateNeeded || apart.is_some() {
+        let (code, message) = match apart {
+            Some(theirs) if theirs.min > ours.max => (
                 RemediationCode::UpdateThisHost,
                 format!("Update GOAT 2 on this machine to reach {name}. Nothing was sent there."),
-            )
-        } else {
-            (
+            ),
+            Some(_) => (
                 RemediationCode::UpdateRemote,
                 format!("Update GOAT 2 on {name}. Nothing was sent there."),
-            )
+            ),
+            None => (
+                RemediationCode::UpdateOlderHost,
+                format!(
+                    "GOAT 2 on {name} and on this machine are too far apart. Update the older one. Nothing was sent there."
+                ),
+            ),
         };
         hold(HostReadiness::RemoteOutdated, code, message);
         entry.version_gap = Some(VersionGap {
             required: ours,
-            reported: theirs,
+            reported: apart,
         });
         return entry;
     }
@@ -455,8 +503,9 @@ fn capability_gaps(
     gaps
 }
 
-/// Every machine of the fleet as this host knows it now, itself first. Reads held state only and asks no machine.
-/// A machine hidden in this hub is left out, as `host.status` leaves it out.
+/// Every machine of the fleet as this host knows it now, itself first. It asks no machine, so an unlinked peer that
+/// nobody looked at lately has no recent status. A caller that needs one refreshes the statuses first. A machine
+/// hidden in this hub is left out, as `host.status` leaves it out.
 pub fn known_fleet(host: &Host) -> Vec<HostSnapshot> {
     let machine = WsHost::this_machine(host).unwrap_or_else(|| MachineRef {
         node_id: "local".to_owned(),
@@ -467,12 +516,14 @@ pub fn known_fleet(host: &Host) -> Vec<HostSnapshot> {
         name: machine.name.clone(),
         is_local: true,
         state: MachineState::Online,
+        hold: None,
         reported: Some((&build_peer_host_status(host, machine)).into()),
     };
     let peers = host.mesh_state().with_pen_links(|links| {
         links.map_or_else(Vec::new, |links| {
             peer_snapshots(
                 links.fleet_machines(),
+                |pen_node| links.is_authorized_bound_peer(pen_node),
                 |id| links.machine_hidden(id),
                 |id| links.cached_host_status(id),
             )
@@ -484,8 +535,10 @@ pub fn known_fleet(host: &Host) -> Vec<HostSnapshot> {
         .collect()
 }
 
+/// `authorized` is the rule every call to a peer passes first, by Pen node id.
 fn peer_snapshots(
     machines: Vec<FleetMachine>,
+    authorized: impl Fn(&str) -> bool,
     hidden: impl Fn(&str) -> bool,
     last_status: impl Fn(&str) -> Option<PeerHostStatus>,
 ) -> Vec<HostSnapshot> {
@@ -496,6 +549,13 @@ fn peer_snapshots(
             let status = row.status;
             // `cached` on an online machine marks a status too old to trust: its runs may have changed since.
             let stale = status.state == MachineState::Online && row.cached == Some(true);
+            let hold = if status.enabled == Some(false) {
+                Some(LinkHold::SwitchedOff)
+            } else if !row.pen_node_id.as_deref().is_some_and(&authorized) {
+                Some(LinkHold::IdentityRefused)
+            } else {
+                None
+            };
             HostSnapshot {
                 reported: last_status(&status.machine.node_id)
                     .filter(|_| !stale)
@@ -505,6 +565,7 @@ fn peer_snapshots(
                 name: status.machine.name,
                 is_local: false,
                 state: status.state,
+                hold,
             }
         })
         .collect()

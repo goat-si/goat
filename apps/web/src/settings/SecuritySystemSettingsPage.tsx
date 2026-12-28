@@ -155,6 +155,7 @@ export interface SecuritySystemSettingsMainProps {
   readonly onSelectTab?: ((tab: SecuritySystemTab) => void) | undefined;
   readonly onOpenComputerUse?: (() => void) | undefined;
   readonly onOpenInbox?: (() => void) | undefined;
+  readonly bots?: ReadonlyArray<{ readonly id: string; readonly name: string }> | undefined;
 }
 
 export function SecuritySystemSettingsMain({
@@ -162,6 +163,7 @@ export function SecuritySystemSettingsMain({
   onSelectTab,
   onOpenComputerUse,
   onOpenInbox,
+  bots,
 }: SecuritySystemSettingsMainProps = {}) {
   const webT = useWebT();
   const [localTab, setLocalTab] = useState<SecuritySystemTab>(tab ?? "secrets");
@@ -226,7 +228,8 @@ export function SecuritySystemSettingsMain({
           ) : scoped !== null && scoped.machine === null ? (
             <RemoteNote data="data-approvals-remote-unavailable">{webT("settings.agentApprovals.machineUnavailable", { machine: scoped.label })}</RemoteNote>
           ) : (
-            <AgentApprovalsMain key={scoped?.machine?.nodeId ?? "local"} remoteMachineId={scoped?.machine?.nodeId ?? null} onOpenInbox={onOpenInbox} />
+            // This window's bots are not another machine's, whose permissions show the bot's id.
+            <AgentApprovalsMain key={scoped?.machine?.nodeId ?? "local"} remoteMachineId={scoped?.machine?.nodeId ?? null} bots={scoped === null ? bots : undefined} onOpenInbox={onOpenInbox} />
           )}
         </div>
       ) : activeTab === "os-permissions" ? (

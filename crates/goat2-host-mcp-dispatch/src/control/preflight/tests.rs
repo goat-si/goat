@@ -27,6 +27,7 @@ fn host(id: &str, state: MachineState, reported: Option<ReportedStatus>) -> Host
         name: id.to_uppercase(),
         is_local: false,
         state,
+        hold: None,
         reported,
     }
 }
@@ -112,11 +113,19 @@ fn a_newer_peer_asks_to_update_this_machine() {
 
 #[test]
 fn a_peer_refused_before_it_reported_is_outdated_without_versions() {
-    let fleet = [host("old", MachineState::UpdateNeeded, None)];
+    // The second one answered before it was updated, so its old range does not say which side is older.
+    let before = Some(reported(V1_TO_2, &[CAP_PLAN]));
+    let fleet = [
+        host("old", MachineState::UpdateNeeded, None),
+        host("since", MachineState::UpdateNeeded, before),
+    ];
     let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
-    let old = entry(&report, "old");
-    assert_eq!(old.readiness, HostReadiness::RemoteOutdated);
-    assert_eq!(old.version_gap.as_ref().unwrap().reported, None);
+    for id in ["old", "since"] {
+        let refused = entry(&report, id);
+        assert_eq!(refused.readiness, HostReadiness::RemoteOutdated, "{id}");
+        assert_eq!(refused.version_gap.as_ref().unwrap().reported, None, "{id}");
+        assert_eq!(code(&report, id), RemediationCode::UpdateOlderHost, "{id}");
+    }
     assert_eq!(targets(&report), NOBODY);
 }
 
@@ -271,8 +280,8 @@ fn the_report_keeps_its_wire_names() {
                     "nodeId": "old", "name": "OLD", "isLocal": false, "readiness": "remote_outdated",
                     "versionGap": { "required": { "min": 2, "max": 2 } },
                     "remediation": {
-                        "code": "update_remote",
-                        "message": "Update GOAT 2 on OLD. Nothing was sent there."
+                        "code": "update_older_host",
+                        "message": "GOAT 2 on OLD and on this machine are too far apart. Update the older one. Nothing was sent there."
                     }
                 }
             ]
@@ -301,7 +310,10 @@ fn status(id: &str, running: u32, waiting: u32, level: Option<&str>) -> PeerHost
 
 fn row(id: &str, state: &str, cached: Option<bool>) -> FleetMachine {
     let machine = json!({ "nodeId": id, "name": id });
-    let mut value = json!({ "status": { "machine": machine, "state": state } });
+    let mut value = json!({
+        "status": { "machine": machine, "state": state },
+        "penNodeId": format!("pen-{id}")
+    });
     if let Some(cached) = cached {
         value["cached"] = Value::Bool(cached);
     }
@@ -313,6 +325,17 @@ fn a_peer_status_becomes_runs_health_and_capabilities() {
     let calm = ReportedStatus::from(&status("m", 2, 1, Some("ok")));
     // Running plus waiting on a person. Queued work has not started and loses nothing.
     assert_eq!((calm.active_runs, calm.healthy), (3, true));
+    // A waiting run can hold a slot too. It is one run, and a subagent counts as well.
+    let mut parked = status("m", 0, 1, Some("ok"));
+    parked.admission = Some(goat2_contracts::HostAdmission {
+        running: 1,
+        waiting: 0,
+        waiting_thread_ids: Vec::new(),
+        max_runs: None,
+    });
+    assert_eq!(ReportedStatus::from(&parked).active_runs, 1);
+    parked.threads.subagents_running = 2;
+    assert_eq!(ReportedStatus::from(&parked).active_runs, 3);
     assert_eq!(calm.protocol, V1);
     assert!(calm.capabilities.contains("host_status"));
     assert!(!ReportedStatus::from(&status("m", 0, 0, Some("critical"))).healthy);
@@ -329,7 +352,7 @@ fn peer_rows_leave_out_hidden_machines_and_distrust_old_statuses() {
         row("hidden", "online", None),
     ];
     let last = |id: &str| Some(status(id, 0, 0, Some("ok")));
-    let peers = peer_snapshots(rows, |id| id == "hidden", last);
+    let peers = peer_snapshots(rows, |_| true, |id| id == "hidden", last);
     let seen: Vec<_> = peers
         .iter()
         .map(|p| (p.node_id.as_str(), p.reported.is_some()))
@@ -340,6 +363,26 @@ fn peer_rows_leave_out_hidden_machines_and_distrust_old_statuses() {
     let report = evaluate(&restart, &peers, ProtocolRange::of_this_host());
     assert_eq!(targets(&report), ["fresh"]);
     assert_eq!(code(&report, "stale"), RemediationCode::WaitForStatus);
+}
+
+/// Pen still sees both machines, and both answered a moment ago.
+#[test]
+fn a_switched_off_or_refused_machine_is_never_contacted_while_it_reads_online() {
+    let mut off = row("off", "online", None);
+    off.status.enabled = Some(false);
+    let mut on = row("on", "online", None);
+    on.status.enabled = Some(true);
+    let rows = vec![off, row("stranger", "online", None), on];
+    let last = |id: &str| Some(status(id, 0, 0, Some("ok")));
+    let peers = peer_snapshots(rows, |node| node != "pen-stranger", |_| false, last);
+    let plan = request(PlanRisk::R2, vec![action("host.restart", None, true)]);
+    let report = evaluate(&plan, &peers, ProtocolRange::of_this_host());
+    assert_eq!(entry(&report, "off").readiness, HostReadiness::Offline);
+    assert_eq!(code(&report, "off"), RemediationCode::SwitchOn);
+    assert_eq!(entry(&report, "stranger").readiness, HostReadiness::Offline);
+    assert_eq!(code(&report, "stranger"), RemediationCode::ReviewIdentity);
+    assert_eq!(report.canary.as_deref(), Some("on"));
+    assert_eq!(targets(&report), ["on"]);
 }
 
 #[tokio::test]

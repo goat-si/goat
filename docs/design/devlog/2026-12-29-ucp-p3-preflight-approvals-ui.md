@@ -17,8 +17,8 @@ Baseline `8d6554eaa5` (2026-12-29).
   `ActionApproval`, `ScopedTaskLease` and `revoke_lease`, and PR-4 (`feat/ucp-p1-control-registry-plan`) adds
   `control.{find,plan,run,status,undo}`. Neither was on `origin` when this work started.
 - Observed: the web client already reads two real sources. The decision inbox has the requests that wait for the person.
-  `GET /api/connectors/snapshot` has the actions of connected apps that are always allowed, and
-  `POST /api/connectors/standing-grants/revoke` revokes one.
+  `GET /api/connectors/snapshot` has both kinds of "always allow" a person can give a connected app's request:
+  `standingGrants` (one target) and `botReadOnlyAllows` (one bot). Each has a revoke route.
 
 ## Decisions
 
@@ -37,6 +37,8 @@ Baseline `8d6554eaa5` (2026-12-29).
    (`no_healthy_canary`).
 6. **Cordon and drain do not block a control plan.** They are about placing new threads, and an idle drained machine is a
    good place for a restart or an update.
+   A machine that is switched off here, or whose identity was refused, is held even while Pen shows it online. The second
+   check is the one every call to a peer passes (`is_authorized_bound_peer`).
 7. **No invented rows in the page.** `AgentApprovalsMain` passes only what the host answers today. Leases and receipts
    are typed props with PR-5's field names. Without them the page shows nothing for them and does not claim that there
    are none.
@@ -44,6 +46,10 @@ Baseline `8d6554eaa5` (2026-12-29).
    text in a `bdi` element, so direction marks cannot reorder the words around them.
 9. **Undo only for an accepted, reversible action.** An unknown outcome asks the person to check that machine first.
 10. **Another machine's permissions are read-only here,** as they already are in the Connectors Hub.
+11. **Tool rules are not approvals.** A tier set for one tool in the Connectors Hub is a setting, and read-only tools run
+    without asking anyway. The empty state names the page that has them.
+12. **A lease or receipt whose action succeeded stays pending until the list changes,** so a slow refresh never offers
+    the same Revoke or Undo twice.
 
 ## Hooks for PR-4 and PR-5
 
@@ -55,6 +61,15 @@ Baseline `8d6554eaa5` (2026-12-29).
 | `AgentApprovalsSection.activeLeases`, `onRevokeLease` | the `ScopedTaskLease` list and `revoke_lease` (PR-5) |
 | `AgentApprovalsSection.receipts`, `onUndoReceipt` | the receipts of `control.status` and `control.undo` (PR-4) |
 
+What the caller in PR-4 still has to do:
+
+- Refresh the peer statuses, with a bound, before it calls `known_fleet`. Unlinked peers are probed only while someone
+  looks at the fleet, so on a headless hub they stay `wait_for_status`.
+- Check on the target again that it is idle, right before it acts. A run can start after the status, and GOAT 1 does this
+  check too (`apps/server/src/cloud/selfUpdate.ts:240` and `:358` at `916b5ccc1b2`).
+- Name only capabilities from `MESH_CAPABILITIES` in `RequiredAction`. A status does not list the ones a host adds to its
+  hello (`hello_for_host`).
+
 Until PR-4 lands, `preflight` has no production caller, and until PR-5 lands the lease and receipt rows have no
 production data.
 
@@ -62,6 +77,10 @@ production data.
 
 See the pull request for the commands on its final head.
 
+- Review of `68b91e3d60` by an independent Opus 5.6 agent: two P1, both fixed. A switched-off or refused machine could be
+  a target while it read online, and the page could say "No active approvals" while a bot permission was active. Fixed
+  as well: the hint when it is not known which side is older, subagent runs, a repeated Undo, the French note about
+  another computer, and the inbox count on another machine's page.
 - Built demo bundle in GOAT's browser: the page listed two always-allowed actions, Revoke posted `{"grantId":"g1"}` and
   the row left, Open Inbox opened the inbox.
 - Rendered in light, dark and Korean, at 860 px and 390 px: no text below 12 px, no horizontal overflow.
@@ -72,3 +91,6 @@ See the pull request for the commands on its final head.
 
 1. PR-4 and PR-5 wiring (table above).
 2. An approval given with "Always allow this session" ends with its session and is not listed here.
+3. A fleet row says `cached` only when it has a sample or work counts, so an old status with neither still counts as
+   fresh. The check on the target covers it.
+4. Keyboard focus returns to the page when a revoked row leaves the list.

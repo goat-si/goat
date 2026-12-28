@@ -421,6 +421,7 @@ export function SettingsRouteContent({
           }}
           onOpenComputerUse={() => navigateSettings(SETTINGS_COMPUTER_USE_PATH)}
           onOpenInbox={() => setUi({ mode: "inbox" })}
+          bots={rows.map((row) => ({ id: row.botId, name: row.name }))}
         />
       );
       break;
