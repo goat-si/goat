@@ -154,3 +154,12 @@ async fn grok_does_not_run_in_a_home_that_is_not_trusted() {
     assert!(rig.workspace(none).await.is_empty());
     assert!(rig.inspected().is_empty(), "{:?}", rig.inspected());
 }
+
+/// Without the host's word, a home folder inside the workspace counts as part of it.
+#[tokio::test]
+async fn an_unvouched_workspace_takes_the_home_folder_inside_it_along() {
+    let mut rig = Rig::new();
+    rig.work = rig.home.parent().unwrap().to_owned();
+    assert!(rig.workspace(WorkspaceTrust::default()).await.is_empty());
+    assert!(rig.inspected().is_empty(), "{:?}", rig.inspected());
+}

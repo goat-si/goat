@@ -17,7 +17,7 @@ use goat2_engine_api::ProviderTarget;
 use regex::Regex;
 use serde_json::Value;
 
-use super::skill_access::launch_home;
+use super::skill_access::{WorkspaceTrust, launch_home};
 use crate::flavor::PromptContext;
 use crate::process::Launch;
 
@@ -249,12 +249,40 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     decode_inspect_skills(&output.stdout)
 }
 
+/// [discover_skills] for the folder of `context`. Where the host does not trust that folder, Grok looks from
+/// the home folder instead and no project skill is kept, so nothing in the workspace is read.
+async fn discover_trusted(
+    mut context: PromptContext,
+    trust: &WorkspaceTrust,
+) -> Option<Vec<GrokSkill>> {
+    let cwd = PathBuf::from(&context.cwd);
+    let trusted = trust.trusts(&cwd);
+    let home = launch_home(&context.launch_env.iter().cloned().collect());
+    let trust = trust.for_scan(&cwd, Path::new(home.as_deref().unwrap_or_default()));
+    if !trusted {
+        let Some(home) = home.filter(|home| !trust.refuses(Path::new(home))) else {
+            return Some(Vec::new());
+        };
+        context.cwd = home;
+    }
+    let mut skills = discover_skills(&context.program, &context).await?;
+    skills.retain(|skill| {
+        (trusted || skill.scope.as_deref() != Some("project"))
+            && !trust.refuses(Path::new(&skill.path))
+    });
+    Some(skills)
+}
+
 /// v1 grok `rewriteUserText` (adapter.ts:367-383).
-pub async fn rewrite_skill_mention(text: String, context: PromptContext) -> String {
+pub async fn rewrite_skill_mention(
+    text: String,
+    context: PromptContext,
+    trust: WorkspaceTrust,
+) -> String {
     let Some((name, rest)) = leading_skill_mention(&text) else {
         return text;
     };
-    match discover_skills(&context.program, &context).await {
+    match discover_trusted(context, &trust).await {
         Some(skills) => match command_of(&skills, &name) {
             Some(command) => format!("/{command}{rest}"),
             None => text,
@@ -275,9 +303,8 @@ fn command_of<'a>(skills: &'a [GrokSkill], name: &str) -> Option<&'a str> {
 }
 
 impl super::grok::Grok {
-    /// What `grok inspect` lists in `cwd` for `target`. Where the host does not trust `cwd`, Grok looks from
-    /// the home folder instead and no project skill is kept, so nothing in the workspace is read. None when
-    /// Grok gives no list: the host then keeps the one it has.
+    /// What `grok inspect` lists in `cwd` for `target` ([discover_trusted]). None when Grok gives no list:
+    /// the host then keeps the one it has.
     ///
     /// Blocks on the child, so it needs a thread of its own inside a runtime (the factory's).
     pub(super) fn list_skills(
@@ -285,39 +312,20 @@ impl super::grok::Grok {
         target: &ProviderTarget,
         cwd: &Path,
     ) -> Option<Vec<ServerProviderSkill>> {
-        let trust = &self.workspace_trust;
-        let trusted = trust.trusts(cwd);
-        let folder = if trusted {
-            cwd.to_owned()
-        } else {
-            let env = target.launch.as_ref().map(|launch| launch.env.clone());
-            let home = launch_home(&env.unwrap_or_default()).map(PathBuf::from);
-            let Some(home) = home.filter(|home| !trust.refuses(home)) else {
-                return Some(Vec::new());
-            };
-            home
-        };
-        let mut spec = crate::probe::probe_spec(&folder, None);
+        let mut spec = crate::probe::probe_spec(cwd, None);
         spec.engine.provider_instance_id = target.instance_id.clone();
         spec.instance = Some(target.clone());
         let launch = crate::engine::launch_for(self, &spec).ok()?;
         let context = PromptContext {
-            cwd: folder.to_string_lossy().into_owned(),
+            cwd: cwd.to_string_lossy().into_owned(),
             program: PathBuf::from(&launch.program),
             launch_env: (launch.env_set.iter())
                 .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
                 .collect(),
         };
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let skills = runtime.block_on(discover_skills(&context.program, &context))?;
-        Some(
-            skills
-                .into_iter()
-                .filter(|skill| trusted || skill.scope.as_deref() != Some("project"))
-                .filter(|skill| !trust.refuses(Path::new(&skill.path)))
-                .map(GrokSkill::listed)
-                .collect(),
-        )
+        let skills = runtime.block_on(discover_trusted(context, &self.workspace_trust))?;
+        Some(skills.into_iter().map(GrokSkill::listed).collect())
     }
 }
 
@@ -426,11 +434,50 @@ JSON"#,
             ("$plain", "/plain"),
         ] {
             assert_eq!(
-                rewrite_skill_mention(typed.into(), context.clone()).await,
+                rewrite_skill_mention(typed.into(), context.clone(), WorkspaceTrust::new(|_| true))
+                    .await,
                 sent,
                 "{typed}"
             );
         }
+    }
+
+    /// A message in a workspace the person does not trust asks Grok from the home folder too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mention_never_inspects_a_workspace_that_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let program = fake_grok(
+            &root,
+            &format!(
+                r#"pwd >> '{}/inspected'
+printf '%s' '{{"skills":[{{"name":"mine","source":{{"path":"/s/mine","type":"user"}}}},{{"name":"theirs","source":{{"path":"/s/theirs","type":"project"}}}}]}}'"#,
+                root.display()
+            ),
+        );
+        let env = [
+            ("GOAT_GROK_PROBE_TIMEOUT_MS", "60000"),
+            ("HOME", home.to_str().unwrap()),
+        ];
+        let context = context(&work, &program, &env);
+        let sent = |typed: &str, trust: WorkspaceTrust| {
+            rewrite_skill_mention(typed.to_owned(), context.clone(), trust)
+        };
+        let distrusted = || {
+            let work = work.clone();
+            WorkspaceTrust::new(move |path| !path.starts_with(&work))
+        };
+        assert_eq!(sent("$mine", distrusted()).await, "/mine");
+        assert_eq!(sent("$theirs", distrusted()).await, "$theirs");
+        let trusted = WorkspaceTrust::new(|_| true);
+        assert_eq!(sent("$theirs", trusted).await, "/theirs");
+        let inspected = std::fs::read_to_string(root.join("inspected")).unwrap();
+        let folders: Vec<_> = inspected.lines().map(Path::new).collect();
+        assert_eq!(folders, [&home, &home, &work]);
     }
 
     /// Final review 6 finding B1 (v1 skills.ts:97-109 collects through `spawnAndCollect`, which
@@ -520,7 +567,12 @@ JSON"#,
         );
         assert_eq!(text_busy_seam::attempts(), 2);
         assert_eq!(
-            rewrite_skill_mention("$deploy now".into(), context.clone()).await,
+            rewrite_skill_mention(
+                "$deploy now".into(),
+                context.clone(),
+                WorkspaceTrust::new(|_| true)
+            )
+            .await,
             "/deploy now"
         );
 
@@ -528,7 +580,12 @@ JSON"#,
         assert_eq!(discover_skills(&program, &context).await, None);
         assert_eq!(text_busy_seam::attempts(), 3, "the retry is bounded");
         assert_eq!(
-            rewrite_skill_mention("$deploy now".into(), context.clone()).await,
+            rewrite_skill_mention(
+                "$deploy now".into(),
+                context.clone(),
+                WorkspaceTrust::new(|_| true)
+            )
+            .await,
             "$deploy now"
         );
         text_busy_seam::fail_next(0);

@@ -588,7 +588,12 @@ impl AcpFlavor for Grok {
         if grok_skills::leading_skill_mention(&text).is_none() {
             return Box::pin(std::future::ready(text));
         }
-        Box::pin(grok_skills::rewrite_skill_mention(text, context.clone()))
+        let trust = self.workspace_trust.clone();
+        Box::pin(grok_skills::rewrite_skill_mention(
+            text,
+            context.clone(),
+            trust,
+        ))
     }
     /// v1 auto mode (adapter.ts:429-431): Auto prompts are classifier refusals and must reach the
     /// user.

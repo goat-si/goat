@@ -1,7 +1,7 @@
 //! What a skill scan may read: the home folder the agent gets, and the workspaces the host trusts.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 type Trusts = dyn Fn(&Path) -> bool + Send + Sync;
@@ -25,6 +25,20 @@ impl WorkspaceTrust {
     /// own skills, which can be links into such a workspace.
     pub fn refuses(&self, path: &Path) -> bool {
         self.0.as_ref().is_some_and(|trusts| !trusts(path))
+    }
+
+    /// The same trust for a scan of `cwd` by an agent with this home. Where `cwd` is not trusted, everything
+    /// below it is refused too, also when the host said nothing.
+    pub(crate) fn for_scan(&self, cwd: &Path, home: &Path) -> Self {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let folder: PathBuf = real(cwd);
+        if (self.trusts(cwd) && self.trusts(&folder)) || folder == real(home) {
+            return self.clone();
+        }
+        let (host, named) = (self.clone(), cwd.to_owned());
+        Self::new(move |path| {
+            !host.refuses(path) && !path.starts_with(&named) && !real(path).starts_with(&folder)
+        })
     }
 }
 

@@ -397,6 +397,7 @@ pub fn discover_fx_skills(cwd: &Path, home: Option<&str>, trust: &WorkspaceTrust
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let home = real(Path::new(home));
     let trusted = trust.trusts(cwd) && trust.trusts(&real(cwd));
+    let trust = &trust.for_scan(cwd, &home);
     let cwd = real(cwd);
     let mut seen_folders = HashSet::new();
     // `$review` and `$Review` load different skills: only an exact repeat is dropped.
@@ -527,6 +528,16 @@ mod tests {
         let checkout = root.join("checkout");
         let trust = WorkspaceTrust::new(move |path| !path.starts_with(&checkout));
         let skills = discover_fx_skills(&root, Some(&root.to_string_lossy()), &trust);
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["mine"]);
+
+        // Nobody vouched for the checkout the scan is for: a link into it is no skill of the person's.
+        let unasked = WorkspaceTrust::default();
+        let skills = discover_fx_skills(
+            &root.join("checkout"),
+            Some(&root.to_string_lossy()),
+            &unasked,
+        );
         let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["mine"]);
     }
