@@ -21,13 +21,17 @@ import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.diag.NotificationDisconnect
 import ai.trygoat.bridge.files.IncomingFile
 import ai.trygoat.bridge.files.ShareInbox
+import ai.trygoat.bridge.notify.ActionResult
+import ai.trygoat.bridge.notify.ActionTarget
 import ai.trygoat.bridge.notify.KeyedHash
+import ai.trygoat.bridge.notify.NotificationAction
 import ai.trygoat.bridge.notify.NotificationItem
 import ai.trygoat.bridge.notify.NotificationPort
 import ai.trygoat.bridge.notify.OperationIdempotencyStore
 import ai.trygoat.bridge.notify.ProtectedTextMatcher
 import ai.trygoat.bridge.notify.ReplyAck
 import ai.trygoat.bridge.notify.ReplyResult
+import ai.trygoat.bridge.notify.SpentActions
 import ai.trygoat.bridge.pairing.SecretBox
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.BridgeRequest
@@ -61,11 +65,18 @@ class FakeNode(
     override var inputType: Int = 0,
     override val isDataSensitive: Boolean = false,
     private val kids: List<UiNode> = emptyList(),
+    private val kidsOf: ((PassDeadline) -> List<UiNode>)? = null,
 ) : UiNode {
     var gone = false
 
-    override fun children(deadline: PassDeadline): List<UiNode> = kids
-    override fun refreshed(): UiNode? = if (gone) null else this
+    /** Runs when the app of this node is asked for it again. */
+    var onRefresh: (PassDeadline) -> Unit = {}
+
+    override fun children(deadline: PassDeadline): List<UiNode> = kidsOf?.invoke(deadline) ?: kids
+    override fun refreshed(deadline: PassDeadline): UiNode? {
+        onRefresh(deadline)
+        return if (gone) null else this
+    }
 }
 
 fun window(
@@ -106,13 +117,25 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     var onBeforeCommit: () -> Unit = {}
     var typed: String? = null
     var handler: String? = "com.example.notes"
+    var apps = emptyList<String>()
+    var homeInFront: (PassDeadline) -> Boolean = { true }
+    var takesKeys = true
     override var canCapture = true
     override var canCaptureWindows = true
 
     /** Runs while a finger is down. */
     var onTouch: () -> Unit = {}
 
-    override fun isLocked() = locked
+    /** Runs while Android is asked for the lock, which can take a moment. */
+    var onLockAsked: () -> Unit = {}
+
+    override fun isLocked(): Boolean {
+        onLockAsked()
+        return locked
+    }
+
+    var displayOff = false
+    override fun isDisplayOff() = displayOff
     /** Runs in each read, on the thread of the pass. */
     var onRead: (PassDeadline) -> Unit = {}
 
@@ -133,13 +156,18 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         return !fence.isLost
     }
 
+    /** Stands in for the gesture when a test wants the real one. */
+    var onSwipe: (suspend (List<Int>, TouchFence) -> Boolean)? = null
+
     override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean {
         log += if (holdMs == 0) "swipe" else "hold $holdMs swipe"
         onTouch()
+        onSwipe?.let { return it(listOf(x1, y1, x2, y2, durationMs, holdMs), fence) }
         return !fence.isLost
     }
 
     override fun handlerOf(url: String) = handler
+    override fun appsFor(url: String) = apps
 
     override suspend fun captureWindows(read: ScreenRead): CapturedImage {
         log += "capture windows"
@@ -151,26 +179,37 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         log += "volume key $on"
     }
 
-    override fun focusedInput() = focused
+    override fun focusedInput(deadline: PassDeadline) = focused
+
+    /** Stands in for typing when a test wants the real service. */
+    var onEnterText: (suspend (String, PassDeadline, () -> Unit) -> TextResult)? = null
 
     override suspend fun enterText(
         node: UiNode,
         text: String,
         submit: Boolean,
         allowPassword: Boolean,
+        deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult {
+        onEnterText?.let { return it(text, deadline, beforeCommit) }
         onBeforeCommit()
         beforeCommit()
         log += "type"
         typed = text
+        onTyped()
         return TextResult("ime_commit", submit)
     }
 
-    override fun press(key: DeviceKey): Boolean {
+    /** Runs after the text went out and before that is reported. */
+    var onTyped: () -> Unit = {}
+
+    override fun press(key: DeviceKey, field: UiNode?): Boolean {
         log += "press " + key.wire
-        return true
+        return takesKeys
     }
+
+    override suspend fun isHomeInFront(deadline: PassDeadline) = homeInFront(deadline)
 
     override fun open(packageName: String, url: String?): Boolean {
         if (packageName !in installed) return false
@@ -198,6 +237,18 @@ class FakePresence(private val log: MutableList<String>) : PresencePort {
     override suspend fun suppressForScreenshot(suppressed: Boolean) {
         log += "suppress $suppressed"
     }
+
+    var isHeld = false
+
+    var onHold: () -> Unit = {}
+    var isDrawn = true
+
+    override suspend fun holdCover(held: Boolean): Boolean {
+        log += "cover $held"
+        isHeld = held
+        if (held) onHold()
+        return isDrawn
+    }
 }
 
 class FakeNotifications : NotificationPort {
@@ -219,6 +270,26 @@ class FakeNotifications : NotificationPort {
         check()
         if (result is ReplyResult.Sent) sent += text
         return result
+    }
+
+    var actionResult: ActionResult = ActionResult.Sent(ReplyAck.UPDATED)
+    val pressed = ArrayList<Int>()
+    var live = setOf("k1")
+
+    /** Gives the notification one button. */
+    fun offer(contentHash: String = "content-1") {
+        item = NotificationItem("k1", "00112233aabbccdd", "com.example.chat", "Kim", "Hi", null, true, 5, listOf(NotificationAction(1, "Mark as read")), contentHash)
+    }
+
+    override fun liveKeys() = live
+
+    override suspend fun act(target: ActionTarget, reserve: () -> Unit, check: () -> Unit): ActionResult {
+        onReply()
+        reserve()
+        onReserved()
+        check()
+        if (actionResult is ActionResult.Sent || actionResult == ActionResult.Unknown) pressed += target.index
+        return actionResult
     }
 }
 
@@ -248,16 +319,18 @@ class Rig(
     windows: List<UiWindow> = listOf(window("com.example.notes")),
     /** Without a thread of its own, so that the tests keep their order. */
     passes: BoundedPass = BoundedPass(Dispatchers.Unconfined),
+    clock: () -> Long = { 0 },
 ) {
     var nowMs = 1_000_000L
     var allowed = emptySet<String>()
-    val control = BridgeControlState(MemoryControlStore())
+    var protected = emptySet<String>()
+    val control = BridgeControlState(MemoryControlStore(), clock)
     val device = FakeDevice(windows)
     val presence = FakePresence(device.log)
     val notifications = FakeNotifications()
     private val hashes = KeyedHash(ByteArray(32) { 7 })
     val matcher = ProtectedTextMatcher(hashes)
-    val guard = SensitivePackageGuard("ai.trygoat.bridge") { allowed }
+    val guard = SensitivePackageGuard("ai.trygoat.bridge", { protected }) { allowed }
     var hasDevice = true
     var hasListener = true
     var notificationsAllowed = true
@@ -272,12 +345,13 @@ class Rig(
         matcher = matcher,
         hashes = hashes,
         idempotency = OperationIdempotencyStore(preferences("operations")) { nowMs },
+        spent = SpentActions(preferences("actions"), hashes),
         device = { device.takeIf { hasDevice } },
         presence = { presence },
         notifications = { notifications.takeIf { hasListener } },
         health = {
             HealthInfo(
-                "d", "Model", "14", 34, "0.1.0", hasDevice, hasListener, true, device.locked, penConnected,
+                "d", "Model", "14", 34, "0.1.0", hasDevice, hasListener, true, device.isLocked(), penConnected,
                 AccessibilityDisconnect.of(hasDevice, enabled = true, last = AccessibilityDisconnect.UNBOUND),
                 NotificationDisconnect.of(hasListener, notificationsAllowed),
             )
@@ -286,10 +360,10 @@ class Rig(
         passes = passes,
     )
 
-    suspend fun call(op: String, vararg params: Pair<String, Any>, operationId: String? = null): JSONObject {
+    suspend fun call(op: String, vararg params: Pair<String, Any>, operationId: String? = null, session: String = "s1"): JSONObject {
         val json = JSONObject()
         params.forEach { (name, value) -> json.put(name, value) }
-        return JSONObject(dispatcher.dispatch(BridgeRequest("r", op, operationId, json)))
+        return JSONObject(dispatcher.dispatch(BridgeRequest("r", op, operationId, json), session))
     }
 
     /** The gestures and key presses that reached another app. */

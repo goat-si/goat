@@ -241,7 +241,7 @@ final class GoatBotLiveTriggerSkillsCache: @unchecked Sendable {
                 displayName: $0.displayName,
                 description: $0.description,
                 shortDescription: $0.description,
-                userInvocable: $0.enabled
+                userInvocable: $0.enabled && $0.userInvocable
             )
         }
         let now = Date()

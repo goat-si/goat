@@ -62,6 +62,8 @@ struct Fake {
     running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
     /// What [WsHost::live_work] answers.
     live_work: std::sync::Mutex<Option<Arc<goat2_contracts::ThreadLiveWork>>>,
+    /// What [WsHost::prompt_suggestion] answers.
+    suggestion: std::sync::Mutex<Option<goat2_contracts::PromptSuggestion>>,
     /// Streams [WsHost::live_streams] answers as ended (every other one is live).
     ended_streams: std::sync::Mutex<HashSet<u64>>,
     /// Optional snapshot items override for [WsHost::watch_thread].
@@ -281,6 +283,9 @@ impl WsHost for Fake {
     }
     fn live_work(&self, _: &ThreadId) -> Option<Arc<goat2_contracts::ThreadLiveWork>> {
         self.live_work.lock().unwrap().clone()
+    }
+    fn prompt_suggestion(&self, _: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
+        self.suggestion.lock().unwrap().clone()
     }
     fn item_is_running(&self, _: &ThreadId, item: &Arc<TurnItem>) -> bool {
         self.running.lock().unwrap().iter().any(|r| r.id == item.id)
@@ -639,6 +644,7 @@ async fn setup_with_pause(
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
         live_work: Default::default(),
+        suggestion: Default::default(),
         ended_streams: Default::default(),
         snapshot_items: Default::default(),
         on_watch: Default::default(),
@@ -1577,7 +1583,7 @@ async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
             every: Duration::from_millis(50),
             bytes: 1024,
         },
-        true,
+        super::prompt_suggestion::Reader::Client,
     ));
     loop {
         let item = receiver
@@ -1690,7 +1696,7 @@ async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
             every: Duration::from_millis(50),
             bytes: 1024,
         },
-        true,
+        super::prompt_suggestion::Reader::Client,
     ));
     loop {
         let item = receiver
@@ -1797,7 +1803,7 @@ async fn non_local_thread_subscription_does_not_send_browser_owners() {
             every: Duration::from_millis(50),
             bytes: 1024,
         },
-        false,
+        super::prompt_suggestion::Reader::Peer { suggestions: false },
     ));
     let mut seen_caught_up = false;
     loop {
@@ -1936,6 +1942,12 @@ async fn thread_replay_cursors_stream_resync_and_page() {
     assert_eq!(read(&mut ws).await["line"]["seq"], 4);
     assert_eq!(read(&mut ws).await["type"], "thread_caught_up");
     assert_eq!(read(&mut ws).await["text"], "hello");
+    // Resumed after a cursor: the client may still show a suggestion from before, and there is none now.
+    let gone = read(&mut ws).await;
+    assert_eq!(
+        (&gone["type"], &gone["suggestion"]),
+        (&json!("prompt_suggestion"), &Value::Null)
+    );
     host.lines
         .send(ThreadLive::Text {
             stream: 1,
@@ -1979,6 +1991,7 @@ async fn thread_replay_cursors_stream_resync_and_page() {
         }
         assert_eq!(read(&mut ws).await["type"], "thread_caught_up");
         let _ = read(&mut ws).await;
+        assert_eq!(read(&mut ws).await["type"], "prompt_suggestion");
     }
     write(&mut ws,json!({"type":"subscribe_thread","subId":"equal","threadId":"t","after":{"epoch":epoch,"seq":4}})).await;
     assert_eq!(read(&mut ws).await["type"], "thread_caught_up");
@@ -4714,6 +4727,7 @@ async fn setup_served(
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
         live_work: Default::default(),
+        suggestion: Default::default(),
         ended_streams: Default::default(),
         snapshot_items: Default::default(),
         on_watch: Default::default(),
@@ -10045,6 +10059,7 @@ mod live_view_frame_cap;
 mod live_view_remote;
 mod live_work;
 mod page_budget;
+mod prompt_suggestion;
 mod replay_batch;
 mod replay_gap;
 

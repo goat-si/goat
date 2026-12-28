@@ -126,6 +126,8 @@ fun GoatDashedFooterButton(
     modifier: Modifier = Modifier,
     busy: Boolean = false,
     accessibilityHint: String? = null,
+    /** Stands at the right end, with [label] at the left one. */
+    trailing: String? = null,
 ) {
     val colors = GoatTheme.colors
     val borderColor = colors.border
@@ -142,7 +144,7 @@ fun GoatDashedFooterButton(
                 onClick = onClick,
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = label
+                contentDescription = listOfNotNull(label, trailing).joinToString(", ")
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -162,16 +164,14 @@ fun GoatDashedFooterButton(
                 ),
             )
         }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+        val style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Row(
+            modifier = Modifier.then(if (trailing == null) Modifier else Modifier.fillMaxWidth()).padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f, fill = trailing != null), color = colors.foregroundMuted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (trailing != null) Text(trailing, Modifier.padding(start = 12.dp), color = colors.foregroundTertiary, style = style, maxLines = 1)
+        }
     }
 }

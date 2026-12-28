@@ -40,7 +40,13 @@ interface Trap {
 }
 
 let trap: Trap | null = null;
-let officeTrap: Trap | null = null;
+/** One per test file: files run side by side, and one file's reset must not hide what another one caught. */
+const officeTraps = new Map<string, Trap>();
+const officeTrapOf = (context: { readonly testPath?: string | undefined }): Trap => {
+  const found = officeTraps.get(context.testPath ?? "");
+  if (found === undefined) throw new Error("startOfficeExfilTrap first");
+  return found;
+};
 
 function hostHtmlCsp(): string {
   const source = readFileSync(new URL("../../../../crates/goat2-host-assets/src/assets/mod.rs", import.meta.url), "utf8");
@@ -135,8 +141,8 @@ const serveExfilFixture: BrowserCommand<[name: string, html: string]> = (_contex
 
 const serveBinaryExfilFixture: BrowserCommand<
   [name: string, ext: string, base64: string, contentType: string]
-> = (_context, name, ext, base64, contentType): string => {
-  if (officeTrap === null) throw new Error("startOfficeExfilTrap first");
+> = (context, name, ext, base64, contentType): string => {
+  const officeTrap = officeTrapOf(context);
   if (!/^[a-z0-9-]+$/u.test(name) || !/^[a-z0-9]+$/u.test(ext)) {
     throw new Error("fixture name and ext must be lowercase alphanumeric");
   }
@@ -145,13 +151,15 @@ const serveBinaryExfilFixture: BrowserCommand<
   return "http://127.0.0.1:" + officeTrap.fixturePort + "/bin/" + key;
 };
 
-const startOfficeExfilTrap: BrowserCommand<[]> = async (): Promise<ExfilTrapPorts> => {
-  officeTrap ??= await start();
+const startOfficeExfilTrap: BrowserCommand<[]> = async (context): Promise<ExfilTrapPorts> => {
+  const key = context.testPath ?? "";
+  const officeTrap = officeTraps.get(key) ?? (await start());
+  officeTraps.set(key, officeTrap);
   return officeTrap.ports;
 };
 
-const readOfficeExfilTrap: BrowserCommand<[]> = (): ExfilTrapReading => {
-  if (officeTrap === null) throw new Error("startOfficeExfilTrap first");
+const readOfficeExfilTrap: BrowserCommand<[]> = (context): ExfilTrapReading => {
+  const officeTrap = officeTrapOf(context);
   return {
     tcp: officeTrap.counters.tcp,
     udp: officeTrap.counters.udp,
@@ -159,17 +167,18 @@ const readOfficeExfilTrap: BrowserCommand<[]> = (): ExfilTrapReading => {
   };
 };
 
-const resetOfficeExfilTrap: BrowserCommand<[]> = (): void => {
-  if (officeTrap === null) return;
+const resetOfficeExfilTrap: BrowserCommand<[]> = (context): void => {
+  const officeTrap = officeTrapOf(context);
   officeTrap.counters.tcp = 0;
   officeTrap.counters.udp = 0;
   officeTrap.counters.lines = [];
 };
 
-const stopOfficeExfilTrap: BrowserCommand<[]> = async (): Promise<void> => {
-  const current = officeTrap;
-  officeTrap = null;
-  if (current === null) return;
+const stopOfficeExfilTrap: BrowserCommand<[]> = async (context): Promise<void> => {
+  const key = context.testPath ?? "";
+  const current = officeTraps.get(key);
+  officeTraps.delete(key);
+  if (current === undefined) return;
   for (const socket of current.sockets) socket.destroy();
   await Promise.all([
     new Promise<void>((resolve) => current.tcpServer.close(() => resolve())),

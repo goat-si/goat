@@ -1,7 +1,8 @@
+import { checkHangulFile } from "./hangulFile";
 import { prepareOffice } from "./officeArchive";
 import { isCompoundOfficeFile } from "./officeEncryptedStreams";
 import { decryptOffice } from "./officeEncryption";
-import type { OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
+import { isHangulKind, type OfficeWorkerRequest, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewUnlock } from "./previewUnlock";
 
 function reply(result: OfficeWorkerResult) {
@@ -12,6 +13,11 @@ async function handle(
   input: Exclude<OfficeWorkerRequest, { readonly type: "unlock" }>,
   password?: string,
 ) {
+  if (isHangulKind(input.kind)) {
+    await checkHangulFile(input.bytes);
+    reply({ type: input.kind, bytes: input.bytes, truncated: false, view: undefined });
+    return;
+  }
   const bytes = isCompoundOfficeFile(input.bytes)
     ? decryptOffice(input.bytes, password)
     : input.bytes;

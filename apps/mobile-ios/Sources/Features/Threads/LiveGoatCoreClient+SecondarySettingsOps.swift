@@ -165,14 +165,7 @@ extension LiveGoatCoreClient: GoatSecondarySettingsClientProtocol {
         if let includeBuiltIn { payload["includeBuiltIn"] = includeBuiltIn }
         let root = try await performEnvSettingsRPC(environmentID: environmentID, method: "rescan_global_skills", params: payload)
         let invObj = (root["globalSkills"] as? [String: Any]) ?? root
-        let skills: [GlobalSkillRecord] = ((invObj["skills"] as? [[String: Any]]) ?? []).compactMap { item in
-            guard let name = item["name"] as? String, !name.isEmpty else { return nil }
-            return GlobalSkillRecord(
-                name: name, path: (item["path"] as? String) ?? "", scope: (item["scope"] as? String) ?? "global",
-                enabled: (item["enabled"] as? Bool) ?? true, displayName: item["displayName"] as? String,
-                description: item["description"] as? String, slug: item["slug"] as? String, pluginName: item["pluginName"] as? String
-            )
-        }
+        let skills = ((invObj["skills"] as? [[String: Any]]) ?? []).compactMap { GlobalSkillRecord(wire: $0) }
         return GlobalSkillsInventorySnapshot(globalSkillsDir: (invObj["globalSkillsDir"] as? String) ?? "", skills: skills)
     }
 

@@ -624,17 +624,6 @@ internal object LiveSettingsSuiteParsers {
         )
     }
 
-    fun parseGlobalSkills(raw: String): GlobalSkillsInventoryResult {
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val payload = root.optJSONObject("globalSkills") ?: root
-        val skills = payload.optJSONArray("skills").mapObjects { s ->
-            val name = s.optString("name").ifBlank { return@mapObjects null }
-            val builtIn = s.optString("scope").equals("builtin", ignoreCase = true) || s.optBoolean("builtIn", false)
-            GlobalSkillEntry(name, s.optNullableString("description"), s.optNullableString("path"), builtIn)
-        }
-        return GlobalSkillsInventoryResult(skills)
-    }
-
     fun parseBotNotesWrite(raw: String): BotNotesWriteResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
         val obj = root.optJSONObject("notes") ?: root

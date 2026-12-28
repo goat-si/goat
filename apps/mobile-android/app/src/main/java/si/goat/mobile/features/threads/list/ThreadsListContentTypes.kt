@@ -20,6 +20,7 @@ internal enum class ThreadsListItemContentType {
     LAUNCH_GROUP_ROW,
     JOB_ROW,
     SHELF_HEADER,
+    PROJECT_HEADER,
     PAST_JOBS_ROW,
     PAGING_FOOTER,
     EMPTY_MESSAGE,
@@ -39,5 +40,7 @@ internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemC
     is ThreadListV2Entry.LaunchGroupRow -> ThreadsListItemContentType.LAUNCH_GROUP_ROW
     is ThreadListV2Entry.JobRow -> ThreadsListItemContentType.JOB_ROW
     is ThreadListV2Entry.ShelfHeader -> ThreadsListItemContentType.SHELF_HEADER
+    is ThreadListV2Entry.ProjectHeader -> ThreadsListItemContentType.PROJECT_HEADER
+    is ThreadListV2Entry.ProjectMoreRow -> ThreadsListItemContentType.PAGING_FOOTER
     is ThreadListV2Entry.PastJobsRow -> ThreadsListItemContentType.PAST_JOBS_ROW
 }

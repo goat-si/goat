@@ -561,9 +561,11 @@ macro_rules! host_frame_cards_threads {
                 updated_at: String,
             },
             /// The thread's next-prompt suggestion, or `null` when it has none any more. Live and
-            /// non-stored, latest only: the host sends it to the person's own UI sockets (never to a
-            /// peer) when it changes, and after `thread_caught_up` when the thread has one. A client
-            /// that does not know this frame type ignores it.
+            /// non-stored, latest only: the host sends it to the person's own UI sockets, and to a
+            /// peer that asked for it on its thread stream, when it changes, and after
+            /// `thread_caught_up` when the thread has one. A subscription resumed after a cursor also
+            /// gets `null` then when there is none. A client that does not know this frame type
+            /// ignores it.
             PromptSuggestion {
                 /// Forwarded origin; absent for this host.
                 #[serde(

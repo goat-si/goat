@@ -3,6 +3,7 @@
 use goat2_host_peer::cards_zstd;
 
 use super::*;
+use crate::ws::prompt_suggestion::{self, Reader};
 
 /// Most (subId, threadId) child_machines asks one thread stream is answered for; more are refused.
 pub(super) const MAX_CHILD_MACHINE_ASKS: usize = 64;
@@ -15,7 +16,8 @@ pub const MESH_CAP_UI_THREAD_FIND: &str = "ui_thread_find/1";
 pub const MESH_CAP_UI_THREAD_HISTORY_BACKFILL: &str = "ui_thread_history_backfill/1";
 
 /// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD],
-/// [MESH_CAP_UI_THREAD_FIND], and [MESH_CAP_UI_THREAD_HISTORY_BACKFILL], which only this stream honours.
+/// [MESH_CAP_UI_THREAD_FIND], [MESH_CAP_UI_THREAD_HISTORY_BACKFILL] and
+/// [MESH_CAP_UI_THREAD_PROMPT_SUGGESTIONS], which only this stream honours.
 pub fn thread_hello(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     let mut hello = hello_for_host(host);
     hello
@@ -25,6 +27,9 @@ pub fn thread_hello(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     hello
         .capabilities
         .push(MESH_CAP_UI_THREAD_HISTORY_BACKFILL.to_owned());
+    hello
+        .capabilities
+        .push(MESH_CAP_UI_THREAD_PROMPT_SUGGESTIONS.to_owned());
     hello
 }
 
@@ -118,6 +123,8 @@ pub(super) async fn thread_peer_connection(
     // Perf-R6d: set once the viewer sent the opt-in (compression); a viewer that never does gets
     // text frames only.
     let mut compress = false;
+    // Set by the viewer's opt-in ([prompt_suggestion]): a viewer from before it would end its relay on the frame.
+    let mut reader = Reader::Peer { suggestions: false };
     let mut last_seen = Instant::now();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
@@ -137,6 +144,7 @@ pub(super) async fn thread_peer_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) if compression::is_opt_in(&text) => compress = true,
+                    Message::Text(text) if prompt_suggestion::is_opt_in(&text) => reader = Reader::Peer { suggestions: true },
                     // A peer showing one of this host's threads asks for every machine the thread
                     // launched children on (MESH_CAP_UI_THREAD_CHILD_MACHINES; this connection already
                     // holds ReadThreads). Peer-only: a UI connection never sends or receives it.
@@ -173,7 +181,7 @@ pub(super) async fn thread_peer_connection(
                             let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
                             let coalesce = crate::ws::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
-                                crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, false).await
+                                crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, reader).await
                             });
                             subs.insert(sub_id, crate::ws::Sub::new(handle, Some(resync_tx), live));
                         }

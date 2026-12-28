@@ -1,127 +1,8 @@
 import Foundation
 import SwiftUI
-
-/// Normalized skill entry shared across `$` (`ComposerSkillMenu`), `@skill:` (`ComposerMentionMenu`),
-/// and `/skill:` (`ComposerSlashMenu`).
-public struct ComposerSkillEntry: Identifiable, Sendable, Equatable, Hashable {
-    public var id: String { "skill:\(name.lowercased())" }
-    public let name: String
-    public let displayName: String
-    public let description: String?
-    public let scope: String
-    public let path: String
-    public let enabled: Bool
-    public let userInvocable: Bool
-    public let pluginName: String?
-
-    public init(
-        name: String,
-        displayName: String? = nil,
-        description: String? = nil,
-        scope: String = "global",
-        path: String = "",
-        enabled: Bool = true,
-        userInvocable: Bool = true,
-        pluginName: String? = nil
-    ) {
-        self.name = name
-        self.displayName = (displayName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? displayName!.trimmingCharacters(in: .whitespacesAndNewlines)
-            : name
-        self.description = description?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.scope = scope
-        self.path = path
-        self.enabled = enabled
-        self.userInvocable = userInvocable
-        self.pluginName = pluginName
-    }
-
-    public var isMenuEligible: Bool {
-        enabled && userInvocable && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    /// Canonical GOAT built-in provider skills (`packages/client-runtime/src/providerSkills.ts`).
-    /// Appended after user/global/provider skills so any same-named custom skill wins.
-    public static let builtInProviderSkills: [ComposerSkillEntry] = [
-        ComposerSkillEntry(
-            name: "goat-discipline",
-            displayName: "GOAT Discipline",
-            description: "Classify work, prove before claiming, and verify before completion",
-            scope: "builtin",
-            path: "goat:builtin/goat-discipline"
-        ),
-        ComposerSkillEntry(
-            name: "browser",
-            displayName: "Browser",
-            description: "Inspect and operate web pages in GOAT's built-in browser",
-            scope: "builtin",
-            path: "goat:builtin/browser"
-        ),
-        ComposerSkillEntry(
-            name: "computer-use",
-            displayName: "Computer Use",
-            description: "See and operate native desktop apps on this computer",
-            scope: "builtin",
-            path: "goat:builtin/computer-use"
-        ),
-        ComposerSkillEntry(
-            name: "phone-use",
-            displayName: "Phone Use",
-            description: "See and operate a connected iOS Simulator or Android device",
-            scope: "builtin",
-            path: "goat:builtin/phone-use"
-        ),
-    ]
-
-    /// GOAT writes the descriptions of its own skills. Any other description stays as its author wrote it.
-    func localizedDescription(locale: Locale = GoatL10n.activeLocale) -> String? {
-        guard path.hasPrefix("goat:builtin/") else { return description }
-        return switch description {
-        case "Classify work, prove before claiming, and verify before completion":
-            GoatL10n.sourceText("Classify work, prove before claiming, and verify before completion", locale: locale)
-        case "Inspect and operate web pages in GOAT's built-in browser":
-            GoatL10n.sourceText("Inspect and operate web pages in GOAT's built-in browser", locale: locale)
-        case "See and operate native desktop apps on this computer":
-            GoatL10n.sourceText("See and operate native desktop apps on this computer", locale: locale)
-        case "See and operate a connected iOS Simulator or Android device":
-            GoatL10n.sourceText("See and operate a connected iOS Simulator or Android device", locale: locale)
-        default: description
-        }
-    }
-
-    public func localizedScopeBadge(locale: Locale = GoatL10n.activeLocale) -> String? {
-        switch scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "builtin": return GoatL10n.sourceText("Built-in", locale: locale)
-        case "goat": return "GOAT"
-        case "repo", "repository": return GoatL10n.sourceText("Repo", locale: locale)
-        case "project", "workspace", "local": return GoatL10n.sourceText("Project", locale: locale)
-        case "global", "user", "personal": return GoatL10n.sourceText("Global", locale: locale)
-        case "system": return GoatL10n.sourceText("System", locale: locale)
-        default: return nil
-        }
-    }
-
-    public func triggerCandidate(locale: Locale = GoatL10n.activeLocale) -> ComposerTriggerCandidate {
-        var aliases: [String] = []
-        if displayName.lowercased() != name.lowercased() {
-            aliases.append(displayName)
-        }
-        if let pluginName, !pluginName.isEmpty {
-            aliases.append(pluginName)
-        }
-        let description = localizedDescription(locale: locale)
-        return ComposerTriggerCandidate(
-            id: "skill:\(name)",
-            kind: .skill,
-            title: name,
-            subtitle: description?.isEmpty == false ? description : nil,
-            symbol: "cube",
-            aliases: aliases,
-            action: .insert("$\(name)"),
-            trailingBadge: localizedScopeBadge(locale: locale)
-        )
-    }
-}
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// 30-second TTL skill catalog cache (`apps/web/src/composerSkillCatalogFeed.ts:10`) merging
 /// `rescanGlobalSkills`, `HostFrame::Providers` skills, and built-in provider skills.
@@ -181,59 +62,23 @@ public final class ComposerSkillCatalogCache {
         )
     }
 
-    public static func mergeSkills(
+    public nonisolated static func mergeSkills(
         globalSkills: [GlobalSkillRecord],
         providerSkills: [LiveProviderSkillRecord],
         includeBuiltIns: Bool = true
     ) -> [ComposerSkillEntry] {
-        var combined: [ComposerSkillEntry] = []
-        combined.reserveCapacity(globalSkills.count + providerSkills.count + ComposerSkillEntry.builtInProviderSkills.count)
-
-        for record in globalSkills {
-            let entry = ComposerSkillEntry(
-                name: record.name,
-                displayName: record.displayName,
-                description: record.description,
-                scope: record.scope,
-                path: record.path,
-                enabled: record.enabled,
-                userInvocable: true,
-                pluginName: record.pluginName
-            )
-            if entry.isMenuEligible {
-                combined.append(entry)
-            }
+        let own = globalSkills.map { ComposerSkillEntry($0) }
+        let turnedOff = Dictionary(grouping: own.filter { !$0.isMenuEligible }, by: { $0.name.lowercased() })
+        let listed = providerSkills.map { ComposerSkillEntry($0) }.filter { skill in
+            guard skill.isMenuEligible else { return false }
+            // A skill turned off on the computer hides the copies of the providers. The shared ranking knows which ones are copies.
+            guard let off = turnedOff[skill.name.lowercased()] else { return true }
+            return !composerRankSkillMenu(query: "", skills: (off + [skill]).map(\.rankInput), context: .none).isEmpty
         }
-
-        for record in providerSkills {
-            let entry = ComposerSkillEntry(
-                name: record.name,
-                displayName: record.displayName,
-                description: record.shortDescription ?? record.description,
-                scope: record.scope ?? "project",
-                path: record.path,
-                enabled: record.enabled,
-                userInvocable: record.userInvocable
-            )
-            if entry.isMenuEligible {
-                combined.append(entry)
-            }
-        }
-
-        if includeBuiltIns {
-            combined.append(contentsOf: ComposerSkillEntry.builtInProviderSkills)
-        }
-
-        var seen = Set<String>()
-        var deduped: [ComposerSkillEntry] = []
-        deduped.reserveCapacity(combined.count)
-        for skill in combined {
-            let normalized = skill.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if seen.insert(normalized).inserted {
-                deduped.append(skill)
-            }
-        }
-        return deduped
+        let combined = own.filter(\.isMenuEligible) + listed
+        guard includeBuiltIns else { return combined }
+        let names = Set((own + listed).map { $0.name.lowercased() })
+        return combined + ComposerSkillEntry.builtInProviderSkills.filter { !names.contains($0.name) }
     }
 
     public func invalidate(environmentID: String? = nil) {
@@ -260,8 +105,15 @@ public enum ComposerSkillMenuLogic {
         skills: [ComposerSkillEntry],
         locale: Locale = GoatL10n.activeLocale
     ) -> [ComposerTriggerRow] {
-        let candidates = skills.filter(\.isMenuEligible).map { $0.triggerCandidate(locale: locale) }
-        return rankComposerTriggerRows(trigger: trigger, candidates: candidates)
+        rows(trigger: trigger, skills: skills, place: .none, locale: locale)
+    }
+
+    static func rows(
+        trigger: ComposerTrigger, skills: [ComposerSkillEntry], place: FfiSkillRankContext, locale: Locale
+    ) -> [ComposerTriggerRow] {
+        ComposerSkillZones.rows(
+            query: trigger.query, candidates: skills.map { $0.triggerCandidate(locale: locale) }, place: place, locale: locale
+        )
     }
 
     public static func emptyMessage(
@@ -394,6 +246,7 @@ struct ComposerSkillMenu: View {
                 let rows = ComposerSkillMenuLogic.rows(
                     trigger: trigger,
                     skills: catalog.skills,
+                    place: ComposerMentionPicks.shared.place(driver: viewModel.resolvedThreadProviderDriver),
                     locale: locale
                 )
                 ComposerTriggerMenuView(
@@ -407,6 +260,7 @@ struct ComposerSkillMenu: View {
                     ),
                     errorMessage: rows.isEmpty ? nil : catalog.errorMessage,
                     onSelect: { row in
+                        ComposerMentionPicks.shared.record(row)
                         let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                         onApply(applied.text, applied.cursorUTF16)
                     },

@@ -183,6 +183,9 @@ Measured on the same Mac without the unwind flags, by giving the script a false 
 
 ## Time against the job limit
 
+Corrected on 2026-12-29: the times below were too high. The first Nightly took 42.8 minutes and not up to 86. See "First Nightly".
+The table stays as the record of what the limits were based on.
+
 The macOS job may take 200 minutes with this change, and 120 before it (#7548). The last six successful nightlies took 29 to 45
 minutes. In three of them the release Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
 to be equal. The table multiplies this Mac's slowest times by 2.3, which is a cautious estimate and no measurement:
@@ -226,11 +229,38 @@ Two read-only rounds on 2026-12-27, each with one blocking finding. Both are fix
 
 The coordinator read the second fix afterwards and asked for no change. NOT RUN: a real cancelled GitHub job.
 
+## First Nightly
+
+Observed on 2026-12-28 in release run 52312937399, `goat2-v0.1.1-nightly.20261228.2` at `14b7f8f9d9a6`, on the release Mac (64 GB). Compared
+with `goat2-v0.1.1-nightly.20261228.1` at `5d306c832f82`, the last one with thin LTO:
+
+| | 20261228.1, thin | 20261228.2, fat |
+|---|---:|---:|
+| goat2-host, bytes | 303,801,728 | 186,307,968 |
+| goat2, bytes | 36,473,216 | 30,178,048 |
+| Host archive `goat2-host-darwin-arm64.tar.gz`, bytes | 153,792,246 | 121,820,955 |
+| Step "Build signed macOS application", seconds | 833 | 1,804 |
+| Whole job, minutes | 24.7 | 42.8 of 200 |
+
+- The first cargo step took 524 s and the host step 1,129 s. The form was fat, with no wait and no fallback.
+- Memory pressure: level 1 before both steps, 2 at most, swap grew by 0 MB, lowest free share 32%. No limit triggered.
+- `check-host-dsym.sh` passed, `__eh_frame` has 54,804 bytes, and the symbol archive has 181.9 MB. The host is at 93.2% of its ceiling.
+- The app was signed with the Developer ID and notarized, and the release check passed all 275 points.
+
+What the estimates got wrong:
+
+- Time. The release Mac was assumed to take 2.3 times as long as the measuring Mac. Against the slowest run here (500 s and 970 s) it took
+  1.05 times as long for the first step and 1.16 times for the host step. The factor came from older nightlies whose cargo step took 23 to
+  26 minutes. In 20261228.1 that step took 11.3, so the state of the compiler cache or other work on that Mac is the likely reason. A
+  nightly with a cold cache can still be slower than this one.
+- The 46 minutes kept free for the fallback rest on the same factor (2.4) and are probably too cautious. They stay as they are.
+- Level 2 for a moment was no surprise. The build at `6c54c2c145ef` above had touched it too.
+
 ## Open
 
 - The build of the final commit, on `goat2` with #7585 and #7587, is in the text of the pull request.
-- NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
+- NOT RUN: a Stable build with fat LTO. The build on the release Mac, signing and notarization ran in the first Nightly.
 - `sample` and the debugger check of the ONNX exception passed on the fat host of `b647ab1ddfa`, as reported by another lane on another Mac.
-- NOT RUN: the whole `build-dev-app.sh` with packaging, and a real stop under memory pressure. The tests cover the
-  stop with fake tools. The job start time was not read in a real GitHub job.
+- NOT RUN: a real stop or fallback under memory pressure. The tests cover both with fake tools. The first Nightly did not need the
+  job start time, so it was not read in a real GitHub job yet.
 - NOT RUN: `build-mac-host.test.ts` on Linux, where CI runs it.

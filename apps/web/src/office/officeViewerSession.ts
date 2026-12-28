@@ -1,10 +1,6 @@
 import "~/i18n/groups/office";
 import { webT } from "~/timeline/webI18n";
-import {
-  OFFICE_PREVIEW_MAX_BYTES,
-  type OfficeWorkerResult,
-  type OpenXmlKind,
-} from "./officePreviewProtocol";
+import { previewMaxBytes, type DocumentKind, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { PreviewError, previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 import { readBoundedDocument } from "./readBoundedDocument";
@@ -22,7 +18,7 @@ export interface OpenXmlSessionSnapshot {
 
 export interface OpenXmlSessionDeps {
   readonly src: string;
-  readonly kind: OpenXmlKind;
+  readonly kind: DocumentKind;
   readonly sizeBytes?: number | undefined;
   readonly allowLargeFile: boolean;
 }
@@ -34,6 +30,9 @@ export interface OpenXmlSession {
   setDetails(details: string): void;
   failRender(cause: unknown): void;
 }
+
+/** A download that brings nothing for this long has stopped. */
+const DOWNLOAD_STALL_MS = 30_000;
 
 export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {
   let snapshot: OpenXmlSessionSnapshot = {
@@ -132,8 +131,9 @@ export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {
     void readBoundedDocument(
       deps.src,
       activeController.signal,
-      deps.allowLargeFile ? Infinity : OFFICE_PREVIEW_MAX_BYTES,
-      { sizeBytes: deps.sizeBytes },
+      previewMaxBytes(deps.kind, deps.allowLargeFile),
+      // "Load anyway" may take as long as data keeps arriving. Otherwise the 30 seconds above cover the download too.
+      { sizeBytes: deps.sizeBytes, ...(deps.allowLargeFile ? { stallMs: DOWNLOAD_STALL_MS } : {}) },
     )
       .then((bytes) => {
         if (activeController.signal.aborted || worker !== activeWorker) return;
