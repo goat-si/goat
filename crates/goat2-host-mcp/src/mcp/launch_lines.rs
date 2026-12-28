@@ -74,15 +74,15 @@ pub async fn pause_until(at: Instant, rx: &mut broadcast::Receiver<Arc<LogLine>>
 }
 
 /// The lines after `after` that the watcher of `id` missed. A failed read is tried again after `backoff`: going on
-/// without the lines would lose a run end. A damaged log stays damaged, so its watcher goes on with the lines that still
-/// come. None: the thread was deleted.
+/// without the lines would lose a run end. A damaged log stays damaged and that of a deleted thread is gone, so their
+/// watchers get nothing here and go on with the lines still in `rx`.
 pub async fn read_missed(
     store: &Arc<dyn ThreadStore>,
     id: &ThreadId,
     after: u64,
     rx: &broadcast::Receiver<Arc<LogLine>>,
     backoff: impl Fn(usize) -> Duration,
-) -> Option<Vec<LogLine>> {
+) -> Vec<LogLine> {
     let (store, thread) = (store.clone(), id.clone());
     let read = move || {
         store.read_after(&thread, after).map_err(|err| match err {
@@ -100,14 +100,19 @@ async fn retried(
     rx: &broadcast::Receiver<Arc<LogLine>>,
     backoff: impl Fn(usize) -> Duration,
     read: impl Fn() -> Result<Vec<LogLine>, StoreError> + Clone + Send + 'static,
-) -> Option<Vec<LogLine>> {
+) -> Vec<LogLine> {
     use StoreError as E;
-    for attempt in 0.. {
+    let mut attempt = 0;
+    loop {
         match tokio::task::spawn_blocking(read.clone()).await {
-            Ok(Ok(lines)) => return Some(lines),
+            Ok(Ok(lines)) => return lines,
             Ok(Err(err @ (E::CorruptLog { .. } | E::UnsupportedEvent { .. } | E::Json(_)))) => {
                 tracing::warn!(thread = %id, %err, "a launched thread's log is damaged: a wake may be missing");
-                return Some(Vec::new());
+                return Vec::new();
+            }
+            Ok(Err(E::Io(err))) if err.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(thread = %id, %err, "a launched thread's log is gone: a wake may be missing");
+                return Vec::new();
             }
             Ok(Err(err)) if attempt == 0 => {
                 tracing::warn!(thread = %id, %err, "a launched thread's log could not be read, trying again");
@@ -115,15 +120,15 @@ async fn retried(
             Ok(Err(_)) => {}
             Err(err) => {
                 tracing::warn!(thread = %id, %err, "the read of a launched thread's log stopped");
-                return Some(Vec::new());
+                return Vec::new();
             }
         }
         tokio::time::sleep(backoff(attempt)).await;
         if rx.is_closed() {
-            break;
+            return Vec::new();
         }
+        attempt += 1;
     }
-    None
 }
 
 #[cfg(test)]
@@ -184,7 +189,7 @@ mod tests {
     async fn a_failed_read_is_tried_again_until_the_thread_is_deleted() {
         let all = LaunchLines::default();
         let id = ThreadId::new("a");
-        let rx = all.watch(&id);
+        let mut rx = all.watch(&id);
         let backoff = |attempt| Duration::from_secs(1u64 << attempt);
         let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = tries.clone();
@@ -193,12 +198,16 @@ mod tests {
             _ => Ok(lines(4..=5)),
         };
         let started = Instant::now();
-        let got = retried(&id, &rx, backoff, read).await.unwrap();
+        let got = retried(&id, &rx, backoff, read).await;
         assert_eq!((got.len(), started.elapsed().as_secs()), (2, 3));
 
+        // The run end of a deletion is still there for the watcher.
+        all.send(&id, &lines(9..=9));
         all.forget(&id);
         let gone = || Err(StoreError::ThreadMissing("a".into()));
-        assert!(retried(&id, &rx, backoff, gone).await.is_none());
+        assert!(retried(&id, &rx, backoff, gone).await.is_empty());
+        assert_eq!(rx.try_recv().unwrap().seq, 9);
+        assert_eq!(rx.try_recv().unwrap_err(), TryRecvError::Closed);
     }
 
     /// The store finds the damage in a read of its own, or knew of it, or a read failed for another reason before.
@@ -218,18 +227,25 @@ mod tests {
         store.create(&id, created.unwrap()).unwrap();
         let event = || LogEvent::GoalUpdated(GoalUpdated { goal: None });
         store.append(&id, vec![event()]).unwrap();
-        std::fs::write(log_file(dir.path()), b"").unwrap();
+        let log = log_file(dir.path());
+        let away = log.with_extension("away");
 
         let all = LaunchLines::default();
         let mut rx = all.watch(&id);
         all.send(&id, &lines(9..=9));
         let long = |_| Duration::from_secs(600);
-        for state in ["found now", "known"] {
+        for state in ["gone", "found now", "known"] {
+            match state {
+                "gone" => std::fs::rename(&log, &away).unwrap(),
+                "found now" => std::fs::write(&log, b"").unwrap(),
+                _ => {
+                    let read = store.read_after(&id, 0);
+                    assert!(matches!(read, Err(StoreError::ThreadMissing(_))));
+                }
+            }
             let missed = read_missed(&store, &id, 0, &rx, long);
             let got = tokio::time::timeout(Duration::from_secs(10), missed).await;
-            assert!(got.expect(state).unwrap().is_empty());
-            let read = store.read_after(&id, 0);
-            assert!(matches!(read, Err(StoreError::ThreadMissing(_))));
+            assert!(got.expect(state).is_empty());
         }
 
         let tries = std::sync::atomic::AtomicUsize::new(0);
@@ -239,7 +255,7 @@ mod tests {
             _ => Err(known.card_checked(&ThreadId::new("a")).unwrap_err()),
         };
         let got = retried(&id, &rx, |_| Duration::from_millis(1), read).await;
-        assert!(got.unwrap().is_empty());
+        assert!(got.is_empty());
         assert_eq!(rx.try_recv().unwrap().seq, 9);
     }
 

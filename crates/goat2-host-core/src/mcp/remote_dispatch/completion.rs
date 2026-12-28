@@ -39,10 +39,7 @@ pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding)
             let lines = if catch_up {
                 catch_up = false;
                 let store = &watched_host.inner.store;
-                match read_missed(store, &watched_tid, last_seq, &rx, local_wake_backoff).await {
-                    Some(lines) => lines,
-                    None => return,
-                }
+                read_missed(store, &watched_tid, last_seq, &rx, local_wake_backoff).await
             } else {
                 let wait = recheck_after(&watched_host, &watched_tid);
                 match tokio::time::timeout(wait, rx.recv()).await {
@@ -475,10 +472,7 @@ pub fn spawn_local_completion_watcher(
                 }
                 catch_up = false;
                 let store = &watched_host.inner.store;
-                match read_missed(store, &watched, last_seq, &rx, local_wake_backoff).await {
-                    Some(lines) => lines,
-                    None => return,
-                }
+                read_missed(store, &watched, last_seq, &rx, local_wake_backoff).await
             } else {
                 let wait = match held_retry_at {
                     Some(at) => at.saturating_duration_since(tokio::time::Instant::now()),
