@@ -2,7 +2,7 @@
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
 import "../i18n/groups/providers.ts";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -14,6 +14,7 @@ import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Togg
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { accountsOf, isPaused } from "./accounts.ts";
 import { editLanded, moveEdits, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused, type AccountEdit, type ShownEdit } from "./accountChanges.ts";
+import { holdDeleteFocus, settleDeleteFocus } from "./providerFocus.ts";
 import { AccountCardList, type AccountCardActions } from "./AccountCardList.tsx";
 import { heldStatus } from "./accountHealth.tsx";
 import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
@@ -87,27 +88,53 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     if (shown.enabled) await call("goat2.setProviderInstance", wireInstance(shown, { enabled: false }));
     onRemoved(e.instanceId);
   });
-  const deleteInstance = () => act.run("delete", async () => {
+  const asking = useRef(false);
+  /** Deletes the provider on the page or an account from its card. The question comes before the page turns busy: a busy
+   * page disables the pressed button, and Cancel could not give the focus back to it. */
+  const deleteInstance = async (x: ServerProviderEntry) => {
+    if (asking.current) return;
+    asking.current = true;
+    const registryAgent = x.driver === "acpRegistry";
+    // An account without a name of its own is asked about by its number, never as the whole provider.
+    const name = registryAgent || titleParts(x).account ? title(x) : t.name + " · " + nameOf(x);
+    const pressed = document.activeElement;
     const confirmed = await confirmDialog(
-      tr(e.driver === "acpRegistry" ? "providers.detail.deleteConfirmAgent" : "providers.detail.deleteConfirmAccount", { name: title(e) }),
+      tr(registryAgent ? "providers.detail.deleteConfirmAgent" : "providers.detail.deleteConfirmAccount", { name }),
       { variant: "destructive", initialFocus: "cancel" },
-    );
+    ).finally(() => { asking.current = false; });
     if (!confirmed) return;
-    await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: e.instanceId });
-    // GOAT 1 (ProviderSettingsPanel.tsx deleteInstance): a registry agent's downloaded binary goes with its entry; the
-    // host keeps it while another agent still uses it. The entry is gone either way, so a failure only warns.
-    if (e.driver === "acpRegistry" && e.acpAgentId && !e.config?.includes("commandPath")) {
-      await call("server.uninstallAcpRegistryManagedBinary", { agentId: e.acpAgentId }).catch((error: unknown) => {
-        projectSettingsToast("warning", tr("providers.detail.binaryLeft"), error instanceof Error ? error.message : undefined);
-      });
+    await act.run("delete", async () => {
+      await deleteOnHost(x.instanceId, pressed);
+      // GOAT 1 (ProviderSettingsPanel.tsx deleteInstance): a registry agent's downloaded binary goes with its entry; the
+      // host keeps it while another agent still uses it. The entry is gone either way, so a failure only warns.
+      if (registryAgent && x.acpAgentId && !x.config?.includes("commandPath")) {
+        await call("server.uninstallAcpRegistryManagedBinary", { agentId: x.acpAgentId }).catch((error: unknown) => {
+          projectSettingsToast("warning", tr("providers.detail.binaryLeft"), error instanceof Error ? error.message : undefined);
+        });
+      }
+      if (onDeleted) onDeleted(x.instanceId);
+      else onKeptOff(x.instanceId, false);
+    });
+  };
+  /** The host may send its list before or after its answer, so the page is told first where the focus goes. */
+  const deleteOnHost = async (id: string, pressed: Element | null) => {
+    const at = accounts.findIndex((x) => x.instanceId === id);
+    const near = id === e.instanceId ? [] : [...accounts.slice(at + 1), ...accounts.slice(0, at).reverse()];
+    const focus = holdDeleteFocus(id, near.map((x) => x.instanceId), pressed);
+    try {
+      await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id });
+    } catch (error) {
+      focus.refused();
+      throw error;
     }
-    if (onDeleted) onDeleted(e.instanceId);
-    else onKeptOff(e.instanceId, false);
-  });
+  };
   const refresh = () => act.run("refresh", async () => { await call("server.refreshProviders", { instanceId: e.instanceId }); });
+  const page = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [adding, setAdding] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
+  // An open sign-out dialog keeps the focus until it closes.
+  useEffect(() => { if (signingOut === null) settleDeleteFocus(page.current, entries); }, [entries, act.busy, signingOut]);
   // Rename and Pause show at once: an edit stays on screen until the host's list answers it, or goes when it is refused.
   const [edits, setEdits] = useState<ReadonlyMap<string, ShownEdit>>(() => new Map());
   const latestEntries = useLatestRef(entries);
@@ -182,11 +209,12 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       if (!several && !paused) heading.current?.focus();
     },
     onSignOut: (id) => { act.setError(null); setSigningOut(id); },
+    onDelete: (id) => { const x = account(id); if (x) void deleteInstance(x); },
   };
   const leaveAccount = async (id: string, how: "logout" | "delete") => {
     const done = await act.run(how, async () => {
       if (how === "logout") { await call("providerAuth.logout", { instanceId: id }); return; }
-      await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id });
+      await deleteOnHost(id, null);
       if (onDeleted) onDeleted(id);
       else onKeptOff(id, false);
     });
@@ -198,7 +226,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const cancelInstall = () => act.run("install-cancel", () => call("providerInstall.cancel", { instanceId: e.instanceId, operationId: e.install?.operationId ?? "" }));
 
   return (
-    <div data-provider-detail={e.instanceId} data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
+    <div ref={page} data-provider-detail={e.instanceId} data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
@@ -216,7 +244,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
             {checking ? tr("providers.action.checking") : tr("providers.action.check")}
           </Button>
           {isDeletable ? (
-            <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance()}>
+            <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance(account(e.instanceId) ?? e)}>
               <TrashIcon />
               {deleting ? tr("providers.action.deleting") : e.driver === "acpRegistry" ? tr("providers.detail.deleteAgent") : tr("providers.detail.deleteAccount")}
             </Button>

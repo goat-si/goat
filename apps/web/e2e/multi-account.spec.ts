@@ -260,6 +260,69 @@ for (const [scheme, lang] of [["light", "en"], ["dark", "en"], ["light", "ko"]] 
   });
 }
 
+for (const scheme of ["light", "dark"] as const) for (const width of [1440, 390]) {
+  test(`a card deletes its own account and keeps the keyboard focus (${scheme}, ${width})`, async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    await page.setViewportSize({ width, height: 900 });
+    const main = page.locator("[data-providers-main]");
+    const card = main.locator('[data-account-card="codex-2"]');
+    const ask = page.getByRole("alertdialog");
+    await card.locator("[data-account-name]").click();
+    await expect(page.locator('[data-provider-detail="codex-2"]')).toBeVisible();
+    // Off, the account counts as signed out: before, its card held Resume alone.
+    await main.locator('[data-provider-detail] [role="switch"]').first().click();
+    await expect(card.locator("[data-account-actions] button")).toHaveText(["Resume", "Delete"]);
+    await expect(main.locator('[data-account-card="codex"]').getByRole("button", { name: /^Delete/ })).toHaveCount(0);
+    expect(await main.locator("[data-account-cards]").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    await page.mouse.move(5, 5);
+    await main.locator("[data-account-cards]").screenshot({ path: `${SHOTS}/card-delete-${scheme}-${width}.png` });
+
+    const remove = card.getByRole("button", { name: "Delete Work" });
+    await remove.press("Enter");
+    await expect(ask).toContainText("Delete Codex · Work?");
+    await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.screenshot({ path: `${SHOTS}/card-delete-ask-${scheme}-${width}.png` });
+    await page.keyboard.press("Escape");
+    await expect(ask).toHaveCount(0);
+    await expect(remove).toBeFocused();
+    expect(await sent(page, "delete_provider_instance")).toEqual([]);
+
+    // The account on the page: the provider's next account takes over, and its heading says so.
+    await remove.click();
+    await ask.getByRole("button", { name: "Confirm" }).click();
+    await expect(page.locator('[data-provider-detail="codex"]')).toBeVisible();
+    await expect(ask).toHaveCount(0);
+    await expect(main.getByRole("heading", { level: 1 })).toBeFocused();
+    expect(await sent(page, "delete_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-2" })]);
+  });
+}
+
+test("deleting another account's card keeps the page and moves the focus to the nearest card", async ({ page }) => {
+  await open(page, "1PBB-2", "light");
+  const main = page.locator("[data-providers-main]");
+  const ask = page.getByRole("alertdialog");
+  await page.evaluate(() => { window.open = () => null; });
+  await main.getByRole("button", { name: "Add another account" }).click();
+  await page.getByLabel("Account name (optional)").fill("Side");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Sign in to Side" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as Win).__goat2FakeProviders.completeAuth("codex-3", "side@example.com"));
+  await page.getByRole("button", { name: "Done" }).click();
+  await main.locator('[data-account-card="codex"] [data-account-name]').click();
+  await main.getByRole("button", { name: "Delete Side" }).click();
+  await ask.getByRole("button", { name: "Confirm" }).click();
+  await expect(main.locator("[data-account-card]")).toHaveCount(2);
+  await expect(ask).toHaveCount(0);
+  await expect(page.locator('[data-provider-detail="codex"]')).toBeVisible();
+  await expect(main.locator('[data-account-card="codex-2"] [data-account-name]')).toBeFocused();
+  // The sign-out dialog's own Delete account ends the same way.
+  await main.getByRole("button", { name: "Sign out of Work only" }).click();
+  await ask.getByRole("button", { name: "Delete account" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(main.locator("[data-account-card]")).toHaveCount(0);
+  await expect(main.getByRole("heading", { level: 1 })).toBeFocused();
+});
+
 test("the account cards and dialogs hold Korean text in a narrow window", async ({ page }) => {
   await open(page, "1PBB-2", "light");
   await page.evaluate(() => { document.documentElement.lang = "ko"; });

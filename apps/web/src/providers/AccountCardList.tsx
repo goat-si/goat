@@ -26,6 +26,8 @@ export interface AccountCardActions {
   readonly onRename: (instanceId: string, name: string) => void;
   readonly onPause: (instanceId: string, paused: boolean) => void;
   readonly onSignOut: (instanceId: string) => void;
+  /** Asks first. Only an added account has it: the host never deletes the built-in one. */
+  readonly onDelete: (instanceId: string) => void;
 }
 
 export function AccountCardList({ accounts, view, current, now, busy, actions }: {
@@ -143,6 +145,7 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
           {t(paused ? "providers.account.resume" : "providers.account.pause")}
         </Button>
         {signedIn && auth.canLogout ? <Button disabled={busy} label={t("providers.account.signOutOnly", { account })} onClick={() => actions.onSignOut(e.instanceId)}>{namedByAddress ? t("providers.auth.signOut") : t("providers.account.signOutOnly", { account })}</Button> : null}
+        {e.instanceId === e.driver ? null : <Button danger actionId="delete-account" disabled={busy} label={t("providers.account.deleteAria", { account })} onClick={() => actions.onDelete(e.instanceId)}>{t("providers.account.delete")}</Button>}
       </div>
     </li>
   );
