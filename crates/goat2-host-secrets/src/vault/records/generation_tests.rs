@@ -382,6 +382,11 @@ fn nothing_is_sealed_under_a_key_that_is_still_staged() {
     };
     assert!(!sealed(&place), "a value was sealed under a staged key");
     *refuse.lock().unwrap() = None;
+    // Stopped right after a value was sealed: the key had left the list before that.
+    stop_at("value-replaced", 0);
+    assert!(place.staged());
+    assert_eq!(add(&place.open(), "NEVER"), Err(VaultError::Storage));
+    assert!(!place.staged(), "a value was sealed under a staged key");
 
     // Once the vault holds a value its key is off the list, so a new vault at the same path cannot cost it the key.
     add(&place.open(), "KEPT").unwrap();
