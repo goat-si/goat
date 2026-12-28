@@ -252,6 +252,23 @@ fn remap_under_bind_os(
     path_from_unix_bytes(out).ok()
 }
 
+#[cfg(target_os = "linux")]
+fn remap_mount_alias(lex: &Path, source: &Path, target: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if target.starts_with(source) {
+        return None;
+    }
+    let root = std::fs::metadata(source).ok()?;
+    for parent in target.ancestors() {
+        if let Ok(meta) = std::fs::metadata(parent)
+            && (meta.dev(), meta.ino()) == (root.dev(), root.ino())
+        {
+            return remap_under_bind_os(lex, parent, target);
+        }
+    }
+    None
+}
+
 fn push_os(args: &mut Vec<OsString>, val: impl AsRef<OsStr>) {
     args.push(val.as_ref().to_os_string());
 }
@@ -473,6 +490,40 @@ pub fn build_bwrap_plan_for_homes_with_options(
             .map(|m| (m.lexical.clone(), m.canonical.clone()))
             .collect();
 
+        // A bind destination may itself be a symlink on the host. Verify
+        // the parent actually serving that mount rather than walking the link.
+        let backing = |dest: &Path| {
+            all_parent_binds
+                .iter()
+                .rev()
+                .find_map(|(lex, source)| remap_under_bind_os(source, lex, dest))
+                .unwrap_or_else(|| dest.to_owned())
+        };
+
+        // A single object can be visible at several mount destinations, even
+        // when its lexical path already matches a different bind.
+        let destinations = |path: &Path, canonical: &Path| {
+            let mut found = BTreeSet::new();
+            for (lex, source) in &all_parent_binds {
+                if path.starts_with(lex) {
+                    found.insert(path.to_owned());
+                }
+                if let Some(mapped) = remap_under_bind_os(lex, source, canonical) {
+                    found.insert(mapped);
+                }
+                // A host bind mount has its own canonical path but shares
+                // device and inode with the original directory.
+                #[cfg(target_os = "linux")]
+                if let Some(mapped) = remap_mount_alias(lex, source, canonical) {
+                    found.insert(mapped);
+                }
+                if source.starts_with(canonical) {
+                    found.insert(lex.clone());
+                }
+            }
+            found
+        };
+
         for home in homes {
             if !is_unix_absolute(home) {
                 continue;
@@ -488,16 +539,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
                 for target in unix_credential_targets_for_home_os(home_variant, false) {
                     let target_path = target.path;
                     let target_canon = canonical_unix_or_lexical_os(&target_path);
-                    let mut bound_destinations: Vec<PathBuf> = Vec::new();
-                    for (bind_lex, bind_canon) in &all_parent_binds {
-                        if path_is_same_or_under_os(bind_lex, &target_path) {
-                            bound_destinations.push(target_path.clone());
-                        } else if let Some(remapped) =
-                            remap_under_bind_os(bind_lex, bind_canon, &target_canon)
-                        {
-                            bound_destinations.push(remapped);
-                        }
-                    }
+                    let bound_destinations = destinations(&target_path, &target_canon);
                     if bound_destinations.is_empty() {
                         continue;
                     }
@@ -527,7 +569,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
 
         if existing_only {
             for file in &masked_files {
-                let _ = file_mask_cache.insert_or_verify(file.clone())?;
+                let _ = file_mask_cache.insert_or_verify(backing(file))?;
             }
         }
 
@@ -538,20 +580,48 @@ pub fn build_bwrap_plan_for_homes_with_options(
                 continue;
             }
             let norm = normalize_unix_path_os("masked_paths", extra)?;
-            if existing_only && !norm.exists() {
-                continue;
-            }
-            let is_dir = bytes.ends_with(b"/") || norm.is_dir();
-            if is_dir {
-                if seen_dir_masks.insert(norm.clone()) {
-                    explicit_masked_dirs.push(norm);
+            let canonical = canonicalize_unix_os_path("masked_paths", &norm)?;
+            let missing = match norm.try_exists() {
+                Ok(found) => !found,
+                Err(source) => {
+                    return Err(SandboxError::Io {
+                        stage: "linux_bwrap_mask_stat",
+                        source,
+                    });
                 }
-            } else {
-                if existing_only {
-                    let _ = file_mask_cache.insert_or_verify(norm.clone())?;
+            };
+            let mut targets = destinations(&norm, &canonical);
+            targets.insert(norm.clone());
+            for dest in targets {
+                // A missing child of a read-only mount cannot be created by
+                // the child. Never ask bwrap to create it on that mount.
+                if missing
+                    && read_binds.iter().any(|b| dest.starts_with(&b.lexical))
+                    && !regular_writes
+                        .iter()
+                        .chain(&worktree_writes)
+                        .any(|b| dest.starts_with(&b.lexical))
+                {
+                    continue;
                 }
-                if seen_file_masks.insert(norm.clone()) {
-                    explicit_masked_files.push(norm);
+                if missing
+                    && existing_only
+                    && !regular_writes
+                        .iter()
+                        .chain(&worktree_writes)
+                        .any(|b| dest.starts_with(&b.lexical))
+                {
+                    continue;
+                }
+                if bytes.ends_with(b"/") || dest.is_dir() {
+                    if seen_dir_masks.insert(dest.clone()) {
+                        explicit_masked_dirs.push(dest);
+                    }
+                } else if seen_file_masks.insert(dest.clone()) {
+                    if existing_only {
+                        file_mask_cache.insert_or_verify(backing(&dest))?;
+                    }
+                    explicit_masked_files.push(dest);
                 }
             }
         }
@@ -835,11 +905,8 @@ pub fn build_bwrap_plan_for_homes_with_options(
     });
     all_bindings.extend(fd_bindings);
 
-    let file_mask_entries: Vec<FileMaskCacheEntry> = file_mask_cache
-        .entries()
-        .into_iter()
-        .filter(|entry| masked_files.contains(&entry.target))
-        .collect();
+    let file_mask_entries: Vec<FileMaskCacheEntry> =
+        file_mask_cache.entries().into_iter().collect();
 
     Ok(BubblewrapPlan {
         args,

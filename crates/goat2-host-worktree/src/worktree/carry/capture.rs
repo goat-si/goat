@@ -259,6 +259,72 @@ pub async fn capture_snapshot_leased(
     capture_held(git, source).await
 }
 
+/// A directory record from ls-files can represent an entire embedded checkout.
+/// Do not let a directory pathspec recursively stage anything beneath it.
+fn carry_file(root: &Path, name: &str) -> Result<bool, GitCommandError> {
+    let path = root.join(name);
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| invalid(root, "Cannot inspect an untracked entry"))?;
+    if !meta.is_file() && !meta.is_symlink() {
+        return Ok(false);
+    }
+    for dir in path.ancestors().skip(1).take_while(|p| *p != root) {
+        match std::fs::symlink_metadata(dir.join(".git")) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(invalid(root, "Cannot check for a nested repository")),
+        }
+    }
+    Ok(true)
+}
+
+async fn stage_worktree(
+    git: &Git,
+    root: &Path,
+    cfg: &[&str],
+    env: &[(String, String)],
+) -> Result<(), GitCommandError> {
+    let opts = || GitOptions {
+        env: env.to_vec(),
+        ..Default::default()
+    };
+    let mut update = cfg.to_vec();
+    update.extend(["add", "-u", "--", "."]);
+    run(git, root, &update, opts()).await?;
+    let others = run(
+        git,
+        root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        opts(),
+    )
+    .await?;
+    let mut stdin = String::new();
+    for name in records(root, &others.stdout_bytes)? {
+        if carry_file(root, &name)? {
+            stdin.push_str(&name);
+            stdin.push('\0');
+        } else {
+            tracing::warn!("Skipping nested repository or special file during snapshot capture");
+        }
+    }
+    if !stdin.is_empty() {
+        let mut add = vec!["--literal-pathspecs"];
+        add.extend(cfg);
+        add.extend(["add", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+        run(
+            git,
+            root,
+            &add,
+            GitOptions {
+                stdin: Some(stdin),
+                ..opts()
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn capture_held(git: &Git, source: &Path) -> Result<Snapshot, GitCommandError> {
     let root = line(
         source,
@@ -414,18 +480,7 @@ async fn capture_held(git: &Git, source: &Path) -> Result<Snapshot, GitCommandEr
         )
         .await?;
     }
-    let mut args = cfg.to_vec();
-    args.extend(["add", "-A", "--", "."]);
-    run(
-        git,
-        &root,
-        &args,
-        GitOptions {
-            env: env.clone(),
-            ..Default::default()
-        },
-    )
-    .await?;
+    stage_worktree(git, &root, &cfg, &env).await?;
     #[cfg(test)]
     {
         let pause = test_hooks::AFTER_ADD
@@ -544,7 +599,7 @@ async fn capture_held(git: &Git, source: &Path) -> Result<Snapshot, GitCommandEr
     .await?;
     if records(&root, &after.stdout_bytes)?
         .iter()
-        .any(|p| !paths.contains(p))
+        .any(|p| !paths.contains(p) && carry_file(&root, p).unwrap_or(true))
     {
         snapshot.cleanup().await?;
         return Err(invalid(
@@ -659,18 +714,7 @@ async fn verify_source_tree(
         )
         .await?;
     }
-    let mut add = cfg.to_vec();
-    add.extend(["add", "-A", "--", "."]);
-    run(
-        git,
-        root,
-        &add,
-        GitOptions {
-            env: env.to_vec(),
-            ..Default::default()
-        },
-    )
-    .await?;
+    stage_worktree(git, root, &cfg, env).await?;
     let mut write = cfg.to_vec();
     write.push("write-tree");
     let tree = line(
@@ -798,6 +842,47 @@ mod tests {
             .is_empty()
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skips_untracked_nested_repository_and_socket() {
+        let dir = repo();
+        let root = dir.path();
+        let nested = root.join("inner");
+        std::fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+        std::fs::write(root.join("keep"), "included").unwrap();
+        let mut snapshot = capture_snapshot(&Git::default(), root).await.unwrap();
+        let tree = git(root, &["ls-tree", "--name-only", &snapshot.commit_oid]);
+        let tree = String::from_utf8(tree).unwrap();
+        assert!(tree.contains("keep") && !tree.contains("inner") && !tree.contains("socket"));
+        snapshot.cleanup().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_overrides_local_diff_configuration() {
+        let dir = repo();
+        for (key, value) in [
+            ("core.pager", "cat"),
+            ("diff.external", ""),
+            ("diff.noprefix", "false"),
+            ("diff.mnemonicPrefix", "false"),
+            ("diff.submodule", "short"),
+            ("core.longpaths", "true"),
+        ] {
+            git(dir.path(), &["config", key, "local"]);
+            let got = run(
+                &Git::default(),
+                dir.path(),
+                &["config", "--get", key],
+                GitOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.stdout_bytes, format!("{value}\n").as_bytes(), "{key}");
+        }
+    }
+
     #[tokio::test]
     async fn captures_disk_state_without_changing_source() {
         let dir = repo();

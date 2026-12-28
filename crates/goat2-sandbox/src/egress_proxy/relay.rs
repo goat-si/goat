@@ -48,8 +48,9 @@ impl Activity {
 }
 
 /// How the client's direction ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Upload {
+#[derive(Clone, Copy)]
+pub(crate) enum Upload<'a> {
+    Inspect(&'a super::ProxyServer, &'a super::Target, &'a [u8]),
     /// Everything the client sends, then its end of stream.
     Tunnel,
     /// Exactly this many bytes. Whatever follows is never forwarded.
@@ -57,7 +58,7 @@ pub enum Upload {
 }
 
 /// Join "client" and "server". Returns when both directions ended, one failed, or nothing moved for too long.
-pub fn relay(client: &TcpStream, server: &TcpStream, upload: Upload) -> io::Result<()> {
+pub fn relay(client: &TcpStream, server: &TcpStream, upload: Upload<'_>) -> io::Result<()> {
     for stream in [client, server] {
         stream.set_read_timeout(Some(TICK))?;
         stream.set_write_timeout(Some(IDLE))?;
@@ -73,12 +74,15 @@ pub fn relay(client: &TcpStream, server: &TcpStream, upload: Upload) -> io::Resu
     };
     std::thread::scope(|scope| {
         let up = std::thread::Builder::new().spawn_scoped(scope, || {
-            let most = match upload {
-                Upload::Tunnel => u64::MAX,
-                Upload::Exactly(bytes) => bytes,
+            let result = match upload {
+                Upload::Inspect(proxy, target, early) => {
+                    inspect(client, server, proxy, target, early, &activity)
+                }
+                Upload::Tunnel => copy(client, server, u64::MAX, &activity),
+                Upload::Exactly(bytes) => copy(client, server, bytes, &activity),
             };
-            match copy(client, server, most, &activity) {
-                Ok(()) if upload == Upload::Tunnel => {
+            match result {
+                Ok(()) if !matches!(upload, Upload::Exactly(_)) => {
                     let _ = server.shutdown(Shutdown::Write);
                 }
                 Ok(()) => {}
@@ -90,7 +94,7 @@ pub fn relay(client: &TcpStream, server: &TcpStream, upload: Upload) -> io::Resu
             return Err(error);
         }
         match copy(server, client, u64::MAX, &activity) {
-            Ok(()) if upload == Upload::Tunnel => {
+            Ok(()) if !matches!(upload, Upload::Exactly(_)) => {
                 let _ = client.shutdown(Shutdown::Write);
             }
             // The answer is complete, or the connection broke.
@@ -134,4 +138,73 @@ fn copy(
         }
     }
     Ok(())
+}
+
+/// Never pass a partial HTTP head upstream. The first TLS handshake starts an
+/// opaque tunnel. Plain HTTP stays in inspected mode for the whole connection.
+fn inspect(
+    mut client: &TcpStream,
+    mut server: &TcpStream,
+    proxy: &super::ProxyServer,
+    target: &super::Target,
+    early: &[u8],
+    activity: &Activity,
+) -> io::Result<()> {
+    let mut pending = early.to_vec();
+    let mut first = true;
+    let mut left = 0u64;
+    let mut buf = [0; 8192];
+    loop {
+        if left > 0 && !pending.is_empty() {
+            let count = pending
+                .len()
+                .min(usize::try_from(left).unwrap_or(usize::MAX));
+            server.write_all(&pending[..count])?;
+            pending.drain(..count);
+            left -= count as u64;
+            continue;
+        }
+        if first && pending.starts_with(&[22, 3]) && pending.len() >= 5 {
+            if pending[2] > 4 || !proxy.permits(target) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            server.write_all(&pending)?;
+            return copy(client, server, u64::MAX, activity);
+        }
+        if let Some(end) = super::head_end(&pending) {
+            let body = (end <= super::MAX_HEAD_BYTES)
+                .then(|| super::parse_head(&pending[..end]))
+                .flatten()
+                .and_then(|head| head.tunnel_body(target))
+                .filter(|_| proxy.permits(target))
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            server.write_all(&pending[..end])?;
+            pending.drain(..end);
+            first = false;
+            left = body;
+            continue;
+        }
+        if pending.len() >= super::MAX_HEAD_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        match client.read(&mut buf) {
+            Ok(0) if left == 0 && pending.is_empty() => return Ok(()),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                activity.note();
+                pending.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && !activity.idle()
+                    && proxy.permits(target) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }

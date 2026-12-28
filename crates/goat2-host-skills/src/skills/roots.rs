@@ -79,6 +79,9 @@ pub fn effective_workspace_cwd<'a>(
     home_dir: Option<&Path>,
 ) -> Option<&'a Path> {
     let cwd = cwd.filter(|c| !c.as_os_str().is_empty())?;
+    if goat2_host_kit::workspace_policy::for_path(cwd).untrusted_project {
+        return None;
+    }
     if let Some(home) = home_dir.filter(|h| !h.as_os_str().is_empty()) {
         if cwd == home {
             return None;
@@ -230,6 +233,7 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
     let mut seen = HashSet::new();
     roots
         .into_iter()
+        .filter(|r| !goat2_host_kit::workspace_policy::for_path(&r.path).untrusted_project)
         .filter(|r| (!existing_only || r.path.is_dir()) && seen.insert(r.path.clone()))
         .collect()
 }
@@ -248,4 +252,63 @@ pub fn discover_skill_roots(
         .into_iter()
         .map(|r| r.path)
         .collect()
+}
+
+#[test]
+fn inherited_distrust_blocks_local_skills_and_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("global");
+    let root = dir.path().join("repo");
+    let child = root.join("child");
+    fs::create_dir_all(child.join("skills")).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(child.join("AGENTS.md"), "local").unwrap();
+    fs::write(
+        config.join("workspace-policy.json"),
+        serde_json::json!([{"root":root,"untrusted_project":true}]).to_string(),
+    )
+    .unwrap();
+    let _policy = goat2_host_kit::workspace_policy::WorkspacePolicies::load(&config).unwrap();
+    assert!(
+        !discover_skill_roots_tagged(&config, Some(&child), None, true)
+            .iter()
+            .any(|r| r.source == SkillSource::Workspace)
+    );
+    assert!(super::discover_workspace_instruction_files(&child, &["AGENTS.md"], 1024).is_empty());
+    assert!(super::read_workspace_instruction_file(&child, Path::new("AGENTS.md"), 1024).is_err());
+}
+
+#[test]
+fn untrusted_relative_installs_use_global_config_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("global");
+    let root = dir.path().join("repo");
+    let home = dir.path().join("home");
+    for base in [&root, &config] {
+        fs::create_dir_all(base.join("plugin/skills")).unwrap();
+    }
+    let plugins_dir = home.join(".claude/plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::write(
+        plugins_dir.join("installed_plugins.json"),
+        serde_json::json!({"plugins":{
+            "local@registry":[{"scope":"local","projectPath":root,"installPath":"plugin"}],
+            "user@registry":[{"scope":"user","installPath":"plugin"}]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        config.join("workspace-policy.json"),
+        serde_json::json!([{"root":root,"untrusted_project":true}]).to_string(),
+    )
+    .unwrap();
+    let _policy = goat2_host_kit::workspace_policy::WorkspacePolicies::load(&config).unwrap();
+    let found = plugins::discover_claude_plugin_roots(&home, Some(&root));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].plugin_name.as_deref(), Some("user"));
+    assert_eq!(
+        found[0].path,
+        fs::canonicalize(config.join("plugin/skills")).unwrap()
+    );
 }

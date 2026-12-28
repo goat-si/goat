@@ -21,6 +21,24 @@ use super::{
 };
 
 impl Projects {
+    pub(super) fn check_registration(
+        &self,
+        id: &ProjectId,
+        root: &Path,
+    ) -> Result<(), ProjectsError> {
+        if !paths::sensitive(root, self.options.home.as_deref()) {
+            return Ok(());
+        }
+        if self.policies.acknowledged(root) {
+            tracing::warn!(project_id=%id,root=?root,"Host policy acknowledged a sensitive workspace root");
+            return Ok(());
+        }
+        Err(ProjectsError::Invalid {
+            project_id: id.clone(),
+            detail: "A sensitive workspace root requires an exact host acknowledgement.".into(),
+        })
+    }
+
     /// The first outcome of a keyed call, if one is recorded: its stored result or refusal when the
     /// tool, project and arguments match, a refusal when they do not (C5-2a; v1 ProjectService.ts:331-354
     /// and ToolAdmission's argument check). Callers hold the operations lock.
@@ -238,6 +256,9 @@ impl Projects {
         commit_error: Option<String>,
     ) -> Result<Project, ProjectsError> {
         let project_id = command.project_id().clone();
+        if let Some(root) = command.workspace_root() {
+            self.check_registration(&project_id, Path::new(root))?;
+        }
         let mut file = self.lock();
         let project = file.projects.iter().find(|p| p.id == project_id);
         let owner = command.workspace_root().and_then(|root| {

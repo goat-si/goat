@@ -1,0 +1,111 @@
+//! Host-owned workspace settings. Only the host data directory supplies
+//! policy. A checkout can neither opt into a grant nor clear an ancestor's distrust.
+
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::{fs, io};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    root: PathBuf,
+    #[serde(default)]
+    untrusted_project: bool,
+    #[serde(default)]
+    acknowledge_sensitive_root: bool,
+}
+
+#[derive(Default)]
+pub struct WorkspacePolicy {
+    pub untrusted_project: bool,
+    pub config_dir: Option<PathBuf>,
+}
+
+struct Rules {
+    config_dir: PathBuf,
+    entries: Vec<Entry>,
+}
+
+// Some instruction readers receive a workspace path alone. The live project
+// stores contribute restrictions by union, never grants to another store.
+static ACTIVE: Mutex<Vec<Weak<Rules>>> = Mutex::new(Vec::new());
+
+pub struct WorkspacePolicies(Arc<Rules>);
+
+impl WorkspacePolicies {
+    pub fn load(config_dir: &Path) -> io::Result<Self> {
+        let config_dir = fs::canonicalize(config_dir)?;
+        let file = config_dir.join("workspace-policy.json");
+        let mut entries: Vec<Entry> = match fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        for entry in &mut entries {
+            if !entry.root.is_absolute() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "workspace policy requires absolute roots",
+                ));
+            }
+            let real = fs::canonicalize(&entry.root)?;
+            if entry.acknowledge_sensitive_root
+                && goat2_engine_api::verbatim::plain_path(&real).as_ref() != entry.root
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "acknowledgements require canonical roots",
+                ));
+            }
+            entry.root = real;
+        }
+        let rules = Arc::new(Rules {
+            config_dir,
+            entries,
+        });
+        if rules.entries.iter().any(|e| e.untrusted_project) {
+            let mut active = ACTIVE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            active.retain(|r| r.strong_count() != 0);
+            active.push(Arc::downgrade(&rules));
+        }
+        Ok(Self(rules))
+    }
+
+    /// The caller supplies a verified canonical root. No descendant inherits an acknowledgement.
+    pub fn acknowledged(&self, root: &Path) -> bool {
+        self.0.entries.iter().any(|entry| {
+            entry.acknowledge_sensitive_root
+                && goat2_engine_api::verbatim::plain_path(&entry.root)
+                    == goat2_engine_api::verbatim::plain_path(root)
+        })
+    }
+}
+
+pub fn for_path(path: &Path) -> WorkspacePolicy {
+    let rules: Vec<_> = ACTIVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    if rules.is_empty() {
+        return WorkspacePolicy::default();
+    }
+    let real = path.ancestors().find_map(|p| fs::canonicalize(p).ok());
+    for rule in rules {
+        if rule.entries.iter().any(|e| {
+            e.untrusted_project
+                && (path.starts_with(&e.root)
+                    || real.as_ref().is_some_and(|p| p.starts_with(&e.root)))
+        }) {
+            return WorkspacePolicy {
+                untrusted_project: true,
+                config_dir: Some(rule.config_dir.clone()),
+            };
+        }
+    }
+    WorkspacePolicy::default()
+}

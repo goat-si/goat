@@ -109,6 +109,9 @@ fn os_failed(what: &str) -> SandboxError {
 /// What the system enforces for "policy". A host list means no network at all, and a proxy beside it.
 fn enforced(policy: &SandboxPolicy) -> Result<SandboxPolicy, SandboxError> {
     policy.validate()?;
+    let mut policy = policy.clone();
+    crate::windows_paths::skip_locked_grants(&mut policy);
+    let policy = &policy;
     match policy.network {
         NetworkPolicy::Deny => Ok(policy.clone()),
         NetworkPolicy::Allowlist { .. } => Ok(SandboxPolicy {
@@ -694,8 +697,92 @@ fn inheritable(handle: HANDLE) -> Result<Option<OwnedHandle>, SandboxError> {
     own(copy, STAGE).map(Some)
 }
 
+/// A desktop belongs to the launcher's current station. An invisible service
+/// or SSH station inherits its existing desktop and gets no interactive handles.
+struct Desktop {
+    handle: windows_sys::Win32::System::StationsAndDesktops::HDESK,
+    path: Vec<u16>,
+}
+
+impl Desktop {
+    fn create() -> Result<Option<Self>, SandboxError> {
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, DESKTOP_CREATEWINDOW, GetProcessWindowStation,
+            GetUserObjectInformationW, UOI_FLAGS, UOI_NAME, USEROBJECTFLAGS,
+        };
+        // SAFETY: The process owns the borrowed station handle. Both buffers
+        // are writable for the byte lengths passed to the system.
+        unsafe {
+            let station = GetProcessWindowStation();
+            if station.is_null() {
+                return Ok(None);
+            }
+            let mut flags = USEROBJECTFLAGS::default();
+            let mut needed = 0;
+            if GetUserObjectInformationW(
+                station,
+                UOI_FLAGS,
+                (&raw mut flags).cast(),
+                size_of_val(&flags) as u32,
+                &mut needed,
+            ) == 0
+            {
+                return Err(os_failed("cannot query window station"));
+            }
+            if flags.dwFlags & 1 == 0 {
+                return Ok(None);
+            } // WSF_VISIBLE
+            let mut buffer = [0u16; 256];
+            if GetUserObjectInformationW(
+                station,
+                UOI_NAME,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &mut needed,
+            ) == 0
+            {
+                return Err(os_failed("cannot name window station"));
+            }
+            let end = buffer
+                .iter()
+                .position(|n| *n == 0)
+                .ok_or_else(|| failed("invalid window station name"))?;
+            let station = String::from_utf16(&buffer[..end])
+                .map_err(|_| failed("invalid window station name"))?;
+            let mut nonce = [0; 16];
+            crate::egress_proxy::fill_random(&mut nonce)
+                .map_err(|_| failed("cannot name private desktop"))?;
+            let name = format!("goat-{:032x}", u128::from_le_bytes(nonce));
+            let path = crate::windows_paths::desktop_path(Some(&station), &name)
+                .ok_or_else(|| failed("empty window station name"))?;
+            let handle = CreateDesktopW(
+                wide(OsStr::new(&name)).as_ptr(),
+                null(),
+                null(),
+                0,
+                DESKTOP_CREATEWINDOW,
+                null(),
+            );
+            if handle.is_null() {
+                return Err(os_failed("cannot create private desktop"));
+            }
+            Ok(Some(Self {
+                handle,
+                path: wide(OsStr::new(&path)),
+            }))
+        }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // SAFETY: the desktop is owned until the child has exited.
+        unsafe { windows_sys::Win32::System::StationsAndDesktops::CloseDesktop(self.handle) };
+    }
+}
+
 /// The program before its first instruction. Dropped without a start, it ends.
 struct Suspended {
+    _desktop: Option<Desktop>,
     process: OwnedHandle,
     thread: OwnedHandle,
 }
@@ -754,6 +841,10 @@ impl Suspended {
             // SAFETY: all zeroes is a valid value of these plain structs.
             let (mut start, mut made): (STARTUPINFOEXW, PROCESS_INFORMATION) =
                 unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            let mut desktop = Desktop::create()?;
+            if let Some(desk) = desktop.as_mut() {
+                start.StartupInfo.lpDesktop = desk.path.as_mut_ptr();
+            }
             start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             start.StartupInfo.hStdInput = raw(&input);
@@ -785,6 +876,7 @@ impl Suspended {
                 return Err(os_failed("cannot start the program"));
             }
             Ok(Self {
+                _desktop: desktop,
                 process: own(made.hProcess, STAGE)?,
                 thread: own(made.hThread, STAGE)?,
             })

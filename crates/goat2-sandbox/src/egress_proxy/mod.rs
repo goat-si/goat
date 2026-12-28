@@ -136,7 +136,7 @@ fn base64(bytes: &[u8]) -> String {
 /// What every connection to the proxy shares.
 #[derive(Debug)]
 pub(crate) struct ProxyServer {
-    rules: EgressRules,
+    rules: std::sync::RwLock<EgressRules>,
     token: ProxyToken,
     dialer: Dialer,
     waiting: Arc<AtomicUsize>,
@@ -151,7 +151,7 @@ impl ProxyServer {
 
     fn with_dialer(rules: EgressRules, token: ProxyToken, dialer: Dialer) -> Arc<Self> {
         Arc::new(Self {
-            rules,
+            rules: std::sync::RwLock::new(rules),
             token,
             dialer,
             waiting: Arc::default(),
@@ -183,6 +183,11 @@ impl ProxyServer {
                 .name("egress-proxy".to_owned())
                 .spawn(move || server.answer(client, slot));
         });
+    }
+
+    fn permits(&self, target: &Target) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && self.rules.read().is_ok_and(|rules| rules.allows(target))
     }
 
     fn answer(&self, client: TcpStream, waiting: Slot) {
@@ -218,7 +223,7 @@ impl ProxyServer {
         };
         let (Request::Connect(target) | Request::Forward { target, .. }) = &request;
         // Host and port, before anything is looked up.
-        if !self.rules.allows(target) {
+        if !self.permits(target) {
             return refuse("403 Forbidden", "");
         }
         let until = Instant::now() + PLACE_DEADLINE;
@@ -237,11 +242,13 @@ impl ProxyServer {
             Err(DialError::Refused) => return refuse("403 Forbidden", ""),
             Err(DialError::Unreachable) => return refuse("502 Bad Gateway", ""),
         };
+        if !self.permits(target) {
+            return refuse("403 Forbidden", "");
+        }
         let sent = match &request {
             Request::Connect(_) => (&client)
                 .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                .and_then(|()| (&upstream).write_all(&early))
-                .map(|()| Upload::Tunnel),
+                .map(|()| Upload::Inspect(self, target, &early)),
             Request::Forward { head, body, .. } => {
                 let first = &early[..early
                     .len()
@@ -361,6 +368,15 @@ impl EgressProxy {
     /// The port the sandbox has to open, and nothing else.
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Subsequent request heads, even in existing plaintext tunnels, use these rules.
+    pub fn replace_rules(&self, rules: EgressRules) {
+        *self
+            .server
+            .rules
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = rules;
     }
 
     /// The value for the program's proxy variables. It holds the credential.

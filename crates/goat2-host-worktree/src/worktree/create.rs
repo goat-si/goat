@@ -612,6 +612,20 @@ pub async fn create_worktree_cancellable(
             }
             _ => input.ref_name.clone(),
         };
+        // Only a branch created by this carry attempt may be rolled back.
+        // Compare its tip with the original base before deleting the ref.
+        let rollback_base = if input.carry_snapshot.is_some() && creates_branch {
+            Some(
+                git.stdout(
+                    OP,
+                    cwd,
+                    &["rev-parse", "--verify", &format!("{start}^{{commit}}")],
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let cow_plan = if move_after_add.is_none() {
             super::cow_seed::plan_cow_seed(
                 git,
@@ -784,6 +798,44 @@ pub async fn create_worktree_cancellable(
             lock_guard.disarm();
             if error.detail.contains("already exists") && error.detail.contains("branch") {
                 error.reason = GitFailureReason::BranchAlreadyExists;
+            }
+            if registered
+                && error.reason == GitFailureReason::NonZeroExit
+                && let (Some(base), Some(branch)) = (rollback_base.as_deref(), new_branch)
+                && git
+                    .stdout(OP, &path, &["rev-parse", "HEAD"])
+                    .await
+                    .is_ok_and(|oid| oid.trim() == base.trim())
+                && git
+                    .stdout(OP, &path, &["symbolic-ref", "HEAD"])
+                    .await
+                    .is_ok_and(|name| name.trim() == format!("refs/heads/{branch}"))
+                && super::remove::remove_worktree(git, cwd, &path, false)
+                    .await
+                    .is_ok()
+                && !path.exists()
+            {
+                if git
+                    .run(
+                        OP,
+                        cwd,
+                        &[
+                            "update-ref",
+                            "--no-deref",
+                            "-d",
+                            &format!("refs/heads/{branch}"),
+                            base.trim(),
+                        ],
+                        GitOptions::default(),
+                    )
+                    .await
+                    .is_err()
+                {
+                    error
+                        .detail
+                        .push_str(" Checkout removed but the branch could not be rolled back.");
+                }
+                return Err(error);
             }
             if registered {
                 error.detail = format!(

@@ -108,6 +108,22 @@ pub fn sanitize_reviewer_payload(raw: &Value) -> Result<SanitizedReviewerInput, 
     })
 }
 
+fn untrusted(content: Value) -> Value {
+    serde_json::json!({"kind":"untrusted","content":content})
+}
+
+fn session(value: Value) -> Value {
+    const LIMIT: usize = 4000;
+    let mut framed = untrusted(value);
+    if framed.to_string().chars().count() > LIMIT {
+        let id = framed["content"]["sessionId"]
+            .as_str()
+            .filter(|id| id.len() <= 512);
+        framed = untrusted(serde_json::json!({"sessionId":id,"context":null}));
+    }
+    framed
+}
+
 fn strip_transcripts_depth(
     value: &Value,
     depth: usize,
@@ -126,7 +142,42 @@ fn strip_transcripts_depth(
                     *stripped = stripped.saturating_add(1);
                     continue;
                 }
-                clean.insert(k.clone(), strip_transcripts_depth(v, depth + 1, stripped)?);
+                let key = normalize_field_key(k);
+                if matches!(
+                    key.as_str(),
+                    "image"
+                        | "images"
+                        | "imagedata"
+                        | "imagebase64"
+                        | "imagebytes"
+                        | "screenshot"
+                        | "base64"
+                        | "b64json"
+                ) || (key == "data"
+                    && map.iter().any(|(name, ty)| {
+                        matches!(
+                            normalize_field_key(name).as_str(),
+                            "type" | "mimetype" | "mediatype"
+                        ) && ty.as_str().is_some_and(|t| t.starts_with("image"))
+                    }))
+                {
+                    continue;
+                }
+                let value = strip_transcripts_depth(v, depth + 1, stripped)?;
+                let framed = match key.as_str() {
+                    "hookoutput" | "hookoutputs" | "hookresult" | "hookresults" => untrusted(value),
+                    "embeddedappsessions"
+                    | "embeddedappsession"
+                    | "embeddedappcontext"
+                    | "embeddedappsessioncontext" => match value {
+                        Value::Array(items) => {
+                            Value::Array(items.into_iter().map(session).collect())
+                        }
+                        other => session(other),
+                    },
+                    _ => value,
+                };
+                clean.insert(k.clone(), framed);
             }
             Ok(Value::Object(clean))
         }
@@ -137,6 +188,7 @@ fn strip_transcripts_depth(
             }
             Ok(Value::Array(clean))
         }
+        Value::String(text) if text.to_ascii_lowercase().contains("data:image/") => Ok(Value::Null),
         other => Ok(other.clone()),
     }
 }
@@ -199,4 +251,27 @@ impl ExecRejectionTracker {
             .copied()
             .unwrap_or(0)
     }
+}
+
+#[test]
+fn reviewer_frames_hook_and_limits_each_embedded_session() {
+    use serde_json::json;
+    let raw = json!({"hook_output":{"text":"ok","imageBase64":"binary","messages":[]},
+        "embeddedAppSessions":[{"sessionId":"one","context":{"text":"가".repeat(3500),"image":{"data":"binary"}}},
+        {"sessionId":"two","context":"🙂".repeat(4001)}]});
+    let result = sanitize_reviewer_payload(&raw).unwrap();
+    assert_eq!(result.stripped_transcript_fields, 1);
+    let payload = result.payload;
+    assert_eq!(
+        payload["hook_output"],
+        json!({"kind":"untrusted","content":{"text":"ok"}})
+    );
+    let sessions = &payload["embeddedAppSessions"];
+    assert_eq!(sessions[0]["kind"], "untrusted");
+    assert_eq!(sessions[0]["content"]["context"]["text"], "가".repeat(3500));
+    assert_eq!(
+        sessions[1]["content"],
+        json!({"sessionId":"two","context":null})
+    );
+    assert!(!payload.to_string().contains("binary"));
 }
