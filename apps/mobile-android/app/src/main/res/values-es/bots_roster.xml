@@ -16,8 +16,13 @@
     <string name="bot_roster_bots">Bots</string>
     <string name="bot_roster_pin">Fijar</string>
     <string name="bot_roster_unpin">Desfijar</string>
-    <string name="bot_roster_pin_name">Fijar %1$s</string>
-    <string name="bot_roster_unpin_name">Desfijar %1$s</string>
+    <string name="bot_pin_to_top">Fijar arriba</string>
+    <string name="bot_pin_to_top_detail">Muestra este bot en la parte superior de Bots en este teléfono.</string>
+    <plurals name="bot_pins_full">
+        <item quantity="one">Hay %1$d bot fijado, el máximo. Desfíjalo primero.</item>
+        <item quantity="many">Hay %1$d bots fijados, el máximo. Desfija uno primero.</item>
+        <item quantity="other">Hay %1$d bots fijados, el máximo. Desfija uno primero.</item>
+    </plurals>
     <string name="bot_roster_open_name">Abrir %1$s</string>
     <string name="bot_roster_open_name_status">Abrir %1$s. %2$s</string>
     <string name="bot_roster_open_name_needs">Abrir %1$s, te necesita</string>

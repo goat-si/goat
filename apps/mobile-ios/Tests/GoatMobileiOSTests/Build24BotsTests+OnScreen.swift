@@ -16,7 +16,7 @@ extension Build24BotsTests {
             var opened = 0
             let status = BotStatusLine.resolve(bot, isMain: false, now: Date(), machineNamesByID: [:], locale: Locale(identifier: "en"))
             let screen = Build24Window(
-                PinnedBotFace(bot: bot, status: status, showsStatus: false, onUnpin: nil, onOpen: { opened += 1 }).frame(width: 112),
+                PinnedBotFace(bot: bot, status: status, showsStatus: false, onOpen: { opened += 1 }).frame(width: 112),
                 size: CGSize(width: 112, height: 110)
             )
             defer { screen.close() }
@@ -33,20 +33,19 @@ extension Build24BotsTests {
 
     func testEveryPartOfAFaceInARowOpensTheBot() throws {
         let bot = bot(activity: .working)
-        var opened = 0, pinned = 0
+        var opened = 0
         let status = BotStatusLine.resolve(bot, isMain: false, now: Date(), machineNamesByID: [:], locale: Locale(identifier: "en"))
         let screen = Build24Window(
-            BotRosterRow(bot: bot, status: status, canPin: true, showsPin: true, onOpen: { opened += 1 }, onPin: { pinned += 1 }),
+            BotRosterRow(bot: bot, status: status, onOpen: { opened += 1 }),
             size: CGSize(width: 390, height: 80)
         )
         defer { screen.close() }
-        // The 34pt face starts 20pt in. Its middle and its four corners, then the empty space before the arrow.
+        // The 34pt face starts 20pt in. Its middle and its four corners, then the empty space behind the text.
         let middle = screen.contentHeight / 2
         for (index, point) in [(37, 0), (22, -15), (52, -15), (22, 15), (52, 15), (240, 0)].enumerated() {
             try screen.click(CGPoint(x: CGFloat(point.0), y: middle + CGFloat(point.1)))
             XCTAssertEqual(opened, index + 1, "\(point)")
         }
-        XCTAssertEqual(pinned, 0)
     }
 
     func testEveryPartOfTheFaceAboveTheChatOpensItsHome() throws {

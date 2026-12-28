@@ -16,8 +16,11 @@
     <string name="bot_roster_bots">机器人</string>
     <string name="bot_roster_pin">置顶</string>
     <string name="bot_roster_unpin">取消置顶</string>
-    <string name="bot_roster_pin_name">置顶 %1$s</string>
-    <string name="bot_roster_unpin_name">取消置顶 %1$s</string>
+    <string name="bot_pin_to_top">置顶</string>
+    <string name="bot_pin_to_top_detail">在这部手机的机器人页面顶部显示此机器人。</string>
+    <plurals name="bot_pins_full">
+        <item quantity="other">已置顶 %1$d 个机器人，已达上限。请先取消置顶一个。</item>
+    </plurals>
     <string name="bot_roster_open_name">打开 %1$s</string>
     <string name="bot_roster_open_name_status">打开 %1$s。%2$s</string>
     <string name="bot_roster_open_name_needs">打开 %1$s，需要你处理</string>

@@ -28,8 +28,6 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotLink
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.tab.pinnedBotRowKey
-import si.goat.mobile.features.bots.tab.pinnedBotRows
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.M4CResult
 
@@ -74,18 +72,6 @@ class BotsTabStabilityTest {
         } finally {
             Dispatchers.resetMain()
         }
-    }
-
-    // ---- The pinned bots ----
-
-    @Test
-    fun pinnedRowsKeepTheirOwnKeysWhateverTheBotIdsHoldIn() {
-        // Six pinned bots go in two rows of three. Joined with commas, both rows read "a,b,c,d".
-        val pinned = listOf("a", "b", "c,d", "a,b", "c", "d").map { BotRosterEntry(id = it, name = it) }
-        val rows = pinnedBotRows(pinned)
-        assertEquals(2, rows.size)
-        val keys = rows.map(::pinnedBotRowKey)
-        assertEquals("A LazyColumn throws on a key it already used: $keys", keys.size, keys.toSet().size)
     }
 
     // ---- A Hub that cannot take a message ----

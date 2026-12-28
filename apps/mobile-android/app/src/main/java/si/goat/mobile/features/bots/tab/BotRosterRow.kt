@@ -2,7 +2,6 @@ package si.goat.mobile.features.bots.tab
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -23,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,9 +39,14 @@ internal fun rosterTextSize(base: Int): TextUnit = LocalGoatTextAppearance.curre
 
 @Composable
 @ReadOnlyComposable
-internal fun rosterTextLines(): Int = if (LocalGoatTextAppearance.current.textScale >= TWO_LINE_TEXT_SCALE) 2 else 1
+internal fun rosterTextLines(): Int = if (rosterTextScale() >= TWO_LINE_TEXT_SCALE) 2 else 1
 
-/** One bot below the pinned ones (RN BotsTabScreen.tsx:249-318): GoatRosterRow with text that follows Text Size. */
+/** The app's Text Size and the phone's font size together. */
+@Composable
+@ReadOnlyComposable
+internal fun rosterTextScale(): Float = LocalGoatTextAppearance.current.textScale * LocalDensity.current.fontScale
+
+/** One bot below the pinned ones, with text that follows Text Size. Like a thread row it has no arrow. [tap] opens it. */
 @Composable
 internal fun BotRosterRow(
     name: String,
@@ -52,33 +54,25 @@ internal fun BotRosterRow(
     openLabel: String,
     needsYou: Boolean,
     working: Boolean,
-    enabled: Boolean,
-    canOpen: Boolean,
+    tap: Modifier,
     avatar: @Composable () -> Unit,
-    onOpen: () -> Unit,
-    trailing: @Composable () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f)
-                .then(if (canOpen) Modifier.clickable(enabled = enabled, onClick = onOpen) else Modifier)
-                .semantics(mergeDescendants = true) { contentDescription = openLabel }
-                .padding(start = 20.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            avatar()
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    name, fontSize = rosterTextSize(16), fontWeight = FontWeight.SemiBold, color = colors.foreground,
-                    maxLines = rosterTextLines(), overflow = TextOverflow.Ellipsis,
-                )
-                BotRosterStatus(subtitle, needsYou, working)
-            }
-            if (canOpen) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = colors.foregroundMuted)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).then(tap)
+            .semantics(mergeDescendants = true) { contentDescription = openLabel }
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        avatar()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                name, fontSize = rosterTextSize(16), fontWeight = FontWeight.SemiBold, color = colors.foreground,
+                maxLines = rosterTextLines(), overflow = TextOverflow.Ellipsis,
+            )
+            BotRosterStatus(subtitle, needsYou, working)
         }
-        trailing()
     }
 }
 

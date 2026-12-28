@@ -71,6 +71,9 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
     private var cutoverFlow: StateFlow<CutoverMigrationState>? = null
     private var models: WorkspaceTabViewModels? = null
 
+    /** The Bots tab's list and pins, so the switch on a bot's own page changes the same pins. */
+    fun botsTab(coreClient: GoatCoreClient): BotsTabState? = models?.bots?.takeIf { client === coreClient }
+
     private var draftClient: GoatCoreClient? = null
     private var drafts: ThreadDraftStore? = null
 

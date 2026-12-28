@@ -16,8 +16,14 @@
     <string name="bot_roster_bots">Боты</string>
     <string name="bot_roster_pin">Закрепить</string>
     <string name="bot_roster_unpin">Открепить</string>
-    <string name="bot_roster_pin_name">Закрепить %1$s</string>
-    <string name="bot_roster_unpin_name">Открепить %1$s</string>
+    <string name="bot_pin_to_top">Закрепить наверху</string>
+    <string name="bot_pin_to_top_detail">Показывает этого бота вверху списка ботов на этом телефоне.</string>
+    <plurals name="bot_pins_full">
+        <item quantity="one">Закреплён %1$d бот, это максимум. Сначала открепите его.</item>
+        <item quantity="few">Закреплено %1$d бота, это максимум. Сначала открепите одного.</item>
+        <item quantity="many">Закреплено %1$d ботов, это максимум. Сначала открепите одного.</item>
+        <item quantity="other">Закреплено %1$d бота, это максимум. Сначала открепите одного.</item>
+    </plurals>
     <string name="bot_roster_open_name">Открыть %1$s</string>
     <string name="bot_roster_open_name_status">Открыть %1$s. %2$s</string>
     <string name="bot_roster_open_name_needs">Открыть %1$s, требуется ваше внимание</string>

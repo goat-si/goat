@@ -165,6 +165,13 @@ final class Build25Screen {
                   let text = element.perform(selector)?.takeUnretainedValue() as? String, !text.isEmpty else { continue }
             found.append(text)
         }
+        // A List is a table here, and a table answers with its rows only.
+        if let table = element as? NSTableView {
+            for row in 0..<table.numberOfRows {
+                if let view = table.rowView(atRow: row, makeIfNecessary: true) { collect(view, into: &found, depth: depth + 1) }
+            }
+            return
+        }
         let children = NSSelectorFromString("accessibilityChildren")
         guard element.responds(to: children), let list = element.perform(children)?.takeUnretainedValue() as? [Any] else { return }
         for child in list { collect(child, into: &found, depth: depth + 1) }

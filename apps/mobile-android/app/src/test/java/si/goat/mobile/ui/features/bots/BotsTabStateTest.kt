@@ -68,6 +68,35 @@ class BotsTabStateTest {
         assertNull(state.newBotOn)
     }
 
+    @Test fun theSwitchOnABotsPageChangesThePinsOfTheList() = runTest {
+        val client = PreviewGoatCoreClient()
+        val storage = InMemoryFleetKeyValueStore()
+        val entries = (0..7).map { BotRosterEntry("b$it", "Bot $it", isMain = it == 0, hidden = it == 7) }
+        client.setPreviewBotRoster(client.botRoster.value.copy(entries = entries, environmentId = "mac"))
+        val state = BotsTabState(client, storage, this, {}, { _, _ -> }, { true })
+        fun switch(id: String, environment: String = "mac") = state.pinSwitch(id, environment)
+        fun pinned() = state.sections("mac", entries).pinned.map { it.id }
+
+        assertNull("GOAT always stays on top", switch("b0"))
+        assertNull("A hidden bot has no place to pin", switch("b7"))
+        assertNull("Another computer's bot", switch("b5", "other"))
+        assertFalse(switch("b5")!!.isPinned)
+        switch("b5")!!.onChange(true)
+        assertTrue(switch("b5")!!.isPinned)
+        assertTrue("b5" in pinned())
+        assertTrue("It is saved", "b5" in BotsTabState(client, storage, this, {}, { _, _ -> }, { true }).sections("mac", entries).pinned.map { it.id })
+
+        listOf("b1", "b2", "b3", "b4").forEach { switch(it)?.takeIf { pin -> !pin.isPinned }?.onChange?.invoke(true) }
+        val full = switch("b6")!!
+        assertEquals(6, full.fullAt)
+        assertFalse(full.canChange)
+        full.onChange(true)
+        assertFalse("There is no room", "b6" in pinned())
+        switch("b5")!!.onChange(false)
+        assertFalse("b5" in pinned())
+        assertTrue(switch("b6")!!.canChange)
+    }
+
     private class DeferredClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, GoatBotRosterClient {
         val result = CompletableDeferred<CoreValueResult<BotCreationResult>>()
         override val botRoster: StateFlow<BotRosterSnapshot> = base.botRoster

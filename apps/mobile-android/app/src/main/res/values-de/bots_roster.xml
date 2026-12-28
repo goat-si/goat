@@ -16,8 +16,12 @@
     <string name="bot_roster_bots">Bots</string>
     <string name="bot_roster_pin">Anheften</string>
     <string name="bot_roster_unpin">Loslösen</string>
-    <string name="bot_roster_pin_name">%1$s anheften</string>
-    <string name="bot_roster_unpin_name">%1$s loslösen</string>
+    <string name="bot_pin_to_top">Oben anheften</string>
+    <string name="bot_pin_to_top_detail">Zeigt diesen Bot auf diesem Telefon ganz oben unter Bots.</string>
+    <plurals name="bot_pins_full">
+        <item quantity="one">%1$d Bot ist angeheftet, mehr passen nicht. Löse ihn zuerst.</item>
+        <item quantity="other">%1$d Bots sind angeheftet, mehr passen nicht. Löse zuerst einen.</item>
+    </plurals>
     <string name="bot_roster_open_name">%1$s öffnen</string>
     <string name="bot_roster_open_name_status">%1$s öffnen. %2$s</string>
     <string name="bot_roster_open_name_needs">%1$s öffnen, erfordert Ihre Aufmerksamkeit</string>

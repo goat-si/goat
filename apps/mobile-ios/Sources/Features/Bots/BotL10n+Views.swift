@@ -17,18 +17,36 @@ extension BotL10n {
         )
     }
 
-    static func pinBot(_ name: String, _ l: Locale) -> String {
+    static func pinToTop(_ l: Locale) -> String {
         text(
-            l, en: "Pin \(name)", de: "\(name) anheften", es: "Fijar \(name)", fr: "Épingler \(name)", ja: "\(name)をピン留め",
-            ko: "\(name) 고정", ptBR: "Fixar \(name)", ru: "Закрепить \(name)", zh: "置顶 \(name)"
+            l, en: "Pin to top", de: "Oben anheften", es: "Fijar arriba", fr: "Épingler en haut", ja: "上部にピン留め",
+            ko: "맨 위에 고정", ptBR: "Fixar no topo", ru: "Закрепить наверху", zh: "置顶"
         )
     }
 
-    static func unpinBot(_ name: String, _ l: Locale) -> String {
+    static func pinToTopDetail(_ l: Locale) -> String {
         text(
-            l, en: "Unpin \(name)", de: "\(name) loslösen", es: "Desfijar \(name)", fr: "Désépingler \(name)",
-            ja: "\(name)のピン留めを解除", ko: "\(name) 고정 해제", ptBR: "Desafixar \(name)", ru: "Открепить \(name)",
-            zh: "取消置顶 \(name)"
+            l, en: "Shows this bot at the top of Bots on this phone.",
+            de: "Zeigt diesen Bot auf diesem Telefon ganz oben unter Bots.",
+            es: "Muestra este bot en la parte superior de Bots en este teléfono.",
+            fr: "Affiche ce bot en haut de Bots sur ce téléphone.",
+            ja: "このスマートフォンのボット一覧の上部に表示します。", ko: "이 휴대폰의 봇 화면 맨 위에 보여요.",
+            ptBR: "Mostra este bot no topo de Bots neste telefone.",
+            ru: "Показывает этого бота вверху списка ботов на этом телефоне.", zh: "在这部手机的机器人页面顶部显示此机器人。"
+        )
+    }
+
+    static func pinsFull(_ count: Int, _ l: Locale) -> String {
+        text(
+            l, en: "\(count) bots are pinned, the most that fit. Unpin one first.",
+            de: "\(count) Bots sind angeheftet, mehr passen nicht. Löse zuerst einen.",
+            es: "Hay \(count) bots fijados, el máximo. Desfija uno primero.",
+            fr: "\(count) bots sont épinglés, c’est le maximum. Désépinglez-en un d’abord.",
+            ja: "\(count)件のボットをピン留め済みで、これが上限です。先に1件解除してください。",
+            ko: "봇을 \(count)개까지 고정할 수 있어요. 먼저 하나를 고정 해제해 주세요.",
+            ptBR: "\(count) bots estão fixados, o máximo possível. Desafixe um primeiro.",
+            ru: "Закреплено ботов: \(count), это максимум. Сначала открепите одного.",
+            zh: "已置顶 \(count) 个机器人，已达上限。请先取消置顶一个。"
         )
     }
 

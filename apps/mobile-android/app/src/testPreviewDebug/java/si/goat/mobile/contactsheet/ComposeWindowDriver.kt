@@ -12,6 +12,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -259,6 +260,37 @@ internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? 
         }
         settle()
     }
+
+    private fun labelled(label: String): Pair<View, SemanticsNode> {
+        val windows = nodesByWindow()
+        return rootViews().zip(windows).asReversed().firstNotNullOfOrNull { (root, nodes) -> nodes.firstOrNull { label in labelsOf(it) }?.let { root to it } }
+            ?: throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
+    }
+
+    /** Where the topmost node labelled exactly [label] is in its window. */
+    fun bounds(label: String): Rect = labelled(label).second.boundsInRoot
+
+    fun hasLongClick(label: String): Boolean = labelled(label).second.config.getOrNull(SemanticsActions.OnLongClick)?.action != null
+
+    fun longClick(label: String) {
+        val action = labelled(label).second.config.getOrNull(SemanticsActions.OnLongClick)?.action ?: throw AssertionError("'$label' takes no long press")
+        check(action()) { "The long press on '$label' was not handled" }
+        settle()
+    }
+
+    /** The names of the actions a screen reader offers on [label]. */
+    fun customActions(label: String): List<String> =
+        labelled(label).second.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+
+    fun runCustomAction(label: String, action: String, settleMillis: Long = 1_500) {
+        val found = labelled(label).second.config.getOrNull(SemanticsActions.CustomActions).orEmpty().firstOrNull { it.label == action }
+            ?: throw AssertionError("'$label' offers no '$action': ${customActions(label)}")
+        check(found.action()) { "'$action' on '$label' was not handled" }
+        settle(settleMillis)
+    }
+
+    /** Whether a node is labelled exactly [label] now (no waiting). */
+    fun shows(label: String): Boolean = nodesByWindow().flatten().any { label in labelsOf(it) }
 
     /** Whether [label] is anywhere on screen now (no waiting). */
     fun isShowing(label: String): Boolean = nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }

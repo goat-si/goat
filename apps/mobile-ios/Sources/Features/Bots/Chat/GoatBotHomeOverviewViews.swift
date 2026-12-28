@@ -89,6 +89,12 @@ struct GoatBotHomeIdentityHeroCard: View {
                     }
                 }
             }
+            if let bot = viewModel.bot, let pin = viewModel.navigation.pinSwitch(bot) {
+                BotPinSwitchRow(pin: pin) { pinned in
+                    GoatHaptics.shared.tactileStep()
+                    viewModel.navigation.setPinned(bot, pinned)
+                }
+            }
             if let error = viewModel.parity.memberError {
                 Text(error)
                     .font(.caption)

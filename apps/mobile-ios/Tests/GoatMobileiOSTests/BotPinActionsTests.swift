@@ -1,0 +1,159 @@
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Pinning a bot from the list and from its own page.
+@MainActor
+final class BotPinActionsTests: XCTestCase {
+    private let en = Locale(identifier: "en")
+
+    private func bot(_ id: String, name: String? = nil, isMain: Bool = false, unread: Int = 0) -> BotRosterItem {
+        var item = BotRosterItem(
+            id: id, name: name ?? id, roleSummary: "", machineID: "mac", activityState: .idle, needsYou: false,
+            unreadCount: unread, activeThreadID: nil
+        )
+        item.isMain = isMain
+        return item
+    }
+
+    private func roster(_ members: Int) -> [BotRosterItem] {
+        [bot("goat", name: "GOAT", isMain: true)] + (0..<members).map { bot("b\($0)", name: "Bot \($0)") }
+    }
+
+    private func defaults() -> UserDefaults {
+        let name = "bot-pin-" + UUID().uuidString
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        return UserDefaults(suiteName: name)!
+    }
+
+    private func workspace(_ bots: [BotRosterItem], defaults: UserDefaults) async -> WorkspaceViewModel {
+        let base = PreviewGoatCoreFixtures.sampleSnapshot
+        let machine = MachineSummary(id: "mac", name: "Mac", transportLabel: "", status: .online, activeThreadCount: 0)
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(snapshot: WorkspaceSnapshot(
+            accountInitials: "G", activeMachine: machine, machines: [machine], bots: bots, threads: [], inboxItems: [],
+            librarySections: base.librarySections
+        )), identity: .preview)
+        workspace.botsTabModel = BotsViewModel(
+            pinStore: UserDefaultsBotPinStore(defaults: defaults), hiddenStore: UserDefaultsBotHiddenStore(defaults: defaults),
+            computerID: "mac"
+        )
+        await workspace.refresh()
+        return workspace
+    }
+
+    private func chatBot(_ item: BotRosterItem, isMain: Bool = false) -> GoatBotFullBot {
+        GoatBotFullBot(
+            id: item.id, name: item.name, machineName: "Mac", machineID: item.machineID, isConnected: true, chats: [],
+            chatTabsSupported: false, isMain: isMain
+        )
+    }
+
+    // MARK: - What a bot offers
+
+    func testTheMainBotOffersNothing() {
+        let goat = BotRosterEntry(id: "goat", kind: .main)
+        for pinned in [true, false] {
+            XCTAssertTrue(BotRowActions.resolve(goat, pinned: pinned, canPinMore: true, canHide: true).isEmpty)
+        }
+    }
+
+    func testAMemberOffersTheOppositeOfWhereItIsAndHide() {
+        let member = BotRosterEntry(id: "b", kind: .member)
+        XCTAssertEqual(BotRowActions.resolve(member, pinned: true, canPinMore: false, canHide: true), .init(pin: .unpin, canHide: true))
+        XCTAssertEqual(BotRowActions.resolve(member, pinned: false, canPinMore: true, canHide: true), .init(pin: .pin, canHide: true))
+        XCTAssertEqual(BotRowActions.resolve(member, pinned: false, canPinMore: false, canHide: true), .init(pin: nil, canHide: true))
+    }
+
+    func testTheLabelsFollowTheLanguage() {
+        let ko = Locale(identifier: "ko")
+        XCTAssertEqual(BotRowActions.Pin.pin.label(ko), "고정")
+        XCTAssertEqual(BotRowActions.Pin.unpin.label(ko), "고정 해제")
+    }
+
+    // MARK: - The strip
+
+    func testPinnedBotsFillBalancedRows() {
+        XCTAssertEqual((0...6).map { PinnedBotsLayout.rowCounts($0, perRow: 3) }, [[], [1], [2], [3], [2, 2], [3, 2], [3, 3]])
+        XCTAssertEqual(PinnedBotsLayout.rowCounts(5, perRow: 2), [2, 2, 1], "Very large text")
+    }
+
+    // MARK: - The switch on the bot's own page
+
+    func testTheSwitchChangesThePinsOfTheList() async {
+        let bots = roster(5), saved = defaults()
+        let workspace = await workspace(bots, defaults: saved)
+        let model = workspace.botsTabModel, last = chatBot(bots[5])
+        XCTAssertEqual(model.pinSwitch(for: last, in: workspace), BotPinSwitch(isPinned: false))
+        model.setPinned(true, bot: last, in: workspace)
+        XCTAssertEqual(model.pinSwitch(for: last, in: workspace), BotPinSwitch(isPinned: true))
+        XCTAssertTrue(model.sections(for: bots).pinned.contains { $0.id == "b4" })
+        XCTAssertEqual(UserDefaultsBotPinStore(defaults: saved).pinnedIDs(for: "mac")?.contains("b4"), true, "It is saved")
+        model.setPinned(false, bot: last, in: workspace)
+        XCTAssertFalse(model.sections(for: bots).pinned.contains { $0.id == "b4" })
+    }
+
+    func testTheSwitchFindsABotByItsScopedID() async {
+        let bots = roster(5)
+        let workspace = await workspace(bots, defaults: defaults())
+        let scoped = GoatBotFullBot(
+            id: HostScopedThreadID.format(environmentID: "mac", threadID: "b4"), name: "Bot 4", machineName: "Mac",
+            machineID: "mac", isConnected: true, chats: [], chatTabsSupported: false, isMain: false
+        )
+        XCTAssertNotNil(workspace.botsTabModel.pinSwitch(for: scoped, in: workspace))
+    }
+
+    func testABotAHubAnswersForKeepsItsSwitch() async {
+        let bots = roster(5)
+        let workspace = await workspace(bots, defaults: defaults())
+        let elsewhere = GoatBotFullBot(
+            id: "b4", name: "Bot 4", machineName: "Hub", machineID: "hub", isConnected: true, chats: [], chatTabsSupported: false, isMain: false
+        )
+        XCTAssertNotNil(workspace.botsTabModel.pinSwitch(for: elsewhere, in: workspace))
+    }
+
+    func testTheMainBotAndAHiddenBotHaveNoSwitch() async {
+        let bots = roster(5)
+        let workspace = await workspace(bots, defaults: defaults())
+        let model = workspace.botsTabModel
+        XCTAssertNil(model.pinSwitch(for: chatBot(bots[0], isMain: true), in: workspace))
+        model.setPinned(false, bot: chatBot(bots[0], isMain: true), in: workspace)
+        XCTAssertEqual(model.sections(for: bots).pinned.first?.id, "goat")
+        model.hide(botID: "b4", in: bots)
+        XCTAssertNil(model.pinSwitch(for: chatBot(bots[5]), in: workspace))
+    }
+
+    func testAFullStripKeepsTheSwitchAndSaysWhy() async {
+        let bots = roster(7)
+        let workspace = await workspace(bots, defaults: defaults())
+        let model = workspace.botsTabModel
+        for bot in bots[1...5] { model.setPinned(true, bot: chatBot(bot), in: workspace) }
+        let full = model.pinSwitch(for: chatBot(bots[7]), in: workspace)
+        XCTAssertEqual(full, BotPinSwitch(isPinned: false, fullAt: 6))
+        XCTAssertEqual(full?.canChange, false)
+        XCTAssertEqual(model.pinSwitch(for: chatBot(bots[1]), in: workspace)?.canChange, true, "A pinned bot can always leave")
+        XCTAssertTrue(BotL10n.pinsFull(6, Locale(identifier: "ko")).contains("6"))
+    }
+
+    // MARK: - On screen
+
+    #if os(macOS)
+    private func face(_ unread: Int) -> CGFloat {
+        let bot = bot("b", name: "Helper", unread: unread)
+        let status = BotStatusLine.resolve(bot, isMain: false, now: Date(), machineNamesByID: [:], locale: en)
+        return NSHostingView(rootView: PinnedBotFace(bot: bot, status: status, showsStatus: false, onOpen: {}).frame(width: 112)).fittingSize.height
+    }
+
+    func testAnUnreadMessageMovesNoFaceOrName() {
+        XCTAssertEqual(face(1), face(0))
+    }
+
+    func testTheListShowsNoPinButtons() async {
+        let workspace = await workspace(roster(5), defaults: defaults())
+        let screen = Build25Screen(AnyView(BotsTabView(workspace: workspace)), size: CGSize(width: 390, height: 852))
+        defer { screen.close() }
+        let shown = screen.labels
+        XCTAssertTrue(shown.contains { $0.contains("Bot 0") } && shown.contains { $0.contains("Bot 4") }, "\(shown)")
+        XCTAssertFalse(shown.contains { $0 == "Pin" || $0 == "Unpin" || $0.hasPrefix("Pin Bot") || $0.hasPrefix("Unpin Bot") }, "\(shown)")
+    }
+    #endif
+}

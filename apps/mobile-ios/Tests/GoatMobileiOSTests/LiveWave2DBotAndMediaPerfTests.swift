@@ -591,15 +591,7 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
     }
 
     func testBuild5Bug3_PinnedRowChunkingAndMemberBotFaceNeverFallsBackToGoatMark() {
-        let entries = [
-            BotRosterEntry(id: "goat", kind: .main),
-            BotRosterEntry(id: "shuffle", kind: .member),
-            BotRosterEntry(id: "irene", kind: .member),
-            BotRosterEntry(id: "new", kind: .member),
-        ]
-        XCTAssertEqual(BotsRosterColumn.chunkedPinnedEntries(Array(entries.prefix(1)), rowSize: 3).map(\.count), [1])
-        XCTAssertEqual(BotsRosterColumn.chunkedPinnedEntries(Array(entries.prefix(2)), rowSize: 3).map(\.count), [2])
-        XCTAssertEqual(BotsRosterColumn.chunkedPinnedEntries(entries, rowSize: 3).map(\.count), [3, 1])
+        XCTAssertEqual([1, 2, 4].map { PinnedBotsLayout.rowCounts($0, perRow: 3) }, [[1], [2], [2, 2]])
 
         // Member bot carrying legacy `isGoat: true` must NEVER fall back to generic black goat mark.
         let legacyMemberFace = BotFaceDescriptor(shape: "square", color: "#2563EB", isGoat: true, imageURL: nil, imageCrop: nil)
