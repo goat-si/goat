@@ -907,11 +907,11 @@ fn an_id_with_a_state_behind_it_is_no_field() {
         ),
         (
             "deviceIds=Q01E=online,Q0AF=offline",
-            "deviceIds=[DEVICE_1],[DEVICE_2]",
+            "deviceIds=[DEVICE_1]=online,[DEVICE_2]=offline",
         ),
         (
             "userIds=alice=online,bob=offline",
-            "userIds=[PERSON_1],[PERSON_2]",
+            "userIds=[PERSON_1]=online,[PERSON_2]=offline",
         ),
         // The same without brackets, in quotes and as a map.
         (
@@ -1126,15 +1126,11 @@ fn a_guess_is_hidden_where_it_stands_only() {
         ),
         (
             "userIds=alice=2,bob=3\nbob",
-            "userIds=[PERSON_1],[PERSON_2]\nbob",
+            "userIds=[PERSON_1]=2,[PERSON_2]=3\nbob",
         ),
         (
-            "userIds=alice,bob => failed\nbob",
-            "userIds=[PERSON_1],[PERSON_2] => failed\nbob",
-        ),
-        (
-            "userIds={\"alice\": 3}\nalice",
-            "userIds={\"[PERSON_1]\": 3}\nalice",
+            "userIds: alice: away, bobby: blue\nbobby",
+            "userIds: [PERSON_1]: away, [PERSON_2]: blue\nbobby",
         ),
         // Nothing makes these a guess.
         (
@@ -1149,5 +1145,144 @@ fn a_guess_is_hidden_where_it_stands_only() {
         let mut names = Pseudonyms::new();
         names.learn(text);
         assert_eq!(names.scrub(text), want);
+    }
+}
+
+#[test]
+fn an_id_with_a_note_or_state_is_replaced_everywhere() {
+    for (text, want) in [
+        (
+            "users not found for userIds=alice,bobby (2 missing)\nretrying bobby in 5s",
+            "users not found for userIds=[PERSON_1],[PERSON_2] (2 missing)\nretrying [PERSON_2] in 5s",
+        ),
+        (
+            "channelIds={\"ops-hidden\": 3, \"eng-private\": 1}\nposted to ops-hidden",
+            "channelIds={\"[CHAT_1]\": 3, \"[CHAT_2]\": 1}\nposted to [CHAT_1]",
+        ),
+        (
+            "userIds=alice,bobby => failed\nbobby",
+            "userIds=[PERSON_1],[PERSON_2] => failed\n[PERSON_2]",
+        ),
+        (
+            "userIds: alice: timed out, bobby: error 500\nbobby",
+            "userIds: [PERSON_1]: timed out, [PERSON_2]: error 500\n[PERSON_2]",
+        ),
+        (
+            "userIds=alice -> ok, bobby -> 404\nbobby",
+            "userIds=[PERSON_1] -> ok, [PERSON_2] -> 404\n[PERSON_2]",
+        ),
+        (
+            "userIds=auth0|qx7=online,bobby=away\nbobby",
+            "userIds=[PERSON_1]=online,[PERSON_2]=away\n[PERSON_2]",
+        ),
+        (
+            "userIds=alice=online,bobby=offline\nbobby",
+            "userIds=[PERSON_1]=online,[PERSON_2]=offline\n[PERSON_2]",
+        ),
+    ] {
+        let mut names = Pseudonyms::new();
+        names.learn(text);
+        assert_eq!(names.scrub(text), want);
+    }
+}
+
+#[test]
+fn a_state_with_or_without_a_number_makes_no_difference() {
+    for (text, want) in [
+        (
+            "userIds: alice: timed out, bobby: error 500",
+            "userIds: [PERSON_1]: timed out, [PERSON_2]: error 500",
+        ),
+        (
+            "userIds=alice -> ok, bob -> 404",
+            "userIds=[PERSON_1] -> ok, [PERSON_2] -> 404",
+        ),
+        (
+            "userIds=alice,bob -> 404",
+            "userIds=[PERSON_1],[PERSON_2] -> 404",
+        ),
+        (
+            "userIds=alice=3,bob=ok",
+            "userIds=[PERSON_1]=3,[PERSON_2]=ok",
+        ),
+        // The second pass has to see the state of the first one too.
+        ("userIds=alice=3, bob", "userIds=[PERSON_1]=3, bob"),
+        (
+            "deviceIds=[Q01E=R5CT10Q]",
+            "deviceIds=[[DEVICE_1]=[DEVICE_2]]",
+        ),
+        ("deviceIds=Q01E=R5CT10Q", "deviceIds=[DEVICE_1]=[DEVICE_2]"),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn an_id_that_ends_like_a_field_is_an_id() {
+    for (text, want) in [
+        (
+            r#"deviceIds={"Q01E-host": 3, "Q0AF-host": 4}"#,
+            r#"deviceIds={"[DEVICE_1]": 3, "[DEVICE_2]": 4}"#,
+        ),
+        (
+            "channelIds={build-status: sent, eng-private: failed}",
+            "channelIds={[CHAT_1]: sent, [CHAT_2]: failed}",
+        ),
+        (
+            r#"userIds={"alice.code": 1, "bob@corp.host": 2}"#,
+            r#"userIds={"[PERSON_1]": 1, "[PERSON_2]": 2}"#,
+        ),
+        (
+            "channelIds: eng: ok, build-status: sent",
+            "channelIds: [CHAT_1]: ok, [CHAT_2]: sent",
+        ),
+        // A field between ids does not hide the ids behind it.
+        (
+            "userIds={total: 2, alice: online}",
+            "userIds={total: 2, [PERSON_1]: online}",
+        ),
+        (
+            "userIds={version: 1.2.3, retry_count: 40000, alice: online}",
+            "userIds={version: 1.2.3, retry_count: 40000, [PERSON_1]: online}",
+        ),
+        (
+            r#"userIds={"version":"1.2.3","alice":"online"}"#,
+            r#"userIds={"version":"1.2.3","[PERSON_1]":"online"}"#,
+        ),
+        (
+            "userIds=[count=3, alice=2]",
+            "userIds=[count=3, [PERSON_1]=2]",
+        ),
+        (
+            "userIds=[status -> ok, alice -> ok]",
+            "userIds=[status -> ok, [PERSON_1] -> ok]",
+        ),
+        // Keys under the name of one id.
+        (
+            r#"{"deviceId":{"R5CT10Q":"online"}}"#,
+            r#"{"deviceId":{"[DEVICE_1]":"online"}}"#,
+        ),
+        (r#"deviceId=["Q01E7": 3]"#, r#"deviceId=["[DEVICE_1]": 3]"#),
+        // Numbers as keys, and what stands behind them.
+        (
+            "userIds={0: alice, 1: bob}",
+            "userIds={0: [PERSON_1], 1: [PERSON_2]}",
+        ),
+        (
+            r#"chatIds={123456789: "active"}"#,
+            r#"chatIds={[CHAT_1]: "active"}"#,
+        ),
+        ("chatIds={123456789: 3}", "chatIds={[CHAT_1]: 3}"),
+        // Fields that no id is named like.
+        (
+            "userIds: alice: timed out, region: eu, elapsedMs: 12",
+            "userIds: [PERSON_1]: timed out, region: eu, elapsedMs: 12",
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
     }
 }

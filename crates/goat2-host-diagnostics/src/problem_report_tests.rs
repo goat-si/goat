@@ -590,6 +590,9 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
         "userId=auth0|ops-hidden: timed out",
         "userIds=auth0|QX98: not found",
         r#"channelIds={0: "ops-hidden", 1: "eng-private"}"#,
+        "channelIds={build-status: sent, eng-private: failed}",
+        "userIds: ops-hidden: timed out, eng-private: error 500",
+        r#"deviceIds={"Q01E-host": 3, "Q0AF-host": 4}"#,
     ];
     for list in lists {
         // The check of a share finds each of them by itself.
@@ -673,6 +676,23 @@ fn a_field_beside_ids_changes_nothing_else_in_a_report() {
             "README.md" | "diagnostics.json" | "report" | "preview"
         ) {
             assert!(text.contains(kept), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn an_id_beside_a_note_is_replaced_in_the_lines_after_it() {
+    let bundle = report_of(
+        "retrying bobby in 5s".into(),
+        json!({ "recentLogs": [
+            { "level": "warn", "message": "userIds=alice,bobby (2 missing)" },
+            { "level": "warn", "message": r#"channelIds={"ops-hidden": 3, "eng-private": 1}"# },
+            { "level": "warn", "message": "posted to ops-hidden for bobby" },
+        ] }),
+    );
+    for (name, text) in every_text(&bundle) {
+        for id in ["alice", "bobby", "ops-hidden", "eng-private"] {
+            assert!(!text.contains(id), "{id} is left in {name}: {text}");
         }
     }
 }
