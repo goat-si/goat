@@ -42,6 +42,8 @@ internal data class CloudAgentsUiState(
     val prompt: CloudAgentPrompt? = null,
     /** Dollars, as the person types them. */
     val newLimit: String = "",
+    /** A session that just started and was not opened yet. */
+    val startedId: String? = null,
 )
 
 /**
@@ -52,7 +54,13 @@ internal class CloudAgentsHeldSteps {
     /** [outcome] is the shared core's word for it. */
     data class Step(val requestId: String, val outcome: String, val sentAtMs: Long)
 
+    /** [request] tells whether a new start is the same one. */
+    data class Start(val request: String, val step: Step)
+
     val steps = HashMap<CloudAgentStep.Act, Step>()
+
+    /** The one start without a definite answer. */
+    var start: Start? = null
 
     companion object {
         private val byComputer = HashMap<String, CloudAgentsHeldSteps>()
@@ -70,6 +78,8 @@ internal class CloudAgentsViewModel(
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
     private val scope: CoroutineScope? = null,
     private val makeId: () -> String = { UUID.randomUUID().toString() },
+    private val startRules: CloudStartRules = CloudStartRules.core,
+    private val projects: () -> List<CloudStartProject> = { emptyList() },
 ) : ViewModel() {
     private sealed interface Outcome<out T> {
         data class Done<T>(val value: T) : Outcome<T>
@@ -83,6 +93,27 @@ internal class CloudAgentsViewModel(
     private var overview = ""
     private var generation = 0
 
+    /** The start pages by the session they go on from. They outlive a page, so going back loses no text and a start that runs is seen again. */
+    private val starts = HashMap<String?, CloudStartModel>()
+
+    /** The page of a new session, or of a handoff from a session's repository and branch. */
+    fun startPage(handoffFrom: String? = null): CloudStartModel = starts.getOrPut(handoffFrom) {
+        val from = _uiState.value.sessions.firstOrNull { it.id == handoffFrom }
+        CloudStartModel(
+            send = send, held = held, sessionRules = rules, rules = startRules, nowMs = nowMs, scope = activeScope, makeId = makeId, projects = projects,
+            handoff = from?.repository?.let { CloudStartPlace(it, from.branch) },
+            onStarted = { session ->
+                starts.remove(handoffFrom)
+                _uiState.update { state ->
+                    state.with(listOf(session) + state.sessions.filter { it.id != session.id }).copy(isLoaded = true, startedId = session.id)
+                }
+                load()
+            },
+        )
+    }
+
+    fun startedIsOpen() = _uiState.update { it.copy(startedId = null) }
+
     fun load() {
         val current = ++generation
         _uiState.update { it.copy(isLoading = true, problem = null) }
@@ -91,7 +122,8 @@ internal class CloudAgentsViewModel(
                 is Outcome.Failed -> answer
                 is Outcome.Done -> {
                     if (current == generation) overview = answer.value
-                    projection(CloudAgentStep.List(cursor = null))
+                    val listed = nowMs()
+                    projection(CloudAgentStep.List(cursor = null)).also { if (it is Outcome.Done) settleStart(listed) }
                 }
             }
             if (current != generation) return@launch
@@ -105,6 +137,12 @@ internal class CloudAgentsViewModel(
                 }
             }
         }
+    }
+
+    /** The computer lists a session before it asks the provider, so a list from after a start shows what became of it. */
+    private fun settleStart(listedMs: Long) {
+        val step = held.start?.step ?: return
+        if (rules.refreshSettles(step.outcome, listedMs - step.sentAtMs)) held.start = null
     }
 
     fun loadMore() {
@@ -216,10 +254,9 @@ internal class CloudAgentsViewModel(
 
     private suspend fun answer(step: CloudAgentStep, requestId: String = makeId()): Outcome<String> {
         val request = rules.requestFor(step) ?: return Outcome.Failed(CloudAgentsProblem.NotSent, code = "invalid_request")
-        return when (val result = send("cloud_agent", JSONObject().put("request", request), requestId)) {
-            is CoreValueResult.Failure -> Outcome.Failed(CloudAgentsProblem.Refused(result.message), result.errorCode)
-            is CoreValueResult.Success -> runCatching { JSONObject(result.value) }.getOrNull()?.optJSONObject("cloudAgent")
-                ?.let { Outcome.Done(it.toString()) } ?: Outcome.Failed(CloudAgentsProblem.Unreadable)
+        return when (val answer = send.ask(request, requestId)) {
+            is CloudAgentsAnswer.Failed -> Outcome.Failed(answer.problem, answer.code)
+            is CloudAgentsAnswer.Done -> Outcome.Done(answer.json)
         }
     }
 }

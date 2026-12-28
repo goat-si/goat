@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -86,9 +88,34 @@ internal fun CloudAgentsScreen(
     val strings = rememberCloudAgentsStrings()
     var openId by rememberSaveable { mutableStateOf(initialSessionId) }
     val open = state.sessions.firstOrNull { it.id == openId }
+    var startsNew by rememberSaveable { mutableStateOf(false) }
+    var handsOff by rememberSaveable { mutableStateOf(false) }
     // Each time the page opens, and when it comes back after a reconnect.
     LaunchedEffect(viewModel) { viewModel.load() }
-    BackHandler { if (open != null) openId = null else onNavigateBack() }
+    LaunchedEffect(state.startedId) {
+        state.startedId?.let {
+            openId = it
+            startsNew = false
+            handsOff = false
+            viewModel.startedIsOpen()
+        }
+    }
+    val isStartOpen = startsNew || (handsOff && open != null)
+    val goBack = {
+        when {
+            isStartOpen -> {
+                startsNew = false
+                handsOff = false
+            }
+            open != null -> openId = null
+            else -> onNavigateBack()
+        }
+    }
+    BackHandler { goBack() }
+    if (isStartOpen) {
+        CloudStartScreen(viewModel.startPage(handoffFrom = if (startsNew) null else openId), onNavigateBack = goBack, modifier = modifier)
+        return
+    }
 
     state.prompt?.let { CloudAgentsPromptDialog(it, state.newLimit, strings, viewModel) }
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen).statusBarsPadding().navigationBarsPadding()) {
@@ -96,33 +123,59 @@ internal fun CloudAgentsScreen(
             title = if (open == null) strings.title else "",
             strings = strings,
             canRefresh = if (open == null) !state.isLoading else state.busySessionId == null,
-            onBack = { if (open != null) openId = null else onNavigateBack() },
+            onBack = goBack,
             onRefresh = { if (open != null) viewModel.refresh(open.id) else viewModel.load() },
         )
-        when {
-            open != null -> CloudAgentSessionPage(open, state, strings, onChoose = { viewModel.choose(it, open) })
-            state.isLoaded && state.sessions.isEmpty() -> CloudAgentsCenter {
-                GoatStateCard(icon = Icons.Outlined.Cloud, headline = strings.emptyTitle, detail = strings.emptyBody)
-            }
-            state.isLoaded -> CloudAgentsList(state, strings, onOpen = { openId = it }, onMore = viewModel::loadMore)
-            state.problem != null && !state.isLoading -> CloudAgentsCenter {
-                GoatStateCard(
-                    icon = Icons.Rounded.ErrorOutline, headline = strings.loadFailed, detail = strings.problem(state.problem!!),
-                    primaryLabel = strings.retry, onPrimaryClick = viewModel::load,
-                )
-            }
-            else -> GoatLoadingSkeleton(label = strings.loading, rowCount = 4)
+        Box(Modifier.weight(1f)) {
+            CloudAgentsContent(open, state, strings, viewModel, onOpen = { openId = it }, onHandOff = { handsOff = true })
+        }
+        if (open == null && state.isLoaded) {
+            GoatPrimaryButton(
+                text = rememberCloudStartStrings().newSession, onClick = { startsNew = true }, icon = Icons.Rounded.Add, fullWidth = true,
+                modifier = Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding, vertical = 10.dp).testTag("cloud-new-session"),
+            )
         }
     }
 }
 
 @Composable
-private fun CloudAgentsCenter(content: @Composable () -> Unit) {
+private fun CloudAgentsContent(
+    open: CloudAgentSession?,
+    state: CloudAgentsUiState,
+    strings: CloudAgentsStrings,
+    viewModel: CloudAgentsViewModel,
+    onOpen: (String) -> Unit,
+    onHandOff: () -> Unit,
+) {
+    when {
+        open != null -> CloudAgentSessionPage(open, state, strings, onChoose = { viewModel.choose(it, open) }, onHandOff = onHandOff)
+        state.isLoaded && state.sessions.isEmpty() -> CloudAgentsCenter {
+            GoatStateCard(icon = Icons.Outlined.Cloud, headline = strings.emptyTitle, detail = strings.emptyBody)
+        }
+        state.isLoaded -> CloudAgentsList(state, strings, onOpen = onOpen, onMore = viewModel::loadMore)
+        state.problem != null && !state.isLoading -> CloudAgentsCenter {
+            GoatStateCard(
+                icon = Icons.Rounded.ErrorOutline, headline = strings.loadFailed, detail = strings.problem(state.problem!!),
+                primaryLabel = strings.retry, onPrimaryClick = viewModel::load,
+            )
+        }
+        else -> GoatLoadingSkeleton(label = strings.loading, rowCount = 4)
+    }
+}
+
+@Composable
+internal fun CloudAgentsCenter(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().padding(GoatLayout.ScreenHorizontalPadding), contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
-private fun CloudAgentsHeader(title: String, strings: CloudAgentsStrings, canRefresh: Boolean, onBack: () -> Unit, onRefresh: () -> Unit) {
+internal fun CloudAgentsHeader(
+    title: String,
+    strings: CloudAgentsStrings,
+    onBack: () -> Unit,
+    canRefresh: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+) {
     val colors = GoatTheme.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -135,8 +188,10 @@ private fun CloudAgentsHeader(title: String, strings: CloudAgentsStrings, canRef
             title, Modifier.weight(1f).semantics { if (title.isNotEmpty()) heading() },
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground,
         )
-        IconButton(onClick = onRefresh, enabled = canRefresh) {
-            Icon(Icons.Rounded.Refresh, contentDescription = strings.refresh, tint = colors.foregroundMuted)
+        if (onRefresh != null) {
+            IconButton(onClick = onRefresh, enabled = canRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = strings.refresh, tint = colors.foregroundMuted)
+            }
         }
     }
     GoatHairline()
@@ -220,6 +275,7 @@ private fun CloudAgentSessionPage(
     state: CloudAgentsUiState,
     strings: CloudAgentsStrings,
     onChoose: (CloudAgentAction) -> Unit,
+    onHandOff: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val links = LocalUriHandler.current
@@ -255,6 +311,11 @@ private fun CloudAgentSessionPage(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (session.repository != null) {
+                GoatSecondaryButton(
+                    text = rememberCloudStartStrings().handOff, onClick = onHandOff, modifier = Modifier.testTag("cloud-hand-off"), fullWidth = true,
+                )
+            }
             session.offered.forEach { action ->
                 strings.action(action.action)?.let { label ->
                     GoatSecondaryButton(
