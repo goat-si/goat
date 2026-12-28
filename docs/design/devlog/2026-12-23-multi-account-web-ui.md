@@ -84,7 +84,9 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - The question comes before the page turns busy. A busy page disables the pressed button, and Cancel could not give it the focus back.
 - After a deletion the focus goes to the next card, else the one before, else the heading. A deleted account's own page hands over to
   the provider's next account and its heading takes the focus (`providerFocus.ts`). The sign-out dialog's Delete ends the same way.
-- Proof: `ProviderAccounts.test.tsx` and `ProvidersMode.groups.test.tsx` (8 tests, all seen failing first), and five tests in
+- Review of `b61d4d523a` (gpt-6.1-terra, xhigh): no P0, two P1, both fixed with tests seen failing first. An account that another
+  window replaced or removed while the question was open is asked about again or left alone. A pending focus move stays on its machine.
+- Proof: `ProviderAccounts.test.tsx` and `ProvidersMode.groups.test.tsx` (10 tests, all seen failing first), and five tests in
   `e2e/multi-account.spec.ts` in Chromium, Light and Dark, 1440 and 390 px.
 - Two older tests in that spec ("Settings lists a provider once") expect 9 provider rows and get 8, on the baseline too.
 - NOT RUN: packaged desktop app, a live host.

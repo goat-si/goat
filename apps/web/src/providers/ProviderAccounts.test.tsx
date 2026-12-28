@@ -229,6 +229,44 @@ describe("deleting an account from its card", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
+  it("deletes only what the question named: an account changed meanwhile is asked about again, a removed one is left", async () => {
+    let answer = (_yes: boolean) => {};
+    confirm.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const say = (yes: boolean) => act(async () => { answer(yes); });
+    const drop = (id: string) => act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === id), 1); host.fake.run({ type: "refresh_providers" }); });
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    // Another window deletes the account and adds a different one, which gets the free id.
+    await drop("codex-2");
+    await add("codex-2", "Side");
+    await say(true);
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("Delete Codex · Side?"), expect.anything());
+    await drop("codex-2");
+    await say(true);
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(spies.onDeleted).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe($("h1"));
+  });
+
+  it("does not move the focus on another machine's page", async () => {
+    let answer = () => {};
+    host.gate("goat2.deleteProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    host.unmount();
+    const first = host;
+    host = accountsTestHost(demoProviderEntries("2026-12-22T00:00:00.000Z").filter((e) => e.instanceId !== "codex-2"));
+    host.render(<Page id="codex" />);
+    expect($("h1")).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { answer(); });
+    expect(first.sent("goat2.deleteProviderInstance")).toHaveLength(1);
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("moves the focus to the next card, then the one before, then the heading", async () => {
     await add("codex-3", "Side");
     await add("codex-4", "Spare");

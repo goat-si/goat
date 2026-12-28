@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
+import { useAction, useProviderCall, useProviderEntries, useProviderPort } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
@@ -62,7 +62,9 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       ? scopeCtx.scope.label
       : tr("providers.detail.thisMac");
   const call = useProviderCall();
-  const entries = useProviderEntries() ?? [];
+  const listed = useProviderEntries();
+  const entries = listed ?? [];
+  const port = useProviderPort();
   const act = useAction();
   const state = providerState(e);
   const t = titleParts(e);
@@ -89,25 +91,39 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onRemoved(e.instanceId);
   });
   const asking = useRef(false);
+  /** What the question before a deletion says. An account without a name of its own goes by its number, never as the whole provider. */
+  const deleteQuestion = (x: ServerProviderEntry) => x.driver === "acpRegistry" ? tr("providers.detail.deleteConfirmAgent", { name: title(x) })
+    : tr("providers.detail.deleteConfirmAccount", { name: titleParts(x).account ? title(x) : t.name + " · " + nameOf(x) });
+  /** Asks, and gives back the account as it is after the answer, or null. Another window may remove the account meanwhile and
+   * its id may go to a new one, which has to be asked about again. */
+  const askToDelete = async (id: string): Promise<ServerProviderEntry | null> => {
+    let x = latest.current.find(id);
+    while (x) {
+      const asked = latest.current.deleteQuestion(x);
+      const email = x.probe.auth.email;
+      if (!(await confirmDialog(asked, { variant: "destructive", initialFocus: "cancel" })) || page.current === null) return null;
+      x = latest.current.find(id);
+      const emailNow = x?.probe.auth.email;
+      if (x && latest.current.deleteQuestion(x) === asked && (!email || !emailNow || email === emailNow)) return x;
+    }
+    // Gone already: the focus moves on as after a deletion.
+    holdDeleteFocus(port, id, latest.current.near(id), null);
+    settleDeleteFocus(page.current, port, latest.current.entries);
+    return null;
+  };
   /** Deletes the provider on the page or an account from its card. The question comes before the page turns busy: a busy
    * page disables the pressed button, and Cancel could not give the focus back to it. */
-  const deleteInstance = async (x: ServerProviderEntry) => {
+  const deleteInstance = async (id: string) => {
     if (asking.current) return;
     asking.current = true;
-    const registryAgent = x.driver === "acpRegistry";
-    // An account without a name of its own is asked about by its number, never as the whole provider.
-    const name = registryAgent || titleParts(x).account ? title(x) : t.name + " · " + nameOf(x);
     const pressed = document.activeElement;
-    const confirmed = await confirmDialog(
-      tr(registryAgent ? "providers.detail.deleteConfirmAgent" : "providers.detail.deleteConfirmAccount", { name }),
-      { variant: "destructive", initialFocus: "cancel" },
-    ).finally(() => { asking.current = false; });
-    if (!confirmed) return;
+    const x = await askToDelete(id).finally(() => { asking.current = false; });
+    if (!x) return;
     await act.run("delete", async () => {
       await deleteOnHost(x.instanceId, pressed);
       // GOAT 1 (ProviderSettingsPanel.tsx deleteInstance): a registry agent's downloaded binary goes with its entry; the
       // host keeps it while another agent still uses it. The entry is gone either way, so a failure only warns.
-      if (registryAgent && x.acpAgentId && !x.config?.includes("commandPath")) {
+      if (x.driver === "acpRegistry" && x.acpAgentId && !x.config?.includes("commandPath")) {
         await call("server.uninstallAcpRegistryManagedBinary", { agentId: x.acpAgentId }).catch((error: unknown) => {
           projectSettingsToast("warning", tr("providers.detail.binaryLeft"), error instanceof Error ? error.message : undefined);
         });
@@ -118,9 +134,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   };
   /** The host may send its list before or after its answer, so the page is told first where the focus goes. */
   const deleteOnHost = async (id: string, pressed: Element | null) => {
-    const at = accounts.findIndex((x) => x.instanceId === id);
-    const near = id === e.instanceId ? [] : [...accounts.slice(at + 1), ...accounts.slice(0, at).reverse()];
-    const focus = holdDeleteFocus(id, near.map((x) => x.instanceId), pressed);
+    const focus = holdDeleteFocus(port, id, latest.current.near(id), pressed);
     try {
       await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id });
     } catch (error) {
@@ -134,7 +148,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const [adding, setAdding] = useState(false);
   const [signingOut, setSigningOut] = useState<string | null>(null);
   // An open sign-out dialog keeps the focus until it closes.
-  useEffect(() => { if (signingOut === null) settleDeleteFocus(page.current, entries); }, [entries, act.busy, signingOut]);
+  useEffect(() => { if (signingOut === null) settleDeleteFocus(page.current, port, entries); }, [entries, port, act.busy, signingOut]);
   // Rename and Pause show at once: an edit stays on screen until the host's list answers it, or goes when it is refused.
   const [edits, setEdits] = useState<ReadonlyMap<string, ShownEdit>>(() => new Map());
   const latestEntries = useLatestRef(entries);
@@ -145,6 +159,14 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const several = accounts.length > 1;
   const account = (instanceId: string) => edited.find((x) => x.instanceId === instanceId);
   const nameOf = (x: ServerProviderEntry) => titleParts(x).account ?? tr("providers.detail.accountN", { count: accounts.indexOf(x) + 1 });
+  /** The cards that may take the focus when this one goes: the next ones, then the ones before. None when the page goes too. */
+  const near = (id: string) => {
+    const at = accounts.findIndex((x) => x.instanceId === id);
+    const others = at < 0 ? accounts : [...accounts.slice(at + 1), ...accounts.slice(0, at).reverse()];
+    return id === e.instanceId ? [] : others.map((x) => x.instanceId);
+  };
+  // What a deletion reads after its question: the page as it is then. Before the first list only the page's own entry is known.
+  const latest = useLatestRef({ entries, near, deleteQuestion, find: (id: string) => account(id) ?? (listed === null && id === e.instanceId ? e : undefined) });
   const leaving = signingOut === null ? undefined : account(signingOut);
   const saveOrder = providerOrder.save;
   const savePolicy = providerOrder.accounts?.savePolicy ?? null;
@@ -209,7 +231,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       if (!several && !paused) heading.current?.focus();
     },
     onSignOut: (id) => { act.setError(null); setSigningOut(id); },
-    onDelete: (id) => { const x = account(id); if (x) void deleteInstance(x); },
+    onDelete: (id) => void deleteInstance(id),
   };
   const leaveAccount = async (id: string, how: "logout" | "delete") => {
     const done = await act.run(how, async () => {
@@ -244,7 +266,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
             {checking ? tr("providers.action.checking") : tr("providers.action.check")}
           </Button>
           {isDeletable ? (
-            <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance(account(e.instanceId) ?? e)}>
+            <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance(e.instanceId)}>
               <TrashIcon />
               {deleting ? tr("providers.action.deleting") : e.driver === "acpRegistry" ? tr("providers.detail.deleteAgent") : tr("providers.detail.deleteAccount")}
             </Button>
