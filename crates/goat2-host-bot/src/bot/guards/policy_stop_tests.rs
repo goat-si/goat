@@ -260,6 +260,36 @@ async fn refused_calls_inside_code_cells_count_and_a_stopped_run_stays_quiet() {
     host.shutdown().await;
 }
 
+/// A path that never refuses for a passing reason counts inside a cell; one that can does not. An
+/// answer kept under "output" is read too.
+#[tokio::test]
+async fn only_paths_with_passing_refusals_are_left_out_of_a_cell() {
+    let (_dir, host, thread) = started().await;
+    let refused = |path: &str| {
+        let call = json!({"path": path, "status": "failed", "errorCode": "permission_denied"});
+        json!({"status": "ok", "value": {"innerCalls": [call.clone(), call.clone(), call]}})
+    };
+    let wrapped =
+        json!({"isError": true, "output": refusal("permission_denied", false).to_string()});
+    let runs = [
+        ("send", vec![refused("thread.send")], 1),
+        ("deliver", vec![refused("attachment.deliver")], 0),
+        ("device", vec![refused("device.list")], 0),
+        (
+            "wrapped",
+            vec![wrapped.clone(), wrapped.clone(), wrapped],
+            1,
+        ),
+    ];
+    for (id, outputs, lines) in runs {
+        let run = RunId::new(id);
+        write_run(&host, &thread, &run, InputSource::System, outputs);
+        run_finished(&host, &thread, &run, &RunOutcome::Completed, "Done.");
+        assert_eq!(markers(&host, &thread, &run).len(), lines, "{id}");
+    }
+    host.shutdown().await;
+}
+
 /// A person whose message got no answer hears about the refusals, never "ask me again".
 #[tokio::test]
 async fn a_person_is_told_why_and_not_to_ask_again() {

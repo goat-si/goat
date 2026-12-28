@@ -4,8 +4,9 @@
 //! anyone. The bot gets it between two tags, after a line that says what it is. The words cannot
 //! open or close the tags, call a tool or pass for a host note, and stay readable otherwise.
 //!
-//! Framed here: worker reports that start a bot's turn ([frame_reports]) and the worker's words
-//! in a silent worker's recap ([super::silent_recap]). A report steered into a running turn does
+//! Framed here: worker reports that start a bot's turn ([frame_reports]), the worker's words in a
+//! silent worker's recap ([super::silent_recap]) and a new session's journal
+//! ([super::brief::journal]). A report steered into a running turn does
 //! not pass this crate.
 
 use goat2_contracts::{InputSource, LogEvent, QueuedInput, ThreadId};
@@ -59,9 +60,12 @@ pub(super) fn frame_reports(
         if !report {
             continue;
         }
-        let Some(input) = inputs.iter_mut().find(|i| i.input_id == q.input_id) else {
+        let Some(at) = inputs.iter().position(|i| i.input_id == q.input_id) else {
             continue;
         };
+        // The brief goes in front of the turn's first input.
+        let in_brief = briefed && at == 0;
+        let input = &mut inputs[at];
         // A lost range frames too much rather than too little: the brief's whole message section,
         // or the whole text.
         let range = input
@@ -69,7 +73,7 @@ pub(super) fn frame_reports(
             .clone()
             .filter(|r| input.text.get(r.clone()).is_some())
             .unwrap_or_else(|| {
-                let start = if briefed {
+                let start = if in_brief {
                     message_start(&input.text)
                 } else {
                     0

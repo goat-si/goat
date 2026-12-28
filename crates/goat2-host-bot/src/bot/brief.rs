@@ -557,7 +557,7 @@ fn children(
 }
 
 /// v1 journalFor over the bot's worker threads, newest first, whatever their status (open work
-/// also has its own section).
+/// also has its own section). Titles and answers are the workers' words, so the list is framed.
 pub fn journal(cards: &[ThreadCard]) -> String {
     let mut lines = Vec::new();
     let mut used = 0;
@@ -580,7 +580,10 @@ pub fn journal(cards: &[ThreadCard]) -> String {
         used += len + 1;
         lines.push(line);
     }
-    lines.join("\n")
+    if lines.is_empty() {
+        return String::new();
+    }
+    super::report_boundary::frame(&lines.join("\n"))
 }
 
 /// The bot's open work: worker threads still queued, running or waiting on a person.
@@ -591,7 +594,7 @@ pub fn open_work(cards: &[ThreadCard]) -> Vec<(ThreadId, String, String)> {
         .map(|c| {
             (
                 c.id.clone(),
-                c.title.clone(),
+                super::report_boundary::defang(&c.title),
                 status_word(&c.status).to_owned(),
             )
         })

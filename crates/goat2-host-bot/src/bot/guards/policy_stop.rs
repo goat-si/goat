@@ -24,13 +24,17 @@ const PAGE: usize = 200;
 /// A refusal is short; a longer answer is none.
 const ANSWER_MAX_BYTES: usize = 64 * 1024;
 /// Paths that also refuse for a passing reason (a folder the system blocks, access that changed
-/// mid-call). A code cell's row does not say which it was, so inside a cell they do not count.
-const PASSING_REFUSAL_PATHS: [&str; 5] = [
+/// mid-call, projects that could not be read). A code cell's row does not say which it was, so
+/// inside a cell they do not count.
+const PASSING_REFUSAL_PATHS: [&str; 8] = [
     "thread.start",
     "thread.launch",
     "task.create",
-    "thread.send",
-    "thread.send_attachments",
+    "attachment.deliver",
+    "device.list",
+    "device.open",
+    "device.screenshot",
+    "device.close",
 ];
 /// How deep an engine may wrap a tool's answer.
 const WRAPPERS_MAX: usize = 6;
