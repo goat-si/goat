@@ -101,21 +101,29 @@ pub(crate) async fn fetch_value(
     let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
         return Err(refused("tab_closed"));
     };
+    let grant_session = handle.browser.grant_session_for(&thread);
     if let Err(err) = handle
         .browser
         .origin_grants
-        .check_origin(&thread, parsed.as_str())
+        .check_origin(grant_session, parsed.as_str())
     {
         return Err(refused(err.wire_code()));
     }
-    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(grant_session, &tab_url)
+    {
         return Err(refused(err.wire_code()));
     }
     let mut target_watcher = handle
         .browser
         .origin_grants
-        .watch_origin(&thread, parsed.as_str());
-    let mut tab_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
+        .watch_origin(grant_session, parsed.as_str());
+    let mut tab_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(grant_session, &tab_url);
     let left = handle.deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(refused("expired"));

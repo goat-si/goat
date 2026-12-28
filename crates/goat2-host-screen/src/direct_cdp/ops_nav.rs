@@ -241,10 +241,11 @@ fn read_handle(
 
 /// Navigates a freshly opened tab and answers the open outcome.
 pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
-    if let Some(thread) = handle.with_tab(|t| t.thread_key.clone())
-        && let Err(err) = handle.browser.origin_grants.check_origin(&thread, url)
-    {
-        return refused(err.wire_code());
+    if let Some(thread) = handle.with_tab(|t| t.thread_key.clone()) {
+        let session = handle.browser.grant_session_for(&thread);
+        if let Err(err) = handle.browser.origin_grants.check_origin(session, url) {
+            return refused(err.wire_code());
+        }
     }
     let seq = handle.with_tab(|t| t.dialog_seq).unwrap_or_default();
     if !url.eq_ignore_ascii_case("about:blank") {
@@ -293,10 +294,11 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
     if (handle.browser.policy)().refusal(url).is_some() {
         return refused("blocked_host");
     }
-    if let Some(thread) = handle.with_tab(|t| t.thread_key.clone())
-        && let Err(err) = handle.browser.origin_grants.check_origin(&thread, url)
-    {
-        return refused(err.wire_code());
+    if let Some(thread) = handle.with_tab(|t| t.thread_key.clone()) {
+        let session = handle.browser.grant_session_for(&thread);
+        if let Err(err) = handle.browser.origin_grants.check_origin(session, url) {
+            return refused(err.wire_code());
+        }
     }
     let seq = match before_leaving(handle) {
         Ok(seq) => seq,

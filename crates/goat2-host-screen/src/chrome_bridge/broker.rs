@@ -65,6 +65,7 @@ struct BrokerInner {
     events: EventBus,
     origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable,
     state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
+    state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry,
     tab_origins: StdMutex<HashMap<(String, i64), String>>,
 }
 
@@ -114,6 +115,15 @@ impl ChromeBridgeBrokerHandle {
     /// AEAD sealing key for consent-gated browser state handoff on this broker.
     pub fn state_seal_key(&self) -> &goat2_host_secrets::state_seal::StateSealKey {
         &self.inner.state_seal_key
+    }
+
+    pub(crate) fn state_seal_key_arc(&self) -> Arc<goat2_host_secrets::state_seal::StateSealKey> {
+        self.inner.state_seal_key.clone()
+    }
+
+    /// Trusted host-owned registry of explicit browser state handoff consents.
+    pub fn state_consents(&self) -> &crate::direct_cdp::state_handoff::StateHandoffConsentRegistry {
+        &self.inner.state_consents
     }
 
     /// Records the live URL of `(profile_key, tab_id)` so origin-grant enforcement tracks it.
@@ -191,17 +201,25 @@ impl ChromeBridgeBrokerHandle {
     }
 
     /// Consent-gated AEAD browser state export over the Chrome bridge (`browser.export_state`).
+    /// Resolves `consent_id` from [Self::state_consents] (fails closed if unregistered, mismatched,
+    /// revoked, or expired).
     pub fn seal_exported_state(
         &self,
         profile_key: &str,
-        consent: &crate::direct_cdp::state_handoff::StateHandoffConsent,
+        consent_id: &str,
+        thread_id: &str,
         now_ms: i64,
         payload: &goat2_host_secrets::state_seal::BrowserStatePayload,
     ) -> Result<
         crate::direct_cdp::state_handoff::StateExportReceipt,
         crate::direct_cdp::state_handoff::StateHandoffError,
     > {
-        let allowed = consent.validate_at(now_ms)?;
+        let (consent, allowed) = self.inner.state_consents.verify(
+            consent_id,
+            thread_id,
+            crate::direct_cdp::state_handoff::StateHandoffOp::Export,
+            now_ms,
+        )?;
         for origin in &allowed {
             if self
                 .inner
@@ -217,24 +235,32 @@ impl ChromeBridgeBrokerHandle {
         crate::direct_cdp::state_handoff::seal_consented_state(
             &self.inner.state_seal_key,
             profile_key,
-            consent,
+            &consent,
             now_ms,
             payload,
         )
     }
 
     /// Consent-gated AEAD browser state open over the Chrome bridge (`browser.import_state`).
+    /// Resolves `consent_id` from [Self::state_consents] (fails closed if unregistered, mismatched,
+    /// revoked, or expired).
     pub fn open_imported_state(
         &self,
         profile_key: &str,
-        consent: &crate::direct_cdp::state_handoff::StateHandoffConsent,
+        consent_id: &str,
+        thread_id: &str,
         now_ms: i64,
         envelope: &goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
     ) -> Result<
         goat2_host_secrets::state_seal::BrowserStatePayload,
         crate::direct_cdp::state_handoff::StateHandoffError,
     > {
-        let allowed = consent.validate_at(now_ms)?;
+        let (consent, allowed) = self.inner.state_consents.verify(
+            consent_id,
+            thread_id,
+            crate::direct_cdp::state_handoff::StateHandoffOp::Import,
+            now_ms,
+        )?;
         for origin in &allowed {
             if self
                 .inner
@@ -250,7 +276,7 @@ impl ChromeBridgeBrokerHandle {
         crate::direct_cdp::state_handoff::open_consented_state(
             &self.inner.state_seal_key,
             profile_key,
-            consent,
+            &consent,
             now_ms,
             envelope,
         )
@@ -340,7 +366,7 @@ impl ChromeBridgeBrokerHandle {
             "op": op,
             "payload": payload,
         });
-        self.send_rpc(profile_key, req_id, frame, deadline, None, false)
+        self.send_rpc(profile_key, req_id, frame, deadline, None, false, None)
             .await
     }
 
@@ -354,12 +380,16 @@ impl ChromeBridgeBrokerHandle {
         params: Value,
         deadline: Instant,
     ) -> Result<Value, ChromeBridgeError> {
+        let target_url_origin = params
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(crate::secrets::normalize_secret_origin);
         // Enforce live per-session origin grants on navigation, fetch, and DOM observe/reads.
-        if let Some(target_url) = params.get("url").and_then(Value::as_str)
+        if let Some(ref target_origin) = target_url_origin
             && let Err(err) = self
                 .inner
                 .origin_grants
-                .check_origin(profile_key, target_url)
+                .check_origin(profile_key, target_origin)
         {
             return Err(ChromeBridgeError::Remote {
                 code: err.wire_code().to_owned(),
@@ -375,27 +405,34 @@ impl ChromeBridgeBrokerHandle {
             .lock()
             .ok()
             .and_then(|map| map.get(&(profile_key.to_owned(), tab_id)).cloned());
-        if let Some(origin) = tracked_origin
-            && let Err(err) = self.inner.origin_grants.check_origin(profile_key, &origin)
+        if let Some(ref origin) = tracked_origin {
+            if let Err(err) = self.inner.origin_grants.check_origin(profile_key, origin) {
+                return Err(ChromeBridgeError::Remote {
+                    code: err.wire_code().to_owned(),
+                    cdp_code: None,
+                    message: err.to_string(),
+                    nothing_sent: true,
+                    next_step: Some(
+                        "Grant access to this origin before accessing this tab.".into(),
+                    ),
+                });
+            }
+        } else if self.inner.origin_grants.has_restrictions(profile_key)
+            && method != "Page.navigate"
         {
+            // Fail closed when scoped grants or revocations are active and the tab's origin is not yet tracked.
             return Err(ChromeBridgeError::Remote {
-                code: err.wire_code().to_owned(),
+                code: crate::direct_cdp::origin_grants::ORIGIN_GRANT_REVOKED_CODE.to_owned(),
                 cdp_code: None,
-                message: err.to_string(),
+                message: "Tab origin is unknown while scoped origin grants are active.".to_owned(),
                 nothing_sent: true,
-                next_step: Some("Grant access to this origin before accessing this tab.".into()),
+                next_step: Some(
+                    "Wait for the tab's origin to be verified or navigate to a granted origin."
+                        .into(),
+                ),
             });
         }
-        let is_read = matches!(
-            method,
-            "Runtime.callFunctionOn"
-                | "Runtime.evaluate"
-                | "DOM.getDocument"
-                | "DOMSnapshot.captureSnapshot"
-                | "Accessibility.getFullAXTree"
-                | "Network.getCookies"
-                | "Page.captureScreenshot"
-        );
+        let is_read = is_cdp_read_method(method);
         let req_id = self.next_req_id();
         let budget_ms = remaining_budget_ms(deadline);
         let deadline_ms = now_unix_ms().saturating_add(budget_ms);
@@ -414,8 +451,17 @@ impl ChromeBridgeBrokerHandle {
         {
             obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
         }
-        self.send_rpc(profile_key, req_id, frame, deadline, Some(tab_id), is_read)
-            .await
+        let checked_origin = tracked_origin.or(target_url_origin);
+        self.send_rpc(
+            profile_key,
+            req_id,
+            frame,
+            deadline,
+            Some(tab_id),
+            is_read,
+            checked_origin,
+        )
+        .await
     }
 
     fn next_req_id(&self) -> String {
@@ -423,6 +469,7 @@ impl ChromeBridgeBrokerHandle {
         format!("req_{n}")
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: carries tab/origin grant recheck state into pending RPC registration
     async fn send_rpc(
         &self,
         profile_key: &str,
@@ -431,6 +478,7 @@ impl ChromeBridgeBrokerHandle {
         deadline: Instant,
         tab_id: Option<i64>,
         is_read: bool,
+        checked_origin: Option<String>,
     ) -> Result<Value, ChromeBridgeError> {
         let serialized =
             serde_json::to_string(&frame).map_err(|e| ChromeBridgeError::Framing(e.to_string()))?;
@@ -462,6 +510,36 @@ impl ChromeBridgeBrokerHandle {
                     is_read,
                 },
             );
+            // Re-verify live origin grants AFTER registering in `pending_map` to close the
+            // revoke-vs-register race window before any frame is written to the wire.
+            let current_origin = tab_id
+                .and_then(|tid| {
+                    self.inner
+                        .tab_origins
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&(profile_key.to_owned(), tid)).cloned())
+                })
+                .or(checked_origin);
+            let revoked_after_insert = match current_origin.as_deref() {
+                Some(origin) => self
+                    .inner
+                    .origin_grants
+                    .check_origin(profile_key, origin)
+                    .is_err(),
+                None => tab_id.is_some() && self.inner.origin_grants.has_restrictions(profile_key),
+            };
+            if revoked_after_insert {
+                guard.remove(&req_id);
+                return Err(ChromeBridgeError::Remote {
+                    code: crate::direct_cdp::origin_grants::ORIGIN_GRANT_REVOKED_CODE.to_owned(),
+                    cdp_code: None,
+                    message: "Origin grant was revoked before the CDP call could be dispatched."
+                        .to_owned(),
+                    nothing_sent: true,
+                    next_step: Some("Re-grant access to this origin before retrying.".into()),
+                });
+            }
         }
 
         for chunk in wire_frames {
@@ -532,6 +610,7 @@ impl ChromeBridgeBroker {
                 goat2_host_secrets::state_seal::StateSealKey::generate()
                     .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?,
             ),
+            state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
             tab_origins: StdMutex::new(HashMap::new()),
         });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -1156,6 +1235,35 @@ fn fail_all_pending(pending: &Arc<StdMutex<HashMap<String, PendingRpc>>>) {
             let _ = rpc.tx.send(Err(ChromeBridgeError::Disconnected));
         }
     }
+}
+
+fn is_cdp_read_method(method: &str) -> bool {
+    if matches!(
+        method,
+        "Page.captureScreenshot"
+            | "Page.captureSnapshot"
+            | "Page.printToPDF"
+            | "Page.getFrameTree"
+            | "Page.getNavigationHistory"
+            | "Page.getResourceContent"
+            | "Page.getResourceTree"
+            | "Page.getLayoutMetrics"
+    ) {
+        return true;
+    }
+    method.starts_with("Runtime.")
+        || method.starts_with("DOM.")
+        || method.starts_with("DOMSnapshot.")
+        || method.starts_with("Accessibility.")
+        || method.starts_with("Network.")
+        || method.starts_with("Storage.")
+        || method.starts_with("Fetch.")
+        || method.starts_with("CSS.")
+        || method.starts_with("IndexedDB.")
+        || method.starts_with("CacheStorage.")
+        || method.starts_with("Log.")
+        || method.starts_with("Audits.")
+        || method.starts_with("Performance.")
 }
 
 fn remaining_budget_ms(deadline: Instant) -> u64 {

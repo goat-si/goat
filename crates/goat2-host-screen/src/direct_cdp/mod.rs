@@ -144,9 +144,9 @@ pub use sensitive_redaction::{SNAPSHOT_REDACTED, redact_snapshot_form_value};
 pub use stability::{BrowserOwnership, TabLiveness};
 pub use state_handoff::{
     STATE_HANDOFF_CONSENT_REQUIRED_CODE, StateExportReceipt, StateHandoffConsent,
-    StateHandoffError, StateHandoffReceipt, cookie_matches_consented_origins,
-    filter_cookies_for_consented_origins, filter_storage_for_consented_origins,
-    open_consented_state, seal_consented_state,
+    StateHandoffConsentRegistry, StateHandoffError, StateHandoffOp, StateHandoffReceipt,
+    cookie_matches_consented_origins, filter_cookies_for_consented_origins,
+    filter_storage_for_consented_origins, open_consented_state, seal_consented_state,
 };
 pub use transport::{
     CdpError, CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason,

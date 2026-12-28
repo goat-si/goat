@@ -30,8 +30,10 @@ pub(crate) struct BrowserOptions {
     pub(crate) ws_guard: super::stability::WsInstanceGuard,
     /// Shared live per-session origin grant table (no Chrome restart on revoke).
     pub(crate) origin_grants: super::origin_grants::OriginGrantTable,
-    /// Shared AEAD sealing key for consent-gated browser state handoff.
-    pub(crate) state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
+    /// Shared AEAD sealing key for consent-gated browser state handoff (`None` disables handoff).
+    pub(crate) state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+    /// Trusted host-owned registry of explicit browser state handoff consents.
+    pub(crate) state_consents: super::state_handoff::StateHandoffConsentRegistry,
 }
 
 /// What a session is attached to.

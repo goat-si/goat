@@ -563,3 +563,105 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     assert_eq!(value.unwrap()["delivery"], "complete");
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_consent_and_captures_locator_error()
+ {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/fields");
+    let page_origin = origin(&address);
+    let thread_key = thread();
+    let thread_str = thread_key.as_str();
+
+    // Grant origin live and open tab.
+    port.grant_origin(thread_str, &page_origin).unwrap();
+    let tab = open(&port, &address).await;
+    let tab_ref: goat2_contracts::screen_relay::ScreenTabRef =
+        serde_json::from_value(tab.clone()).unwrap();
+
+    // P1-6 proof: filling a text-mismatched field (#note) and a disabled field (#off) record
+    // granular locator_error values on DirectCdpTabPort before ScreenTabOutcome normalization.
+    let bad_fill = json!({
+        "op": "fill_secret",
+        "tabRef": tab,
+        "origin": page_origin,
+        "kind": "secret",
+        "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#note"}
+    });
+    assert_eq!(refusal(send(&port, bad_fill).await), "field_mismatch");
+    let (captured_le, captured_diag) = port
+        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
+        .expect("DirectCdpTabPort must preserve fill diagnostics before outcome normalization");
+    assert_eq!(
+        captured_le,
+        Some(crate::screen::auth_diagnostics::LocatorError::FieldTypeMismatch)
+    );
+    assert_eq!(captured_diag.unwrap().schema_version, 1);
+
+    let disabled_fill = json!({
+        "op": "fill_secret",
+        "tabRef": tab,
+        "origin": page_origin,
+        "kind": "secret",
+        "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#off"}
+    });
+    assert_eq!(refusal(send(&port, disabled_fill).await), "field_mismatch");
+    let (disabled_le, _) = port
+        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
+        .expect("DirectCdpTabPort must preserve disabled field_not_editable locator_error");
+    assert_eq!(
+        disabled_le,
+        Some(crate::screen::auth_diagnostics::LocatorError::FieldNotEditable)
+    );
+
+    // P1-1 + P1-2 proof: forged/unregistered consent ID MUST fail closed; registered consent succeeds.
+    let crate::screen::relay::TabSend::Answered(forged_export) = port
+        .export_browser_state(
+            &thread_key,
+            tab_ref.clone(),
+            "forged-consent",
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+    else {
+        panic!("expected answered outcome for forged export");
+    };
+    assert_eq!(refusal(forged_export), "state_handoff_consent_required");
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let consent = super::state_handoff::StateHandoffConsent {
+        consent_id: "host-approved-exp-1".into(),
+        thread_id: thread_str.to_owned(),
+        op: super::state_handoff::StateHandoffOp::Export,
+        allowed_origins: std::collections::BTreeSet::from([page_origin.clone()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: now_ms + 60_000,
+    };
+    port.state_consents().register(consent, now_ms).unwrap();
+    let crate::screen::relay::TabSend::Answered(exported) = port
+        .export_browser_state(
+            &thread_key,
+            tab_ref.clone(),
+            "host-approved-exp-1",
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+    else {
+        panic!("expected answered outcome for registered export");
+    };
+    let (_, exported_val) = ok_parts(exported);
+    let exported_val = exported_val.expect("export receipt value");
+    assert_eq!(exported_val["ok"], true);
+    assert!(exported_val["sealedState"]["ciphertextB64"].is_string());
+
+    // P1-4 proof: live origin revocation immediately blocks `screenshot` without restarting Chrome.
+    assert_eq!(port.revoke_origin(thread_str, &page_origin), Ok(true));
+    let shot_after_revoke = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
+    assert_eq!(refusal(shot_after_revoke), "origin_grant_revoked");
+
+    port.shutdown().await;
+}

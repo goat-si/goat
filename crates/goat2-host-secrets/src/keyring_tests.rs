@@ -10,6 +10,7 @@ type StoredKeys = HashMap<String, [u8; 32]>;
 pub(crate) struct FakeKeyring {
     pub keys: Arc<Mutex<StoredKeys>>,
     pub refuses: Arc<AtomicBool>,
+    pub refuse_failure: Arc<Mutex<Option<KeychainProbeFailure>>>,
     pub tier: Arc<Mutex<Option<KeychainTier>>>,
     pub asked_tiers: Arc<Mutex<Vec<Option<KeychainTier>>>>,
 }
@@ -21,8 +22,11 @@ impl FakeKeyring {
     }
 
     fn ready(&self) -> Result<(), KeyStoreUnavailable> {
+        if let Some(failure) = *self.refuse_failure.lock().unwrap() {
+            return Err(KeyStoreUnavailable::new(failure));
+        }
         if self.refuses.load(Ordering::SeqCst) {
-            return Err(KeyStoreUnavailable);
+            return Err(KeyStoreUnavailable::unavailable());
         }
         Ok(())
     }
@@ -153,10 +157,16 @@ fn a_keyring_that_does_not_answer_is_given_up_on_and_not_asked_again() {
         let _ = held.recv();
         Ok(1)
     });
-    assert_eq!(slow, Err(KeyStoreUnavailable));
+    assert_eq!(
+        slow,
+        Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout))
+    );
     let started = std::time::Instant::now();
     let refused = bounded(Duration::from_secs(60), &STUCK, || Ok(2));
-    assert_eq!(refused, Err(KeyStoreUnavailable));
+    assert_eq!(
+        refused,
+        Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout))
+    );
     assert!(started.elapsed() < Duration::from_secs(30));
     release.send(()).unwrap();
     // The first call ends now; wait for its thread to say so.
@@ -173,7 +183,7 @@ static PANICS: AtomicUsize = AtomicUsize::new(0);
 #[test]
 fn a_keyring_call_that_panics_is_unavailable() {
     let result: Result<u8, _> = bounded(Duration::from_secs(60), &PANICS, || panic!("driver"));
-    assert_eq!(result, Err(KeyStoreUnavailable));
+    assert_eq!(result, Err(KeyStoreUnavailable::unavailable()));
     assert_eq!(PANICS.load(Ordering::SeqCst), 0);
 }
 
@@ -270,6 +280,114 @@ fn master_keys_are_random_and_redacted() {
     let two = VaultMasterKey::random().unwrap();
     assert!(!one.same_as(&two));
     assert_eq!(format!("{one:?}"), "VaultMasterKey(<redacted>)");
+}
+
+#[test]
+fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let keyring = FakeKeyring::default();
+    let vault = crate::vault::ManagedSecretsVault::open_with_keys(
+        dir.path().to_path_buf(),
+        crate::requests::system_clock(),
+        keyring.keys(),
+    )
+    .expect("open vault");
+    assert_eq!(vault.last_keychain_failure(), None);
+
+    // BiometricAuthRequired flows directly through real vault key creation/load.
+    *keyring.refuse_failure.lock().unwrap() = Some(KeychainProbeFailure::BiometricAuthRequired);
+    let err = vault
+        .create(crate::vault::CreateManagedSecretInput {
+            name: "api_key".into(),
+            scope: goat2_contracts::SecretScope::Global,
+            domain: None,
+            description: None,
+            value: goat2_contracts::SecretPlaintext::new("canary-bio-1"),
+        })
+        .unwrap_err();
+    assert_eq!(err, crate::vault::VaultError::Unavailable);
+    assert_eq!(
+        vault.last_keychain_failure(),
+        Some(KeychainProbeFailure::BiometricAuthRequired)
+    );
+
+    // KeychainLocked flows directly and is distinct from BiometricAuthRequired and CredentialMissing.
+    *keyring.refuse_failure.lock().unwrap() = Some(KeychainProbeFailure::KeychainLocked);
+    let err2 = vault
+        .create(crate::vault::CreateManagedSecretInput {
+            name: "api_key_2".into(),
+            scope: goat2_contracts::SecretScope::Global,
+            domain: None,
+            description: None,
+            value: goat2_contracts::SecretPlaintext::new("canary-lock-2"),
+        })
+        .unwrap_err();
+    assert_eq!(err2, crate::vault::VaultError::Unavailable);
+    assert_eq!(
+        vault.last_keychain_failure(),
+        Some(KeychainProbeFailure::KeychainLocked)
+    );
+
+    // Lifecycle-bound subscriber receives wait notices while alive and unregisters on drop.
+    let received: Arc<Mutex<Vec<KeychainWaitNotice>>> = Arc::default();
+    let sink = received.clone();
+    let sub = subscribe_keychain_wait_notices(Arc::new(move |notice| {
+        sink.lock().unwrap().push(notice);
+    }));
+    let (tx, rx) = mpsc::channel::<()>();
+    let (wait_tx, wait_rx) = mpsc::channel::<()>();
+    let join = std::thread::spawn(move || {
+        run_with_keychain_wait_notice(
+            "raii-sub-probe",
+            Duration::from_millis(10),
+            Duration::from_secs(5),
+            move |notice| {
+                if notice.phase == KeychainWaitPhase::Waiting {
+                    let _ = wait_tx.send(());
+                }
+            },
+            move || {
+                rx.recv().unwrap();
+                Ok::<_, KeychainProbeFailure>(())
+            },
+        )
+    });
+    wait_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    tx.send(()).unwrap();
+    join.join().unwrap().unwrap();
+    let count_while_subscribed = received.lock().unwrap().len();
+    assert!(
+        count_while_subscribed >= 2,
+        "expected Waiting + Cleared notices while subscribed"
+    );
+
+    drop(sub);
+    let (tx2, rx2) = mpsc::channel::<()>();
+    let (wait_tx2, wait_rx2) = mpsc::channel::<()>();
+    let join2 = std::thread::spawn(move || {
+        run_with_keychain_wait_notice(
+            "raii-sub-dropped",
+            Duration::from_millis(10),
+            Duration::from_secs(5),
+            move |notice| {
+                if notice.phase == KeychainWaitPhase::Waiting {
+                    let _ = wait_tx2.send(());
+                }
+            },
+            move || {
+                rx2.recv().unwrap();
+                Ok::<_, KeychainProbeFailure>(())
+            },
+        )
+    });
+    wait_rx2.recv_timeout(Duration::from_secs(3)).unwrap();
+    tx2.send(()).unwrap();
+    join2.join().unwrap().unwrap();
+    assert_eq!(
+        received.lock().unwrap().len(),
+        count_while_subscribed,
+        "dropped KeychainWaitSubscription must receive no further notices"
+    );
 }
 
 /// The real macOS login keychain code, against a throwaway keychain. Run it with

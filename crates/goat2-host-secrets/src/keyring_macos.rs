@@ -13,9 +13,7 @@ use security_framework::passwords::{
 };
 use zeroize::Zeroizing;
 
-use crate::keyring::{
-    KEYRING_SERVICE, KeyStoreUnavailable, KeychainProbeFailure, classify_macos_status,
-};
+use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable, classify_macos_status};
 
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
@@ -37,25 +35,14 @@ fn unavailable(step: &'static str, code: i32) -> KeyStoreUnavailable {
         classification = ?classification,
         "the macOS keychain refused a vault key operation"
     );
-    KeyStoreUnavailable
-}
-
-#[allow(dead_code)] // reason: cross-OS probe surface used by macOS wallet diagnostics
-pub(crate) fn probe_load(
-    account: &str,
-    tier: KeychainTier,
-) -> Result<Zeroizing<Vec<u8>>, KeychainProbeFailure> {
-    match generic_password(options(account, tier)) {
-        Ok(bytes) => Ok(Zeroizing::new(bytes)),
-        Err(e) => Err(classify_macos_status(e.code())),
-    }
+    KeyStoreUnavailable::new(classification)
 }
 
 pub(crate) fn load(
     account: &str,
     tier: Option<KeychainTier>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
-    let tier = tier.ok_or(KeyStoreUnavailable)?;
+    let tier = tier.ok_or_else(KeyStoreUnavailable::unavailable)?;
     match generic_password(options(account, tier)) {
         Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
         Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
@@ -99,7 +86,7 @@ fn store_in(account: &str, key: &[u8], tier: KeychainTier) -> Result<(), i32> {
 }
 
 pub(crate) fn delete(account: &str, tier: Option<KeychainTier>) -> Result<(), KeyStoreUnavailable> {
-    let tier = tier.ok_or(KeyStoreUnavailable)?;
+    let tier = tier.ok_or_else(KeyStoreUnavailable::unavailable)?;
     match delete_generic_password_options(options(account, tier)) {
         Ok(()) => Ok(()),
         Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),

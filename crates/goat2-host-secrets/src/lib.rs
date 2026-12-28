@@ -89,10 +89,11 @@ pub use blocked_hosts::{
 };
 pub use host_reader::{HostReferenceReader, SecretSource};
 pub use keyring::{
-    KEYCHAIN_WAIT_NOTICE_THRESHOLD, KeychainProbeFailure, KeychainWaitCallback, KeychainWaitNotice,
-    KeychainWaitPhase, VaultBackend, VaultMasterKey, classify_linux_secret_service_error,
-    classify_macos_status, classify_windows_cred_error, run_with_keychain_wait_notice,
-    set_keychain_wait_callback,
+    KEYCHAIN_WAIT_NOTICE_THRESHOLD, KeychainProbeFailure, KeychainProbeOutcome,
+    KeychainWaitCallback, KeychainWaitNotice, KeychainWaitPhase, KeychainWaitSubscription,
+    VaultBackend, VaultMasterKey, classify_linux_secret_service_error, classify_macos_status,
+    classify_windows_cred_error, probe_system_keychain, run_with_keychain_wait_notice,
+    set_keychain_wait_callback, subscribe_keychain_wait_notices,
 };
 pub use mcp_oauth_sealed::{
     MCP_OAUTH_SEALED_FILENAME, SealedMcpOAuthStore, open_oauth_bundle, seal_oauth_bundle,

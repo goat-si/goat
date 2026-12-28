@@ -296,6 +296,106 @@ pub(super) fn classify_browser_action_outcome(
     (Some(category), evidence)
 }
 
+/// Host-owned snapshot metadata derived strictly from `StoredTab.last_observation`.
+/// Never populated from untrusted caller arguments.
+pub(super) struct HostTabSnapshot {
+    pub(super) observation_id: String,
+    pub(super) generation: u64,
+    pub(super) surface_generation: Option<u64>,
+    pub(super) observed_url: Option<String>,
+    pub(super) frames: Option<Value>,
+    /// Observed element identity keyed by `(frame_id, backend_node_id) -> (rendered_body, metadata_sig)`.
+    pub(super) rows: HashMap<(Option<String>, u64), (String, String)>,
+}
+
+/// Resolves a stale explicit `ScreenTabTarget::Ref` to a fresh `backendNodeId` ONLY when a fresh
+/// `Observe` on the unchanged origin contains a SINGLE unambiguous element matching the exact
+/// `(frame_id, rendered_body, metadata_sig)` approved in the host's previous observation.
+/// Never falls back to `None` (focused-field fill) or guesses among multiple matches.
+async fn re_resolve_approved_ref_target(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    expected_page_origin: &str,
+    stale_ref: &ScreenTabElementRef,
+    host_snapshot: Option<&HostTabSnapshot>,
+    deadline: Instant,
+) -> Option<ScreenTabTarget> {
+    let snapshot = host_snapshot?;
+    let frame_key = stale_ref.frame_id.as_ref().map(|f| f.as_str().to_owned());
+    let (expected_body, expected_sig) = snapshot
+        .rows
+        .get(&(frame_key.clone(), stale_ref.backend_node_id))?;
+
+    let observed = send_and_unwrap(
+        port,
+        thread,
+        ScreenTabRequest::Observe {
+            tab_ref: tab_ref.clone(),
+            limits: None,
+            interactive_only: Some(true),
+            full_page: Some(true),
+            scope: None,
+            query: None,
+        },
+        deadline,
+        false,
+    )
+    .await
+    .ok()?;
+    let obs_url = observed
+        .value
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if crate::secrets::normalize_secret_origin(obs_url).as_deref() != Some(expected_page_origin) {
+        return None;
+    }
+    let elements = observed.value.get("elements").and_then(Value::as_array)?;
+    let mut matches = Vec::new();
+    for el in elements {
+        let el_frame = el.get("frameId").and_then(Value::as_str).map(str::to_owned);
+        if el_frame != frame_key {
+            continue;
+        }
+        let Some(node_id) = el.get("backendNodeId").and_then(Value::as_u64) else {
+            continue;
+        };
+        let mut body = String::new();
+        super::observation::render_element_body(&mut body, el);
+        let sig = super::observation::row_metadata_sig(el);
+        if body == *expected_body && sig == *expected_sig {
+            matches.push((el_frame, node_id));
+        }
+    }
+    if matches.len() != 1 {
+        return None;
+    }
+    let (matched_frame, fresh_node_id) = matches.remove(0);
+    let fresh_frame = match matched_frame {
+        Some(f) => Some(ScreenRelayShortText::new(&f)?),
+        None => None,
+    };
+    Some(ScreenTabTarget::Ref {
+        element_ref: ScreenTabElementRef {
+            frame_id: fresh_frame,
+            backend_node_id: fresh_node_id,
+        },
+    })
+}
+
+fn resolve_fill_locator_error(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    tab_id: &str,
+    err_body: &Value,
+) -> Option<LocatorError> {
+    let from_port = port
+        .take_last_fill_diagnostics(thread, tab_id)
+        .and_then(|(le, _)| le);
+    from_port.or_else(|| refusal_locator_error(err_body))
+}
+
 // discipline-allow: suppression-reason moved unchanged from screen/tabs.rs (PART_HOT W3 slice 6); the arguments are the call inputs.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_secret_fill(
@@ -305,8 +405,9 @@ pub(super) async fn handle_secret_fill(
     method: TabMethod,
     args: &Value,
     tab_ref: ScreenTabRef,
-    frames: Option<Value>,
+    host_snapshot: Option<&HostTabSnapshot>,
 ) -> (Value, bool) {
+    let frames = host_snapshot.and_then(|s| s.frames.clone());
     let mut diag =
         SubmissionDiagnosticsBuilder::new(fill_request_id(args), fill_submission_mode(args));
     diag.record_ok(SubmissionPhase::Prompt);
@@ -496,8 +597,9 @@ pub(super) async fn handle_secret_fill(
     };
     diag.record_ok(SubmissionPhase::Settled);
 
-    // Opaque `[otp-handle:<id>]` verification code path: requires snapshot-pinned approval
-    // and live originating-origin verification before filling; rejects cross-site reuse.
+    // Opaque `[otp-handle:<id>]` verification code path: requires explicit snapshot-pinned approval
+    // verified strictly against host-owned live tab observation & document state (NEVER trusting
+    // caller-supplied snapshotId / surfaceGeneration to forge a pin), and rejects cross-site reuse.
     if crate::secrets::OtpHandle::has_handle_prefix(secret_ref_raw) {
         if !matches!(method, TabMethod::FillOneTimeCode | TabMethod::FillSecret) {
             return (
@@ -522,12 +624,7 @@ pub(super) async fn handle_secret_fill(
                 false,
             );
         };
-        let snapshot_id = args
-            .get("snapshotId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if snapshot_id.trim().is_empty() {
+        let Some(snapshot) = host_snapshot else {
             return (
                 attach_error_diagnostics(
                     map_otp_handle_error(crate::secrets::OtpHandleError::ApprovalRequired),
@@ -536,14 +633,88 @@ pub(super) async fn handle_secret_fill(
                 ),
                 false,
             );
+        };
+        if snapshot.generation != tab_ref.generation || snapshot.observation_id.trim().is_empty() {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        }
+        // Verify host-owned observation still matches the tab's live origin and surface generation.
+        if let Some(ref obs_url) = snapshot.observed_url
+            && crate::secrets::normalize_secret_origin(obs_url).as_deref()
+                != Some(page_origin.as_str())
+        {
+            diag.record_rejection(
+                SubmissionPhase::BeforeSubmit,
+                SubmissionRejectionReason::RequestOrigin,
+                None,
+            );
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::CrossSiteOriginMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        }
+        let live_surface_generation = status_reply
+            .value
+            .get("surfaceGeneration")
+            .and_then(Value::as_u64);
+        if let (Some(obs_sg), Some(live_sg)) =
+            (snapshot.surface_generation, live_surface_generation)
+            && obs_sg != live_sg
+        {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        }
+        // If caller explicitly supplied snapshotId or surfaceGeneration, require them to agree with
+        // the host-owned live snapshot (never let caller args forge or override host state).
+        if let Some(caller_snap) = args.get("snapshotId").and_then(Value::as_str)
+            && caller_snap.trim() != snapshot.observation_id.trim()
+        {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        }
+        if let Some(caller_sg) = args.get("surfaceGeneration").and_then(Value::as_u64)
+            && snapshot.surface_generation != Some(caller_sg)
+        {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
         }
         let live_pin = crate::secrets::OtpSnapshotPin {
-            snapshot_id,
+            snapshot_id: snapshot.observation_id.clone(),
             origin: origin.clone(),
             tab_id: tab_ref.tab_id.as_str().to_owned(),
             frame_id: frame_id.clone(),
-            surface_generation: args.get("surfaceGeneration").and_then(Value::as_u64),
+            surface_generation: snapshot.surface_generation,
         };
+        let expected_obs_surface_gen = snapshot.surface_generation;
+        let otp_tab_id = tab_ref.tab_id.as_str().to_owned();
         diag.record_ok(SubmissionPhase::Filling);
         diag.record_ok(SubmissionPhase::BeforeSubmit);
         let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
@@ -555,9 +726,10 @@ pub(super) async fn handle_secret_fill(
             .consume_for_fill_async(&handle, thread, &origin, &live_pin, |code| {
                 let refused_slot = &refused_before_send;
                 async move {
-                    // Re-verify live tab origin right before sending OTP bytes to the browser.
-                    if !is_child
-                        && let Ok(recheck) = send_and_unwrap(
+                    // Fail closed: re-verify live tab origin and surface generation right before
+                    // sending OTP bytes to the browser.
+                    if !is_child {
+                        match send_and_unwrap(
                             port,
                             thread,
                             ScreenTabRequest::Status {
@@ -567,22 +739,45 @@ pub(super) async fn handle_secret_fill(
                             false,
                         )
                         .await
-                    {
-                        let current_url = recheck
-                            .value
-                            .get("url")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        if crate::secrets::normalize_secret_origin(current_url).as_deref()
-                            != Some(origin_for_check.as_str())
                         {
-                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
-                                map_otp_handle_error(
-                                    crate::secrets::OtpHandleError::CrossSiteOriginMismatch,
-                                ),
-                                false,
-                            ));
-                            return Ok(crate::secrets::LoginDelivery::None);
+                            Ok(recheck) => {
+                                let current_url = recheck
+                                    .value
+                                    .get("url")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                if crate::secrets::normalize_secret_origin(current_url).as_deref()
+                                    != Some(origin_for_check.as_str())
+                                {
+                                    *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some((
+                                            map_otp_handle_error(
+                                                crate::secrets::OtpHandleError::CrossSiteOriginMismatch,
+                                            ),
+                                            false,
+                                        ));
+                                    return Ok(crate::secrets::LoginDelivery::None);
+                                }
+                                if let (Some(exp_sg), Some(cur_sg)) = (
+                                    expected_obs_surface_gen,
+                                    recheck.value.get("surfaceGeneration").and_then(Value::as_u64),
+                                ) && exp_sg != cur_sg
+                                {
+                                    *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some((
+                                            map_otp_handle_error(
+                                                crate::secrets::OtpHandleError::SnapshotMismatch,
+                                            ),
+                                            false,
+                                        ));
+                                    return Ok(crate::secrets::LoginDelivery::None);
+                                }
+                            }
+                            Err((err_body, started)) => {
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some((err_body, started));
+                                return Ok(crate::secrets::LoginDelivery::None);
+                            }
                         }
                     }
                     let Some(value) = ScreenRelaySecretValue::new(code.into_inner()) else {
@@ -619,15 +814,16 @@ pub(super) async fn handle_secret_fill(
             .into_inner()
             .unwrap_or_else(|e| e.into_inner())
         {
+            let le = resolve_fill_locator_error(port, thread, &otp_tab_id, &err_body);
             if err_body.pointer("/error/code").and_then(Value::as_str) == Some("origin_mismatch") {
                 diag.record_rejection(
                     SubmissionPhase::Submitting,
                     SubmissionRejectionReason::RequestOrigin,
-                    None,
+                    le.clone(),
                 );
             }
             return (
-                attach_error_diagnostics(err_body, None, &diag.build()),
+                attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
                 started,
             );
         }
@@ -692,6 +888,7 @@ pub(super) async fn handle_secret_fill(
 
     // Bounded max-1 pre-release retry policy: only retries on a pre-release locator_error
     // when neither credential release, submit_started, nor origin_changed has occurred.
+    let tab_id_for_diag = tab_ref.tab_id.as_str().to_owned();
     let mut retry_policy = AuthRetryPolicy::new();
 
     match method {
@@ -741,7 +938,7 @@ pub(super) async fn handle_secret_fill(
                     .into_inner()
                     .unwrap_or_else(|e| e.into_inner())
                 {
-                    let le = refusal_locator_error(&err_body);
+                    let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
                     let pre_release = !started
                         && delivery_after_refusal(&err_body) == crate::secrets::LoginDelivery::None;
                     if !pre_release {
@@ -751,8 +948,8 @@ pub(super) async fn handle_secret_fill(
                     if let Some(ref locator_err) = le
                         && pre_release
                     {
-                        // Verify origin did not change before allowing a fresh-index retry.
-                        if let Ok(recheck) = send_and_unwrap(
+                        // Fail closed if live origin cannot be freshly proven before retry.
+                        let origin_verified = match send_and_unwrap(
                             port,
                             thread,
                             ScreenTabRequest::Status {
@@ -763,30 +960,53 @@ pub(super) async fn handle_secret_fill(
                         )
                         .await
                         {
-                            let now_url = recheck
-                                .value
-                                .get("url")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            if crate::secrets::normalize_secret_origin(now_url).as_deref()
-                                != Some(page_origin.as_str())
-                            {
-                                retry_policy.mark_origin_changed();
-                                diag.record_rejection(
-                                    SubmissionPhase::Filling,
-                                    SubmissionRejectionReason::RequestOrigin,
-                                    Some(locator_err.clone()),
-                                );
+                            Ok(recheck) => {
+                                let now_url = recheck
+                                    .value
+                                    .get("url")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                crate::secrets::normalize_secret_origin(now_url).as_deref()
+                                    == Some(page_origin.as_str())
                             }
+                            Err(_) => false,
+                        };
+                        if !origin_verified {
+                            retry_policy.mark_origin_changed();
+                            diag.record_rejection(
+                                SubmissionPhase::Filling,
+                                SubmissionRejectionReason::RequestOrigin,
+                                Some(locator_err.clone()),
+                            );
                         }
                         if retry_policy.allow_retry_for_locator_error(locator_err) {
-                            diag.record_retry(SubmissionPhase::Filling, locator_err.clone());
-                            retry_policy.record_retry();
-                            // Clear stale element ref so the retry resolves fresh indices.
-                            if matches!(target, Some(ScreenTabTarget::Ref { .. })) {
-                                target = None;
+                            // Never convert an explicit `Ref` target into `None` (focused-field fill).
+                            // Re-resolve explicit `Ref` targets via fresh observation of the exact
+                            // approved element; fail closed if it cannot be re-identified unambiguously.
+                            let next_target = match &target {
+                                Some(ScreenTabTarget::Ref { element_ref }) => {
+                                    re_resolve_approved_ref_target(
+                                        port,
+                                        thread,
+                                        &tab_ref,
+                                        &page_origin,
+                                        element_ref,
+                                        host_snapshot,
+                                        ctx.deadline,
+                                    )
+                                    .await
+                                    .map(Some)
+                                }
+                                Some(ScreenTabTarget::Selector { .. }) => Some(target.clone()),
+                                None => Some(None),
+                                Some(ScreenTabTarget::Point { .. }) => None,
+                            };
+                            if let Some(resolved_next) = next_target {
+                                diag.record_retry(SubmissionPhase::Filling, locator_err.clone());
+                                retry_policy.record_retry();
+                                target = resolved_next;
+                                continue;
                             }
-                            continue;
                         }
                         diag.record_locator_failure(
                             SubmissionPhase::Submitting,
@@ -915,7 +1135,7 @@ pub(super) async fn handle_secret_fill(
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                let le = refusal_locator_error(&err_body);
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
                 return (
                     attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
                     started,
@@ -1008,7 +1228,7 @@ pub(super) async fn handle_secret_fill(
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                let le = refusal_locator_error(&err_body);
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
                 return (
                     attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
                     started,
@@ -1082,7 +1302,7 @@ pub(super) async fn handle_secret_fill(
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                let le = refusal_locator_error(&err_body);
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
                 return (
                     attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
                     started,

@@ -103,13 +103,22 @@ async function checkTabOriginRejection(
   }
   const status = await port.tabStatus(tabRef);
   if (isRefusal(status)) {
-    return null;
+    // Fail closed when live tab origin cannot be verified.
+    return "request_origin";
   }
   const url = typeof status.url === "string" ? status.url : "";
   if (url.length === 0) {
-    return null;
+    return "request_url_invalid";
   }
   return classifyFillOriginRejection({ requestUrl: url, expectedOrigin });
+}
+
+function targetSupportsFreshIndexRetry(rawTarget: unknown): boolean {
+  if (rawTarget === undefined) return true;
+  const target = parseTarget(rawTarget);
+  // Only selector targets re-resolve fresh DOM indices on retry (`observe`/`querySelector`);
+  // a bare numeric `ref` carries a fixed `backendNodeId` and must NEVER retry stale indices.
+  return target !== null && target.kind === "selector";
 }
 
 function withDiagnostics(
@@ -197,7 +206,7 @@ export async function runCredentialFillWithDiagnostics(params: {
       return withDiagnostics(refused("origin_mismatch"), builder.build(), locatorError);
     }
 
-    if (retryDecision.allowed && now() < deadline) {
+    if (retryDecision.allowed && targetSupportsFreshIndexRetry(request["target"]) && now() < deadline) {
       builder.record("filling", "retry_scheduled", {
         ...(locatorError ? { locator_error: locatorError } : {}),
       });

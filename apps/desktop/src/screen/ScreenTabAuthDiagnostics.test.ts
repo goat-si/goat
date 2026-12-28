@@ -209,3 +209,70 @@ test("serveFillSecretOp NEVER auto-retries after credential release / submit_sta
   assert.equal(outcome.submission_diagnostics?.schema_version, 1);
   assert.ok(!JSON.stringify(outcome).includes("CANARY-PW-POST-RELEASE"));
 });
+
+test("serveFillSecretOp fails closed when tabStatus refuses (never retries without verified origin)", async () => {
+  let resolveCalls = 0;
+  let statusCalls = 0;
+  const port = makeStubPort({
+    tabStatus: (async () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return { url: `${ORIGIN}/login`, title: "Sign in", phase: "loaded" };
+      }
+      return { kind: "refused", reason: "unavailable", nothingSent: true, message: "status failed" };
+    }) as unknown as AutomationPort["tabStatus"],
+    querySelector: async () => {
+      resolveCalls += 1;
+      return { backendNodeId: null };
+    },
+  });
+
+  const outcome = await serveFillSecretOp({
+    port,
+    id: "req-status-fail",
+    tabRef: TAB_REF,
+    request: {
+      op: "fill_secret",
+      origin: ORIGIN,
+      value: "CANARY-PW-STATUS-FAIL",
+      target: { kind: "selector", selector: "#pw" },
+    },
+    deadline: 100_000,
+    now: () => 1_000,
+    maxReplyBytes: 65_536,
+  });
+
+  assert.equal(outcome.kind, "refused");
+  assert.equal(resolveCalls, 1, "must fail closed and never retry when tabStatus fails");
+  assert.equal(outcome.submission_diagnostics?.terminal_rejection, "request_origin");
+  assert.ok(!JSON.stringify(outcome).includes("CANARY-PW-STATUS-FAIL"));
+});
+
+test("serveFillSecretOp does not blindly retry a bare ref target with unchanged backendNodeId", async () => {
+  let fillCalls = 0;
+  const port = makeStubPort({
+    fillSecret: async () => {
+      fillCalls += 1;
+      return { kind: "refused", reason: "field_mismatch", nothingSent: true, message: "stale" };
+    },
+  });
+
+  const outcome = await serveFillSecretOp({
+    port,
+    id: "req-bare-ref",
+    tabRef: TAB_REF,
+    request: {
+      op: "fill_secret",
+      origin: ORIGIN,
+      value: "CANARY-PW-BARE-REF",
+      target: { kind: "ref", elementRef: { backendNodeId: 10 } },
+    },
+    deadline: 100_000,
+    now: () => 1_000,
+    maxReplyBytes: 65_536,
+  });
+
+  assert.equal(outcome.kind, "refused");
+  assert.equal(fillCalls, 1, "bare ref target must never auto-retry unchanged node id");
+  assert.ok(!JSON.stringify(outcome).includes("CANARY-PW-BARE-REF"));
+});

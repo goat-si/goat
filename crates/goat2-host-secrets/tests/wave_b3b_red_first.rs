@@ -304,3 +304,101 @@ fn aead_browser_state_seal_hides_plaintext_and_rejects_tamper_or_scope_change() 
         StateSealError::DecryptionFailed
     );
 }
+
+#[tokio::test]
+async fn secret_requests_code_answer_mints_opaque_otp_handle_without_exposing_plaintext() {
+    use goat2_contracts::{
+        RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
+        SecretRequestStatus,
+    };
+    use goat2_host_secrets::{
+        FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+        system_clock,
+    };
+
+    struct TestLedger(Mutex<SecretRequest>);
+
+    #[async_trait::async_trait]
+    impl SecretRequestLedger for TestLedger {
+        async fn load(
+            &self,
+            _thread_id: &ThreadId,
+            _request_id: &RequestId,
+        ) -> Result<Option<LedgerRequest>, LedgerError> {
+            Ok(Some(LedgerRequest {
+                request: self.0.lock().unwrap().clone(),
+                asker_active: true,
+            }))
+        }
+        async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+            Ok("proj-otp".into())
+        }
+        async fn record(
+            &self,
+            _thread_id: &ThreadId,
+            request: &SecretRequest,
+        ) -> Result<(), LedgerError> {
+            *self.0.lock().unwrap() = request.clone();
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+    let thread = ThreadId::new("thr-code-answer");
+    let req_id = RequestId::from("req-code-1");
+    let origin = "https://auth.example.test";
+    let ledger = Arc::new(TestLedger(Mutex::new(SecretRequest {
+        request_id: req_id.clone(),
+        kind: SecretRequestKind::Code,
+        label: "MFA Code".into(),
+        reason: "sign in".into(),
+        placeholder: None,
+        delivery: None,
+        status: SecretRequestStatus::Pending,
+        site_origin: Some(origin.into()),
+        requested_by: thread.clone(),
+        device: None,
+    })));
+    let service = SecretRequests::new(store, ledger, None, system_clock()).unwrap();
+    let otp_canary = "492017";
+    service
+        .answer(SecretRequestAnswerInput {
+            thread_id: thread.clone(),
+            request_id: req_id.clone(),
+            answer: SecretRequestAnswer::Save {
+                secret: otp_canary.into(),
+            },
+        })
+        .await
+        .expect("answer code request");
+
+    let handle = service
+        .saved_otp_handle(&thread, &req_id)
+        .expect("code answer must mint an opaque [otp-handle:<id>]");
+    assert!(handle.as_str().starts_with("[otp-handle:"));
+    assert!(!handle.as_str().contains(otp_canary));
+
+    let pin = OtpSnapshotPin {
+        snapshot_id: "snap-code-1".into(),
+        origin: origin.into(),
+        tab_id: "tab-1".into(),
+        frame_id: None,
+        surface_generation: Some(1),
+    };
+    let receipt = service
+        .approve_otp_handle(&handle, &thread, &pin)
+        .expect("approve minted handle");
+    assert!(receipt.approved);
+    assert!(!format!("{receipt:?}").contains(otp_canary));
+
+    let mut delivered = String::new();
+    service
+        .otp_handles()
+        .consume_for_fill(&handle, &thread, origin, &pin, |code| {
+            delivered = code.expose().to_owned();
+            Ok::<_, ()>(LoginDelivery::Complete)
+        })
+        .expect("consume approved handle");
+    assert_eq!(delivered, otp_canary);
+}

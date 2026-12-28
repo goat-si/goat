@@ -24,12 +24,13 @@ impl CellActions {
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
             | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
-            | Unroute | ClearStorage | Batch => {
+            | Unroute | ClearStorage | ImportState | Batch => {
                 self.input = true;
             }
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | ClaimExternalTab | Keep | Status | ReadPage | Fetch | ReadSiteNote
-            | Network | WsFrames | Analyze | WaitForFunction | DomSettle | Pdf | ExportHar => {}
+            | Network | WsFrames | Analyze | WaitForFunction | DomSettle | Pdf | ExportHar
+            | ExportState => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -75,6 +76,8 @@ impl CellActions {
             Route => "route",
             Unroute => "unroute",
             ClearStorage => "clearStorage",
+            ExportState => "exportState",
+            ImportState => "importState",
             FillSecret => "fillSecret",
             FillLogin => "fillLogin",
             FillCard => "fillCard",

@@ -149,23 +149,30 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
     assert!(!unapproved.frame.to_string().contains(OTP_CANARY));
     assert!(sent_values.lock().unwrap().is_empty());
 
-    // Record snapshot-pinned approval bound to the tab and originating sign-in origin.
+    // Record snapshot-pinned approval bound to the tab, host-owned snapshot, and originating sign-in origin.
+    let host_snapshot = super::super::HostTabSnapshot {
+        observation_id: "snap-mfa-1".into(),
+        generation: 1,
+        surface_generation: Some(7),
+        observed_url: Some(SIGNIN_URL.into()),
+        frames: None,
+        rows: std::collections::HashMap::new(),
+    };
     let pin = OtpSnapshotPin {
         snapshot_id: "snap-mfa-1".into(),
         origin: SIGNIN_ORIGIN.into(),
         tab_id: "tab-1".into(),
         frame_id: None,
-        surface_generation: None,
+        surface_generation: Some(7),
     };
     let approval = secrets
-        .otp_handles()
-        .approve(&handle, &thread, &pin)
+        .approve_otp_handle(&handle, &thread, &pin)
         .expect("approve otp handle");
     assert!(approval.approved);
     assert!(!format!("{approval:?}").contains(OTP_CANARY));
 
-    // Call 2: Cross-site live origin drift MUST reject fill and never release OTP bytes.
-    *live_url.lock().unwrap() = "https://phishing.example.test/mfa".into();
+    // P1-5 regression: caller-forged snapshotId MUST be rejected when host has no live snapshot
+    // or when live document surfaceGeneration advanced past the approved pin.
     let tab_ref = tab("env:t", "tab-1", 1);
     let policy = Arc::new(crate::screen::browser_policy::AllowAllBrowserPolicy);
     let hints = crate::screen::ScreenBindingHints::default();
@@ -185,6 +192,54 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
         site_notes: None,
         browser_policy: policy.as_ref(),
     };
+    let (no_host_snap, no_host_started) = super::super::handle_secret_fill(
+        relay.as_ref(),
+        &ctx,
+        &thread,
+        super::super::TabMethod::FillOneTimeCode,
+        &json!({
+            "secretRef": token,
+            "snapshotId": "snap-mfa-1",
+            "surfaceGeneration": 7
+        }),
+        tab_ref.clone(),
+        None,
+    )
+    .await;
+    assert!(!no_host_started);
+    assert_eq!(no_host_snap["error"]["code"], "otp_approval_required");
+
+    let stale_host_snapshot = super::super::HostTabSnapshot {
+        observation_id: "snap-mfa-2".into(),
+        generation: 1,
+        surface_generation: Some(8),
+        observed_url: Some(SIGNIN_URL.into()),
+        frames: None,
+        rows: std::collections::HashMap::new(),
+    };
+    let (forged_pin_res, forged_started) = super::super::handle_secret_fill(
+        relay.as_ref(),
+        &ctx,
+        &thread,
+        super::super::TabMethod::FillOneTimeCode,
+        &json!({
+            "secretRef": token,
+            "snapshotId": "snap-mfa-1",
+            "surfaceGeneration": 7
+        }),
+        tab_ref.clone(),
+        Some(&stale_host_snapshot),
+    )
+    .await;
+    assert!(!forged_started);
+    assert_eq!(
+        forged_pin_res["error"]["code"], "stale_generation",
+        "old approved pin must not replay after document snapshot changed: {forged_pin_res}"
+    );
+    assert!(sent_values.lock().unwrap().is_empty());
+
+    // Call 2: Cross-site live origin drift MUST reject fill and never release OTP bytes.
+    *live_url.lock().unwrap() = "https://phishing.example.test/mfa".into();
     let (cross_site, cross_started) = super::super::handle_secret_fill(
         relay.as_ref(),
         &ctx,
@@ -195,7 +250,7 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
             "snapshotId": "snap-mfa-1"
         }),
         tab_ref.clone(),
-        None,
+        Some(&host_snapshot),
     )
     .await;
     assert!(!cross_started);
@@ -210,7 +265,7 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
     assert!(!cross_site.to_string().contains(OTP_CANARY));
     assert!(sent_values.lock().unwrap().is_empty());
 
-    // Call 3: Direct host fill on matching originating origin + snapshot pin succeeds once,
+    // Call 3: Direct host fill on matching originating origin + host-owned snapshot pin succeeds once,
     // delivers OTP to browser, never echoes OTP into frame/diagnostics, and spends handle.
     *live_url.lock().unwrap() = SIGNIN_URL.into();
     let (reply, started) = super::super::handle_secret_fill(
@@ -220,11 +275,10 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
         super::super::TabMethod::FillOneTimeCode,
         &json!({
             "secretRef": token,
-            "snapshotId": "snap-mfa-1",
             "submissionMode": "private"
         }),
         tab_ref.clone(),
-        None,
+        Some(&host_snapshot),
     )
     .await;
     assert!(started, "fill must report effect started: {reply}");
@@ -248,11 +302,10 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
         &thread,
         super::super::TabMethod::FillOneTimeCode,
         &json!({
-            "secretRef": token,
-            "snapshotId": "snap-mfa-1"
+            "secretRef": token
         }),
         tab_ref,
-        None,
+        Some(&host_snapshot),
     )
     .await;
     assert!(!reuse_started);
@@ -261,22 +314,40 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
 }
 
 #[tokio::test]
-async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_origin_change() {
+async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fails_closed_on_status_err()
+ {
     let (_dir, secrets, secret_ref) = make_secret_service(SIGNIN_ORIGIN).await;
     let thread = ThreadId::new("t");
-    let attempts = Arc::new(Mutex::new(0u32));
-    let attempts_desktop = attempts.clone();
+    let seen_targets: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
+    let seen_targets_desktop = seen_targets.clone();
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
         ScreenTabRequest::Status { .. } => Some(ok(Some(
             json!({"url": SIGNIN_URL, "title": "Sign in", "phase": "loaded"}),
         ))),
-        ScreenTabRequest::FillSecret { .. } => {
-            let mut n = attempts_desktop.lock().unwrap();
-            *n += 1;
-            if *n == 1 {
+        ScreenTabRequest::Observe { .. } => Some(ok(Some(json!({
+            "url": SIGNIN_URL,
+            "title": "Sign in",
+            "surfaceGeneration": 2,
+            "frames": [{"frameId": "main", "parentFrameId": null, "url": SIGNIN_URL}],
+            "elements": [
+                {"backendNodeId": 42, "role": "textbox", "name": "Password", "field": {"kind": "password"}}
+            ]
+        })))),
+        ScreenTabRequest::FillSecret { target, .. } => {
+            let node_id = match target {
+                Some(goat2_contracts::screen_relay::ScreenTabTarget::Ref { element_ref }) => {
+                    Some(element_ref.backend_node_id)
+                }
+                _ => None,
+            };
+            let mut list = seen_targets_desktop.lock().unwrap();
+            list.push(node_id);
+            if list.len() == 1 {
                 Some(ScreenTabOutcome::Refused {
-                    reason: ScreenTabRefusalReason::Unknown("stale_reference".into()),
+                    reason: ScreenTabRefusalReason::Unknown(
+                        "locator_error:v1:stale_reference:element_not_found".into(),
+                    ),
                     receipt: None,
                     diagnostic: None,
                 })
@@ -314,6 +385,21 @@ async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_o
         site_notes: None,
         browser_policy: policy.as_ref(),
     };
+    let original_el = json!({"backendNodeId": 10, "role": "textbox", "name": "Password", "field": {"kind": "password"}});
+    let mut expected_body = String::new();
+    super::super::observation::render_element_body(&mut expected_body, &original_el);
+    let expected_sig = super::super::observation::row_metadata_sig(&original_el);
+    let mut rows = std::collections::HashMap::new();
+    rows.insert((None, 10), (expected_body, expected_sig));
+    let host_snapshot = super::super::HostTabSnapshot {
+        observation_id: "obs-1".into(),
+        generation: 1,
+        surface_generation: Some(1),
+        observed_url: Some(SIGNIN_URL.into()),
+        frames: None,
+        rows,
+    };
+
     let (reply, started) = super::super::handle_secret_fill(
         relay.as_ref(),
         &ctx,
@@ -321,15 +407,20 @@ async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_o
         super::super::TabMethod::FillSecret,
         &json!({
             "secretRef": secret_ref.as_str(),
-            "target": {"kind": "ref", "elementRef": {"backendNodeId": 10}},
+            "ref": {"backendNodeId": 10},
             "requestId": "req-retry-host-1"
         }),
         tab("env:t", "tab-1", 1),
-        None,
+        Some(&host_snapshot),
     )
     .await;
     assert!(started, "{reply}");
-    assert_eq!(*attempts.lock().unwrap(), 2, "must retry exactly once");
+    // P1-7 proof: attempt 1 used stale node 10; retry resolved fresh node 42 via Observe (NEVER None!).
+    assert_eq!(
+        *seen_targets.lock().unwrap(),
+        vec![Some(10), Some(42)],
+        "retry must resolve fresh element index for the exact approved field and NEVER drop to focused field"
+    );
     assert_eq!(reply["result"]["v"]["filled"], true);
     let events = reply["result"]["v"]["submission_diagnostics"]["attempt_events"]
         .as_array()
@@ -341,7 +432,8 @@ async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_o
     );
     assert!(!reply.to_string().contains(SECRET_CANARY));
 
-    // Second test: origin change before retry MUST block retry (only 1 attempt, never 2).
+    // P1-6 + P1-7 proof: if Status recheck fails, MUST fail closed (1 attempt) AND preserve
+    // wire-encoded granular `not_user_visible` locator_error in error.detail.locator_error.
     let (_dir2, secrets2, secret_ref2) = make_secret_service(SIGNIN_ORIGIN).await;
     let attempts2 = Arc::new(Mutex::new(0u32));
     let attempts2_desktop = attempts2.clone();
@@ -352,19 +444,24 @@ async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_o
         ScreenTabRequest::Status { .. } => {
             let mut n = status_calls_desktop.lock().unwrap();
             *n += 1;
-            let url = if *n == 1 {
-                SIGNIN_URL
+            if *n == 1 {
+                Some(ok(Some(
+                    json!({"url": SIGNIN_URL, "title": "Sign in", "phase": "loaded"}),
+                )))
             } else {
-                "https://evil.example.test/steal"
-            };
-            Some(ok(Some(
-                json!({"url": url, "title": "Sign in", "phase": "loaded"}),
-            )))
+                Some(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::Unavailable,
+                    receipt: None,
+                    diagnostic: None,
+                })
+            }
         }
         ScreenTabRequest::FillSecret { .. } => {
             *attempts2_desktop.lock().unwrap() += 1;
             Some(ScreenTabOutcome::Refused {
-                reason: ScreenTabRefusalReason::Unknown("stale_reference".into()),
+                reason: ScreenTabRefusalReason::Unknown(
+                    "locator_error:v1:stale_reference:not_user_visible:pwd-input".into(),
+                ),
                 receipt: None,
                 diagnostic: None,
             })
@@ -402,18 +499,23 @@ async fn secret_fill_retries_once_on_pre_release_locator_error_and_never_after_o
         super::super::TabMethod::FillSecret,
         &json!({
             "secretRef": secret_ref2.as_str(),
-            "target": {"kind": "ref", "elementRef": {"backendNodeId": 10}},
-            "requestId": "req-origin-change-host"
+            "ref": {"backendNodeId": 10},
+            "requestId": "req-status-fail-closed"
         }),
         tab("env:t", "tab-1", 1),
-        None,
+        Some(&host_snapshot),
     )
     .await;
     assert!(!started2);
     assert_eq!(
         *attempts2.lock().unwrap(),
         1,
-        "must NEVER retry after origin_changed"
+        "must fail closed and NEVER retry when Status recheck fails"
+    );
+    assert_eq!(reply2["error"]["code"], "stale_reference");
+    assert_eq!(
+        reply2["error"]["detail"]["locator_error"],
+        json!({"field_id": "pwd-input", "reason": "not_user_visible"})
     );
     assert_eq!(
         reply2["error"]["detail"]["submission_diagnostics"]["terminal_rejection"],

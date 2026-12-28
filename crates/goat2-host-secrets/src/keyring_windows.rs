@@ -27,7 +27,7 @@ fn unavailable(step: &'static str, code: u32) -> KeyStoreUnavailable {
         classification = ?classification,
         "the Credential Manager refused a vault key operation"
     );
-    KeyStoreUnavailable
+    KeyStoreUnavailable::new(classification)
 }
 
 pub(crate) fn load(
@@ -71,7 +71,7 @@ pub(crate) fn store(
     let mut target = target(account);
     let mut user = wide("goat2");
     let mut blob = Zeroizing::new(key.to_vec());
-    let size = u32::try_from(blob.len()).map_err(|_| KeyStoreUnavailable)?;
+    let size = u32::try_from(blob.len()).map_err(|_| KeyStoreUnavailable::unavailable())?;
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),

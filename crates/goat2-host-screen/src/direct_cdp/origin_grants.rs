@@ -58,7 +58,7 @@ impl SessionGrants {
             .watchers
             .entry(canonical_origin.to_owned())
             .or_insert_with(|| watch::channel(already_revoked).0);
-        let _ = tx.send(already_revoked);
+        tx.send_replace(already_revoked);
         tx.subscribe()
     }
 }
@@ -139,7 +139,7 @@ impl OriginGrantTable {
         entry.revoked.remove(&origin);
         entry.granted.insert(origin.clone());
         if let Some(tx) = entry.watchers.get(&origin) {
-            let _ = tx.send(false);
+            tx.send_replace(false);
         }
         Ok(origin)
     }
@@ -159,12 +159,21 @@ impl OriginGrantTable {
         let was_granted = entry.granted.remove(&origin);
         let newly_revoked = entry.revoked.insert(origin.clone());
         if let Some(tx) = entry.watchers.get(&origin) {
-            let _ = tx.send(true);
+            tx.send_replace(true);
         } else {
             let (tx, _) = watch::channel(true);
             entry.watchers.insert(origin, tx);
         }
         Ok(was_granted || newly_revoked)
+    }
+
+    /// Returns `true` when `session` is in scoped-grant mode or has active revocations.
+    /// Callers with an unknown tab origin MUST fail closed when this returns `true`.
+    pub fn has_restrictions(&self, session: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        sessions
+            .get(session)
+            .is_some_and(|entry| entry.scoped || !entry.revoked.is_empty())
     }
 
     /// Checks whether `session` currently holds a live grant for `url_or_origin`.
@@ -212,7 +221,7 @@ impl OriginGrantTable {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = sessions.remove(session) {
             for tx in entry.watchers.values() {
-                let _ = tx.send(true);
+                tx.send_replace(true);
             }
         }
     }

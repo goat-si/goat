@@ -45,7 +45,7 @@ use crate::direct_cdp::transport::{
     CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason, TransportEvent,
 };
 use crate::screen::engines::port::ExternalTabEngine;
-use crate::screen::headless_browser::request_tab;
+use crate::screen::headless_browser::request_tab_owned;
 use crate::screen::relay::TabSend;
 
 const MAX_TABS_PER_THREAD: usize = 8;
@@ -243,7 +243,7 @@ impl ChromeExtensionEngine {
                 capture_redaction: p.capture_redaction,
             }
         });
-        let browser = Browser::from_external_transport(
+        let browser = Browser::from_external_transport_shared(
             transport.clone(),
             lifecycle.clone(),
             events_rx,
@@ -251,6 +251,10 @@ impl ChromeExtensionEngine {
             false,
             "chrome".to_owned(),
             (MAX_TABS_PER_THREAD, MAX_TABS_TOTAL),
+            broker.origin_grants().clone(),
+            Some(profile_key.clone()),
+            Some(broker.state_seal_key_arc()),
+            broker.state_consents().clone(),
         );
         let current_policy = self
             .policy
@@ -530,6 +534,9 @@ impl ChromeExtensionEngine {
         summary: ExternalTabSummary,
         agent_owned: bool,
     ) -> TabSend {
+        if let Some(broker) = &self.broker {
+            broker.record_tab_url(&info.profile_key, summary.external_tab_id, &summary.url);
+        }
         let minted_tab_id = format_tab_id(&info.profile_key, summary.external_tab_id);
         let (generation, tab_id) = match runtime.browser.register_external_tab(
             thread_key.as_str(),
@@ -583,6 +590,61 @@ impl ChromeExtensionEngine {
             .and_then(|g| g.get(tab_id).cloned())?;
         let guard = self.runtimes.lock().await;
         guard.get(&profile_key).cloned()
+    }
+
+    /// Live origin grant table shared across the Chrome bridge broker and every profile runtime.
+    pub fn origin_grants(&self) -> Option<&crate::direct_cdp::origin_grants::OriginGrantTable> {
+        self.broker.as_ref().map(|b| b.origin_grants())
+    }
+
+    /// Trusted host-owned registry of browser state handoff consents shared with the broker.
+    pub fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        self.broker.as_ref().map(|b| b.state_consents())
+    }
+
+    /// Consent-gated AEAD browser state export (`browser.export_state`) on a Chrome tab.
+    pub async fn export_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        let Some(runtime) = self.runtime_for_tab(tab_ref.tab_id.as_str()).await else {
+            return refused_reason(ScreenTabRefusalReason::TabClosed);
+        };
+        runtime
+            .port
+            .export_browser_state(thread_key, tab_ref, consent_id, deadline)
+            .await
+    }
+
+    /// Consent-gated AEAD browser state import (`browser.import_state`) on a Chrome tab.
+    pub async fn import_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        let Some(runtime) = self.runtime_for_tab(tab_ref.tab_id.as_str()).await else {
+            return refused_reason(ScreenTabRefusalReason::TabClosed);
+        };
+        runtime
+            .port
+            .import_browser_state(
+                thread_key,
+                tab_ref,
+                consent_id,
+                sealed_state,
+                navigate_url,
+                deadline,
+            )
+            .await
     }
 }
 
@@ -664,7 +726,7 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                 .await
             }
             _ => {
-                let Some(tab_ref) = request_tab(&request) else {
+                let Some(tab_ref) = request_tab_owned(&request) else {
                     return refused_reason(ScreenTabRefusalReason::UnsupportedOp);
                 };
                 let tab_id = tab_ref.tab_id.as_str().to_owned();

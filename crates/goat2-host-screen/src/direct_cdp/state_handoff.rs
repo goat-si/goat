@@ -9,7 +9,8 @@
 //!   `(session_id, sorted_consented_origins)`.
 //! - Zero plaintext cookie or storage values appear in receipts, logs, artifacts, or events.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use goat2_host_secrets::requests::normalize_secret_origin;
 use goat2_host_secrets::state_seal::{
@@ -23,19 +24,122 @@ use thiserror::Error;
 use super::outcome::{dispatched_ok, ok_value, refused};
 use super::tab::TabHandle;
 
-/// Refusal code when browser state export/import lacks valid consent.
+/// Refusal code when browser state export/import lacks valid host-issued consent.
 pub const STATE_HANDOFF_CONSENT_REQUIRED_CODE: &str = "state_handoff_consent_required";
 
-/// Explicit consent record authorizing origin-scoped browser state handoff.
+/// Operation authorized by a [StateHandoffConsent].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateHandoffOp {
+    Export,
+    Import,
+}
+
+/// Explicit host-issued consent record authorizing origin-scoped browser state handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateHandoffConsent {
     pub consent_id: String,
     pub thread_id: String,
+    pub op: StateHandoffOp,
     pub allowed_origins: BTreeSet<String>,
     pub include_cookies: bool,
     pub include_storage: bool,
     pub expires_at_ms: i64,
+}
+
+/// Trusted host-owned registry of explicit browser state handoff approvals.
+/// Callers can never forge consent in request JSON; every export/import resolves `consentId`
+/// against this registry and fails closed if missing, mismatched, revoked, or expired.
+#[derive(Clone, Default)]
+pub struct StateHandoffConsentRegistry {
+    approvals: Arc<Mutex<HashMap<String, StateHandoffConsent>>>,
+}
+
+impl std::fmt::Debug for StateHandoffConsentRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.approvals.lock().map_or(0, |m| m.len());
+        f.debug_struct("StateHandoffConsentRegistry")
+            .field("active_approvals", &count)
+            .finish()
+    }
+}
+
+const MAX_STATE_HANDOFF_APPROVALS: usize = 256;
+
+impl StateHandoffConsentRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a validated host-issued approval. Rejects invalid or already-expired consents.
+    pub fn register(
+        &self,
+        consent: StateHandoffConsent,
+        now_ms: i64,
+    ) -> Result<StateHandoffConsent, StateHandoffError> {
+        let canonical = consent.validate_at(now_ms)?;
+        let stored = StateHandoffConsent {
+            consent_id: consent.consent_id.trim().to_owned(),
+            thread_id: consent.thread_id.trim().to_owned(),
+            op: consent.op,
+            allowed_origins: canonical,
+            include_cookies: consent.include_cookies,
+            include_storage: consent.include_storage,
+            expires_at_ms: consent.expires_at_ms,
+        };
+        let mut guard = self.approvals.lock().unwrap_or_else(|p| p.into_inner());
+        guard.retain(|_, existing| existing.expires_at_ms > now_ms);
+        if guard.len() >= MAX_STATE_HANDOFF_APPROVALS
+            && let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, c)| c.expires_at_ms)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest);
+        }
+        guard.insert(stored.consent_id.clone(), stored.clone());
+        Ok(stored)
+    }
+
+    /// Revokes a registered consent by ID immediately.
+    pub fn revoke(&self, consent_id: &str) -> bool {
+        self.approvals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(consent_id.trim())
+            .is_some()
+    }
+
+    /// Resolves and verifies a host-issued consent bound to `(consent_id, thread_id, op, now_ms)`.
+    pub fn verify(
+        &self,
+        consent_id: &str,
+        thread_id: &str,
+        op: StateHandoffOp,
+        now_ms: i64,
+    ) -> Result<(StateHandoffConsent, BTreeSet<String>), StateHandoffError> {
+        let id = consent_id.trim();
+        if id.is_empty() {
+            return Err(StateHandoffError::ConsentRequired);
+        }
+        let mut guard = self.approvals.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(consent) = guard.get(id).cloned() else {
+            return Err(StateHandoffError::ConsentRequired);
+        };
+        if consent.thread_id != thread_id || consent.op != op {
+            return Err(StateHandoffError::ConsentRequired);
+        }
+        let allowed = match consent.validate_at(now_ms) {
+            Ok(allowed) => allowed,
+            Err(StateHandoffError::ConsentExpired) => {
+                guard.remove(id);
+                return Err(StateHandoffError::ConsentExpired);
+            }
+            Err(err) => return Err(err),
+        };
+        Ok((consent, allowed))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -249,51 +353,76 @@ fn parse_cdp_cookies(raw: &Value) -> Vec<BrowserCookieRecord> {
         .collect()
 }
 
-fn parse_consent_and_origins(
+fn resolve_trusted_consent(
     handle: &TabHandle,
     request: &Map<String, Value>,
-) -> Result<(String, StateHandoffConsent, BTreeSet<String>), Value> {
+    op: StateHandoffOp,
+) -> Result<
+    (
+        String,
+        StateHandoffConsent,
+        BTreeSet<String>,
+        Arc<StateSealKey>,
+    ),
+    Value,
+> {
     let Some(thread) = handle.with_tab(|t| t.thread_key.clone()) else {
         return Err(refused("tab_closed"));
     };
-    let Some(raw_consent) = request.get("consent") else {
-        return Err(refused(STATE_HANDOFF_CONSENT_REQUIRED_CODE));
+    let Some(seal_key) = handle.browser.state_seal_key.clone() else {
+        return Err(refused("unavailable"));
     };
-    let Ok(consent) = serde_json::from_value::<StateHandoffConsent>(raw_consent.clone()) else {
-        return Err(refused(STATE_HANDOFF_CONSENT_REQUIRED_CODE));
-    };
-    if consent.thread_id != thread {
-        return Err(refused(STATE_HANDOFF_CONSENT_REQUIRED_CODE));
-    }
+    let consent_id = request
+        .get("consentId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            request
+                .get("consent")
+                .and_then(|c| c.get("consentId"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let allowed = consent
-        .validate_at(now_ms)
+    let (consent, allowed) = handle
+        .browser
+        .state_consents
+        .verify(consent_id, &thread, op, now_ms)
         .map_err(|err| refused(err.wire_code()))?;
 
+    let grant_session = handle.browser.grant_session_for(&thread);
     let policy = (handle.browser.policy)();
     for origin in &allowed {
         if policy.refusal(origin).is_some() {
             return Err(refused("blocked_host"));
         }
-        if let Err(err) = handle.browser.origin_grants.check_origin(&thread, origin) {
+        if let Err(err) = handle
+            .browser
+            .origin_grants
+            .check_origin(grant_session, origin)
+        {
             return Err(refused(err.wire_code()));
         }
     }
-    Ok((thread, consent, allowed))
+    Ok((thread, consent, allowed, seal_key))
 }
 
 /// Handles `browser.export_state` / `export_state` over direct CDP.
 pub(crate) async fn export_state(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let (thread, consent, allowed) = match parse_consent_and_origins(handle, request) {
-        Ok(parts) => parts,
-        Err(refusal) => return refusal,
-    };
+    let (thread, consent, allowed, seal_key) =
+        match resolve_trusted_consent(handle, request, StateHandoffOp::Export) {
+            Ok(parts) => parts,
+            Err(refusal) => return refusal,
+        };
+    let grant_session = handle.browser.grant_session_for(&thread);
     let Some(tab_url) = handle.with_tab(|t| t.url.clone()) else {
         return refused("tab_closed");
     };
     let tab_origin = normalize_secret_origin(&tab_url);
     if let Some(ref origin) = tab_origin
-        && let Err(err) = handle.browser.origin_grants.check_origin(&thread, origin)
+        && let Err(err) = handle
+            .browser
+            .origin_grants
+            .check_origin(grant_session, origin)
     {
         return refused(err.wire_code());
     }
@@ -311,14 +440,27 @@ pub(crate) async fn export_state(handle: &TabHandle, request: &Map<String, Value
     }
 
     let mut storage = Vec::new();
-    if consent.include_storage
-        && let Some(ref current_origin) = tab_origin
-        && allowed.contains(current_origin)
-        && let Ok(val) = handle
+    if consent.include_storage {
+        // Storage must be captured faithfully for every consented origin; fail closed instead of
+        // silently omitting unreadable or non-active origins while reporting `ok: true`.
+        let Some(ref current_origin) = tab_origin else {
+            return refused("unavailable");
+        };
+        if allowed.len() != 1 || !allowed.contains(current_origin) {
+            return refused("unavailable");
+        }
+        let Ok(val) = handle
             .call_world(READ_ORIGIN_STORAGE_FN, &[json!(current_origin)])
             .await
-        && let Ok(record) = serde_json::from_value::<OriginStorageRecords>(val)
-    {
+        else {
+            return refused("unavailable");
+        };
+        let Ok(record) = serde_json::from_value::<OriginStorageRecords>(val) else {
+            return refused("unavailable");
+        };
+        if normalize_secret_origin(&record.origin).as_deref() != Some(current_origin.as_str()) {
+            return refused("unavailable");
+        }
         storage.push(record);
     }
 
@@ -330,12 +472,7 @@ pub(crate) async fn export_state(handle: &TabHandle, request: &Map<String, Value
     let payload = BrowserStatePayload { cookies, storage };
     let origins_vec: Vec<String> = allowed.into_iter().collect();
     let origin_count = origins_vec.len() as u64;
-    let Ok(sealed_state) = seal_browser_state(
-        &handle.browser.state_seal_key,
-        &thread,
-        &origins_vec,
-        &payload,
-    ) else {
+    let Ok(sealed_state) = seal_browser_state(&seal_key, &thread, &origins_vec, &payload) else {
         return refused("unavailable");
     };
 
@@ -355,10 +492,12 @@ pub(crate) async fn export_state(handle: &TabHandle, request: &Map<String, Value
 /// Handles `browser.import_state` / `import_state` over direct CDP, returning the exact
 /// deterministic receipt `{ ok, appliedCookies, deletedCookies, appliedStorage, navigatedUrl }`.
 pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let (thread, consent, allowed) = match parse_consent_and_origins(handle, request) {
-        Ok(parts) => parts,
-        Err(refusal) => return refusal,
-    };
+    let (thread, consent, allowed, seal_key) =
+        match resolve_trusted_consent(handle, request, StateHandoffOp::Import) {
+            Ok(parts) => parts,
+            Err(refusal) => return refusal,
+        };
+    let grant_session = handle.browser.grant_session_for(&thread);
     let Some(raw_sealed) = request.get("sealedState") else {
         return refused("params_not_allowed");
     };
@@ -367,12 +506,7 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
         return refused("params_not_allowed");
     };
     let origins_vec: Vec<String> = allowed.iter().cloned().collect();
-    let Ok(payload) = open_browser_state(
-        &handle.browser.state_seal_key,
-        &thread,
-        &origins_vec,
-        &envelope,
-    ) else {
+    let Ok(payload) = open_browser_state(&seal_key, &thread, &origins_vec, &envelope) else {
         return refused("params_not_allowed");
     };
 
@@ -395,7 +529,11 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
         if (handle.browser.policy)().refusal(nav_url).is_some() {
             return refused("blocked_host");
         }
-        if let Err(err) = handle.browser.origin_grants.check_origin(&thread, nav_url) {
+        if let Err(err) = handle
+            .browser
+            .origin_grants
+            .check_origin(grant_session, nav_url)
+        {
             return refused(err.wire_code());
         }
     }
@@ -420,10 +558,11 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
                         }),
                     )
                     .await
-                    .is_ok()
+                    .is_err()
                 {
-                    deleted_cookies += 1;
+                    return refused("unavailable");
                 }
+                deleted_cookies += 1;
                 continue;
             }
             let mut params = json!({
@@ -440,13 +579,14 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
             if let Some(expires) = cookie.expires {
                 params["expires"] = json!(expires);
             }
-            if handle
+            let set_ok = handle
                 .cdp("Network.setCookie", params)
                 .await
-                .is_ok_and(|res| res.get("success").and_then(Value::as_bool) != Some(false))
-            {
-                applied_cookies += 1;
+                .is_ok_and(|res| res.get("success").and_then(Value::as_bool) != Some(false));
+            if !set_ok {
+                return refused("unavailable");
             }
+            applied_cookies += 1;
         }
     }
 
@@ -463,27 +603,37 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
 
     let mut applied_storage = 0u64;
     if consent.include_storage {
-        let current_origin = handle
-            .with_tab(|t| t.url.clone())
-            .and_then(|u| normalize_secret_origin(&u));
         let filtered_storage = filter_storage_for_consented_origins(&payload.storage, &allowed);
-        if let Some(ref origin) = current_origin {
+        if !filtered_storage.is_empty() {
+            let Some(current_origin) = handle
+                .with_tab(|t| t.url.clone())
+                .and_then(|u| normalize_secret_origin(&u))
+            else {
+                return refused("unavailable");
+            };
             for record in &filtered_storage {
-                if normalize_secret_origin(&record.origin).as_deref() == Some(origin.as_str())
-                    && let Ok(Value::Number(n)) = handle
-                        .call_world(
-                            APPLY_ORIGIN_STORAGE_FN,
-                            &[
-                                json!(origin),
-                                json!(record.local_storage),
-                                json!(record.session_storage),
-                            ],
-                        )
-                        .await
-                    && let Some(count) = n.as_u64()
+                if normalize_secret_origin(&record.origin).as_deref()
+                    != Some(current_origin.as_str())
                 {
-                    applied_storage += count;
+                    return refused("unavailable");
                 }
+                let Ok(Value::Number(n)) = handle
+                    .call_world(
+                        APPLY_ORIGIN_STORAGE_FN,
+                        &[
+                            json!(&current_origin),
+                            json!(record.local_storage),
+                            json!(record.session_storage),
+                        ],
+                    )
+                    .await
+                else {
+                    return refused("unavailable");
+                };
+                let Some(count) = n.as_u64() else {
+                    return refused("unavailable");
+                };
+                applied_storage += count;
             }
         }
     }

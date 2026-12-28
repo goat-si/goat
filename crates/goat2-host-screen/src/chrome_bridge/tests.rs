@@ -1440,15 +1440,23 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
         json!({"value": 1})
     );
 
-    // Consent-gated AEAD state handoff on the bridge: revoked origin rejected, granted origin sealed.
-    let revoked_consent = StateHandoffConsent {
-        consent_id: "c-rev".into(),
-        thread_id: profile_key.clone(),
-        allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
-        include_cookies: true,
-        include_storage: true,
-        expires_at_ms: 9_999_999_999_999,
-    };
+    // Unknown tab origin MUST fail closed while scoped grants are active.
+    let unknown_tab_denied = handle
+        .send_cdp_call(
+            &profile_key,
+            999,
+            None,
+            "Page.captureScreenshot",
+            json!({}),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .expect_err("unknown tab origin must fail closed under scoped grants");
+    assert_eq!(unknown_tab_denied.wire_code(), "origin_grant_revoked");
+
+    // Consent-gated AEAD state handoff on the bridge: unregistered/forged consent rejected,
+    // revoked origin rejected, host-registered consent sealed and opened cleanly.
+    use crate::direct_cdp::state_handoff::StateHandoffOp;
     let payload = BrowserStatePayload {
         cookies: vec![
             BrowserCookieRecord {
@@ -1478,18 +1486,53 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             session_storage: vec![],
         }],
     };
+    // Forged / unregistered consent ID MUST fail closed.
     assert!(
         handle
-            .seal_exported_state(&profile_key, &revoked_consent, 1000, &payload)
+            .seal_exported_state(
+                &profile_key,
+                "forged-consent-id",
+                &profile_key,
+                1000,
+                &payload
+            )
             .is_err()
     );
 
-    let granted_consent = StateHandoffConsent {
-        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
-        ..revoked_consent
+    let revoked_consent = StateHandoffConsent {
+        consent_id: "c-rev".into(),
+        thread_id: profile_key.clone(),
+        op: StateHandoffOp::Export,
+        allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: 9_999_999_999_999,
     };
+    handle
+        .state_consents()
+        .register(revoked_consent, 1000)
+        .expect("register revoked-origin consent");
+    assert!(
+        handle
+            .seal_exported_state(&profile_key, "c-rev", &profile_key, 1000, &payload)
+            .is_err()
+    );
+
+    let granted_export_consent = StateHandoffConsent {
+        consent_id: "c-exp-docs".into(),
+        thread_id: profile_key.clone(),
+        op: StateHandoffOp::Export,
+        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: 9_999_999_999_999,
+    };
+    handle
+        .state_consents()
+        .register(granted_export_consent, 1000)
+        .expect("register export consent");
     let exported = handle
-        .seal_exported_state(&profile_key, &granted_consent, 1000, &payload)
+        .seal_exported_state(&profile_key, "c-exp-docs", &profile_key, 1000, &payload)
         .expect("seal granted origin state");
     assert_eq!(exported.cookie_count, 1);
     assert_eq!(exported.storage_entry_count, 1);
@@ -1498,8 +1541,40 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert!(!exported_json.contains("CANARY-BRIDGE-STORAGE-88"));
     assert!(!exported_json.contains("CANARY-UNCONSENTED-00"));
 
+    // Export consent CANNOT be replayed for import (op mismatch must fail closed).
+    assert!(
+        handle
+            .open_imported_state(
+                &profile_key,
+                "c-exp-docs",
+                &profile_key,
+                1000,
+                &exported.sealed_state
+            )
+            .is_err()
+    );
+
+    let granted_import_consent = StateHandoffConsent {
+        consent_id: "c-imp-docs".into(),
+        thread_id: profile_key.clone(),
+        op: StateHandoffOp::Import,
+        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: 9_999_999_999_999,
+    };
+    handle
+        .state_consents()
+        .register(granted_import_consent, 1000)
+        .expect("register import consent");
     let imported = handle
-        .open_imported_state(&profile_key, &granted_consent, 1000, &exported.sealed_state)
+        .open_imported_state(
+            &profile_key,
+            "c-imp-docs",
+            &profile_key,
+            1000,
+            &exported.sealed_state,
+        )
         .expect("open sealed state");
     assert_eq!(imported.cookies.len(), 1);
     assert_eq!(imported.cookies[0].value, "CANARY-BRIDGE-COOKIE-99");

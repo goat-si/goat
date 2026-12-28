@@ -53,6 +53,8 @@ pub(in crate::screen) enum TabMethod {
     Route,
     Unroute,
     ClearStorage,
+    ExportState,
+    ImportState,
     Batch,
 }
 
@@ -94,6 +96,8 @@ impl TabMethod {
             "tab_route" => Self::Route,
             "tab_unroute" => Self::Unroute,
             "tab_clear_storage" => Self::ClearStorage,
+            "browser.export_state" | "tab_export_state" => Self::ExportState,
+            "browser.import_state" | "tab_import_state" => Self::ImportState,
             "tab_batch" => Self::Batch,
             "read_site_note" if tab_target => Self::ReadSiteNote,
             "write_site_note" if tab_target => Self::WriteSiteNote,
@@ -134,6 +138,7 @@ impl TabMethod {
             | Self::DomSettle
             | Self::Pdf
             | Self::ExportHar
+            | Self::ExportState
             | Self::ReadSiteNote => false,
             Self::Open
             | Self::Close
@@ -165,6 +170,7 @@ impl TabMethod {
             | Self::Route
             | Self::Unroute
             | Self::ClearStorage
+            | Self::ImportState
             | Self::WriteSiteNote
             | Self::Batch => true,
         }

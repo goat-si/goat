@@ -232,6 +232,8 @@ fn reads_or_leaves(method: TabMethod) -> bool {
         | TabMethod::WaitForFunction
         | TabMethod::Route
         | TabMethod::ClearStorage
+        | TabMethod::ExportState
+        | TabMethod::ImportState
         | TabMethod::Batch => false,
     }
 }

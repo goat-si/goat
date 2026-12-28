@@ -45,6 +45,32 @@ impl ActionabilityRetry {
     }
 }
 
+/// Ops that read or capture page content and MUST abort immediately if the tab's origin grant
+/// is revoked mid-flight (including screenshots, PDF, DOM observe, fetch, evaluate, and state export).
+fn is_grant_watched_read_op(op: &str) -> bool {
+    matches!(
+        op,
+        "observe"
+            | "read_page"
+            | "screenshot"
+            | "pdf"
+            | "evaluate"
+            | "wait_for_function"
+            | "wait_for"
+            | "verify_state"
+            | "dom_settle"
+            | "fetch"
+            | "logs"
+            | "network"
+            | "ws_frames"
+            | "analyze"
+            | "export_har"
+            | "live_frame"
+            | "export_state"
+            | "browser.export_state"
+    )
+}
+
 /// Routes one tab op (ownership, generation and guards were checked by the port).
 pub(crate) async fn dispatch(
     handle: &TabHandle,
@@ -52,6 +78,35 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    let grant_context = if !matches!(
+        op,
+        "close" | "claim" | "keep" | "human_take_control" | "human_release_control" | "navigate"
+    ) {
+        let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone()))
+        else {
+            return refused("tab_closed");
+        };
+        let session = handle.browser.grant_session_for(&thread).to_owned();
+        if let Err(err) = handle
+            .browser
+            .origin_grants
+            .check_origin(&session, &tab_url)
+        {
+            return refused(err.wire_code());
+        }
+        if is_grant_watched_read_op(op) {
+            let watcher = handle
+                .browser
+                .origin_grants
+                .watch_origin(&session, &tab_url);
+            Some((session, watcher))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     if super::oopif::names_foreign_element(handle, request) {
         return refused(if op == "upload" {
             "unsupported_oopif_upload"
@@ -78,12 +133,38 @@ pub(crate) async fn dispatch(
         Ok(script) => script,
         Err(refusal) => return refusal,
     };
-    let outcome = super::witness::with_action_witness(
+    let core_fut = super::witness::with_action_witness(
         handle,
         op,
         dispatch_core(handle, op, request, upload_roots),
-    )
-    .await;
+    );
+    let outcome = if let Some((session, mut watcher)) = grant_context {
+        let out = tokio::select! {
+            biased;
+            () = watcher.wait_revoked() => {
+                refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE)
+            }
+            res = core_fut => res,
+        };
+        if out.get("kind").and_then(Value::as_str) == Some("ok") {
+            let live_url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
+            if watcher.is_revoked()
+                || handle
+                    .browser
+                    .origin_grants
+                    .check_origin(&session, &live_url)
+                    .is_err()
+            {
+                refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE)
+            } else {
+                out
+            }
+        } else {
+            out
+        }
+    } else {
+        core_fut.await
+    };
     super::ops_fill::finish(handle, script, &outcome).await;
     outcome
 }
@@ -547,10 +628,18 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
         return refused("tab_closed");
     };
-    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+    let grant_session = handle.browser.grant_session_for(&thread);
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(grant_session, &tab_url)
+    {
         return refused(err.wire_code());
     }
-    let mut grant_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
+    let mut grant_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(grant_session, &tab_url);
     let Ok(limits) = parse_limits(request) else {
         return refused("params_not_allowed");
     };
@@ -593,7 +682,7 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
                 && let Err(err) = handle
                     .browser
                     .origin_grants
-                    .check_origin(&thread, final_url)
+                    .check_origin(grant_session, final_url)
             {
                 return refused(err.wire_code());
             }
@@ -615,7 +704,12 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
         return refused("tab_closed");
     };
-    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+    let grant_session = handle.browser.grant_session_for(&thread);
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(grant_session, &tab_url)
+    {
         return refused(err.wire_code());
     }
     let format = match request.get("format") {
@@ -655,7 +749,10 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         viewport_only: false,
         scope,
     };
-    let mut grant_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
+    let mut grant_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(grant_session, &tab_url);
     let observed = tokio::select! {
         biased;
         () = grant_watcher.wait_revoked() => {

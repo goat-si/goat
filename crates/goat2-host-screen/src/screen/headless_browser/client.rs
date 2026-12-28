@@ -144,6 +144,96 @@ impl HeadlessBrowser {
         }
     }
 
+    /// Live per-session origin grant table for headless Chromium tabs (no browser restart).
+    pub fn origin_grants(&self) -> Option<&crate::direct_cdp::origin_grants::OriginGrantTable> {
+        match &self.inner.backend {
+            Backend::Direct(direct) => Some(direct.origin_grants()),
+            #[cfg(test)]
+            Backend::Scripted(_) => None,
+        }
+    }
+
+    /// Trusted host-owned registry of explicit browser state handoff consents.
+    pub fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        match &self.inner.backend {
+            Backend::Direct(direct) => Some(direct.state_consents()),
+            #[cfg(test)]
+            Backend::Scripted(_) => None,
+        }
+    }
+
+    /// Consent-gated AEAD browser state export (`browser.export_state`) on a headless tab.
+    pub async fn export_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        if self.is_closed() {
+            return TabSend::Unavailable;
+        }
+        match &self.inner.backend {
+            Backend::Direct(direct) => {
+                direct
+                    .export_browser_state(thread_key, tab_ref, consent_id, deadline)
+                    .await
+            }
+            #[cfg(test)]
+            Backend::Scripted(_) => TabSend::Unavailable,
+        }
+    }
+
+    /// Consent-gated AEAD browser state import (`browser.import_state`) on a headless tab.
+    pub async fn import_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        if self.is_closed() {
+            return TabSend::Unavailable;
+        }
+        match &self.inner.backend {
+            Backend::Direct(direct) => {
+                direct
+                    .import_browser_state(
+                        thread_key,
+                        tab_ref,
+                        consent_id,
+                        sealed_state,
+                        navigate_url,
+                        deadline,
+                    )
+                    .await
+            }
+            #[cfg(test)]
+            Backend::Scripted(_) => TabSend::Unavailable,
+        }
+    }
+
+    /// Consumes the granular non-secret `locator_error` and `submission_diagnostics` captured from
+    /// the last credential fill on `(thread_key, tab_id)`.
+    pub fn take_last_fill_diagnostics(
+        &self,
+        thread_key: &str,
+        tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.take_last_fill_diagnostics(thread_key, tab_id),
+            #[cfg(test)]
+            Backend::Scripted(_) => None,
+        }
+    }
+
     /// Closes every tab and the browser, and permanently closes this client so no later request starts
     /// a browser again.
     pub async fn shutdown(&self) {

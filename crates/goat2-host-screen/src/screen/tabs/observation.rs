@@ -13,7 +13,7 @@ pub(super) struct ObserveMeta {
     pub(super) delta_capable: bool,
 }
 
-fn row_metadata_sig(element: &Value) -> String {
+pub(super) fn row_metadata_sig(element: &Value) -> String {
     serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 

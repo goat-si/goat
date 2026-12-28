@@ -85,25 +85,98 @@ pub struct KeychainWaitNotice {
     pub reason: String,
 }
 
+/// Result of probing the system keychain/wallet for a specific account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeychainProbeOutcome {
+    /// A matching credential exists and was readable without error.
+    Found,
+    /// The keychain is unlocked and reachable, and no matching credential exists.
+    Missing,
+}
+
 /// Non-blocking callback receiving [KeychainWaitNotice] lifecycle transitions.
 pub type KeychainWaitCallback = Arc<dyn Fn(KeychainWaitNotice) + Send + Sync>;
 
-static KEYCHAIN_WAIT_CALLBACK: LazyLock<Mutex<Option<KeychainWaitCallback>>> =
-    LazyLock::new(|| Mutex::new(None));
+static KEYCHAIN_WAIT_SUBSCRIBERS: LazyLock<Mutex<Vec<(u64, KeychainWaitCallback)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+static NEXT_KEYCHAIN_WAIT_SUB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_KEYCHAIN_WAIT_OP_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Registers or clears the process-wide non-blocking keychain wait-notice observer.
-pub fn set_keychain_wait_callback(callback: Option<KeychainWaitCallback>) {
-    *KEYCHAIN_WAIT_CALLBACK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = callback;
+/// Lifecycle-bound subscription to host keychain wait notices.
+/// Automatically unregisters its callback when dropped.
+pub struct KeychainWaitSubscription {
+    id: u64,
 }
 
-fn current_keychain_wait_callback() -> Option<KeychainWaitCallback> {
-    KEYCHAIN_WAIT_CALLBACK
+impl std::fmt::Debug for KeychainWaitSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeychainWaitSubscription")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl Drop for KeychainWaitSubscription {
+    fn drop(&mut self) {
+        let mut subs = KEYCHAIN_WAIT_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        subs.retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// Registers a lifecycle-bound non-blocking observer for host keychain wait notices.
+pub fn subscribe_keychain_wait_notices(callback: KeychainWaitCallback) -> KeychainWaitSubscription {
+    let id = NEXT_KEYCHAIN_WAIT_SUB_ID.fetch_add(1, Ordering::Relaxed);
+    KEYCHAIN_WAIT_SUBSCRIBERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .clone()
+        .push((id, callback));
+    KeychainWaitSubscription { id }
+}
+
+/// Registers or clears the legacy process-wide non-blocking keychain wait-notice observer.
+pub fn set_keychain_wait_callback(callback: Option<KeychainWaitCallback>) {
+    let mut subs = KEYCHAIN_WAIT_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    subs.retain(|(id, _)| *id != 0);
+    if let Some(cb) = callback {
+        subs.push((0, cb));
+    }
+}
+
+fn emit_keychain_wait_notice(notice: KeychainWaitNotice) {
+    match notice.phase {
+        KeychainWaitPhase::Waiting => {
+            tracing::warn!(
+                operation_id = %notice.operation_id,
+                operation = %notice.operation,
+                elapsed_ms = notice.elapsed_ms,
+                reason = %notice.reason,
+                "host keychain lookup exceeded wait threshold"
+            );
+        }
+        KeychainWaitPhase::Cleared => {
+            tracing::info!(
+                operation_id = %notice.operation_id,
+                operation = %notice.operation,
+                elapsed_ms = notice.elapsed_ms,
+                reason = %notice.reason,
+                "host keychain wait notice cleared"
+            );
+        }
+    }
+    let callbacks: Vec<KeychainWaitCallback> = KEYCHAIN_WAIT_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|(_, cb)| cb.clone())
+        .collect();
+    for cb in callbacks {
+        cb(notice.clone());
+    }
 }
 
 /// Classifies a macOS Security.framework / LocalAuthentication `OSStatus` code.
@@ -194,13 +267,15 @@ where
         return Err(KeychainProbeFailure::Timeout);
     }
 
-    on_notice(KeychainWaitNotice {
+    let waiting_notice = KeychainWaitNotice {
         operation_id: op_id.clone(),
         operation: op_name.clone(),
         phase: KeychainWaitPhase::Waiting,
         elapsed_ms: started.elapsed().as_millis() as u64,
         reason: "keychain_lookup_pending".to_owned(),
-    });
+    };
+    emit_keychain_wait_notice(waiting_notice.clone());
+    on_notice(waiting_notice);
 
     struct ClearOnDrop<C: Fn(KeychainWaitNotice)> {
         on_notice: C,
@@ -210,13 +285,15 @@ where
     }
     impl<C: Fn(KeychainWaitNotice)> Drop for ClearOnDrop<C> {
         fn drop(&mut self) {
-            (self.on_notice)(KeychainWaitNotice {
+            let cleared_notice = KeychainWaitNotice {
                 operation_id: self.op_id.clone(),
                 operation: self.op_name.clone(),
                 phase: KeychainWaitPhase::Cleared,
                 elapsed_ms: self.started.elapsed().as_millis() as u64,
                 reason: "keychain_lookup_resolved".to_owned(),
-            });
+            };
+            emit_keychain_wait_notice(cleared_notice.clone());
+            (self.on_notice)(cleared_notice);
         }
     }
 
@@ -279,8 +356,30 @@ impl std::fmt::Debug for VaultMasterKey {
 assert_not_implemented!(VaultMasterKey: Clone, Copy, serde::Serialize, std::fmt::Display);
 
 /// The key's place cannot be used now: locked, missing, refused or too slow.
+/// Carries the classified [KeychainProbeFailure] so callers can distinguish
+/// biometric prompts and locked keychains from a missing credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeyStoreUnavailable;
+pub(crate) struct KeyStoreUnavailable {
+    pub(crate) failure: KeychainProbeFailure,
+}
+
+impl KeyStoreUnavailable {
+    pub(crate) const fn new(failure: KeychainProbeFailure) -> Self {
+        Self { failure }
+    }
+
+    pub(crate) const fn unavailable() -> Self {
+        Self {
+            failure: KeychainProbeFailure::Unavailable,
+        }
+    }
+}
+
+impl From<KeychainProbeFailure> for KeyStoreUnavailable {
+    fn from(failure: KeychainProbeFailure) -> Self {
+        Self { failure }
+    }
+}
 
 /// Names one key: the vault's folder and id, the key's epoch and its own random id. Every new key
 /// has a new id, so a late write or a cached copy can never stand in for another key.
@@ -440,6 +539,8 @@ pub(crate) struct VaultKeys {
     store: Box<dyn KeyStore>,
     /// By key id.
     loaded: Mutex<HashMap<String, Arc<VaultMasterKey>>>,
+    /// Last classified keychain/wallet probe failure observed on a real key operation.
+    last_failure: Mutex<Option<KeychainProbeFailure>>,
 }
 
 impl VaultKeys {
@@ -447,11 +548,31 @@ impl VaultKeys {
         Self {
             store,
             loaded: Mutex::default(),
+            last_failure: Mutex::new(None),
         }
     }
 
     pub(crate) fn kind(&self) -> VaultBackendKind {
         self.store.kind()
+    }
+
+    pub(crate) fn last_failure(&self) -> Option<KeychainProbeFailure> {
+        *self.last_failure.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn record_result<T>(
+        &self,
+        result: Result<T, KeyStoreUnavailable>,
+    ) -> Result<T, KeyStoreUnavailable> {
+        match &result {
+            Ok(_) => {
+                *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            }
+            Err(err) => {
+                *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(err.failure);
+            }
+        }
+        result
     }
 
     fn loaded(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<VaultMasterKey>>> {
@@ -464,10 +585,11 @@ impl VaultKeys {
         tier: Option<KeychainTier>,
     ) -> Result<Option<Arc<VaultMasterKey>>, KeyStoreUnavailable> {
         if let Some(key) = self.loaded().get(slot.key_id) {
+            *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = None;
             return Ok(Some(key.clone()));
         }
         harden_process();
-        let Some(key) = self.store.load(slot, tier)? else {
+        let Some(key) = self.record_result(self.store.load(slot, tier))? else {
             return Ok(None);
         };
         if let Some(tier) = tier {
@@ -484,11 +606,13 @@ impl VaultKeys {
         slot: KeySlot<'_>,
     ) -> Result<(Arc<VaultMasterKey>, Option<KeychainTier>), KeyStoreUnavailable> {
         harden_process();
-        let key = VaultMasterKey::random().ok_or(KeyStoreUnavailable)?;
-        let tier = self.store.store(slot, &key)?;
-        let kept = self.store.load(slot, tier)?.ok_or(KeyStoreUnavailable)?;
+        let key = VaultMasterKey::random().ok_or(KeyStoreUnavailable::unavailable())?;
+        let tier = self.record_result(self.store.store(slot, &key))?;
+        let kept = self
+            .record_result(self.store.load(slot, tier))?
+            .ok_or(KeyStoreUnavailable::unavailable())?;
         if !kept.same_as(&key) {
-            return Err(KeyStoreUnavailable);
+            return self.record_result(Err(KeyStoreUnavailable::unavailable()));
         }
         if tier == Some(KeychainTier::LoginKeychain) {
             tracing::warn!(
@@ -507,7 +631,7 @@ impl VaultKeys {
         tier: Option<KeychainTier>,
     ) -> Result<(), KeyStoreUnavailable> {
         self.loaded().remove(slot.key_id);
-        self.store.delete(slot, tier)
+        self.record_result(self.store.delete(slot, tier))
     }
 }
 
@@ -528,6 +652,8 @@ pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
 static GIVEN_UP: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs one system keyring call on its own thread and waits at most `wait` for it.
+/// Emits a structured non-blocking wait notice after [KEYCHAIN_WAIT_NOTICE_THRESHOLD],
+/// auto-clearing the instant the OS call resolves or times out.
 fn bounded<T: Send + 'static>(
     wait: Duration,
     given_up: &'static AtomicUsize,
@@ -537,8 +663,9 @@ fn bounded<T: Send + 'static>(
     const FINISHED: u8 = 1;
     const GIVEN_UP_ON: u8 = 2;
     if given_up.load(Ordering::SeqCst) > 0 {
-        return Err(KeyStoreUnavailable);
+        return Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout));
     }
+    let started = Instant::now();
     let state = Arc::new(AtomicU8::new(RUNNING));
     let (send, receive) = mpsc::sync_channel(1);
     let thread_state = state.clone();
@@ -546,46 +673,57 @@ fn bounded<T: Send + 'static>(
         .name("goat2-keyring".into())
         .spawn(move || {
             let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
-                .unwrap_or(Err(KeyStoreUnavailable));
+                .unwrap_or(Err(KeyStoreUnavailable::unavailable()));
             let _ = send.send(answer);
             if thread_state.swap(FINISHED, Ordering::SeqCst) == GIVEN_UP_ON {
                 given_up.fetch_sub(1, Ordering::SeqCst);
             }
         })
-        .map_err(|_| KeyStoreUnavailable)?;
-    if let Ok(answer) = receive.recv_timeout(wait.min(KEYCHAIN_WAIT_NOTICE_THRESHOLD)) {
+        .map_err(|_| KeyStoreUnavailable::unavailable())?;
+    let first_wait = wait.min(KEYCHAIN_WAIT_NOTICE_THRESHOLD);
+    if let Ok(answer) = receive.recv_timeout(first_wait) {
         return answer;
     }
-    let callback = current_keychain_wait_callback();
-    let wait_op_id = callback.as_ref().map(|cb| {
-        let id = format!(
+    let waited = if wait <= KEYCHAIN_WAIT_NOTICE_THRESHOLD {
+        Err(mpsc::RecvTimeoutError::Timeout)
+    } else {
+        let wait_op_id = format!(
             "kc-wait-{}",
             NEXT_KEYCHAIN_WAIT_OP_ID.fetch_add(1, Ordering::Relaxed)
         );
-        cb(KeychainWaitNotice {
-            operation_id: id.clone(),
+        emit_keychain_wait_notice(KeychainWaitNotice {
+            operation_id: wait_op_id.clone(),
             operation: "system_keyring".to_owned(),
             phase: KeychainWaitPhase::Waiting,
-            elapsed_ms: KEYCHAIN_WAIT_NOTICE_THRESHOLD.as_millis() as u64,
+            elapsed_ms: started.elapsed().as_millis() as u64,
             reason: "keychain_lookup_pending".to_owned(),
         });
-        id
-    });
-    let remaining = wait.saturating_sub(KEYCHAIN_WAIT_NOTICE_THRESHOLD);
-    let waited = if remaining.is_zero() {
-        Err(mpsc::RecvTimeoutError::Timeout)
-    } else {
-        receive.recv_timeout(remaining)
+        struct ClearBoundedNotice {
+            op_id: String,
+            started: Instant,
+        }
+        impl Drop for ClearBoundedNotice {
+            fn drop(&mut self) {
+                emit_keychain_wait_notice(KeychainWaitNotice {
+                    operation_id: self.op_id.clone(),
+                    operation: "system_keyring".to_owned(),
+                    phase: KeychainWaitPhase::Cleared,
+                    elapsed_ms: self.started.elapsed().as_millis() as u64,
+                    reason: "keychain_lookup_resolved".to_owned(),
+                });
+            }
+        }
+        let _clear = ClearBoundedNotice {
+            op_id: wait_op_id,
+            started,
+        };
+        let remaining = wait.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            Err(mpsc::RecvTimeoutError::Timeout)
+        } else {
+            receive.recv_timeout(remaining)
+        }
     };
-    if let (Some(cb), Some(id)) = (callback, wait_op_id) {
-        cb(KeychainWaitNotice {
-            operation_id: id,
-            operation: "system_keyring".to_owned(),
-            phase: KeychainWaitPhase::Cleared,
-            elapsed_ms: wait.as_millis() as u64,
-            reason: "keychain_lookup_resolved".to_owned(),
-        });
-    }
     if let Ok(answer) = waited {
         return answer;
     }
@@ -598,7 +736,23 @@ fn bounded<T: Send + 'static>(
         given_up.fetch_sub(1, Ordering::SeqCst);
     }
     tracing::warn!("the system keyring did not answer in time");
-    Err(KeyStoreUnavailable)
+    Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout))
+}
+
+/// Probes the live OS keychain/wallet for `account`, distinguishing
+/// `BiometricAuthRequired` and `KeychainLocked` from `CredentialMissing`.
+pub fn probe_system_keychain(
+    account: &str,
+    tier: Option<KeychainTier>,
+) -> Result<KeychainProbeOutcome, KeychainProbeFailure> {
+    let account = account.to_owned();
+    match bounded(KEYRING_WAIT, &GIVEN_UP, move || {
+        platform::load(&account, tier)
+    }) {
+        Ok(Some(_)) => Ok(KeychainProbeOutcome::Found),
+        Ok(None) => Ok(KeychainProbeOutcome::Missing),
+        Err(err) => Err(err.failure),
+    }
 }
 
 struct SystemKeyring;
@@ -626,7 +780,7 @@ impl KeyStore for SystemKeyring {
         };
         VaultMasterKey::from_slice(&bytes)
             .map(Some)
-            .ok_or(KeyStoreUnavailable)
+            .ok_or(KeyStoreUnavailable::unavailable())
     }
 
     fn store(
@@ -662,13 +816,13 @@ mod platform {
         _: &str,
         _: Option<KeychainTier>,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
-        Err(KeyStoreUnavailable)
+        Err(KeyStoreUnavailable::unavailable())
     }
     pub(crate) fn store(_: &str, _: &[u8]) -> Result<Option<KeychainTier>, KeyStoreUnavailable> {
-        Err(KeyStoreUnavailable)
+        Err(KeyStoreUnavailable::unavailable())
     }
     pub(crate) fn delete(_: &str, _: Option<KeychainTier>) -> Result<(), KeyStoreUnavailable> {
-        Err(KeyStoreUnavailable)
+        Err(KeyStoreUnavailable::unavailable())
     }
 }
 
@@ -692,7 +846,9 @@ impl KeyStore for EphemeralKeys {
     ) -> Result<Option<VaultMasterKey>, KeyStoreUnavailable> {
         let keys = EPHEMERAL.lock().unwrap_or_else(|p| p.into_inner());
         keys.get(slot.key_id)
-            .map(|key| VaultMasterKey::from_slice(key.as_ref()).ok_or(KeyStoreUnavailable))
+            .map(|key| {
+                VaultMasterKey::from_slice(key.as_ref()).ok_or(KeyStoreUnavailable::unavailable())
+            })
             .transpose()
     }
 

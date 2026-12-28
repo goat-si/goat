@@ -5,7 +5,8 @@ use goat2_host_screen::direct_cdp::origin_grants::{
     ORIGIN_GRANT_REVOKED_CODE, OriginGrantError, OriginGrantTable,
 };
 use goat2_host_screen::direct_cdp::state_handoff::{
-    StateHandoffConsent, StateHandoffReceipt, filter_cookies_for_consented_origins,
+    StateHandoffConsent, StateHandoffConsentRegistry, StateHandoffError, StateHandoffOp,
+    StateHandoffReceipt, filter_cookies_for_consented_origins,
     filter_storage_for_consented_origins,
 };
 use goat2_host_screen::screen::auth_diagnostics::{
@@ -154,6 +155,21 @@ async fn origin_grant_table_revokes_live_and_aborts_in_flight_reads_without_rest
         !unaffected.is_revoked(),
         "unrelated origin must remain granted without Chrome restart"
     );
+
+    // P2-1 regression: revoking and then regranting an idle origin with 0 active readers
+    // must NOT leave the retained watch channel stuck at `true` (revoked).
+    let idle_table = OriginGrantTable::new();
+    idle_table
+        .revoke_origin("sess-idle", "https://regrant.example.test")
+        .unwrap();
+    idle_table
+        .grant_origin("sess-idle", "https://regrant.example.test")
+        .unwrap();
+    let fresh_watcher = idle_table.watch_origin("sess-idle", "https://regrant.example.test");
+    assert!(
+        !fresh_watcher.is_revoked(),
+        "regranted idle origin must yield a live (non-revoked) watcher"
+    );
 }
 
 #[test]
@@ -161,6 +177,7 @@ fn state_handoff_filters_strictly_to_consented_origins_and_formats_deterministic
     let consent = StateHandoffConsent {
         consent_id: "cons-1".into(),
         thread_id: "thr-1".into(),
+        op: StateHandoffOp::Export,
         allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
         include_cookies: true,
         include_storage: true,
@@ -168,6 +185,40 @@ fn state_handoff_filters_strictly_to_consented_origins_and_formats_deterministic
     };
     assert!(consent.validate_at(100_000).is_ok());
     assert!(consent.validate_at(250_000).is_err());
+
+    // P1-1 regression: consent registry rejects unregistered/forged IDs, wrong thread, wrong op, and revoked IDs.
+    let registry = StateHandoffConsentRegistry::new();
+    assert_eq!(
+        registry
+            .verify("forged-id", "thr-1", StateHandoffOp::Export, 100_000)
+            .unwrap_err(),
+        StateHandoffError::ConsentRequired
+    );
+    registry.register(consent.clone(), 100_000).unwrap();
+    assert!(
+        registry
+            .verify("cons-1", "thr-1", StateHandoffOp::Export, 100_000)
+            .is_ok()
+    );
+    assert_eq!(
+        registry
+            .verify("cons-1", "thr-other", StateHandoffOp::Export, 100_000)
+            .unwrap_err(),
+        StateHandoffError::ConsentRequired
+    );
+    assert_eq!(
+        registry
+            .verify("cons-1", "thr-1", StateHandoffOp::Import, 100_000)
+            .unwrap_err(),
+        StateHandoffError::ConsentRequired
+    );
+    assert!(registry.revoke("cons-1"));
+    assert_eq!(
+        registry
+            .verify("cons-1", "thr-1", StateHandoffOp::Export, 100_000)
+            .unwrap_err(),
+        StateHandoffError::ConsentRequired
+    );
 
     let cookies = vec![
         BrowserCookieRecord {

@@ -697,9 +697,10 @@ fn guard_judges(
                         parent_frame_url: effective_parent.filter(|_| asks),
                         previous_hop: previous.as_deref(),
                     };
+                    let grant_session = browser.grant_session_for(&context.thread_key);
                     let grant_ok = browser
                         .origin_grants
-                        .check_origin(&context.thread_key, url)
+                        .check_origin(grant_session, url)
                         .is_ok();
                     grant_ok
                         && guard::allow_paused(

@@ -352,6 +352,90 @@ pub(super) fn page_request(
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
+        TabMethod::ExportState => {
+            let Some(consent_id) = args
+                .get("consentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err((
+                    refused(
+                        crate::direct_cdp::state_handoff::STATE_HANDOFF_CONSENT_REQUIRED_CODE,
+                        "Explicit host-issued consentId is required to export browser state; nothing was sent.",
+                        "Obtain an approved state handoff consentId before calling browser.export_state.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(tab_ref_val) = serde_json::to_value(tab_ref) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid tabRef for browser.export_state; nothing was sent.",
+                        "Pass a valid tab target.",
+                    ),
+                    false,
+                ));
+            };
+            let mut fields = std::collections::BTreeMap::new();
+            fields.insert("tabRef".to_owned(), tab_ref_val);
+            fields.insert("consentId".to_owned(), json!(consent_id));
+            ScreenTabRequest::Unknown(goat2_contracts::screen_relay::ScreenTabRequestUnknown {
+                op: "browser.export_state".to_owned(),
+                fields,
+            })
+        }
+        TabMethod::ImportState => {
+            let Some(consent_id) = args
+                .get("consentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err((
+                    refused(
+                        crate::direct_cdp::state_handoff::STATE_HANDOFF_CONSENT_REQUIRED_CODE,
+                        "Explicit host-issued consentId is required to import browser state; nothing was sent.",
+                        "Obtain an approved state handoff consentId before calling browser.import_state.",
+                    ),
+                    false,
+                ));
+            };
+            let Some(sealed_state) = args.get("sealedState").filter(|v| v.is_object()) else {
+                return Err((
+                    invalid_arg(
+                        "browser.import_state requires a sealedState envelope; nothing was sent.",
+                        "Pass the sealedState returned by browser.export_state.",
+                    ),
+                    false,
+                ));
+            };
+            let Ok(tab_ref_val) = serde_json::to_value(tab_ref) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid tabRef for browser.import_state; nothing was sent.",
+                        "Pass a valid tab target.",
+                    ),
+                    false,
+                ));
+            };
+            let mut fields = std::collections::BTreeMap::new();
+            fields.insert("tabRef".to_owned(), tab_ref_val);
+            fields.insert("consentId".to_owned(), json!(consent_id));
+            fields.insert("sealedState".to_owned(), sealed_state.clone());
+            if let Some(nav_url) = args
+                .get("navigateUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                fields.insert("navigateUrl".to_owned(), json!(nav_url));
+            }
+            ScreenTabRequest::Unknown(goat2_contracts::screen_relay::ScreenTabRequestUnknown {
+                op: "browser.import_state".to_owned(),
+                fields,
+            })
+        }
         TabMethod::Network => match network_request(args, tab_ref) {
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
