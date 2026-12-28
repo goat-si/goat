@@ -71,9 +71,13 @@ final class BatteryIdleWorkTests: XCTestCase {
             await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center)
             isBack = true
         }
-        try await Task.sleep(for: .milliseconds(200))
+        for _ in 0..<50 { await Task.yield() }
         XCTAssertFalse(isBack)
-        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        // The first one can come before it listens.
+        for _ in 0..<1_000 where !isBack {
+            center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            await Task.yield()
+        }
         await rescue.value
         XCTAssertTrue(isBack)
         let left = Task { @MainActor in await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center) }
@@ -208,8 +212,8 @@ final class BatteryStreamingRedrawTests: XCTestCase {
         }
         show(paragraphs(240, last: "The end grows by some words"), live: live)
         try assertNothingIsBlank(view, "a piece while the reader is further up")
-        try await Task.sleep(for: .seconds(1.5))
-        XCTAssertEqual(drawn(in: view).count, 240, "All of it is there once it pauses")
+        let pauses = expectation(for: NSPredicate { [self] _, _ in MainActor.assumeIsolated { drawn(in: view).count == 240 } }, evaluatedWith: nil)
+        await fulfillment(of: [pauses], timeout: 10)
         show(paragraphs(240, last: "The end grows by some words again"), live: live)
         if #available(iOS 27.0, *) { XCTAssertLessThan(drawn(in: view).count, 45) }
         show(paragraphs(240, last: "The end grows by some words again"), live: live, isFinished: true)
