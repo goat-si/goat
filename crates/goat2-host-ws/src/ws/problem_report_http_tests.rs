@@ -200,6 +200,21 @@ async fn every_problem_report_answer_is_no_store_and_readable_by_the_renderer_on
 }
 
 #[tokio::test]
+async fn an_unauthorized_problem_report_is_refused_before_its_body_is_read() {
+    let unread = futures_util::stream::poll_fn(
+        |_| -> std::task::Poll<Option<Result<Vec<u8>, std::io::Error>>> {
+            panic!("the body was read")
+        },
+    );
+    let post = request(Method::POST, REPORT, Some(RENDERER))
+        .body(Body::from_stream(unread))
+        .unwrap();
+    let res = answer(&guarded_ui(true, PORT), post).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(allowed_origin(&res), Some(RENDERER));
+}
+
+#[tokio::test]
 async fn help_docs_answers_are_readable_by_the_renderer_only() {
     let guarded = guarded_ui(true, PORT);
     let get = |origin, bearer: &str, tag: Option<&header::HeaderValue>| {
@@ -225,6 +240,7 @@ async fn help_docs_answers_are_readable_by_the_renderer_only() {
     let local = answer(&guarded, get(None, TOKEN, None)).await;
     assert_eq!(local.status(), StatusCode::OK);
     assert_eq!(allowed_origin(&local), None);
+    assert_eq!(vary(&local), ["origin", "accept-encoding"]);
     let stranger = answer(&guarded, get(Some(STRANGER), TOKEN, None)).await;
     assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
     assert_eq!(allowed_origin(&stranger), None);

@@ -7,7 +7,7 @@
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::json;
@@ -47,6 +47,10 @@ async fn handle_docs(State(state): State<HelpDocsState>, headers: HeaderMap) -> 
     } else {
         StatusCode::UNAUTHORIZED.into_response()
     };
+    // This answer may be cached, so one without an origin says too that it depends on the origin.
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Origin"));
     attach_origin_cors(&state.guard, &headers, &mut response);
     response
 }

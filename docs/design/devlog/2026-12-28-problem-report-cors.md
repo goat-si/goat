@@ -23,12 +23,17 @@ Baseline `6fb06edf287` (2026-12-28).
   The guides hold no secret, so it does not answer `no-store`.
 - The old handlers in `ws/mod.rs` are deleted. `HttpGuard` is unchanged.
 - The JSON route now checks the bearer token before it reads the body, and answers every JSON error with 422 and
-  `{"error"}`, as the ZIP route does. Before, a syntax error was 400 and a missing `Content-Type` was 415, in plain text.
+  `{"error"}`, as the ZIP route does. Before, a syntax error was 400 in plain text. Like the ZIP route it no longer
+  looks at `Content-Type` (it was 415 when that was not JSON). The bearer token is still required, and the shipped
+  client always sends `application/json`.
 
 ## Verification Proofs
 - Red on the baseline handlers: `cargo test --locked -p goat2-host-ws --lib problem_report_http` -> 3 passed, 3 failed
   (405 instead of 204, and no allowed origin on the report and guide answers).
-- Green with the fix: the same command -> 6 passed.
+- Green with the fix: the same command -> 6 passed, and 7 with the test added after the review.
+- Independent review (Codex `gpt-6.1-terra`, xhigh), round 1 on `7fc59027a25`: PASS, no P0 or P1. Its P2 (`Vary: Origin`
+  on a guide answer without an origin) and its P3s (the `Content-Type` note above, a test that an unauthorized body is
+  never read) are taken.
 - The results on the final head are in the pull request.
 - NOT RUN: the packaged desktop app.
 
