@@ -1,12 +1,17 @@
 // Leases on GOAT's own window, through the calls an agent makes (engine/self_ui.rs).
 
-use crate::cua::self_ui_lease::tests::{FRAME, FakeWindows, HARD_IDS, ROUTE, Recorded};
-use crate::cua::self_ui_lease::{
-    SelfUiLeaseBoundary, SelfUiNow, SelfUiReading, SelfUiWindowRole, SelfUiZone,
-};
+#[cfg(unix)]
+use crate::cua::self_ui_lease::tests::HARD_IDS;
+use crate::cua::self_ui_lease::tests::{FRAME, FakeWindows, ROUTE, Recorded};
+use crate::cua::self_ui_lease::{SelfUiLeaseBoundary, SelfUiNow, SelfUiWindowRole};
+#[cfg(unix)]
+use crate::cua::self_ui_lease::{SelfUiReading, SelfUiZone};
 
 fn self_ui_now() -> SelfUiNow {
-    SelfUiNow { wall_ms: now_ms(), steady: std::time::Instant::now() }
+    SelfUiNow {
+        wall_ms: now_ms(),
+        steady: std::time::Instant::now(),
+    }
 }
 
 /// Window 7 of thread-a bound as GOAT's own, with a lease that covers it.
@@ -27,16 +32,26 @@ fn accept_lease(engine: &CuaAppEngine) {
     let leases = engine.self_ui_leases();
     let offer = leases
         .prepare_offer(
-            "offer-1", &ThreadId::new("thread-a"), 7, &[ROUTE], &[FRAME],
-            Duration::from_secs(300), self_ui_now(),
+            "offer-1",
+            &ThreadId::new("thread-a"),
+            7,
+            &[ROUTE],
+            &[FRAME],
+            Duration::from_secs(300),
+            self_ui_now(),
         )
         .unwrap();
-    leases.grant("offer-1", &offer.hash(), self_ui_now()).unwrap();
+    leases
+        .grant("offer-1", &offer.hash(), self_ui_now())
+        .unwrap();
 }
 
 fn goat_ctx() -> AppCallCtx {
     let mut c = bound_ctx();
-    c.binding = Some(AppBinding { pid: 43, window_id: 7 });
+    c.binding = Some(AppBinding {
+        pid: 43,
+        window_id: 7,
+    });
     c
 }
 
@@ -82,17 +97,35 @@ async fn a_primary_window_and_a_stopped_lease_refuse_through_the_engine() {
     let mut engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
     let (windows, _events) = leased_goat_window(&mut engine).await;
     windows.change(|surface| surface.role = SelfUiWindowRole::Primary);
-    assert_eq!(refused_click(&engine).await, lease_refused("primary_window"));
+    assert_eq!(
+        refused_click(&engine).await,
+        lease_refused("primary_window")
+    );
 
     // Every event that ends a lease, each with a fresh one.
-    for event in ["turn_end", "lock", "stop", "disabled", "driver_drop", "thread_cleared"] {
+    for event in [
+        "turn_end",
+        "lock",
+        "stop",
+        "disabled",
+        "driver_drop",
+        "thread_cleared",
+    ] {
         let mut engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
         let _kept = leased_goat_window(&mut engine).await;
         match event {
             "turn_end" => {
-                engine.on_turn_ended("thread-a", 1, TurnEndReason::SubagentStop).await;
-                assert_eq!(refused_click(&engine).await, ("app_excluded", None), "a subagent's end");
-                engine.on_turn_ended("thread-a", 2, TurnEndReason::Stop).await;
+                engine
+                    .on_turn_ended("thread-a", 1, TurnEndReason::SubagentStop)
+                    .await;
+                assert_eq!(
+                    refused_click(&engine).await,
+                    ("app_excluded", None),
+                    "a subagent's end"
+                );
+                engine
+                    .on_turn_ended("thread-a", 2, TurnEndReason::Stop)
+                    .await;
                 engine.inner.lock().await.bindings.insert(
                     (ThreadId::new("thread-a"), 43, 7),
                     ("si.goat.goat2".into(), Some("si.goat.goat2".into())),
@@ -110,7 +143,11 @@ async fn a_primary_window_and_a_stopped_lease_refuse_through_the_engine() {
             "driver_drop" => engine.record_driver_drop().await,
             _ => AppEngine::clear_thread_cursors(&engine, "thread-a"),
         }
-        assert_eq!(refused_click(&engine).await, lease_refused("lease_revoked"), "{event}");
+        assert_eq!(
+            refused_click(&engine).await,
+            lease_refused("lease_revoked"),
+            "{event}"
+        );
     }
 }
 
@@ -122,7 +159,10 @@ async fn other_excluded_apps_and_remote_callers_never_reach_a_lease() {
     // Window 7 is GOAT's, but the binding says the refused app was another one.
     engine.inner.lock().await.bindings.insert(
         (ThreadId::new("thread-a"), 43, 7),
-        ("com.1password.1password".into(), Some("com.1password.1password".into())),
+        (
+            "com.1password.1password".into(),
+            Some("com.1password.1password".into()),
+        ),
     );
     assert_eq!(refused_click(&engine).await, ("app_excluded", None));
 
@@ -134,7 +174,10 @@ async fn other_excluded_apps_and_remote_callers_never_reach_a_lease() {
     let mut remote = goat_ctx();
     remote.thread = ThreadId::new(thread);
     remote.run_id = RunId::new(run);
-    let error = engine.call(remote, AppMethod::Click, json!({"x": 5, "y": 5})).await.unwrap_err();
+    let error = engine
+        .call(remote, AppMethod::Click, json!({"x": 5, "y": 5}))
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "app_excluded");
     assert!(events.0.lock().unwrap().is_empty(), "neither was judged");
 }
@@ -182,13 +225,21 @@ async fn binding_goats_own_window_refuses_in_every_zone_and_is_audited() {
         assert!(!code.starts_with("self_ui"), "{args}: {code}");
     }
     let launch = engine
-        .call(startup_ctx(), AppMethod::LaunchApp, json!({"bundle_id": "si.goat.goat2"}))
+        .call(
+            startup_ctx(),
+            AppMethod::LaunchApp,
+            json!({"bundle_id": "si.goat.goat2"}),
+        )
         .await
         .unwrap_err();
     assert_eq!(launch.code(), "app_excluded");
     *windows.0.lock().unwrap() = SelfUiReading::NotGoat;
     assert_eq!(bind(goat).await.code(), "app_excluded");
-    assert_eq!(events.0.lock().unwrap().len(), 9, "none of these was judged");
+    assert_eq!(
+        events.0.lock().unwrap().len(),
+        9,
+        "none of these was judged"
+    );
 }
 
 /// Which app a refused bind named, by each way an agent can name one.
@@ -196,21 +247,37 @@ async fn binding_goats_own_window_refuses_in_every_zone_and_is_audited() {
 async fn a_refused_bind_is_goats_only_when_goat_was_named() {
     let mut engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
     let _kept = leased_goat_window(&mut engine).await;
-    let refused = |effect| {
-        AppError::new("app_excluded", "GOAT never controls this app.", effect)
-    };
+    let refused = |effect| AppError::new("app_excluded", "GOAT never controls this app.", effect);
     let mut c = ctx(None, None);
     c.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     _kept.0.show("settings/vault", &[FRAME]);
     for (args, judged) in [
         (json!({"window_id": 7}), true),
-        (json!({"windowId": 7, "bundleId": "si.goat.goat2.nightly"}), true),
+        (
+            json!({"windowId": 7, "bundleId": "si.goat.goat2.nightly"}),
+            true,
+        ),
         (json!({"windowId": 7, "name": "GOAT 2 (Dev)"}), true),
-        (json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe."}), true),
-        (json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe::$DATA"}), true),
-        (json!({"windowId": 7, "bundleId": "/opt/goat/goat2-desktop"}), true),
-        (json!({"windowId": 7, "bundleId": "/opt/goat/goat2-host"}), false),
-        (json!({"windowId": 7, "bundleId": "com.trycua.driver"}), false),
+        (
+            json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe."}),
+            true,
+        ),
+        (
+            json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe::$DATA"}),
+            true,
+        ),
+        (
+            json!({"windowId": 7, "bundleId": "/opt/goat/goat2-desktop"}),
+            true,
+        ),
+        (
+            json!({"windowId": 7, "bundleId": "/opt/goat/goat2-host"}),
+            false,
+        ),
+        (
+            json!({"windowId": 7, "bundleId": "com.trycua.driver"}),
+            false,
+        ),
         (json!({"windowId": 7, "name": "System Settings"}), false),
         (json!({"windowId": 7, "name": "GOAT 2 Host"}), false),
         (json!({"windowId": 7, "name": ""}), true),
@@ -219,13 +286,22 @@ async fn a_refused_bind_is_goats_only_when_goat_was_named() {
         let error = engine
             .explain_self_ui_refusal(&c, AppMethod::BindApp, &args, refused(Effect::NotSent))
             .await;
-        let expected = if judged { "self_ui_hard_excluded" } else { "app_excluded" };
+        let expected = if judged {
+            "self_ui_hard_excluded"
+        } else {
+            "app_excluded"
+        };
         assert_eq!(error.code(), expected, "{args}");
     }
     // A call that may have done something keeps its own error and its own effect.
     for effect in [Effect::Unknown, Effect::Started] {
         let error = engine
-            .explain_self_ui_refusal(&c, AppMethod::BindApp, &json!({"window_id": 7}), refused(effect))
+            .explain_self_ui_refusal(
+                &c,
+                AppMethod::BindApp,
+                &json!({"window_id": 7}),
+                refused(effect),
+            )
             .await;
         assert_eq!((error.code(), error.effect()), ("app_excluded", effect));
     }
@@ -281,15 +357,27 @@ async fn a_bind_of_another_app_is_never_taken_for_goats() {
         app_name: None,
         window_title: None,
     };
-    c.binding_hints.apps = vec![app("vault-app", "com.1password.1password"), app("goat-app", "si.goat.goat2")];
+    c.binding_hints.apps = vec![
+        app("vault-app", "com.1password.1password"),
+        app("goat-app", "si.goat.goat2"),
+    ];
     c.binding_hints.windows = vec![
         window("vault-window", "com.1password.1password"),
         window("goat-window", "si.goat.goat2"),
     ];
     for (args, judged) in [
-        (json!({"bundle_id": "", "bundleId": "com.1password.1password", "windowId": 7}), false),
-        (json!({"bundle_id": "", "bundleId": "si.goat.goat2", "windowId": 7}), true),
-        (json!({"bundle_id": 5, "bundleId": "com.1password.1password", "windowId": 7}), false),
+        (
+            json!({"bundle_id": "", "bundleId": "com.1password.1password", "windowId": 7}),
+            false,
+        ),
+        (
+            json!({"bundle_id": "", "bundleId": "si.goat.goat2", "windowId": 7}),
+            true,
+        ),
+        (
+            json!({"bundle_id": 5, "bundleId": "com.1password.1password", "windowId": 7}),
+            false,
+        ),
         (json!({"mentionId": "vault-app", "windowId": 7}), false),
         (json!({"mention_id": "vault-app", "window_id": 7}), false),
         (json!({"mentionId": "goat-app", "windowId": 7}), true),
@@ -297,11 +385,19 @@ async fn a_bind_of_another_app_is_never_taken_for_goats() {
         (json!({"mentionId": "goat-window"}), true),
         (json!({"mentionId": "unknown", "windowId": 7}), false),
     ] {
-        let error = AppError::new("app_excluded", "GOAT never controls this app.", Effect::NotSent);
+        let error = AppError::new(
+            "app_excluded",
+            "GOAT never controls this app.",
+            Effect::NotSent,
+        );
         let error = engine
             .explain_self_ui_refusal(&c, AppMethod::BindApp, &args, error)
             .await;
-        let expected = if judged { "self_ui_hard_excluded" } else { "app_excluded" };
+        let expected = if judged {
+            "self_ui_hard_excluded"
+        } else {
+            "app_excluded"
+        };
         assert_eq!(error.code(), expected, "{args}");
     }
 }
