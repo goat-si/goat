@@ -678,39 +678,18 @@ impl Goat2PhoneAdapter {
         .await
     }
 
-    /// Dispatches a low-latency 60Hz interactive live input event enforcing `control_epoch`,
-    /// [`PrivacyCurtainGate`], [`PolicyGuard`], taint, and Tier-A foreground binding.
-    pub async fn send_live_input(
-        &self,
-        device_id: &str,
-        control_epoch: u64,
-        event: LiveInputEvent,
-    ) -> Result<ActionEffect, PhoneError> {
-        let target =
-            CommandTarget::with_epoch(device_id, control_epoch).fenced(&self.privacy_curtain);
-        let dev_lock = self.device_recovery_lock(device_id);
-        let _recovery_guard = dev_lock.lock().await;
-        // Even the first event may have landed before the reply was lost. Record
-        // that uncertainty before releasing the device lock to the next action.
-        let result = self
-            .send_live_input_locked(&target, control_epoch, event)
-            .await;
-        if !matches!(result, Ok(ActionEffect::NotSent)) {
-            self.mark_mutated_since_observe(device_id);
-        }
-        if matches!(result, Err(PhoneError::Transport(_))) {
-            self.mark_adapter_tainted(device_id);
-        }
-        result
-    }
-
-    async fn send_live_input_locked(
+    pub(super) async fn send_live_input_locked(
         &self,
         target: &CommandTarget,
         control_epoch: u64,
         event: LiveInputEvent,
+        app: Option<&str>,
     ) -> Result<ActionEffect, PhoneError> {
         let device_id = target.device_id.as_str();
+        let opts = || LiveInputOpts {
+            preverified_fg: app,
+            ..LiveInputOpts::unverified(target)
+        };
         if let LiveInputEvent::Text { ref text } = event
             && crate::chunked_typing::needs_chunked_typing(
                 text,
@@ -752,7 +731,7 @@ impl Goat2PhoneAdapter {
                         device_id,
                         control_epoch,
                         LiveInputEvent::Text { text: chunk },
-                        LiveInputOpts::unverified(target),
+                        opts(),
                     )
                     .await;
                 match res {
@@ -790,13 +769,8 @@ impl Goat2PhoneAdapter {
             cancel_guard.armed = false;
             return Ok(ActionEffect::Done);
         }
-        self.send_live_input_bound(
-            device_id,
-            control_epoch,
-            event,
-            LiveInputOpts::unverified(target),
-        )
-        .await
+        self.send_live_input_bound(device_id, control_epoch, event, opts())
+            .await
     }
 
     async fn send_live_input_bound(

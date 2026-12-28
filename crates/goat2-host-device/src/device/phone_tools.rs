@@ -13,6 +13,8 @@ use super::android_bridge_client::BridgeError;
 use super::android_bridge_session::AndroidBridgeSession;
 use super::*;
 
+#[path = "phone_tools_links.rs"]
+mod links;
 #[path = "phone_tools_log.rs"]
 mod log;
 #[path = "phone_tools_record.rs"]
@@ -301,6 +303,15 @@ impl PhoneDeviceTools for HostPhoneTools {
                 self.changes.run(&call.device_id, change).await
             }
             _ => Err(PhoneToolError::UNSUPPORTED),
+        }
+    }
+
+    async fn link_apps(&self, device_id: &str, link: &str) -> Option<Vec<String>> {
+        let service = self.service.upgrade()?;
+        match self.target(&service, device_id).await.ok()? {
+            Target::Simulator(udid) => links::simulator(&*self.runner, &udid, link).await,
+            Target::Android(serial) => links::android(&*self.runner, &serial, link).await,
+            Target::Companion(_) => None,
         }
     }
 }

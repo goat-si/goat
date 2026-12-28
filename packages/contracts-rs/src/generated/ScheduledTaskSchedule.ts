@@ -3,9 +3,11 @@ import type { AppEventProvider } from "./AppEventProvider.ts";
 import type { AppEventSourceConfig } from "./AppEventSourceConfig.ts";
 import type { ScheduledTaskMcpEventFilter } from "./ScheduledTaskMcpEventFilter.ts";
 import type { ScheduledTaskMcpEventKind } from "./ScheduledTaskMcpEventKind.ts";
+import type { ScheduledTaskSemanticFilter } from "./ScheduledTaskSemanticFilter.ts";
 import type { ScheduledTaskThreadEventFilter } from "./ScheduledTaskThreadEventFilter.ts";
 import type { ScheduledTaskThreadEventKind } from "./ScheduledTaskThreadEventKind.ts";
 import type { ScheduledTaskWebhookDedupe } from "./ScheduledTaskWebhookDedupe.ts";
+import type { ScheduledTaskWebhookDeliveryMode } from "./ScheduledTaskWebhookDeliveryMode.ts";
 import type { ScheduledTaskWebhookFilter } from "./ScheduledTaskWebhookFilter.ts";
 import type { ScheduledTaskWebhookSignature } from "./ScheduledTaskWebhookSignature.ts";
 
@@ -17,7 +19,22 @@ export type ScheduledTaskSchedule = { "type": "interval", everyMs: number, } | {
  * Write-only: `true` stores the next request as a sample without running (0 LLM),
  * then turns itself off. The view reports it as `captureMode`.
  */
-captureMode?: boolean, } | { "type": "app_event", provider: AppEventProvider,
+captureMode?: boolean,
+/**
+ * Checked by a model after `filters`. On update: omitted keeps the stored one, null removes it. Written
+ * here and read from the view's `semanticFilter`: older clients refuse a schedule field they do not know.
+ */
+semanticFilter?: ScheduledTaskSemanticFilter | null,
+/**
+ * `run` or `post` (to the bound thread). On update: omitted keeps the stored one, null means `run`.
+ * Read from the view's `deliveryMode`.
+ */
+deliveryMode?: ScheduledTaskWebhookDeliveryMode | null,
+/**
+ * What `post` renders instead of the prompt. On update: omitted keeps the stored one, null goes back to
+ * the prompt. Read from the view's `postTemplate`.
+ */
+postTemplate?: string | null, } | { "type": "app_event", provider: AppEventProvider,
 /**
  * The connection the event comes from: a chat connection, a gateway webhook endpoint
  * (email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.

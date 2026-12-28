@@ -10,7 +10,9 @@
 //!   re-verification, and zero plaintext echoing in write receipts or errors.
 
 use super::*;
-use crate::guards::validate_open_url;
+use crate::guards::{
+    ValidatedOpenUrl, goat_link_apps, goat_link_receipt, takes_goat_link, validate_open_url,
+};
 use crate::protocol::{ClipboardAction, ClipboardCapabilityScope, MAX_CLIPBOARD_BYTES};
 
 pub(super) fn sidecar_refused(method: &'static str, code: &str) -> CommandReceipt {
@@ -22,6 +24,18 @@ pub(super) fn sidecar_refused(method: &'static str, code: &str) -> CommandReceip
         nothing_sent: true,
         detail: json!({ "method": method, "code": code }),
     }
+}
+
+/// The app a `resolve_url_handler` answer names.
+fn handler_of(answer: Option<&Value>) -> Option<String> {
+    let answer = answer?;
+    answer
+        .get("handlerBundleId")
+        .or_else(|| answer.get("bundleId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 impl Goat2PhoneAdapter {
@@ -178,6 +192,47 @@ impl Goat2PhoneAdapter {
         Ok((fg, peer_id))
     }
 
+    /// The apps that may take one of GOAT's own links. The driver's word counts when it can name the
+    /// handler. The pinned sidecar has no such call: then the host lists every app that could
+    /// get this link. Empty when nobody can tell, or when an app that is not in `apps` could get the link.
+    async fn goat_link_handlers(
+        &self,
+        device_id: &str,
+        link: &ValidatedOpenUrl,
+        apps: &[&str],
+    ) -> Vec<String> {
+        let params = json!({ "deviceId": device_id, "url": link.normalized });
+        let Ok(answer) = self.sidecar.call_raw("resolve_url_handler", params).await else {
+            return Vec::new();
+        };
+        let found = if answer.ok {
+            handler_of(answer.result.as_ref()).into_iter().collect()
+        } else if answer
+            .error
+            .is_some_and(|err| err.code == "method_not_found")
+        {
+            let tools = self
+                .device_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            match tools {
+                Some(tools) => tools
+                    .link_apps(device_id, &link.normalized)
+                    .await
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        if found.iter().all(|app| takes_goat_link(apps, app)) {
+            found
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Executes sidecar `phone.openUrl` fail-closed with URL validation, live surface & lock
     /// check, handler resolution against protected/policy apps, and pre-dispatch curtain check.
     pub(super) async fn execute_sidecar_open_url(
@@ -225,38 +280,41 @@ impl Goat2PhoneAdapter {
         {
             return refusal;
         }
-        // Resolve the URL handler via sidecar RPC and fail closed if resolution is unsupported,
-        // fails, or resolves to a protected / policy-denied / human-gated app (blocks Universal
-        // Link and Android App Link escapes).
-        let resolved_handler = match self
-            .sidecar
-            .call_raw(
-                "resolve_url_handler",
-                json!({ "deviceId": device_id, "url": validated.normalized }),
-            )
-            .await
-        {
-            Ok(resp) if resp.ok => resp
-                .result
-                .as_ref()
-                .and_then(|v| {
-                    v.get("handlerBundleId")
-                        .or_else(|| v.get("bundleId"))
-                        .and_then(Value::as_str)
-                })
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            _ => return sidecar_refused(method, "url_handler_blocked"),
+        // Resolve the URL handler and fail closed if resolution is unsupported, fails, or resolves to
+        // a protected / policy-denied / human-gated app (blocks Universal Link and Android App Link
+        // escapes). A GOAT link goes to a GOAT app or nowhere.
+        let goat_apps = goat_link_apps(&validated.scheme);
+        let handlers = match goat_apps {
+            Some(apps) => {
+                let steered = target_bundle_id.as_deref().map(str::trim);
+                if steered.is_some_and(|app| !app.is_empty() && !takes_goat_link(apps, app)) {
+                    return sidecar_refused(method, "url_handler_blocked");
+                }
+                self.goat_link_handlers(device_id, &validated, apps).await
+            }
+            None => match self
+                .sidecar
+                .call_raw(
+                    "resolve_url_handler",
+                    json!({ "deviceId": device_id, "url": validated.normalized }),
+                )
+                .await
+            {
+                Ok(resp) if resp.ok => handler_of(resp.result.as_ref()).into_iter().collect(),
+                _ => Vec::new(),
+            },
         };
-        let Some(handler_bundle) = resolved_handler.as_deref() else {
+        if handlers.is_empty() {
             return sidecar_refused(method, "url_handler_blocked");
-        };
-        if let Err(refusal) = self
-            .check_sidecar_bundle_allowed(device_id, handler_bundle, method, true)
-            .await
-        {
-            return refusal;
+        }
+        // With several GOAT builds the phone picks one, so each of them has to be allowed.
+        for handler in &handlers {
+            if let Err(refusal) = self
+                .check_sidecar_bundle_allowed(device_id, handler, method, true)
+                .await
+            {
+                return refusal;
+            }
         }
 
         let (fg_bundle, peer_id) = match self
@@ -274,6 +332,7 @@ impl Goat2PhoneAdapter {
         if !crate::input_budget::has_input_budget() {
             return crate::input_budget::deadline_exceeded_receipt(method);
         }
+        let app_link = goat_apps.map(|_| validated.clone());
         let cmd = PhoneCommand::OpenUrl {
             url: validated.normalized,
             target_bundle_id,
@@ -301,7 +360,10 @@ impl Goat2PhoneAdapter {
             }
         };
         self.note_sidecar_pause_refusal(device_id, &receipt).await;
-        receipt
+        match app_link {
+            Some(link) => goat_link_receipt(method, &link, receipt),
+            None => receipt,
+        }
     }
 
     /// Executes sidecar `phone.clipboard` fail-closed with capability scoping, live unlocked /
@@ -471,3 +533,7 @@ impl Goat2PhoneAdapter {
 #[cfg(all(test, unix))]
 #[path = "actions_surface_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "goat_links_tests.rs"]
+mod goat_links_tests;

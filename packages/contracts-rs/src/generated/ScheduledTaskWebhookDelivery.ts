@@ -9,4 +9,20 @@ export type ScheduledTaskWebhookDelivery = { id: string, taskId: string, receive
 /**
  * `pending`, `accepted`, `dispatch_failed`, `filtered`, `captured`, ... (open set).
  */
-outcome: string, signatureVerified: boolean, pendingWindow: boolean | null, firingAccepted: boolean | null, missingFields: Array<string>, error: string | null, query?: string, headers?: { [key in string]: string }, body?: string, bodyTruncated?: boolean, renderedPrompt?: string, };
+outcome: string, signatureVerified: boolean, pendingWindow: boolean | null, firingAccepted: boolean | null, missingFields: Array<string>, error: string | null, query?: string, headers?: { [key in string]: string }, body?: string, bodyTruncated?: boolean, renderedPrompt?: string,
+/**
+ * Why a filter held the request back. Never quotes the request.
+ */
+filterReason?: string,
+/**
+ * The ingress refused the request (signature, age, size, rate) before the routine saw it.
+ */
+ingressRejected?: boolean,
+/**
+ * The HTTP status the sender got.
+ */
+httpStatus?: number,
+/**
+ * The recorded request this one replays.
+ */
+replayOfDeliveryId?: string, };

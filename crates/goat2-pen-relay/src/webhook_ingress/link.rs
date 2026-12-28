@@ -2,7 +2,7 @@
 //! It lives on the uplink's socket from the node's Ready until the socket ends or the host detaches.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_pen_proto::webhook::{AckReason, EdgeAck, MAX_PENDING_REQUESTS};
@@ -32,6 +32,8 @@ pub(crate) struct Link {
     /// One permit: the next delivery is written only once the node acknowledged the bytes of the last one.
     window: Arc<Semaphore>,
     requests: AtomicUsize,
+    /// The host understands kept deliveries.
+    takes_kept: AtomicBool,
 }
 
 impl Link {
@@ -44,7 +46,16 @@ impl Link {
             }),
             window: Arc::new(Semaphore::new(1)),
             requests: AtomicUsize::new(0),
+            takes_kept: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn set_takes_kept(&self, takes: bool) {
+        self.takes_kept.store(takes, Ordering::SeqCst);
+    }
+
+    pub(crate) fn takes_kept(&self) -> bool {
+        self.takes_kept.load(Ordering::SeqCst)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {

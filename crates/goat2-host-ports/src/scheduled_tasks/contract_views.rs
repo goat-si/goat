@@ -1,11 +1,12 @@
 //! Conversions from the scheduled-task API views to their wire contracts (moved out of
 //! `scheduled_tasks/mod.rs` to keep it under the file-size ratchet).
 
-use super::{RunNowOutcome, TaskView};
+use super::{RunNowOutcome, StoredWebhookDeliveryMode, TaskView};
 
 impl From<TaskView> for goat2_contracts::ScheduledTaskView {
     fn from(value: TaskView) -> Self {
         let public_address = value.webhook_public_address.map(|address| address.0);
+        let routing = value.webhook_routing;
         Self {
             routine_mode: value.routine_mode,
             scheduled_task_id: value.scheduled_task_id,
@@ -38,6 +39,25 @@ impl From<TaskView> for goat2_contracts::ScheduledTaskView {
             gate_timeout_ms: value.gate_timeout_ms.and_then(|ms| u32::try_from(ms).ok()),
             starts_at: value.starts_at,
             expires_at: value.expires_at,
+            delivery_mode: routing.as_ref().map(|r| match r.delivery_mode {
+                StoredWebhookDeliveryMode::Run => {
+                    goat2_contracts::ScheduledTaskWebhookDeliveryMode::Run
+                }
+                StoredWebhookDeliveryMode::Post => {
+                    goat2_contracts::ScheduledTaskWebhookDeliveryMode::Post
+                }
+            }),
+            semantic_filter: routing.and_then(|r| r.semantic_filter).map(|f| {
+                goat2_contracts::ScheduledTaskSemanticFilter {
+                    instruction: f.instruction,
+                    min_confidence: Some(f.min_confidence),
+                    model: None,
+                }
+            }),
+            post_template: None,
+            previous_secret_grace_until: None,
+            public_route_active: None,
+            public_route_status: None,
         }
     }
 }

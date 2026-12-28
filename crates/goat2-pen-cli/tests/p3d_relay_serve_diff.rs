@@ -37,11 +37,18 @@ fn run(bin: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) 
 }
 
 /// The flags only the Rust relay has, in the usage's order.
-const RUST_ONLY_FLAGS: [&str; 6] = [
+const RUST_ONLY_FLAGS: [&str; 13] = [
     "webhook-cert",
     "webhook-host",
     "webhook-key",
     "webhook-listen",
+    "webhook-offline-items",
+    "webhook-offline-key",
+    "webhook-offline-mib",
+    "webhook-offline-route-items",
+    "webhook-offline-route-mib",
+    "webhook-offline-status",
+    "webhook-offline-ttl-secs",
     "webhook-state",
     "webhook-store-deadline-ms",
 ];

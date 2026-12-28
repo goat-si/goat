@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "Comprueba que la carpeta existe y que GOAT puede escribir en ella, y vuelve a abrir GOAT. GOAT se cerrará ahora.",
   "desktop.dataDirFull": "El disco con la carpeta de datos de GOAT está lleno",
   "desktop.dataDirFullHelp": "Libera espacio en este disco y vuelve a abrir GOAT. GOAT se cerrará ahora.",
+  "desktop.dataDirRefusedHelp": "La ruta de la carpeta contiene el nombre de un archivo de credenciales o un carácter invisible. Inicia GOAT con GOAT2_DATA_DIR en otra carpeta. GOAT se cerrará ahora.",
   "desktop.dataDirUnwritable": "GOAT no puede escribir en su carpeta de datos",
   "desktop.dataDirUnwritableHelp": "Corrige los permisos de la carpeta o inicia GOAT con GOAT2_DATA_DIR en una carpeta donde puedas escribir. GOAT se cerrará ahora.",
   "desktop.diagnosticsCopied": "Diagnóstico copiado",

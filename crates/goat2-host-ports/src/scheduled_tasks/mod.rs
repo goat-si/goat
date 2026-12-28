@@ -39,6 +39,7 @@ pub mod webhook_scrub;
 pub mod webhook_template;
 pub mod webhook_transfer;
 pub mod ws_app_events;
+pub mod ws_support;
 pub mod ws_webhooks;
 
 use std::sync::Arc;

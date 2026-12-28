@@ -37,7 +37,7 @@ impl GatewayStore {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         // A webhook fenced by an Auto-Hub transfer is skipped, except rows the consumer already started (claimed):
         // those keep their retries here and the transfer waits for them. Unstarted rows belong to the transfer.
-        let mut stmt = conn.prepare("SELECT delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox WHERE claimed = 1 OR webhook_id NOT IN (SELECT webhook_id FROM webhook_transfer_fences) ORDER BY received_at_ms, delivery_id LIMIT ?1").map_err(|_| GatewayStoreError::Sqlite)?;
+        let mut stmt = conn.prepare("SELECT delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox WHERE claimed = 1 OR webhook_id NOT IN (SELECT webhook_id FROM webhook_transfer_fences) ORDER BY received_at_ms, rowid LIMIT ?1").map_err(|_| GatewayStoreError::Sqlite)?;
         let limit = i64::try_from(limit.min(MAX_PENDING_WEBHOOKS as usize))
             .map_err(|_| GatewayStoreError::CorruptData("limit overflow"))?;
         let rows = stmt
@@ -166,6 +166,6 @@ impl GatewayStore {
         now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
         let keys: Vec<(String, u64)> = keys.iter().map(|k| (k.clone(), expires_at_ms)).collect();
-        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms, false)
+        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms, false, None)
     }
 }

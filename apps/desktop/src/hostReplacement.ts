@@ -68,9 +68,9 @@ export async function requestAttachedStop(request: AttachedStopRequest): Promise
   // A queued restart that was cancelled while this attempt ran sends nothing.
   if (request.stillWanted?.() === false) return refused("cancelled.");
   if (force) {
-    // The explicit stop is accepted in every state, so a host detached since the proof must be caught here.
+    // The explicit stop is accepted in every state, so a host whose owner changed since the proof must be caught here.
     const now = readHostRecord(dataDir);
-    if (now === null || now.instance !== record.instance || now.owner !== "app") return refused("the host changed meanwhile.");
+    if (now === null || now.instance !== record.instance || now.owner !== record.owner) return refused("the host changed meanwhile.");
   }
   const sent = await sendStop(record, replacement, force, request.unattended);
   if (sent.kind === "stopped") return { kind: "stopping", record };

@@ -502,7 +502,12 @@ fn full_six_part_transfer_serves_target_preserves_replay_and_retires_source() {
     assert_eq!(bundle.task.admissions.len(), 1);
     assert_eq!(bundle.task.deliveries.len(), 1);
     assert_eq!(bundle.outbox.len(), 1);
-    assert_eq!(bundle.replay_nonces.len(), 2);
+    // Its signature and its id, and both once more for what a relay may bring later.
+    let kinds = ["sha256:", "id:", "relay-seen:"].map(|kind| {
+        let keys = bundle.replay_nonces.iter();
+        keys.filter(|(key, _)| key.starts_with(kind)).count()
+    });
+    assert_eq!((kinds, bundle.replay_nonces.len()), ([1, 1, 2], 4));
     assert_eq!(bundle.config.webhook_id, "hook");
     assert_eq!(bundle.scheme, WebhookSchemeTransfer::GitHub);
     let decoded = PortableWebhookBundle::from_json(&json).unwrap();

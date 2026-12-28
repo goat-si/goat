@@ -150,6 +150,12 @@ fn install_key(operation: &str, digest: &str) -> String {
     format!("publish-{operation}-{digest}")
 }
 
+/// The archive operation the current Hub was installed with. None before its first move.
+pub(in crate::bot::auto_hub) fn installed_operation(hub: &HubState) -> Option<String> {
+    let publication = hub.publication.as_ref().filter(|p| p.installed)?;
+    Some(install_key(&publication.operation, &publication.digest))
+}
+
 pub(super) async fn stage(host: &Host, v: &View, operation: &str) -> Outcome<Reply> {
     let t = v.hub.transfer.as_ref().ok_or("no prepared Hub switch")?;
     require(

@@ -4,6 +4,7 @@ use super::rate_limits::secs_until;
 use super::request_parts::{DeliveryIdParse, resolve_delivery_id};
 use super::verifiers::{Attempt, Proof, Refusal};
 use super::*;
+use crate::gateway::store::relay_seen::{Passage, Seen, SeenKey, sender_id_key};
 
 /// What the gateway made of one delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,9 +42,20 @@ impl WebhookIngressGateway {
         &self,
         req: &InboundWebhookRequest,
     ) -> Result<WebhookIngressReceipt, WebhookGatewayError> {
+        self.receive_from(req, Passage::Live)
+    }
+
+    /// [Self::receive] for a delivery that came now or that a relay kept for a while. A kept one is stored once however
+    /// often it comes and whatever way it came before, and under the time the relay received it. Everything else goes by
+    /// the time now: secrets, hold and rate limit.
+    pub(in crate::gateway) fn receive_from(
+        &self,
+        req: &InboundWebhookRequest,
+        passage: Passage<'_>,
+    ) -> Result<WebhookIngressReceipt, WebhookGatewayError> {
         let result = {
             let _endpoint_guard = self.endpoint_guard(&req.webhook_id);
-            self.receive_guarded(req)
+            self.receive_guarded(req, passage)
         };
         self.drop_expired_secret(&req.webhook_id);
         let decision = result.as_ref().map(|receipt| receipt.decision.clone());
@@ -68,6 +80,7 @@ impl WebhookIngressGateway {
     fn receive_guarded(
         &self,
         req: &InboundWebhookRequest,
+        passage: Passage<'_>,
     ) -> Result<WebhookIngressReceipt, WebhookGatewayError> {
         // The store is authoritative: an endpoint another gateway over the same store registered (or an Auto-Hub
         // transfer activated) is loaded on first use, and one the store no longer has (retired by a transfer) is
@@ -76,7 +89,7 @@ impl WebhookIngressGateway {
         if self.store.is_some() {
             self.refresh_endpoint_from_store_locked(&req.webhook_id)?;
         }
-        let mut receipt = self.verify_delivery_locked(req)?;
+        let mut receipt = self.verify_delivery_locked(req, passage)?;
         // Scrub echoed `delivery_id` AFTER releasing `self.state` so `self.state` and
         // `self.approval_values` locks are never held simultaneously.
         receipt.decision.delivery_id = self.scrub_delivery_id(receipt.decision.delivery_id);
@@ -100,8 +113,17 @@ impl WebhookIngressGateway {
     fn verify_delivery_locked(
         &self,
         req: &InboundWebhookRequest,
+        passage: Passage<'_>,
     ) -> Result<WebhookIngressReceipt, WebhookGatewayError> {
         let now_ms = (self.clock)();
+        let arrived_at_ms = match passage {
+            Passage::Kept { arrived_at_ms, .. } => arrived_at_ms,
+            Passage::Live => now_ms,
+        };
+        let times = Times {
+            now_ms,
+            arrived_at_ms,
+        };
         let decide = |verdict, delivery_id, retry_after_secs, reason| {
             Ok(WebhookIngressReceipt {
                 decision: build_decision(
@@ -172,6 +194,7 @@ impl WebhookIngressGateway {
             req,
             endpoint: &endpoint,
             now_ms,
+            arrived_at_ms,
             evaluations: &self.hmac_evaluations,
         };
         let proof = match attempt.authenticate() {
@@ -209,8 +232,9 @@ impl WebhookIngressGateway {
                 "webhook address check answered",
             )?
         } else {
+            let id = delivery_id.as_deref();
             let (verdict, retry_secs, reason) =
-                self.admit(req, &endpoint, &proof, delivery_id.as_deref(), now_ms)?;
+                self.admit(req, &endpoint, &proof, id, times, passage)?;
             decide(verdict, delivery_id, retry_secs, reason)?
         };
         receipt.matched_secret = Some(proof.matched);
@@ -225,13 +249,18 @@ impl WebhookIngressGateway {
         endpoint: &WebhookEndpoint,
         proof: &Proof,
         delivery_id: Option<&str>,
-        now_ms: u64,
+        times: Times,
+        passage: Passage<'_>,
     ) -> Result<(WebhookIngressVerdict, Option<u32>, &'static str), WebhookGatewayError> {
         const REPLAY: (WebhookIngressVerdict, Option<u32>, &str) = (
             WebhookIngressVerdict::RejectedReplay,
             None,
             "webhook delivery was already accepted within replay window",
         );
+        let Times {
+            now_ms,
+            arrived_at_ms,
+        } = times;
         // 6. Post-HMAC Hold Rejection (never leaks hold state to unauthenticated callers, and
         //    never consumes authenticated rate budget or poisons the replay cache).
         if endpoint.config.held {
@@ -249,10 +278,12 @@ impl WebhookIngressGateway {
         //    Entries outlive the replay window by the accepted future skew, so a delivery with a future-skewed
         //    timestamp never outlives its entry.
         let (signed_secs, delivery_secs) = endpoint.replay_retention_secs();
-        let expiry = |secs: u64| now_ms.saturating_add(secs.saturating_mul(1000));
+        // The clock of a relay may be ahead of this one.
+        let from_ms = now_ms.max(arrived_at_ms);
+        let expiry = |secs: u64| from_ms.saturating_add(secs.saturating_mul(1000));
         let keys: Vec<(String, u64)> = (proof.replay_keys.iter())
             .map(|key| (key.clone(), expiry(signed_secs)))
-            .chain(delivery_id.map(|id| (format!("id:{id}"), expiry(delivery_secs))))
+            .chain(delivery_id.map(|id| (sender_id_key(id), expiry(delivery_secs))))
             .collect();
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -260,9 +291,11 @@ impl WebhookIngressGateway {
                 return Err(WebhookGatewayError::UnknownEndpoint);
             };
             entry.prune_replay_cache(now_ms);
-            if keys
-                .iter()
-                .any(|(key, _)| entry.replay_cache.contains_key(key))
+            // For a kept one only the store can tell a repeat from a name that was used again.
+            if matches!(passage, Passage::Live)
+                && keys
+                    .iter()
+                    .any(|(key, _)| entry.replay_cache.contains_key(key))
             {
                 return Ok(REPLAY);
             }
@@ -297,6 +330,22 @@ impl WebhookIngressGateway {
             ));
         }
 
+        // Every accepted delivery is remembered under what does not depend on the secret, also one that came straight
+        // to this Hub: a relay may still have the same request.
+        let content = proof.content.as_ref().map(|content| SeenKey {
+            key: content.key.clone(),
+            window_ms: signed_secs.saturating_mul(1000),
+            unique: content.has_time,
+        });
+        let named = delivery_id.map(|id| SeenKey {
+            key: sender_id_key(id),
+            window_ms: delivery_secs.saturating_mul(1000),
+            unique: false,
+        });
+        let seen = Seen {
+            passage,
+            keys: content.into_iter().chain(named).collect(),
+        };
         if let Some(store) = &self.store
             && !store
                 .enqueue_webhook_with_replay_expirations(
@@ -304,11 +353,12 @@ impl WebhookIngressGateway {
                         req,
                         endpoint,
                         keys.first().filter(|_| !proof.replay_keys.is_empty()),
-                        now_ms,
+                        arrived_at_ms,
                     ),
                     &keys,
                     now_ms,
                     endpoint.is_signed(),
+                    Some(&seen),
                 )
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?
         {
@@ -332,12 +382,19 @@ impl WebhookIngressGateway {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Times {
+    now_ms: u64,
+    /// Differs from now for a delivery a relay kept.
+    arrived_at_ms: u64,
+}
+
 /// The stored form of a delivery. Its id follows from the signed content, when there is any.
 fn outbox_row(
     req: &InboundWebhookRequest,
     endpoint: &WebhookEndpoint,
     signed_key: Option<&(String, u64)>,
-    now_ms: u64,
+    received_at_ms: u64,
 ) -> PendingWebhook {
     let delivery_id = match signed_key {
         Some((key, expires_at_ms)) => {
@@ -365,7 +422,7 @@ fn outbox_row(
         headers,
         path: internal("x-goat-internal-path").to_owned(),
         query: scrub_webhook_query(internal("x-goat-internal-query")),
-        received_at_ms: now_ms,
+        received_at_ms,
     }
 }
 

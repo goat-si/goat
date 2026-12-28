@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
 use goat2_contracts::{ThreadCard, ThreadId, TurnItem};
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -9,16 +11,253 @@ use tokio::sync::broadcast;
 use crate::api::{
     BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
 };
+use crate::http_guard::{HttpGuard, HttpGuardConfig};
 use crate::ws::router;
 
-struct ProblemReportTestHost;
+const TOKEN: &str = "test-ui-secret-token";
+const PORT: u16 = 3873;
+const REPORT: &str = "/diagnostics/problem-report";
+const DOCS: &str = "/help/docs";
+/// The packaged renderer.
+const RENDERER: &str = "goat2://app";
+const STRANGER: &str = "https://evil.example";
+
+/// `builds` is false for a host that has no report to give.
+struct ProblemReportTestHost {
+    builds: bool,
+}
+
+/// The UI routes of the host as goat2-host's server merges them, without its guard middleware.
+fn ui_routes(builds: bool, guard: HttpGuard) -> axum::Router {
+    let host: Arc<dyn WsHost> = Arc::new(ProblemReportTestHost { builds });
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Arc::new(goat2_host_kit::settings::SettingsStore::open(dir.path()));
+    router(host.clone()).merge(crate::auth_routing_router(
+        (host, settings),
+        (dir.path().to_path_buf(), TOKEN.into(), guard),
+    ))
+}
+
+fn guard(port: u16) -> HttpGuard {
+    HttpGuard::new(HttpGuardConfig::base(Some(port), true))
+}
+
+/// [ui_routes] behind the guard middleware, as the host serves them.
+fn guarded_ui(builds: bool, port: u16) -> axum::Router {
+    ui_routes(builds, guard(port)).layer(axum::middleware::from_fn_with_state(
+        guard(port),
+        crate::http_guard::middleware,
+    ))
+}
+
+async fn answer(app: &axum::Router, request: Request<Body>) -> Response {
+    use tower_service::Service as _;
+    app.clone().call(request).await.unwrap()
+}
+
+fn request(method: Method, path: &str, origin: Option<&str>) -> axum::http::request::Builder {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, format!("127.0.0.1:{PORT}"));
+    if let Some(origin) = origin {
+        request = request
+            .header(header::ORIGIN, origin)
+            .header("sec-fetch-site", "cross-site");
+    }
+    request
+}
+
+fn allowed_origin(response: &Response) -> Option<&str> {
+    response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .map(|value| value.to_str().unwrap())
+}
+
+fn vary(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::VARY)
+        .iter()
+        .flat_map(|value| value.to_str().unwrap().split(','))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .collect()
+}
+
+#[tokio::test]
+async fn problem_report_and_help_docs_preflights_admit_only_allowed_origins() {
+    let guarded = guarded_ui(true, PORT);
+    let routes_alone = ui_routes(true, guard(PORT));
+    for (path, method, methods) in [
+        (REPORT, "POST", "POST, OPTIONS"),
+        (DOCS, "GET", "GET, OPTIONS"),
+    ] {
+        let preflight = |origin| {
+            request(Method::OPTIONS, path, Some(origin))
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, method)
+                .header(
+                    header::ACCESS_CONTROL_REQUEST_HEADERS,
+                    "authorization, content-type",
+                )
+                .body(Body::empty())
+                .unwrap()
+        };
+        for origin in [
+            RENDERER,
+            "goat2-dev://app",
+            "goat2-nightly://app",
+            "http://localhost:5733",
+        ] {
+            let res = answer(&guarded, preflight(origin)).await;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT, "{path} {origin}");
+            assert_eq!(allowed_origin(&res), Some(origin), "{path}");
+            assert_eq!(vary(&res), ["origin"], "{path} {origin}");
+            let headers = res.headers();
+            assert_eq!(headers["access-control-allow-methods"], methods, "{path}");
+            assert_eq!(
+                headers["access-control-allow-headers"], "authorization, content-type",
+                "{path}"
+            );
+        }
+        // The middleware refuses another origin, and so does the route on its own.
+        for app in [&guarded, &routes_alone] {
+            for origin in [STRANGER, "null", "goat2://app.evil.example"] {
+                let res = answer(app, preflight(origin)).await;
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path} {origin}");
+                assert_eq!(allowed_origin(&res), None, "{path} {origin}");
+            }
+        }
+    }
+}
+
+/// The renderer can read a refusal only when it carries the allowed origin, so every answer does.
+#[tokio::test]
+async fn every_problem_report_answer_is_no_store_and_readable_by_the_renderer_only() {
+    let limit = crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES;
+    let valid = json!({ "category": "broken", "summary": "help" }).to_string();
+    let unknown_field =
+        json!({ "category": "broken", "summary": "help", "clientTranscript": "x" }).to_string();
+    let long_summary = json!({
+        "category": "broken",
+        "summary": "x".repeat(crate::diagnostics::MAX_SUMMARY_BYTES + 1),
+    })
+    .to_string();
+    let oversized = "x".repeat(limit + 1);
+    let token = Some(TOKEN);
+    // (what, the host has a report, bearer, body, the body's length is declared, status)
+    let cases = [
+        ("report", true, token, &valid, true, 200),
+        ("no token", true, None, &valid, true, 401),
+        ("wrong token", true, Some("nope"), &valid, true, 401),
+        ("no token, bad body", true, None, &oversized, true, 401),
+        ("unknown field", true, token, &unknown_field, true, 422),
+        ("not JSON", true, token, &"{oops".to_owned(), true, 422),
+        ("long summary", true, token, &long_summary, true, 400),
+        ("oversized", true, token, &oversized, true, 413),
+        ("oversized stream", true, token, &oversized, false, 413),
+        ("no report", false, token, &valid, true, 503),
+    ];
+    for (what, builds, bearer, body, declared, status) in cases {
+        let post = |origin| {
+            let mut post = request(Method::POST, REPORT, origin)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(bearer) = bearer {
+                post = post.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+            }
+            if declared {
+                return post
+                    .header(header::CONTENT_LENGTH, body.len())
+                    .body(Body::from(body.clone()))
+                    .unwrap();
+            }
+            let chunks: Vec<_> = body
+                .as_bytes()
+                .chunks(4096)
+                .map(|chunk| Ok::<_, std::io::Error>(chunk.to_vec()))
+                .collect();
+            post.body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap()
+        };
+        let guarded = guarded_ui(builds, PORT);
+        for origin in [Some(RENDERER), Some("http://localhost:5733"), None] {
+            let res = answer(&guarded, post(origin)).await;
+            assert_eq!(res.status().as_u16(), status, "{what} {origin:?}");
+            assert_eq!(allowed_origin(&res), origin, "{what}");
+            assert_eq!(vary(&res).contains(&"origin".into()), origin.is_some());
+            assert_eq!(res.headers()["cache-control"], "no-store", "{what}");
+        }
+
+        let refused = answer(&guarded, post(Some(STRANGER))).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{what}");
+        assert_eq!(allowed_origin(&refused), None, "{what}");
+        assert_eq!(refused.headers()["cache-control"], "no-store", "{what}");
+        // Without the middleware the route still never names a stranger's origin.
+        let alone = answer(&ui_routes(builds, guard(PORT)), post(Some(STRANGER))).await;
+        assert_eq!(allowed_origin(&alone), None, "{what}");
+        assert_eq!(alone.headers()["cache-control"], "no-store", "{what}");
+    }
+}
+
+#[tokio::test]
+async fn an_unauthorized_problem_report_is_refused_before_its_body_is_read() {
+    let unread = futures_util::stream::poll_fn(
+        |_| -> std::task::Poll<Option<Result<Vec<u8>, std::io::Error>>> {
+            panic!("the body was read")
+        },
+    );
+    let post = request(Method::POST, REPORT, Some(RENDERER))
+        .body(Body::from_stream(unread))
+        .unwrap();
+    let res = answer(&guarded_ui(true, PORT), post).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(allowed_origin(&res), Some(RENDERER));
+}
+
+#[tokio::test]
+async fn help_docs_answers_are_readable_by_the_renderer_only() {
+    let guarded = guarded_ui(true, PORT);
+    let get = |origin, bearer: &str, tag: Option<&header::HeaderValue>| {
+        let mut get = request(Method::GET, DOCS, origin)
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+        if let Some(tag) = tag {
+            get = get.header(header::IF_NONE_MATCH, tag);
+        }
+        get.body(Body::empty()).unwrap()
+    };
+    let docs = answer(&guarded, get(Some(RENDERER), TOKEN, None)).await;
+    assert_eq!(docs.status(), StatusCode::OK);
+    assert_eq!(allowed_origin(&docs), Some(RENDERER));
+    assert_eq!(vary(&docs), ["origin", "accept-encoding"]);
+    let tag = &docs.headers()[header::ETAG];
+    let unchanged = answer(&guarded, get(Some(RENDERER), TOKEN, Some(tag))).await;
+    assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(allowed_origin(&unchanged), Some(RENDERER));
+    let unauthorized = answer(&guarded, get(Some(RENDERER), "nope", None)).await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(allowed_origin(&unauthorized), Some(RENDERER));
+
+    let local = answer(&guarded, get(None, TOKEN, None)).await;
+    assert_eq!(local.status(), StatusCode::OK);
+    assert_eq!(allowed_origin(&local), None);
+    assert_eq!(vary(&local), ["origin", "accept-encoding"]);
+    let stranger = answer(&guarded, get(Some(STRANGER), TOKEN, None)).await;
+    assert_eq!(stranger.status(), StatusCode::FORBIDDEN);
+    assert_eq!(allowed_origin(&stranger), None);
+    let alone = answer(
+        &ui_routes(true, guard(PORT)),
+        get(Some(STRANGER), TOKEN, None),
+    )
+    .await;
+    assert_eq!(allowed_origin(&alone), None);
+}
 
 #[tokio::test]
 async fn help_docs_negotiates_compression_and_conditional_requests() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, router(Arc::new(ProblemReportTestHost)))
+        axum::serve(listener, guarded_ui(true, addr.port()))
             .await
             .unwrap();
     });
@@ -121,8 +360,8 @@ impl WsHost for ProblemReportTestHost {
         &self,
         request: crate::diagnostics::ProblemReportRequest,
     ) -> Option<crate::diagnostics::ProblemReportBundle> {
-        Some(crate::diagnostics::build_problem_report(
-            crate::diagnostics::ProblemReportInput {
+        self.builds.then(|| {
+            crate::diagnostics::build_problem_report(crate::diagnostics::ProblemReportInput {
                 request,
                 diagnostics: Some(json!({
                     "serverVersion": "0.1.0-test",
@@ -134,8 +373,8 @@ impl WsHost for ProblemReportTestHost {
                     paths: vec!["/Users/alice".into()],
                     identifiers: vec!["alices-macbook.local".into()],
                 },
-            },
-        ))
+            })
+        })
     }
 }
 
@@ -143,7 +382,7 @@ impl WsHost for ProblemReportTestHost {
 async fn problem_report_and_help_docs_enforce_bearer_auth_validation_and_redaction() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router(Arc::new(ProblemReportTestHost));
+    let app = guarded_ui(true, addr.port());
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -259,8 +498,8 @@ async fn problem_report_zip_is_the_redacted_bundle_as_an_attachment() {
     let guard = crate::http_guard::HttpGuard::new(crate::http_guard::HttpGuardConfig::for_server(
         Some(addr.port()),
     ));
-    let app = crate::problem_report_zip_http::router(
-        Arc::new(ProblemReportTestHost),
+    let app = crate::problem_report_http::router(
+        Arc::new(ProblemReportTestHost { builds: true }),
         "test-ui-secret-token".into(),
         guard.clone(),
     )
