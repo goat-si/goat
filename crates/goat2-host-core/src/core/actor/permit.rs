@@ -819,7 +819,7 @@ impl Actor {
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
-                        channel_tools: super::turn_prep::channel_session_rule(
+                        channel_tools: goat2_host_ports::core::channel_provenance::session_rule(
                             &host,
                             &spec.thread_id,
                         )

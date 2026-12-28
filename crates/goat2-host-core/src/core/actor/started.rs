@@ -1047,7 +1047,7 @@ impl Actor {
                 &self.id,
                 &trusted_record_slices,
             ),
-            super::turn_prep::batch_provenance(&self.host, &self.id, batch),
+            goat2_host_ports::core::channel_provenance::of_batch(&self.host, &self.id, batch),
         );
         let card_for_delegation = self.host.inner.store.card(&self.id);
         let pairs: Vec<_> = batch

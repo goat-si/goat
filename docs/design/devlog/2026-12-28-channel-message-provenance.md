@@ -40,9 +40,9 @@ Round 1 (Codex `gpt-6.1-terra`, xhigh, commit `1dc9ca420f`): changes requested.
 Checking the replay paths also found the bot's recent-conversation brief, the proactive summary and remote thread reads showing channel messages without their origin. They now carry the note.
 
 ## Active Branches/SHAs
-| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+| Branch | Owner (lane/thread) | Scope | Reviewed SHA (date) |
 |---|---|---|---|
-| `fix/channel-message-provenance` | channel-provenance lane | Shared external channel provenance, guards, replays, triggers, ruleset | uncommitted working tree on base `9c315f11d927` (2026-12-28) |
+| `fix/channel-message-provenance` | channel-provenance lane | Shared provenance of external messages and triggers, guards, replays, ruleset | round 1 `1dc9ca420f` (2026-12-28) |
 
 ## Verification Proofs
 All results below observed on the working tree on base `9c315f11d927` (re-verified on final commit SHA before PR):

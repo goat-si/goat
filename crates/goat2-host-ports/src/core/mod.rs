@@ -11,6 +11,7 @@ pub mod bot_reset_fence;
 pub mod branch;
 /// Live cards forwarder from the store to `cards_tx` in cardSeq order (moved from goat2-host-core, host free).
 pub mod card_forward;
+pub mod channel_provenance;
 pub mod chat_approval;
 pub mod child_preparation;
 pub mod codex_import;
