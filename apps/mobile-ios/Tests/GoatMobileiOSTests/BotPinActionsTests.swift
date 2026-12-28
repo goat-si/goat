@@ -203,8 +203,24 @@ final class BotPinActionsTests: XCTestCase {
         defer { screen.close() }
         for bot in bots[1...5] { workspace.botsTabModel.setPinned(true, bot: chatBot(bot), in: workspace) }
         _ = screen.settled()
-        XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin"], ["Pin"]])
+        XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin (6/6)"], ["Pin (6/6)"]])
         XCTAssertFalse(screen.customActions("Open Bot 6").contains("Pin"))
+    }
+
+    func testTheSwipeCountsEveryPinnedBotDuringASearch() async {
+        let bots = roster(7)
+        let workspace = await workspace(bots, defaults: defaults())
+        for bot in bots[1...5] { workspace.botsTabModel.setPinned(true, bot: chatBot(bot), in: workspace) }
+        let all = BotsRosterProjection(
+            botsByID: Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) }), sections: workspace.botsTabModel.sections(for: bots),
+            hasWorkingBot: false
+        )
+        let found = all.matching("Bot 6", machineNamesByID: [:], locale: en).sections
+        XCTAssertEqual(found.unpinned.map(\.id), ["b6"])
+        XCTAssertTrue(found.pinned.isEmpty)
+        XCTAssertEqual(found.pinnedTotal, 6)
+        XCTAssertEqual(BotRowActions.Pin.swipeLabel(fullAt: found.pinnedTotal, Locale(identifier: "ko")), "고정 (6/6)")
+        XCTAssertEqual(BotRowActions.Pin.swipeLabel(fullAt: nil, en), "Pin")
     }
 
     func testTheListShowsNoPinButtons() async {

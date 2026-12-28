@@ -35,6 +35,8 @@ public struct BotRosterSections: Sendable, Equatable {
     public let visibleUnpinned: [BotRosterEntry]
     public let hiddenCount: Int
     public let canPinMore: Bool
+    /// All pinned bots, also during a search, which shows only the ones it found.
+    public let pinnedTotal: Int
     public let collapsible: Bool
     /// Hidden member bots folded behind the `"Hidden bots (N)"` toggle (RN `MobileBotRosterView.tsx:270-296`).
     public let hidden: [BotRosterEntry]
@@ -46,6 +48,7 @@ public struct BotRosterSections: Sendable, Equatable {
         visibleUnpinned: [BotRosterEntry],
         hiddenCount: Int,
         canPinMore: Bool,
+        pinnedTotal: Int? = nil,
         collapsible: Bool,
         hidden: [BotRosterEntry] = []
     ) {
@@ -55,6 +58,7 @@ public struct BotRosterSections: Sendable, Equatable {
         self.visibleUnpinned = visibleUnpinned
         self.hiddenCount = hiddenCount
         self.canPinMore = canPinMore
+        self.pinnedTotal = pinnedTotal ?? pinned.count
         self.collapsible = collapsible
         self.hidden = hidden
     }

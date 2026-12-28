@@ -72,8 +72,9 @@ struct BotsRosterColumn: View {
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
                         // With no room left the button stays, disabled. Without one, iOS took the swipe for a tap and opened the chat.
                         if entry.kind == .member {
-                            let pin = BotRowActions.Pin.pin
-                            Button { change(entry, onPin) } label: { Label(pin.label(effectiveLocale), systemImage: pin.systemImage) }
+                            let fullAt = sections.canPinMore ? nil : sections.pinnedTotal
+                            let title = BotRowActions.Pin.swipeLabel(fullAt: fullAt, effectiveLocale)
+                            Button { change(entry, onPin) } label: { Label(title, systemImage: BotRowActions.Pin.pin.systemImage) }
                                 .tint(ThreadRowView.swipeTint(palette, primary: actions.pin != nil))
                                 .disabled(actions.pin == nil)
                         }

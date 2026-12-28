@@ -23,6 +23,12 @@ extension BotRowActions.Pin {
     func label(_ locale: Locale) -> String {
         GoatL10n.string(self == .pin ? .threadsPin : .threadsUnpin, locale: locale)
     }
+
+    /// The swipe has no room for a sentence, so a full strip shows its count: "Pin (6/6)".
+    static func swipeLabel(fullAt: Int?, _ locale: Locale) -> String {
+        let pin = BotRowActions.Pin.pin.label(locale)
+        return fullAt.map { "\(pin) (\($0)/\($0))" } ?? pin
+    }
 }
 
 /// The menu items of a bot, the same for the long press and for VoiceOver.

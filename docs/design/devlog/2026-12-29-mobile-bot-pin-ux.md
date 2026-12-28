@@ -22,7 +22,7 @@ Baseline `404f735b81` (2026-12-29).
   title. The faces share one List row, where iOS 27.3 joined every `contextMenu` into one. The menu opens over the face, so it names the bot.
 - iPhone: swipe right to pin. The tab became a `List`, because `swipeActions` outside a List needs iOS 27 and the app
   supports iOS 18.
-- iPhone, six pins: the swipe shows Pin disabled. Without a swipe action iOS took the swipe for a tap and opened the chat.
+- iPhone, six pins: the swipe shows Pin (6/6), disabled. Without a swipe action iOS took the swipe for a tap and opened the chat.
 - Android: no swipe. A swipe to the right starts at the system Back edge, and rows of this app swipe to the left only.
 - At six pins iPhone leaves Pin out of the menu, as Apple asks for context menus. Android shows it disabled with the
   reason, because its menu would otherwise be empty and the long press would do nothing.
