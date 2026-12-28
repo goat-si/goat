@@ -216,12 +216,15 @@ pub struct SelfUiNow {
 }
 
 impl SelfUiNow {
-    /// Whether lasts has passed since start by either clock. The steady one can stand still while the
-    /// computer sleeps and the wall clock can be set back, which counts as over.
+    /// Whether lasts has passed since start by either clock: the steady one can stand still while the
+    /// computer sleeps. A wall clock set back before start counts as over.
     fn is_past(self, start: SelfUiNow, lasts: Duration) -> bool {
-        let wall =
-            u64::try_from(self.wall_ms.saturating_sub(start.wall_ms)).map(Duration::from_millis);
-        wall.map_or(true, |wall| wall >= lasts)
+        self.wall_ms < start.wall_ms || self.has_elapsed(start, lasts)
+    }
+
+    fn has_elapsed(self, start: SelfUiNow, lasts: Duration) -> bool {
+        let wall = u64::try_from(self.wall_ms.saturating_sub(start.wall_ms)).unwrap_or(0);
+        Duration::from_millis(wall) >= lasts
             || self.steady.saturating_duration_since(start.steady) >= lasts
     }
 }
@@ -401,7 +404,7 @@ impl SelfUiLeaseBoundary {
         }
         state
             .offers
-            .retain(|(_, made)| !now.is_past(*made, MAX_SELF_UI_LEASE));
+            .retain(|(_, made)| !now.has_elapsed(*made, MAX_SELF_UI_LEASE));
         if state.offers.iter().any(|(o, _)| o.offer_id == offer_id)
             || state.leases.iter().any(|l| l.offer.offer_id == offer_id)
         {

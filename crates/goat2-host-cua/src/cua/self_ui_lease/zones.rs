@@ -106,6 +106,8 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("password", Part, SecretsAndVault),
     ("apikey", Part, SecretsAndVault),
     ("byok", Part, SecretsAndVault),
+    // Voice settings hold a provider key.
+    ("voice", Word, SecretsAndVault),
     ("token", Word, SecretsAndVault),
     ("tokens", Word, SecretsAndVault),
     ("bottoken", Part, SecretsAndVault),
@@ -143,6 +145,8 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("twofactor", Part, AuthAndCredentials),
     ("mfa", Word, AuthAndCredentials),
     ("2fa", Word, AuthAndCredentials),
+    // 2FA splits after its digit. Not a Part: thread ids are hexadecimal.
+    ("fa", Word, AuthAndCredentials),
     ("credential", Part, AuthAndCredentials),
     ("devicecode", Part, AuthAndCredentials),
     ("websession", Part, AuthAndCredentials),
@@ -239,9 +243,10 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("hotkey", Part, OsEscapeAndShortcuts),
 ];
 
-/// The settings pages an offer may name. Any other page under settings refuses until someone has read it
-/// and added it: a page's name does not say that it holds a key field, as the voice page does.
-const CLEARED_SETTINGS: &[&str] = &["appearance", "general", "notifications"];
+/// The settings pages an offer may name, each as its whole path. Any other page under settings refuses
+/// until someone has read it and added it. A page's name does not say what it holds: the voice page has a
+/// key field, and general shows the voice page in one of its tabs.
+const CLEARED_SETTINGS: &[&str] = &["settings/appearance"];
 
 /// What a route or frame id turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,11 +292,7 @@ pub(super) fn classify(raw: &str) -> SurfaceId {
 }
 
 fn is_uncleared_settings(plain: &str) -> bool {
-    let mut parts = plain.split('/');
-    parts.next() == Some("settings")
-        && !parts
-            .next()
-            .is_some_and(|page| CLEARED_SETTINGS.contains(&page))
+    plain.split('/').next() == Some("settings") && !CLEARED_SETTINGS.contains(&plain)
 }
 
 /// Undoes one layer of percent-encoding; a malformed escape stays, and makes the id unreadable.
@@ -337,6 +338,7 @@ fn words(text: &str) -> Vec<String> {
     while let Some(c) = rest.next() {
         let starts_word = c.is_ascii_uppercase()
             && (before.is_ascii_lowercase()
+                || before.is_ascii_digit()
                 || (before.is_ascii_uppercase()
                     && rest.peek().is_some_and(char::is_ascii_lowercase)));
         if !c.is_ascii_alphanumeric() || starts_word {

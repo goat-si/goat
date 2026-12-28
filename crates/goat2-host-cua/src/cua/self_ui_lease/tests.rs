@@ -300,9 +300,9 @@ fn a_valid_lease_covers_only_the_window_thread_routes_and_frames_it_names() {
         "a window that is not GOAT's"
     );
 
-    setup.windows.show("settings/general", &[FRAME]);
+    setup.windows.show("threads", &[FRAME]);
     assert_eq!(setup.click(at(1)), Some(Err(SelfUiRefusal::NotOffered)));
-    setup.windows.show("settings/appearance/fonts", &[FRAME]);
+    setup.windows.show("threads/list", &[FRAME]);
     assert_eq!(
         setup.click(at(1)),
         Some(Err(SelfUiRefusal::NotOffered)),
@@ -375,6 +375,11 @@ fn a_zone_is_recognised_however_its_id_is_spelled() {
         ("full_access", SelfUiZone::PermissionEscalation),
         ("needsYou", SelfUiZone::ApprovalsAndLeases),
         ("OTPInput", SelfUiZone::AuthAndCredentials),
+        ("step2Otp", SelfUiZone::AuthAndCredentials),
+        ("enable2FA", SelfUiZone::AuthAndCredentials),
+        ("tab1Mcp", SelfUiZone::CodeExecutionAndTerminals),
+        ("panel2Lease", SelfUiZone::ApprovalsAndLeases),
+        ("Step2Token", SelfUiZone::SecretsAndVault),
         ("MFASetup", SelfUiZone::AuthAndCredentials),
         ("SASVerify", SelfUiZone::TrustRootsAndPairing),
         ("dialogMCP", SelfUiZone::CodeExecutionAndTerminals),
@@ -739,7 +744,7 @@ fn only_the_accepted_offer_becomes_a_lease_and_only_once() {
         |o| o.window.window_id += 1,
         |o| o.lasts += Duration::from_millis(1),
         |o| {
-            o.routes.insert("settings/general".into());
+            o.routes.insert("threads".into());
         },
         |o| {
             let frames = std::mem::take(&mut o.frames);
@@ -819,8 +824,8 @@ fn a_lease_changed_after_it_was_given_refuses() {
     setup.boundary.state().leases[0]
         .offer
         .routes
-        .insert("settings/general".into());
-    setup.windows.show("settings/general", &[FRAME]);
+        .insert("threads".into());
+    setup.windows.show("threads", &[FRAME]);
     assert_eq!(setup.click(at(1)), Some(Err(SelfUiRefusal::OfferMismatch)));
 }
 
@@ -904,6 +909,9 @@ fn every_settings_page_is_in_a_zone_cleared_or_refused() {
         ("storage", DestructiveAndAudit),
         ("telegram", SecretsAndVault),
         ("vault", SecretsAndVault),
+        ("voice", SecretsAndVault),
+        ("general/voice", SecretsAndVault),
+        ("general/shortcuts", OsEscapeAndShortcuts),
     ] {
         assert_eq!(
             classify(&format!("/settings/{page}")),
@@ -911,21 +919,24 @@ fn every_settings_page_is_in_a_zone_cleared_or_refused() {
             "{page}"
         );
     }
-    for page in ["appearance", "general", "notifications"] {
-        let id = format!("settings/{page}");
-        assert_eq!(classify(&format!("/{id}")), SurfaceId::Plain(id));
-    }
-    // Voice holds an API key field, memory is a tab of the storage page.
+    assert_eq!(
+        classify("/settings/appearance"),
+        SurfaceId::Plain("settings/appearance".into())
+    );
+    // General shows the shortcuts and voice pages in a tab, memory is a tab of the storage page.
     for page in [
         "",
         "/",
+        "/appearance/fonts",
         "/browser",
         "/control",
+        "/general",
+        "/general/general",
         "/memory",
+        "/notifications",
         "/projects-git",
         "/routines",
         "/snap-shot",
-        "/voice",
         "/new-page",
     ] {
         assert_eq!(
@@ -1024,4 +1035,39 @@ fn an_offer_made_during_a_revocation_is_dropped() {
         );
         assert_eq!(offer, Err(SelfUiGrantError::Revoked));
     }
+}
+
+/// Two offers prepared at once: the one that read the clock first must not drop the other.
+#[test]
+fn an_earlier_clock_reading_keeps_the_other_waiting_offer() {
+    let setup = Setup::on();
+    let prepare = |offer: &str, now| {
+        setup.windows.change(|surface| {
+            surface.role = SelfUiWindowRole::LeaseIsolated {
+                offer_id: offer.to_owned(),
+            };
+        });
+        setup.boundary.prepare_offer(
+            offer,
+            &thread(),
+            WINDOW,
+            &[ROUTE],
+            &[],
+            Duration::from_secs(60),
+            now,
+        )
+    };
+    let first = prepare("offer-1", at(5)).unwrap();
+    prepare("offer-2", at(4)).unwrap();
+    setup.windows.change(|surface| {
+        surface.role = SelfUiWindowRole::LeaseIsolated {
+            offer_id: "offer-1".into(),
+        };
+    });
+    assert!(
+        setup
+            .boundary
+            .grant("offer-1", &first.hash(), at(6))
+            .is_ok()
+    );
 }

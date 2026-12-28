@@ -212,6 +212,8 @@ async fn a_refused_bind_is_goats_only_when_goat_was_named() {
         (json!({"windowId": 7, "bundleId": "/opt/goat/goat2-host"}), false),
         (json!({"windowId": 7, "bundleId": "com.trycua.driver"}), false),
         (json!({"windowId": 7, "name": "System Settings"}), false),
+        (json!({"windowId": 7, "name": "GOAT 2 Host"}), false),
+        (json!({"windowId": 7, "name": ""}), true),
         (json!({"bundleId": "si.goat.goat2"}), false),
     ] {
         let error = engine

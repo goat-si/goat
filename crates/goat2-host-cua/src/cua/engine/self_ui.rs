@@ -83,12 +83,10 @@ impl CuaAppEngine {
         let named_goat = match bundle {
             Some(bundle) => is_goat_window_app(bundle),
             // Without a bundle id the name chose the app, and without a name the window did.
-            None => match args.get("name") {
-                None | Some(Value::Null) => true,
-                Some(name) => name
-                    .as_str()
-                    .is_some_and(|name| name.trim().to_lowercase().starts_with("goat 2")),
-            },
+            None => args
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| name.is_empty() || is_goat_window_name(name)),
         };
         let window_id = match hint {
             Some(hint) => hint.window_id.parse().ok(),
@@ -99,6 +97,13 @@ impl CuaAppEngine {
         };
         window_id.filter(|id| named_goat && *id > 0)
     }
+}
+
+/// The names GOAT's desktop app is listed under.
+fn is_goat_window_name(name: &str) -> bool {
+    ["GOAT 2", "GOAT 2 (Dev)", "GOAT 2 (Nightly)"]
+        .iter()
+        .any(|known| name.trim().eq_ignore_ascii_case(known))
 }
 
 fn refused(refusal: SelfUiRefusal) -> AppError {
