@@ -162,4 +162,12 @@ struct AsideUxParityTests {
         #expect(sourceAria.contains("OpenCodex"))
         #expect(sourceAria != "Aside source: OpenCodex")
     }
+
+    @Test("The remaining percent of a source reads right in all 9 locales", arguments: [
+        ("en", "82% left"), ("ko", "82% 남음"), ("ja", "残り82%"), ("zh", "剩余 82%"), ("es", "Queda 82%"),
+        ("fr", "82% restants"), ("de", "82% übrig"), ("pt-BR", "82% restantes"), ("ru", "Осталось 82%"),
+    ])
+    func percentLeftIsLocalized(locale: String, expected: String) {
+        #expect(ComposerPickerL10n.percentLeft(82, Locale(identifier: locale)) == expected)
+    }
 }
