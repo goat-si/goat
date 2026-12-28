@@ -28,17 +28,17 @@ export function unreachableText(computer: RoutineComputer): string {
   );
 }
 
+/** What the page says when this computer's own host is too old to ask `name`. */
+export const homeOutdatedText = (name: string): string => webT("settings.routines.computers.homeOutdated", { machine: name });
+
 /** The client that reaches one computer's routines. */
 export function computerRoutinesClient(client: HostClient, computer: RoutineComputer): HostClient {
   return computer.isLocal ? client : remoteRoutinesClient(client, computer.ref);
 }
 
-function withinAnswerTime(asked: Promise<RoutinesListResult>, computer: RoutineComputer): Promise<RoutinesListResult> {
+function withinAnswerTime<T>(asked: Promise<T>, late: () => T): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => resolve({ ok: false, kind: "error", message: webT("settings.routines.computers.noAnswer", { machine: computer.name }) }),
-      COMPUTER_ANSWER_MS,
-    );
+    const timer = setTimeout(() => resolve(late()), COMPUTER_ANSWER_MS);
     asked.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
@@ -47,14 +47,16 @@ function withinAnswerTime(asked: Promise<RoutinesListResult>, computer: RoutineC
 export async function readComputerRoutines(client: HostClient, computer: RoutineComputer): Promise<RoutinesListResult> {
   if (!computer.online) return { ok: false, kind: "disconnected", message: unreachableText(computer) };
   const asked = createHostRoutinesStore(computerRoutinesClient(client, computer)).listRoutines();
-  return computer.isLocal ? asked : withinAnswerTime(asked, computer);
+  return computer.isLocal ? asked : withinAnswerTime<RoutinesListResult>(asked, () => (
+    { ok: false, kind: "error", message: webT("settings.routines.computers.noAnswer", { machine: computer.name }) }
+  ));
 }
 
 async function readBots(client: HostClient, computer: RoutineComputer): Promise<readonly RoutineBotOption[] | null> {
   if (computer.isLocal) return null;
   if (!computer.online) return [];
   // Without its bots a routine still shows; its owner then reads as another thread.
-  const result = await client.command({ type: "list_bots", machine: computer.ref }).catch(() => null);
+  const result = await withinAnswerTime(client.command({ type: "list_bots", machine: computer.ref }).catch(() => null), () => null);
   const bots = result?.ok ? result.value?.bots ?? [] : [];
   return routineBotOptions(Object.fromEntries(bots.map((bot) => [bot.botId, bot])));
 }

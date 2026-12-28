@@ -316,7 +316,8 @@ export function RoutineRowCard({
             label={copy.toggleLabel(routine.title)}
             onChange={(next) => void handleToggle(next)}
           />
-          {routine.schedule.type === "app_event" ? (
+          {/* Another computer's attempts are read there: that command does not cross. */}
+          {routine.schedule.type === "app_event" && routine.computer?.isLocal !== false ? (
             <button type="button" data-app-event-attempts-open="" disabled={busy} onClick={() => void openAttempts()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
               {attemptsOpening ? copy.appEvent.attemptsLoading : copy.appEvent.attemptsButton}
             </button>

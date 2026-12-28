@@ -586,7 +586,7 @@ function RoutinesSettingsView({
             {routines.length === 0 ? (
               <section data-routines-empty-page="" style={{ ...CARD_STYLE, padding: "24px 20px", gap: 16 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={text(15, INK, 600)}>{routinesEmptyTitle(scope, webT) ?? copy.emptyTitle}</div>
+                  <div style={text(15, INK, 600)}>{routinesEmptyTitle(scope, computers, webT) ?? copy.emptyTitle}</div>
                   <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{remoteOnly ? webT("settings.routines.computers.emptyBody") : copy.emptyBody}</p>
                 </div>
                 {scope ? <ElsewhereList elsewhere={elsewhere} onSelect={scope.select} /> : null}

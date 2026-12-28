@@ -4,13 +4,15 @@
 // older computer that says so instead of looking empty.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, FleetSnapshot, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "../../host/client.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../host/transport.ts";
 import { RoutinesMode } from "./RoutinesMode.tsx";
+import { routineDraftThread } from "./botOptions.ts";
+import { COMPUTER_ANSWER_MS } from "./computerRoutines.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia ??= ((query: string) => ({
@@ -37,6 +39,8 @@ interface World {
   /** Computer B runs an older GOAT 2. */
   readonly bOutdated?: boolean;
   readonly bots?: readonly Record<string, unknown>[];
+  /** Computer B lists its routines but never its bots. */
+  readonly botsNeverAnswer?: boolean;
 }
 
 function makeHost(world: World) {
@@ -80,7 +84,7 @@ function makeHost(world: World) {
       const found = tasks.find((item) => item.scheduledTaskId === frame.scheduledTaskId);
       switch (frame.type) {
         case "list_scheduled_tasks": return ok({ scheduledTasks: tasks });
-        case "list_bots": return ok({ bots: node === B.nodeId ? world.bots ?? [] : [] });
+        case "list_bots": return world.botsNeverAnswer ? undefined : ok({ bots: node === B.nodeId ? world.bots ?? [] : [] });
         case "update_scheduled_task": {
           if (!found) return fail("scheduled_task_not_found", "not found on " + node);
           Object.assign(found, { enabled: (frame as { enabled?: boolean }).enabled ?? found.enabled });
@@ -171,10 +175,24 @@ describe("Routines computer picker", () => {
   });
 
   it("stays out of the way with a home host that cannot reach routines on other computers", async () => {
-    const page = await open({ remoteRoutines: false, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    const page = await open({ remoteRoutines: false, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } });
     expect(page.q("[data-settings-scope-trigger]")).toBeNull();
     expect(page.main().textContent).toContain("Morning brief");
     expect(page.sent.filter((frame) => frame.machine !== undefined)).toEqual([]);
+  });
+
+  it("never shows this computer's routines in place of a chosen one that the home host cannot reach", async () => {
+    const page = await open({ remoteRoutines: false, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    expect(page.selected()).toBe("node-b");
+    expect(page.q("[data-settings-scope-trigger]")?.textContent).toContain("Computer B");
+    expect(page.main().textContent).toContain("This computer runs an older GOAT 2. Update it to see the routines on Computer B.");
+    expect(page.container.textContent).not.toContain("Morning brief");
+    expect(page.container.textContent).not.toContain("No routines on");
+    expect(page.q("[data-routine-row]")).toBeNull();
+    expect(page.sent.filter((frame) => frame.type.endsWith("_scheduled_task") || frame.type === "list_scheduled_tasks")).toEqual([]);
+    await page.click(page.q("[data-settings-scope-trigger]"));
+    await page.click(page.q('[data-settings-scope-option="node-a"]'));
+    expect(page.main().textContent).toContain("Morning brief");
   });
 });
 
@@ -236,6 +254,50 @@ describe("A computer that cannot answer never looks empty", () => {
     const page = await open({ bOutdated: true, tasks: { [A.nodeId]: [], [B.nodeId]: [] } }, B.nodeId);
     expect(page.main().textContent).toContain("Computer B runs an older GOAT 2");
     expect(page.main().textContent).not.toContain("No routines on");
+  });
+
+  it("claims nothing about a computer that did not answer when every other one is empty", async () => {
+    const page = await open({ bState: "offline", tasks: { [A.nodeId]: [], [B.nodeId]: [task("t2", "Nightly build")] } });
+    expect(page.container.textContent).toContain("No routines on the computers that answered");
+    expect(page.container.textContent).not.toContain("No routines on any computer");
+    expect(page.q('[data-routines-unreached="node-b"]')?.textContent).toContain("Computer B is offline");
+    const all = await open({ tasks: { [A.nodeId]: [], [B.nodeId]: [] } });
+    expect(all.main().textContent).toContain("No routines on any computer");
+  });
+
+  it("does not wait longer for a computer's bots than for its routines", async () => {
+    vi.useFakeTimers();
+    try {
+      const page = await open({ botsNeverAnswer: true, tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPUTER_ANSWER_MS); });
+      await settle();
+      expect(page.main().textContent).toContain("Morning brief");
+      expect(page.main().textContent).toContain("Nightly build");
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("What stays on the owning computer", () => {
+  const appEvent = { schedule: { type: "app_event", provider: "github", connectionId: "conn-1", eventType: "issue_opened", config: {}, sameConversation: false } };
+
+  it("offers an app event's attempts only where they can be read", async () => {
+    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Triage here", appEvent)], [B.nodeId]: [task("t2", "Triage there", appEvent)] } });
+    expect(page.q('[data-routines-computer="node-a"] [data-app-event-attempts-open]')).toBeTruthy();
+    expect(page.q('[data-routines-computer="node-b"] [data-routine-row]')).toBeTruthy();
+    expect(page.q('[data-routines-computer="node-b"] [data-app-event-attempts-open]')).toBeNull();
+  });
+});
+
+describe("New routine for a bot", () => {
+  it("finds the bot on its own computer, although every computer has a main bot with the same id", () => {
+    const rows = [
+      { botId: "goat", threadId: "thr_here", card: { machine: undefined } },
+      { botId: "goat", threadId: "thr_there", card: { machine: B } },
+    ] as never;
+    expect(routineDraftThread(rows, "goat", null)).toBe("thr_here");
+    expect(routineDraftThread(rows, "goat", "node-b")).toBe("thr_there");
+    expect(routineDraftThread(rows, "goat", "node-c")).toBeNull();
+    expect(routineDraftThread(rows, null, null)).toBeNull();
   });
 });
 

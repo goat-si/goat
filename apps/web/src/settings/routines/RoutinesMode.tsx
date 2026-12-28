@@ -37,16 +37,19 @@ export function RoutinesMode({ selectedMachineId = null, onSelectMachine, store,
   if (client && waiting && !store && onSelectMachine && selectedMachineId && reachesOthers === null) {
     return <RoutinesScreen key="waiting" {...screen} store={waiting} scope={null} />;
   }
-  if (!client || store || !onSelectMachine || reachesOthers !== true) return <RoutinesScreen {...screen} {...(store ? { store } : {})} scope={null} />;
+  // Without a choice an older host's page is this computer's, as before. A chosen computer stays chosen and says why it cannot show.
+  if (!client || store || !onSelectMachine || (reachesOthers !== true && !selectedMachineId)) {
+    return <RoutinesScreen {...screen} {...(store ? { store } : {})} scope={null} />;
+  }
   return (
     <SettingsScopeProvider pathname={SETTINGS_ROUTINES_PATH} selectedMachineId={selectedMachineId} onSelectMachine={onSelectMachine}>
-      <ScopedRoutinesScreen {...screen} client={client} />
+      <ScopedRoutinesScreen {...screen} client={client} reachesOthers={reachesOthers === true} />
     </SettingsScopeProvider>
   );
 }
 
-function ScopedRoutinesScreen({ client, ...screen }: ScreenProps & { readonly client: HostClient }) {
-  const { store, scope } = useRoutinesScope(client);
+function ScopedRoutinesScreen({ client, reachesOthers, ...screen }: ScreenProps & { readonly client: HostClient; readonly reachesOthers: boolean }) {
+  const { store, scope } = useRoutinesScope(client, reachesOthers);
   // Another choice is another page: no row, notice, search or half-done change of the last one stays.
   return <RoutinesScreen key={scope === null ? "here" : scope.computer?.nodeId ?? "all"} {...screen} {...(store ? { store } : {})} scope={scope} />;
 }

@@ -12,12 +12,16 @@ import { computerRoutinesClient, unreachableText } from "./computerRoutines.ts";
 import type { RoutineComputer, RoutineComputerStatus, RoutineEntry } from "./types.ts";
 import type { RoutinesElsewhere, RoutinesScope } from "./useRoutinesComputers.tsx";
 
-/** The empty list's title with its computer's name; null when the page only knows this computer. */
-export function routinesEmptyTitle(scope: RoutinesScope | null, webT: ReturnType<typeof useWebT>): string | null {
+/** The empty list's title with its computer's name; null when the page only knows this computer. A computer that did not
+ * answer may have routines, so "any computer" is said only when every one answered. */
+export function routinesEmptyTitle(
+  scope: RoutinesScope | null,
+  computers: readonly RoutineComputerStatus[],
+  webT: ReturnType<typeof useWebT>,
+): string | null {
   if (scope === null) return null;
-  return scope.computer
-    ? webT("settings.routines.computers.empty", { machine: scope.computer.name })
-    : webT("settings.routines.computers.emptyAll");
+  if (scope.computer) return webT("settings.routines.computers.empty", { machine: scope.computer.name });
+  return webT(computers.some((item) => item.problem !== null) ? "settings.routines.computers.emptyAnswered" : "settings.routines.computers.emptyAll");
 }
 
 /** Routines by computer, in the order the computers first appear (this one first). */

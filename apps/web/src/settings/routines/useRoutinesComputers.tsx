@@ -5,7 +5,7 @@ import type { HostClient } from "../../host/client.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { SettingsScopeSentence, useSettingsMachineScope } from "../settingsScope.tsx";
 import type { ResolvedSettingsMachineScope } from "../settingsScopeContext.ts";
-import { createComputersRoutinesStore, readComputerRoutines } from "./computerRoutines.ts";
+import { createComputersRoutinesStore, homeOutdatedText, readComputerRoutines } from "./computerRoutines.ts";
 import type { RoutineComputer, RoutinesStorePort } from "./types.ts";
 
 /** The page's view of the choice; null when only this computer's routines can be shown. */
@@ -36,11 +36,12 @@ function shownComputers(scope: ResolvedSettingsMachineScope): readonly RoutineCo
   return scope.kind === "environment" && scope.machine ? [scope.machine] : [];
 }
 
-function storeFor(client: HostClient, scope: ResolvedSettingsMachineScope): RoutinesStorePort {
+function storeFor(client: HostClient, scope: ResolvedSettingsMachineScope, reachesOthers: boolean): RoutinesStorePort {
   if (scope.kind === "loading") return waitingRoutinesStore(client);
-  if (scope.kind === "unavailable") {
-    return { ...waitingRoutinesStore(client), listRoutines: () => Promise.resolve({ ok: false, kind: "unavailable", message: scope.message }) };
-  }
+  const unavailable = (message: string): RoutinesStorePort =>
+    ({ ...waitingRoutinesStore(client), listRoutines: () => Promise.resolve({ ok: false, kind: "unavailable", message }) });
+  if (scope.kind === "unavailable") return unavailable(scope.message);
+  if (!reachesOthers) return unavailable(homeOutdatedText(scope.label));
   return createComputersRoutinesStore(client, shownComputers(scope));
 }
 
@@ -48,17 +49,22 @@ function storeFor(client: HostClient, scope: ResolvedSettingsMachineScope): Rout
 const scopeSignature = (scope: ResolvedSettingsMachineScope): string =>
   [scope.kind, ...shownComputers(scope).map((computer) => [computer.nodeId, computer.name, computer.state].join(" "))].join("|");
 
-export function useRoutinesScope(client: HostClient): { readonly store: RoutinesStorePort | null; readonly scope: RoutinesScope | null } {
+/** `reachesOthers` false: this computer's older host cannot ask the chosen one, so the page says that and keeps the
+ * choice; showing this computer's routines under another one's name would let a click change the wrong ones. */
+export function useRoutinesScope(
+  client: HostClient,
+  reachesOthers: boolean,
+): { readonly store: RoutinesStorePort | null; readonly scope: RoutinesScope | null } {
   const ctx = useSettingsMachineScope()!;
-  const signature = scopeSignature(ctx.scope);
-  const [bound, setBound] = useState(() => ({ client, signature, store: storeFor(client, ctx.scope) }));
+  const signature = scopeSignature(ctx.scope) + (reachesOthers ? "" : "|here only");
+  const [bound, setBound] = useState(() => ({ client, signature, store: storeFor(client, ctx.scope, reachesOthers) }));
   let active = bound;
   if (bound.client !== client || bound.signature !== signature) {
-    active = { client, signature, store: storeFor(client, ctx.scope) };
+    active = { client, signature, store: storeFor(client, ctx.scope, reachesOthers) };
     setBound(active);
   }
-  // One computer in the fleet, and it is this one: the page as it always was.
-  const onlyHere = ctx.scope.kind === "environment" && ctx.scope.isLocal && !ctx.visible;
+  // One computer in the fleet, or the only one an older host can ask, and it is this one: the page as it always was.
+  const onlyHere = ctx.scope.kind === "environment" && ctx.scope.isLocal && (!ctx.visible || !reachesOthers);
   if (onlyHere) return { store: null, scope: null };
   return {
     store: active.store,

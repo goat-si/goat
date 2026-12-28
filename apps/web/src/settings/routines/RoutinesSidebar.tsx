@@ -338,7 +338,9 @@ export function RoutinesSidebar({
             </div>
           ) : routines.length === 0 ? (
             <div data-routines-sidebar-empty="" className="rt-sb-state-box">
-              <p className="rt-sb-state-text">{routinesEmptyTitle(scope, webT) ?? webT("routines.sidebar.emptyTitle")}</p>
+              <p className="rt-sb-state-text">
+                {routinesEmptyTitle(scope, loadState.kind === "ready" ? loadState.computers ?? [] : [], webT) ?? webT("routines.sidebar.emptyTitle")}
+              </p>
               {!createOpen ? (
                 <button
                   type="button"
