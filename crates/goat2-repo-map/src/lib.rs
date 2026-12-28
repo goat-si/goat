@@ -51,7 +51,8 @@ pub const MAX_FILES_LIMIT: u32 = 1000;
 pub const MAX_FOCUS_ENTRIES: usize = 64;
 /// Longest accepted `path` or focus entry, in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
-/// Most files one map reads; a larger tree answers `scan_truncated` and keeps a share of every folder.
+/// Most files one map reads; a larger tree answers `scan_truncated`, its files taken from the
+/// folders in turn.
 pub const MAX_SCAN_FILES: usize = 20_000;
 /// Files above this size are skipped as generated or data.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;

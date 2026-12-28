@@ -126,14 +126,17 @@ The steps:
    - `sqrt(uses)` split over the definers it can mean, with member accesses at a tenth;
    - the rarity of what is meant, `ln(files / files linking to it)`;
    - x10 for a focus identifier and x10 for a long compound name;
-   - x0.1 for `_private` names;
+   - x0.1 for `_private` names, standard library names (`Copy`, `setTimeout`) and names defined in
+     more than five files;
    - x50 from a focus file.
 
-   Names defined in more than 50 files (`new`, `default`) link nothing. The teleport vector favours
-   focus files and files that define, or are named after, a focus identifier. Each file's rank is
-   then spread over the definitions it uses. Test files rank at a tenth. Because the voters of one
-   meaning weigh all its defining files equally, each iteration runs over names: the cost is uses
-   plus definitions, not their product.
+   Names defined in more than 50 files (`new`, `default`) link nothing. Both counts include every
+   language, so a common word stays common in a language that rarely declares it. The teleport
+   vector favours focus files and files that define, or are named after, a focus identifier. Each
+   file's rank is then spread over the definitions it uses. Test files rank at a tenth. Each thing a
+   name can mean (its top-level definitions, one container's member, or any of them for `x.name`) is
+   a symbol, and a voter weighs all files defining a symbol equally, so each iteration runs over
+   symbols: the cost is uses plus definitions, not their product.
 4. **Pack** by binary search over the ranked order. The rendering only grows as items are added,
    so the largest prefix whose estimate (characters / 4, rounded up) fits the budget is taken.
 

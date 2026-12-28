@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 
 use crate::lang::Lang;
 use crate::rank::is_test_path;
@@ -25,7 +25,7 @@ pub(crate) struct Candidate {
 }
 
 /// File modification time (ns since the epoch) and size: a changed file gets a new stamp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Stamp {
     pub(crate) mtime_ns: u64,
     pub(crate) size: u64,
@@ -150,13 +150,9 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
             }
             !filter_deny(entry.path(), is_dir)
         });
-    let mut out = Vec::new();
-    let mut unvisited = false;
-    for (visited, entry) in builder.build().enumerate() {
-        if visited >= MAX_VISITED_ENTRIES {
-            unvisited = true;
-            break;
-        }
+    let mut found = Vec::new();
+    let mut entries = builder.build();
+    for entry in entries.by_ref().take(MAX_VISITED_ENTRIES) {
         let Ok(entry) = entry else {
             continue;
         };
@@ -174,53 +170,56 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
         if entry.depth() == 0 && deny(path, false) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            Some((meta.dev(), meta.ino()))
-        };
-        #[cfg(not(unix))]
-        let identity = None;
-        out.push(Candidate {
+        let candidate = Candidate {
             abs: path.to_path_buf(),
             rel: rel_string(rel),
             lang,
-            stamp: Stamp {
-                mtime_ns,
-                size: meta.len(),
-            },
-            identity,
-        });
+            stamp: Stamp::default(),
+            identity: None,
+        };
+        found.push((candidate, entry));
     }
-    let cut = fair_cut(&mut out, MAX_SCAN_FILES);
-    (out, cut || unvisited)
+    let cut = fair_cut(&mut found, MAX_SCAN_FILES);
+    let out = found.into_iter().filter_map(|(c, entry)| stamp(c, &entry));
+    (out.collect(), cut || entries.next().is_some())
+}
+
+/// Adds the size, modification time and identity of a file the map keeps; `None` drops one that
+/// is gone or over [MAX_FILE_BYTES]. `DirEntry::metadata` follows no link and, on Windows, comes
+/// with the directory listing.
+fn stamp(mut c: Candidate, entry: &DirEntry) -> Option<Candidate> {
+    let meta = entry.metadata().ok()?;
+    c.stamp = Stamp {
+        mtime_ns: meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
+        size: meta.len(),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        c.identity = Some((meta.dev(), meta.ino()));
+    }
+    (meta.len() <= MAX_FILE_BYTES).then_some(c)
 }
 
 /// Cuts `files` (in name order) to `cap`, so no folder is lost for sorting last: code goes before
 /// tests and tests before Markdown, and within each the first file of every folder goes before any
 /// folder's second. The kept files stay in that order, so a later cap drops the same ones first.
-fn fair_cut(files: &mut Vec<Candidate>, cap: usize) -> bool {
+fn fair_cut<T>(files: &mut Vec<(Candidate, T)>, cap: usize) -> bool {
     if files.len() <= cap {
         return false;
     }
     let mut turns: HashMap<(u8, String), usize> = HashMap::new();
-    let mut keyed: Vec<((u8, usize), Candidate)> = files
+    let mut keyed: Vec<((u8, usize), (Candidate, T))> = files
         .drain(..)
-        .map(|c| {
+        .map(|file| {
+            let c = &file.0;
             let class = match c.lang {
                 Lang::Markdown => 2,
                 _ => u8::from(is_test_path(&c.rel)),
@@ -228,11 +227,11 @@ fn fair_cut(files: &mut Vec<Candidate>, cap: usize) -> bool {
             let folder = c.rel.rsplit_once('/').map_or("", |(folder, _)| folder);
             let turn = turns.entry((class, folder.to_owned())).or_default();
             *turn += 1;
-            ((class, *turn), c)
+            ((class, *turn), file)
         })
         .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.rel.cmp(&b.1.rel)));
-    files.extend(keyed.into_iter().take(cap).map(|(_, c)| c));
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.rel.cmp(&b.1.0.rel)));
+    files.extend(keyed.into_iter().take(cap).map(|(_, file)| file));
     true
 }
 
@@ -285,7 +284,7 @@ mod tests {
     #[test]
     fn the_file_cap_takes_turns_between_folders_code_first() {
         let cut = |cap: usize| {
-            let mut files: Vec<Candidate> = [
+            let mut files: Vec<(Candidate, ())> = [
                 "a/1.rs",
                 "a/2.rs",
                 "a/3.rs",
@@ -299,15 +298,13 @@ mod tests {
                 abs: rel.into(),
                 rel: rel.into(),
                 lang: Lang::of(Path::new(rel)).unwrap(),
-                stamp: Stamp {
-                    mtime_ns: 0,
-                    size: 0,
-                },
+                stamp: Stamp::default(),
                 identity: None,
             })
+            .map(|c| (c, ()))
             .to_vec();
             let truncated = fair_cut(&mut files, cap);
-            let rels: Vec<String> = files.into_iter().map(|c| c.rel).collect();
+            let rels: Vec<String> = files.into_iter().map(|(c, ())| c.rel).collect();
             (truncated, rels.join(" "))
         };
         assert_eq!(cut(4), (true, "a/1.rs b/1.rs c/1.ts a/2.rs".into()));
