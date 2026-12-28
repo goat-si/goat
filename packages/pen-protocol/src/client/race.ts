@@ -874,7 +874,7 @@ async function pingRace(
     const without = (list: ReadonlyArray<string>) => list.filter((relay) => relay !== winner.relay);
     const rest = {
       primary: without(relays.primary),
-      // A standby relay gets one dial a session.
+      // A standby relay that failed is not asked again; one that only lost to the winner is.
       standby: without(relays.standby).filter((relay) => !context.failed.has(relay)),
     };
     if (isClose(error) === 4404) {

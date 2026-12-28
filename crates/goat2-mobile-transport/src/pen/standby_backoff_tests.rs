@@ -200,6 +200,28 @@ fn a_machine_reached_before_the_file_was_read_stays_forgotten() {
     assert!(!dir.path().join(STANDBY_OFFLINE_FILE).exists());
 }
 
+#[test]
+fn a_dial_under_way_when_the_file_is_read_goes_on_under_the_saved_wait() {
+    let (wall, dir) = (Wall::new(), tempfile::tempdir().unwrap());
+    for wait in [60, 120] {
+        offline(&wall.app(&dir), "p");
+        wall.advance(Duration::from_secs(wait));
+    }
+    offline(&wall.app(&dir), "p");
+    let b = StandbyBackoff::new(wall.clock());
+    b.expect_store();
+    let early = b.dial("p");
+    assert!(!early.loaded().is_canceled());
+    assert!(early.start(true), "nothing is known yet");
+    b.attach(Arc::new(StandbyFile::new(
+        dir.path().join(STANDBY_OFFLINE_FILE),
+    )));
+    assert!(b.dial("p").loaded().is_canceled());
+    assert!(!b.dial("p").start(true));
+    early.offline();
+    assert_eq!(b.wait_left("p"), 4 * STANDBY_FIRST_WAIT, "not started over");
+}
+
 /// The apps open the direct address file before they dial. That alone keeps the waits between runs.
 #[test]
 fn opening_the_direct_address_file_loads_the_waits_and_forgetting_a_machine_drops_its_own() {

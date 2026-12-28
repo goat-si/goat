@@ -2,6 +2,7 @@
 //! start, its later relays after the first one's, fallback relays after both, and standby relays once every primary relay
 //! failed or stayed silent for [`STANDBY_PRIMARY_FAILOVER_TIMEOUT`].
 
+use crate::pen::direct_hints::LOAD_WAIT;
 use crate::pen::pathrace::{
     CandidateKind, RaceCandidate, STANDBY_PRIMARY_FAILOVER_TIMEOUT, fallback_head_start,
     primary_head_start,
@@ -148,6 +149,8 @@ impl Turns {
             self.pause(self.head_start, no_direct).await;
             self.pause(STANDBY_PRIMARY_FAILOVER_TIMEOUT, &self.primaries.all_failed)
                 .await;
+            // Right after the app started the saved waits may still be on their way.
+            self.pause(LOAD_WAIT, &standby.loaded()).await;
             if self.is_decided() {
                 return Turn::Over;
             }

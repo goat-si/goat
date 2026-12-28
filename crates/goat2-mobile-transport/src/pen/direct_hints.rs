@@ -560,12 +560,13 @@ impl DirectHintStore {
         });
         if let Some(path) = inner.cfg.path.clone() {
             let loader = inner.clone();
+            DialPolicy::process().standby().expect_store();
             std::thread::spawn(move || {
                 // A load that panics must never leave the store loading forever or unwind out of the thread: it
                 // merges nothing, so the store starts empty and still honors every fence and write.
                 let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // The standby waits live beside this file and are read first: a dial waits for its hints, so it
-                    // finds both.
+                    // The standby waits live beside this file and are read first. A dial that needs
+                    // them waits for a moment.
                     let standby = path.with_file_name(STANDBY_OFFLINE_FILE);
                     DialPolicy::process()
                         .standby()

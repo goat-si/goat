@@ -10,6 +10,7 @@
 
 use super::direct_hints::write_file;
 use super::offline_memory::OFFLINE_MAX_WAIT;
+use crate::svc::Cancel;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -117,6 +118,8 @@ struct State {
     waits: BTreeMap<String, Wait>,
     epochs: u64,
     store: Option<Arc<dyn StandbyStore>>,
+    /// Set while a store is being read, and cancelled once its waits are here.
+    loading: Option<Cancel>,
     /// Machines reached before a store was attached: its older waits for them are void.
     reached: BTreeSet<String>,
     /// Every machine was forgotten before a store was attached.
@@ -211,8 +214,13 @@ impl StandbyBackoff {
         (st, now)
     }
 
-    /// Takes over the waits `store` holds and saves every later change there. A machine this process already knows
-    /// about keeps what it knows.
+    /// Announces that a store is being read for [`Self::attach`], so a dial can wait for it.
+    pub fn expect_store(&self) {
+        self.settled().0.loading.get_or_insert_with(Cancel::new);
+    }
+
+    /// Takes over the waits `store` holds and saves every later change there. A wait this process started itself stays,
+    /// and a dial that began before the store was read goes on under the saved wait.
     pub fn attach(&self, store: Arc<dyn StandbyStore>) {
         let mut saved = store.load();
         let (mut st, now) = self.settled();
@@ -226,15 +234,24 @@ impl StandbyBackoff {
             || st.waits.values().any(|w| w.secs > 0)
             || saved.iter().any(|e| reached.contains(&e.peer));
         for e in saved.into_iter().take(STANDBY_MAX_PEERS) {
-            if e.peer.is_empty() || reached.contains(&e.peer) || st.waits.contains_key(&e.peer) {
+            if e.peer.is_empty() || reached.contains(&e.peer) {
                 continue;
             }
             let secs = e
                 .wait_secs
                 .clamp(STANDBY_FIRST_WAIT.as_secs(), STANDBY_MAX_WAIT.as_secs());
-            st.insert(&e.peer, secs, e.next_allowed_unix_secs);
+            match st.waits.get_mut(&e.peer) {
+                Some(w) if w.secs > 0 => {}
+                Some(w) => (w.secs, w.until) = (secs, e.next_allowed_unix_secs),
+                None => {
+                    st.insert(&e.peer, secs, e.next_allowed_unix_secs);
+                }
+            }
         }
         st.settle(now);
+        if let Some(loading) = st.loading.take() {
+            loading.cancel();
+        }
     }
 
     /// Starts one dial to `peer`.
@@ -294,6 +311,15 @@ impl StandbyDial {
         self.epoch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Cancelled once no store is being read.
+    pub fn loaded(&self) -> Cancel {
+        self.of.settled().0.loading.clone().unwrap_or_else(|| {
+            let loaded = Cancel::new();
+            loaded.cancel();
+            loaded
+        })
     }
 
     /// Whether this dial may go to a standby relay now. `primary_offline` is whether a primary relay answered 4404. A yes

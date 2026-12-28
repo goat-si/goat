@@ -245,6 +245,23 @@ it("ping race: the race after a lost winner does not wait again for primaries th
   expect((await t.result).relay).toBe(S);
 });
 
+it("ping race: a standby relay that lost to a primary takes over when the primary's handshake fails", async () => {
+  const p = browser(RACES[1].session);
+  const t = p.open();
+  p.clock.advance(3_500);
+  const [primary, standby] = [t.fake.socketFor(P), t.fake.socketFor(S)];
+  standby.open();
+  await standby.whenSent(1);
+  primary.open();
+  await primary.whenSent(1);
+  primary.receive("pong");
+  await standby.whenClosed();
+  await primary.whenSent(2);
+  primary.remoteClose(4429);
+  await answer(await t.fake.whenSocket(3), "ping", Kind.Join);
+  expect((await t.result).relay).toBe(S);
+});
+
 /** One session to a node that is off: every relay dialed answers 4404. Whether that reached the standby relay. */
 async function seekNode(p: ReturnType<typeof browser>, overrides: Partial<SessionOptions> = {}) {
   const t = p.open(overrides);

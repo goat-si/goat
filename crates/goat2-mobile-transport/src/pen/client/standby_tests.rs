@@ -5,11 +5,13 @@ use super::outer::start_outer_link;
 use super::*;
 use crate::liveness::Liveness;
 use crate::pen::dial_policy::DialPolicy;
+use crate::pen::direct_hints::LOAD_WAIT;
 use crate::pen::identity::PenIdentity;
 use crate::pen::noise::ResponderHandshake;
 use crate::pen::pathrace::{RelayWinnerCache, STANDBY_PRIMARY_FAILOVER_TIMEOUT};
 use crate::pen::standby_backoff::{
-    STANDBY_FIRST_WAIT, STANDBY_OUTAGE_WAIT, StandbyBackoff, StandbyFile,
+    STANDBY_FIRST_WAIT, STANDBY_OUTAGE_WAIT, StandbyBackoff, StandbyEntry, StandbyFile,
+    StandbyStore,
 };
 use crate::pen::wire::relay_key;
 use futures_util::{SinkExt, StreamExt};
@@ -338,6 +340,37 @@ async fn a_primary_4404_does_not_wake_the_standby_during_its_wait_even_after_a_r
     let from = w.mark().await;
     w.dial(&[P, S]).await.unwrap_err();
     assert_eq!(w.dials(S, from).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_right_after_the_start_waits_for_the_saved_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = || Arc::new(StandbyFile::new(dir.path().join("standby.json")));
+    let off = Path::Close(close_code::OFFLINE);
+    let w = World::new(&[(P, off), (S, off)]);
+    let node = w.node.node_id();
+    let entry = StandbyEntry {
+        peer: node,
+        wait_secs: 3600,
+        next_allowed_unix_secs: 1_003_600,
+    };
+    assert!(file().save(&[entry]));
+    w.policy.standby().expect_store();
+    let load = async {
+        // discipline-allow: test-fixed-sleep tokio's paused clock, which moves by itself while every task waits
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.policy.standby().attach(file());
+    };
+    let relays = [P, S];
+    let (dialed, ()) = tokio::join!(w.dial(&relays), load);
+    assert!(matches!(dialed, Err(PenClientError::Offline)));
+    assert!(w.dials(S, NOW).is_empty());
+
+    // A file that never arrives holds a standby dial for a moment only.
+    let w = World::new(&[(P, off), (S, Path::Answer(NOW))]);
+    w.policy.standby().expect_store();
+    assert_eq!(w.dial(&relays).await.unwrap(), S);
+    assert_eq!(w.dials(S, NOW), [LOAD_WAIT]);
 }
 
 #[tokio::test(start_paused = true)]
