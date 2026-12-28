@@ -76,6 +76,8 @@ pub async fn answers(client: &mut TestClient, ids: &[u64]) -> (Vec<(u64, String)
 pub const UNKNOWN: &str = "unknown";
 /// A status in which the scripted Remote Control opens no session: the account has no plan for it.
 pub const NO_PLAN: &str = "no plan";
+/// A status in which it takes updates, and no answer to them arrives.
+pub const LOSES_ANSWERS: &str = "loses answers";
 
 /// A Remote Control whose WebSocket the test plays.
 pub struct Remote {
@@ -121,7 +123,8 @@ impl Remote {
                     if name == "sessions.update" {
                         let _ = held.wait_for(|held| !held).await;
                     }
-                    if name == "sessions.get" && session["status"] == UNKNOWN {
+                    let lost = name == "sessions.update" && session["status"] == LOSES_ANSWERS;
+                    if lost || name == "sessions.get" && session["status"] == UNKNOWN {
                         return (StatusCode::BAD_GATEWAY, Json(json!({})));
                     }
                     if name == "sessions.create" && session["status"] == NO_PLAN {
@@ -246,6 +249,18 @@ impl Remote {
 
     pub fn called(&self, name: &str) -> usize {
         self.bodies(name).len()
+    }
+
+    /// Waits until this procedure was called so many times.
+    pub async fn receives(&self, name: &str, count: usize) {
+        for _ in 0..1500 {
+            if self.called(name) >= count {
+                return;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll for a call the bridge makes
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{name} was called {} times", self.called(name));
     }
 
     /// What each call of this procedure was sent.

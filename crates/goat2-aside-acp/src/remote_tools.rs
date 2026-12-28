@@ -36,6 +36,9 @@ struct Call {
     due: Option<Instant>,
     /// An approval was open during the call. Its request replaced the name and input the client had.
     asked: bool,
+    /// Its input was still held when the approval opened. The client would show it as the whole command,
+    /// which it may not be, so the client gets it once the call goes on.
+    withheld: bool,
     finished: bool,
 }
 
@@ -108,15 +111,24 @@ impl ToolCalls {
     /// Reports a call that is about to have output.
     pub(crate) fn started(&mut self, id: &str) {
         if let Some(call) = self.calls.iter_mut().find(|call| call.id == id) {
+            call.withheld = false;
             call.report(&self.updates);
         }
     }
 
     /// Aside waits for an answer, which the client asks for next.
     pub(crate) fn suspended(&mut self) {
-        self.report_held();
-        for call in self.calls.iter_mut().filter(|call| !call.finished) {
+        let open = |call: &&mut Call| !call.finished && !call.asked;
+        for call in self.calls.iter_mut().filter(open) {
             call.asked = true;
+            if call.reported.is_none() {
+                let input = call.input.take();
+                call.send(&self.updates);
+                call.withheld = input.is_some();
+                call.input = input;
+            } else {
+                call.report(&self.updates);
+            }
         }
     }
 
@@ -168,7 +180,8 @@ impl Call {
     }
 
     fn report(&mut self, updates: &mpsc::UnboundedSender<Value>) {
-        if !self.finished && self.is_changed() {
+        self.due = None;
+        if !self.finished && !self.withheld && self.is_changed() {
             self.send(updates);
         }
     }
@@ -189,7 +202,6 @@ impl Call {
         }
         let _ = updates.send(update);
         self.reported = Some((self.name.clone(), self.input.clone()));
-        self.due = None;
     }
 }
 
@@ -236,19 +248,89 @@ mod tests {
         assert_eq!(raw_input(&json!({ "id": "t1" })), None);
     }
 
+    fn call(command: &str) -> Value {
+        json!({ "type": "toolCall", "id": "t1", "name": "bash", "arguments": { "command": command } })
+    }
+
+    fn message(command: &str) -> Value {
+        json!({ "content": [call(command)] })
+    }
+
+    /// The kind and command of each update sent so far.
+    fn sent(updates: &mut mpsc::UnboundedReceiver<Value>) -> Vec<(String, Option<String>)> {
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .map(|update| {
+                let command = update.pointer("/rawInput/command").and_then(Value::as_str);
+                let kind = update["sessionUpdate"].as_str().expect("kind").to_owned();
+                (kind, command.map(str::to_owned))
+            })
+            .collect()
+    }
+
+    fn new(command: Option<&str>) -> (String, Option<String>) {
+        ("tool_call".to_owned(), command.map(str::to_owned))
+    }
+
+    fn update(command: &str) -> (String, Option<String>) {
+        ("tool_call_update".to_owned(), Some(command.to_owned()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draft_is_held_until_it_did_not_change_for_a_while() {
+        let (updates, mut seen) = mpsc::unbounded_channel();
+        let mut calls = ToolCalls::new(updates);
+        for command in ["l", "ls", "ls -la"] {
+            calls.draft(&call(command));
+            tokio::time::advance(WHOLE_AFTER / 2).await;
+            calls.report_overdue();
+            assert_eq!(sent(&mut seen), []);
+        }
+        calls.overdue().await;
+        calls.report_overdue();
+        assert_eq!(sent(&mut seen), [new(Some("ls -la"))]);
+    }
+
+    /// A deadline that stays behind would wake the turn again and again.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_is_taken_back_leaves_no_deadline() {
+        let (updates, mut seen) = mpsc::unbounded_channel();
+        let mut calls = ToolCalls::new(updates);
+        calls.committed(&message("a"));
+        calls.draft(&call("b"));
+        calls.committed(&message("a"));
+        assert_eq!(sent(&mut seen), [new(Some("a"))]);
+        let overdue = tokio::time::timeout(WHOLE_AFTER * 4, calls.overdue());
+        assert!(overdue.await.is_err());
+    }
+
+    /// The client shows the input it has as the whole command when it asks.
+    #[test]
+    fn an_approval_does_not_show_an_input_that_may_not_be_whole() {
+        let (updates, mut seen) = mpsc::unbounded_channel();
+        let mut calls = ToolCalls::new(updates);
+        calls.draft(&call("rm -rf /tmp/a"));
+        calls.suspended();
+        assert_eq!(sent(&mut seen), [new(None)]);
+        // The same question can be announced twice.
+        calls.suspended();
+        calls.committed(&message("rm -rf /tmp/a /tmp/b"));
+        calls.report_held();
+        assert_eq!(sent(&mut seen), []);
+        calls.finished("t1");
+        assert_eq!(sent(&mut seen), [update("rm -rf /tmp/a /tmp/b")]);
+    }
+
     #[test]
     fn nothing_is_reported_for_a_call_after_its_result() {
-        let (updates, mut sent) = mpsc::unbounded_channel();
+        let (updates, mut seen) = mpsc::unbounded_channel();
         let mut calls = ToolCalls::new(updates);
-        let call = |input: &str| json!({ "type": "toolCall", "id": "t1", "name": "bash", "arguments": { "command": input } });
         calls.draft(&call("ls"));
-        assert!(sent.try_recv().is_err(), "held");
         calls.finished("t1");
-        assert_eq!(sent.try_recv().expect("call")["sessionUpdate"], "tool_call");
+        assert_eq!(sent(&mut seen), [new(Some("ls"))]);
         calls.draft(&call("late"));
-        calls.committed(&json!({ "content": [call("late")] }));
+        calls.committed(&message("late"));
         calls.suspended();
         calls.finished("t1");
-        assert!(sent.try_recv().is_err());
+        assert_eq!(sent(&mut seen), []);
     }
 }

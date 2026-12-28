@@ -38,6 +38,8 @@ pub(crate) struct LiveSession {
     pub(crate) committed_dirs: Option<Vec<String>>,
     pub(crate) selection: SessionSelection,
     pub(crate) committed_selection: Option<SessionSelection>,
+    /// An update of the options or folders went out and was not confirmed, so Aside may have either.
+    pub(crate) options_unconfirmed: bool,
     /// The effort the session had when Ultrabrowse was switched on.
     pub(crate) effort_before_proactive: Option<String>,
     pub(crate) transport: TransportMode,
@@ -223,6 +225,7 @@ impl ServerContext {
             speed: sess.selection.speed.clone(),
             mode: sess.selection.mode.clone(),
             committed_selection: sess.committed_selection.clone(),
+            options_unconfirmed: sess.options_unconfirmed,
             effort_before_proactive: sess.effort_before_proactive.clone(),
             recent_summary: sess.recent_summary.clone(),
         };
@@ -279,12 +282,15 @@ impl ServerContext {
             )
         {
             let (selection, dirs) = (&session.selection, &session.working_dirs);
-            let sent = remote.update_session(host_id, aside_sid, selection, Some(dirs));
-            if sent.await.is_ok() {
-                self.selection_applied(session_id, selection, dirs, &updating)
-                    .await;
-                let _ = self.persist_session(session_id).await;
-            }
+            let _ = self
+                .update_options(
+                    (remote, host_id, aside_sid),
+                    session_id,
+                    selection,
+                    dirs,
+                    &updating,
+                )
+                .await;
         }
     }
 
@@ -295,20 +301,32 @@ impl ServerContext {
         Some(Arc::clone(&session.option_updates))
     }
 
-    /// Aside took these options: the next turn compares with them, not with what the last turn ran on.
-    pub(crate) async fn selection_applied(
+    /// Sends the Aside session its options and folders. Until Aside confirms them, the next turn sends
+    /// them again: an answer that got lost does not say what Aside has.
+    pub(crate) async fn update_options(
         &self,
+        aside: (&RemoteControlClient, &str, &str),
         session_id: &str,
         selection: &SessionSelection,
         dirs: &[String],
         _updating: &MutexGuard<'_, ()>,
-    ) {
+    ) -> Result<(), AsideError> {
         if let Some(live) = self.sessions.lock().await.get_mut(session_id) {
+            live.options_unconfirmed = true;
+        }
+        self.persist_session(session_id).await?;
+        let (remote, host_id, aside_session_id) = aside;
+        remote
+            .update_session(host_id, aside_session_id, selection, Some(dirs))
+            .await?;
+        if let Some(live) = self.sessions.lock().await.get_mut(session_id) {
+            live.options_unconfirmed = false;
             live.committed_dirs = Some(dirs.to_vec());
             if let Some(committed) = live.committed_selection.as_mut() {
                 committed.clone_from(selection);
             }
         }
+        self.persist_session(session_id).await
     }
 
     pub(crate) async fn stop_journal_entry(&self, entry: &ActiveSessionJournalEntry) -> bool {
@@ -620,6 +638,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         committed_dirs: None,
         selection: selection.clone(),
         committed_selection: None,
+        options_unconfirmed: false,
         effort_before_proactive: None,
         transport,
         remote_host_id: host_id,
@@ -744,6 +763,7 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
                 committed_dirs,
                 selection: sel,
                 committed_selection: committed,
+                options_unconfirmed: rec.options_unconfirmed,
                 effort_before_proactive: rec.effort_before_proactive,
                 transport: bound_transport,
                 remote_host_id: rec.remote_host_id,

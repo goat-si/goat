@@ -115,10 +115,7 @@ async fn two_quick_steers_and_the_ends_of_what_they_interrupt_do_not_end_the_tur
         let (answered, _) = answers(&mut client, &[first, second]).await;
         assert_eq!(answered, all(&[(first, "end_turn"), (second, "end_turn")]));
         // Aside works on in silence for longer than it is first asked about.
-        while remote.called("sessions.get") == 0 {
-            // discipline-allow: test-fixed-sleep poll until the bridge asked, bounded by the next read
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        remote.receives("sessions.get", 1).await;
         remote.draft("three");
         remote.now("idle");
         remote.turn_end("completed");

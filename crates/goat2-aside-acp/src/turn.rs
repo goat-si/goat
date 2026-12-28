@@ -265,7 +265,9 @@ async fn apply_options(
     };
     let updating = updates.lock().await;
     // The newest choice: one made after the snapshot may be with Aside already.
+    let mut unconfirmed = false;
     if let Some(live) = ctx.sessions.lock().await.get(&snap.acp_session_id) {
+        unconfirmed = live.options_unconfirmed;
         snap.selection.clone_from(&live.selection);
         snap.committed_selection
             .clone_from(&live.committed_selection);
@@ -273,14 +275,13 @@ async fn apply_options(
         snap.committed_dirs.clone_from(&live.committed_dirs);
     }
     let (selection, dirs) = (&snap.selection, &snap.working_dirs);
-    if snap.committed_selection.as_ref() != Some(selection)
+    if unconfirmed
+        || snap.committed_selection.as_ref() != Some(selection)
         || snap.committed_dirs.as_ref() != Some(dirs)
     {
-        remote
-            .update_session(host_id, aside_session_id, selection, Some(dirs))
+        let aside = (remote, host_id, aside_session_id);
+        ctx.update_options(aside, &snap.acp_session_id, selection, dirs, &updating)
             .await?;
-        ctx.selection_applied(&snap.acp_session_id, selection, dirs, &updating)
-            .await;
     }
     Ok(())
 }

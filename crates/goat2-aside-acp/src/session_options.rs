@@ -77,46 +77,35 @@ pub(crate) async fn handle_set_config_option(
         return;
     }
 
-    show_and_push_options(ctx, id, updated_sess, catalog, true);
+    show_and_push_options(
+        ctx,
+        id,
+        &updated_sess,
+        &catalog,
+        |options| json!({ "configOptions": options }),
+    );
 }
 
-/// Shows the session's options to the client, then applies them in Aside and answers the request. Aside
-/// may take long, so the reader loop does not wait for it: a cancel has to get through.
+/// Shows the session's options to the client, answers the request and applies them in Aside. That may take
+/// long, and the client takes a request without an answer for a bridge that hangs. A turn waits for it.
 fn show_and_push_options(
     ctx: &Arc<ServerContext>,
     id: Option<Value>,
-    session: LiveSession,
-    catalog: AsideCatalog,
-    answer_with_options: bool,
+    session: &LiveSession,
+    catalog: &AsideCatalog,
+    result: impl FnOnce(&[Value]) -> Value,
 ) {
+    let options = catalog.build_config_options(&session.selection, session.transport);
+    let result = result(&options);
     ctx.send_session_update(
         &session.acp_session_id,
-        json!({
-            "sessionUpdate": "config_option_update",
-            "configOptions": catalog.build_config_options(&session.selection, session.transport)
-        }),
+        json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
     );
-    let ctx = Arc::clone(ctx);
-    tokio::spawn(async move {
-        ctx.push_selection(&session.acp_session_id).await;
-        let Some(req_id) = id else {
-            return;
-        };
-        let mut result = json!({});
-        if answer_with_options {
-            // Another choice may have come in meanwhile, and the client applies this answer.
-            let live = ctx
-                .sessions
-                .lock()
-                .await
-                .get(&session.acp_session_id)
-                .cloned();
-            let now = live.unwrap_or(session);
-            result["configOptions"] =
-                json!(catalog.build_config_options(&now.selection, now.transport));
-        }
+    if let Some(req_id) = id {
         ctx.send_response(req_id, result);
-    });
+    }
+    let (ctx, session_id) = (Arc::clone(ctx), session.acp_session_id.clone());
+    tokio::spawn(async move { ctx.push_selection(&session_id).await });
 }
 
 pub(crate) async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
@@ -170,5 +159,5 @@ pub(crate) async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>,
         }),
     );
     let (_, catalog) = ctx.resolve_catalog(false).await;
-    show_and_push_options(ctx, id, updated_sess, catalog, false);
+    show_and_push_options(ctx, id, &updated_sess, &catalog, |_| json!({}));
 }

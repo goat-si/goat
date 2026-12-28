@@ -8,7 +8,7 @@ mod support;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use remote::{NO_PLAN, Remote, answers, config, new_session, open_session, prompt};
+use remote::{LOSES_ANSWERS, NO_PLAN, Remote, answers, config, new_session, open_session, prompt};
 use serde_json::{Value, json};
 use support::TestClient;
 
@@ -92,7 +92,8 @@ fn is_update(message: &Value, kind: &str) -> bool {
     message["params"]["update"]["sessionUpdate"] == kind
 }
 
-/// The client draws a running tool once, so it has to get the whole input with it.
+/// The client draws a running tool once, so it has to get the whole input with it. How long a draft is held
+/// is tested beside the code, on a clock of its own.
 #[tokio::test]
 async fn a_tool_input_that_grows_is_reported_once_it_is_whole() {
     let whole = json!({ "command": "ls -la" });
@@ -110,13 +111,17 @@ async fn a_tool_input_that_grows_is_reported_once_it_is_whole() {
         remote.frame(tool_result("t1"));
         remote.turn_end("completed");
         let tools = updates(&mut client, first, TOOLS).await;
-        assert_eq!(tools.len(), 2, "{tools:?}");
-        assert_eq!(tools[0]["sessionUpdate"], "tool_call");
+        let new = tools.iter().filter(|u| u["sessionUpdate"] == "tool_call");
+        assert_eq!(new.count(), 1, "{tools:?}");
         assert_eq!(tools[0]["title"], "bash");
         assert_eq!(tools[0]["kind"], "execute");
         assert_eq!(tools[0]["status"], "in_progress");
-        assert_eq!(tools[0]["rawInput"], whole);
-        assert_eq!(tools[1]["status"], "completed");
+        // One update more on a machine that stalls between two drafts.
+        let [.., input, result] = &tools[..] else {
+            panic!("{tools:?}");
+        };
+        assert_eq!(input["rawInput"], whole);
+        assert_eq!(result["status"], "completed");
         client.shutdown().await;
         remote.server.abort();
     }
@@ -191,7 +196,9 @@ async fn an_approval_sees_the_tool_input_and_does_not_replace_it() {
     let question = json!({ "kind": "approval", "toolCallId": "t1", "title": "Run a command" });
     remote.set("suspension", question);
     let (mut client, _, first) = turn(&mut remote, dir.path()).await;
-    remote.frame(tool_draft("t1", json!({ "command": "ls" })));
+    remote.frame(message(json!({ "role": "assistant", "content": [
+        { "type": "toolCall", "id": "t1", "name": "bash", "arguments": { "command": "ls" } }
+    ] })));
     remote.frame(json!({ "t": "event", "event": { "kind": "park" } }));
     let shown = next(&mut client, |m| {
         is_update(m, "tool_call") || m["method"] == "session/request_permission"
@@ -287,67 +294,124 @@ fn option<'a>(options: &'a Value, id: &str) -> &'a Value {
     options.find(|option| option["id"] == id).expect("option")
 }
 
-/// The mode is there at once, however long Aside takes, and Aside gets it before the answer.
+/// The mode is there at once, however long Aside takes. The client takes a late answer for a bridge that
+/// hangs, so that comes at once too.
 #[tokio::test]
 async fn a_mode_change_shows_at_once_and_reaches_the_aside_session() {
-    let by_mode = |sid: &str| json!({ "sessionId": sid, "modeId": "guard" });
-    let by_option = |sid: &str| json!({ "sessionId": sid, "configId": "mode", "value": "guard" });
-    for method in ["session/set_mode", "session/set_config_option"] {
+    for (method, key, value) in [
+        ("session/set_mode", "modeId", "guard"),
+        ("session/set_config_option", "value", "guard"),
+    ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut remote = Remote::start().await;
         let (mut client, session) = bound(&mut remote, dir.path()).await;
         remote.hold_updates(true);
-        let params = if method == "session/set_mode" {
-            by_mode(&session)
-        } else {
-            by_option(&session)
-        };
-        let set = client.send_request(method, params).await;
-        let shown = next(&mut client, |m| is_update(m, "config_option_update")).await;
+        let mut params = json!({ "sessionId": session, "configId": "mode" });
+        params[key] = json!(value);
+        let (answer, seen) = client.call(method, params).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        let shown = seen
+            .iter()
+            .find(|m| is_update(m, "config_option_update"))
+            .expect("the options");
         let mode = option(&shown["params"]["update"]["configOptions"], "mode");
         assert_eq!(mode["currentValue"], "guard");
+        remote.receives("sessions.update", 1).await;
         remote.hold_updates(false);
-        let answer = next(&mut client, |m| m["id"] == json!(set)).await;
-        assert!(answer.get("error").is_none(), "{answer}");
+        // The next turn waits for the change and sends nothing again.
+        run(&mut remote, &mut client, &session).await;
         let sent = remote.bodies("sessions.update");
         assert_eq!(sent.len(), 1, "{method}: {sent:?}");
         assert_eq!(sent[0]["permissionMode"], "guard");
         assert_eq!(sent[0]["sessionId"], "ses_rc");
-        // Aside has it, so the next turn sends nothing again.
-        run(&mut remote, &mut client, &session).await;
-        assert_eq!(remote.called("sessions.update"), 1);
         client.shutdown().await;
         remote.server.abort();
     }
 }
 
-/// Aside is slow to take the mode. A prompt that waits for it can still be cancelled, and so can another
-/// session's prompt run.
+async fn cancel(client: &mut TestClient, session: &str, waiting: u64) {
+    let params = json!({ "sessionId": session });
+    client.send_request("session/cancel", params).await;
+    let (answered, _) = answers(client, &[waiting]).await;
+    assert_eq!(answered, [(waiting, "cancelled".to_owned())]);
+}
+
+/// Aside is slow to take a new folder. The prompt that sends it can be cancelled, and as nobody knows
+/// whether Aside got it, the next prompt sends it again.
 #[tokio::test]
-async fn a_prompt_behind_a_slow_mode_change_can_be_cancelled() {
-    for text in ["go on", "/proactive on"] {
+async fn a_prompt_that_waits_for_its_own_options_can_be_cancelled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut remote = Remote::start().await;
+    let (mut client, session) = bound(&mut remote, dir.path()).await;
+    resume(&mut client, &session, &["/second"]).await;
+    remote.hold_updates(true);
+    let waiting = prompt(&mut client, &session, "go on").await;
+    remote.receives("sessions.update", 1).await;
+    cancel(&mut client, &session, waiting).await;
+    remote.hold_updates(false);
+    run(&mut remote, &mut client, &session).await;
+    let sent = remote.bodies("sessions.update");
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], sent[1]);
+    client.shutdown().await;
+    remote.server.abort();
+}
+
+/// A mode change is on its way to one session. Another one runs meanwhile, and a command that waits behind
+/// it can be cancelled.
+#[tokio::test]
+async fn a_slow_mode_change_holds_up_neither_a_cancel_nor_another_session() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut remote = Remote::start().await;
+    let (mut client, session) = bound(&mut remote, dir.path()).await;
+    let other = new_session(&mut client).await;
+    run(&mut remote, &mut client, &other).await;
+    remote.hold_updates(true);
+    let params = json!({ "sessionId": session, "modeId": "guard" });
+    client.call("session/set_mode", params).await;
+    remote.receives("sessions.update", 1).await;
+    run(&mut remote, &mut client, &other).await;
+
+    let waiting = prompt(&mut client, &session, "/proactive on").await;
+    // The command waits right after this.
+    next(&mut client, |m| is_update(m, "config_option_update")).await;
+    client.call("authenticate", json!({})).await;
+    cancel(&mut client, &session, waiting).await;
+    remote.hold_updates(false);
+    run(&mut remote, &mut client, &session).await;
+    let sent = remote.bodies("sessions.update");
+    let last = sent.last().expect("an update");
+    assert_eq!(last["permissionMode"], "guard", "{sent:?}");
+    assert_eq!(last["runtimeConfig"]["proactiveMode"], true, "{sent:?}");
+    client.shutdown().await;
+    remote.server.abort();
+}
+
+/// Aside took a mode, but its answer got lost, and so did the way back. The session looks as before, and
+/// still Aside may run in the other mode.
+#[tokio::test]
+async fn options_with_an_unknown_outcome_are_sent_again() {
+    for restart in [false, true] {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut remote = Remote::start().await;
         let (mut client, session) = bound(&mut remote, dir.path()).await;
-        let other = new_session(&mut client).await;
-        run(&mut remote, &mut client, &other).await;
-        remote.hold_updates(true);
-        let params = json!({ "sessionId": session, "modeId": "guard" });
-        let set = client.send_request("session/set_mode", params).await;
-        next(&mut client, |m| is_update(m, "config_option_update")).await;
-        run(&mut remote, &mut client, &other).await;
-
-        let waiting = prompt(&mut client, &session, text).await;
-        let params = json!({ "sessionId": session });
-        client.send_request("session/cancel", params).await;
-        let (answered, _) = answers(&mut client, &[waiting]).await;
-        assert_eq!(answered, [(waiting, "cancelled".to_owned())], "{text}");
-        remote.hold_updates(false);
-        next(&mut client, |m| m["id"] == json!(set)).await;
+        remote.now(LOSES_ANSWERS);
+        for (count, mode) in [(1, "guard"), (2, "full-access")] {
+            let params = json!({ "sessionId": session, "modeId": mode });
+            client.call("session/set_mode", params).await;
+            remote.receives("sessions.update", count).await;
+        }
+        if restart {
+            client.shutdown().await;
+            client = client_of(&remote, dir.path());
+        }
+        remote.now("idle");
+        resume(&mut client, &session, &[]).await;
+        run(&mut remote, &mut client, &session).await;
         run(&mut remote, &mut client, &session).await;
         let sent = remote.bodies("sessions.update");
-        let last = sent.last().expect("an update");
-        assert_eq!(last["permissionMode"], "guard", "{sent:?}");
+        assert_eq!(sent.len(), 3, "restart: {restart}, {sent:?}");
+        assert_eq!(sent[2]["permissionMode"], "full-access");
         client.shutdown().await;
         remote.server.abort();
     }
@@ -360,7 +424,7 @@ async fn open_with(client: &mut TestClient, folder: &str) -> String {
 }
 
 async fn resume(client: &mut TestClient, session: &str, folders: &[&str]) {
-    let params = json!({ "sessionId": session, "cwd": "/work", "additionalDirectories": folders });
+    let params = json!({ "sessionId": session, "additionalDirectories": folders });
     let (resumed, _) = client.call("session/resume", params).await;
     assert!(resumed.get("error").is_none(), "{resumed}");
 }
