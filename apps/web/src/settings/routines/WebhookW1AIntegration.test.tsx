@@ -774,9 +774,9 @@ describe("W1-A real wire contract end-to-end UI integration", () => {
     const externalUnverifiedRow = makeDeliveryRow({
       id: "whdel-bad-4",
       taskId: "sched-owner",
-      outcome: "accepted",
+      outcome: "rejected_signature",
       signatureVerified: false,
-      firingAccepted: true,
+      firingAccepted: false,
     });
     let replayQueued = false;
 

@@ -1,5 +1,5 @@
-//! Gate G2 harness (Phase 0 blueprint, "Gate G2"): live Go `goat2-pen relay serve --plain` relays, Go and Rust daemons
-//! on isolated scratch homes, and the programs a mixed mesh serves (a PENSVC/1 echo program and a TCP echo).
+//! Gate G2 harness (Phase 0 blueprint, "Gate G2"): live Rust relays and daemons
+//! on isolated scratch homes, and the programs a mesh serves (a PENSVC/1 echo program and a TCP echo).
 //!
 //! Every child is waited for before any deadline is armed (AGENTS.md fake-child rule): relays by their listening
 //! line, daemons by the `ready` line on their ready pipe (fd 3, `GOAT2_PEN_READY_FD`), a `service register` child by
@@ -15,8 +15,8 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_pen_proto::wire::ChannelTag;
@@ -25,60 +25,9 @@ use serde_json::Value;
 /// How long a child may take to prove it started, and a converging condition to hold.
 pub const WAIT: Duration = Duration::from_secs(45);
 
-/// The Go oracle, built once per test binary from this checkout.
-pub fn go() -> &'static Path {
-    static GO: OnceLock<PathBuf> = OnceLock::new();
-    GO.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pen-oracle-g2/goat2-pen");
-        let mut cmd = Command::new("go");
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let ok = cmd
-            .current_dir(root.join("pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .status()
-            .expect("go is required")
-            .success();
-        assert!(ok, "Go release build failed");
-        out
-    })
-}
-
 pub fn rust() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_goat2-pen-rust"))
 }
-
-/// Which implementation runs a node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Impl {
-    Go,
-    Rust,
-}
-
-impl Impl {
-    pub fn bin(self) -> &'static Path {
-        match self {
-            Impl::Go => go(),
-            Impl::Rust => rust(),
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Impl::Go => "go",
-            Impl::Rust => "rust",
-        }
-    }
-}
-
-/// The four topologies of G2: (first node, second node).
-pub const TOPOLOGIES: [(Impl, Impl); 4] = [
-    (Impl::Go, Impl::Go),
-    (Impl::Go, Impl::Rust),
-    (Impl::Rust, Impl::Go),
-    (Impl::Rust, Impl::Rust),
-];
 
 fn scratch(prefix: &str) -> tempfile::TempDir {
     // /tmp keeps control.sock under the 104-byte AF_UNIX path limit
@@ -108,7 +57,7 @@ fn line_reader(r: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String>
     rx
 }
 
-/// A Go relay that permits anonymous uplinks, killed and reaped on drop.
+/// A live relay that permits anonymous uplinks, killed and reaped on drop.
 pub struct Relay {
     child: Option<Child>,
     dir: tempfile::TempDir,
@@ -135,7 +84,7 @@ impl Relay {
     }
 
     fn spawn(&mut self) {
-        let mut cmd = Command::new(go());
+        let mut cmd = Command::new(rust());
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.path())
@@ -241,10 +190,9 @@ impl Drop for Daemon {
     }
 }
 
-/// One node: a scratch home run by Go or Rust (the CLI of the same implementation drives it).
+/// One node: a scratch home run by the Rust CLI.
 pub struct Node {
     dir: tempfile::TempDir,
-    pub imp: Impl,
     pub name: String,
     env: Vec<(String, String)>,
     daemon: Option<Daemon>,
@@ -260,21 +208,16 @@ impl Drop for Node {
             for i in 0..self.log_n {
                 let p = self.dir.path().join(format!("daemon-{i}.log"));
                 let log = std::fs::read_to_string(&p).unwrap_or_default();
-                eprintln!(
-                    "---- {} ({}) daemon log {i}:\n{log}",
-                    self.name,
-                    self.imp.label()
-                );
+                eprintln!("---- {} daemon log {i}:\n{log}", self.name);
             }
         }
     }
 }
 
 impl Node {
-    pub fn new(imp: Impl, name: &str) -> Node {
+    pub fn new(name: &str) -> Node {
         Node {
             dir: scratch("g2-"),
-            imp,
             name: name.to_owned(),
             env: Vec::new(),
             daemon: None,
@@ -286,9 +229,9 @@ impl Node {
         self.dir.path()
     }
 
-    /// A node of `imp` on a copy of this node's home (its daemon stopped first by the caller): every folder and
+    /// A node on a copy of this node's home (its daemon stopped first by the caller): every folder and
     /// regular file but the daemon logs, so the copy runs the same identity, config and state.
-    pub fn copy_as(&self, imp: Impl) -> Node {
+    pub fn copy(&self) -> Node {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for e in std::fs::read_dir(from).unwrap() {
@@ -303,7 +246,6 @@ impl Node {
         }
         let n = Node {
             dir: scratch("g2-"),
-            imp,
             name: self.name.clone(),
             env: self.env.clone(),
             daemon: None,
@@ -325,8 +267,8 @@ impl Node {
         self.env.push((k.to_owned(), v.to_owned()));
     }
 
-    pub fn cmd(&self, imp: Impl) -> Command {
-        let mut c = Command::new(imp.bin());
+    pub fn cmd(&self) -> Command {
+        let mut c = Command::new(rust());
         c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.path())
@@ -343,9 +285,9 @@ impl Node {
         c
     }
 
-    /// A CLI run of this node's implementation.
+    /// A CLI run in this node’s home.
     pub fn cli(&self, args: &[&str]) -> Output {
-        output_within(self.cmd(self.imp).args(args), WAIT)
+        output_within(self.cmd().args(args), WAIT)
     }
 
     /// Starts `up --foreground` and waits for its ready line; Err(stderr) when it ended before.
@@ -361,7 +303,7 @@ impl Node {
         }
         let log = self.dir.path().join(format!("daemon-{}.log", self.log_n));
         self.log_n += 1;
-        let mut cmd = self.cmd(self.imp);
+        let mut cmd = self.cmd();
         cmd.args(["up", "--foreground", "--name", &self.name])
             .args(args)
             .env("GOAT2_PEN_READY_FD", "3")
@@ -406,11 +348,7 @@ impl Node {
     /// [`Self::try_up`] that must succeed.
     pub fn up(&mut self, args: &[&str]) {
         if let Err((code, log)) = self.try_up(args) {
-            panic!(
-                "{} ({}) did not start: exit {code:?}\n{log}",
-                self.name,
-                self.imp.label()
-            );
+            panic!("{} did not start: exit {code:?}\n{log}", self.name);
         }
     }
 
@@ -474,27 +412,24 @@ impl Node {
             }
             assert!(
                 Instant::now() < deadline,
-                "{} ({}): {what} did not happen; last ls:\n{v:#}",
-                self.name,
-                self.imp.label()
+                "{}: {what} did not happen; last ls:\n{v:#}",
+                self.name
             );
             // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 
-    /// One control op, answered by one line: on a verified connection for Rust (the switch check first), plain for Go.
+    /// One control op, answered by one line: on a connection with a verified status preface.
     pub fn op(&self, request: &Value) -> Value {
         let mut s = UnixStream::connect(self.sock()).expect("control socket");
         s.set_read_timeout(Some(WAIT)).unwrap();
         let mut r = BufReader::new(s.try_clone().unwrap());
-        if self.imp == Impl::Rust {
-            s.write_all(b"{\"op\":\"status\",\"continue\":true}\n")
-                .unwrap();
-            let mut l = String::new();
-            r.read_line(&mut l).unwrap();
-            assert!(l.starts_with("{\"impl\":\"rust\""), "{l}");
-        }
+        s.write_all(b"{\"op\":\"status\",\"continue\":true}\n")
+            .unwrap();
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        assert!(l.starts_with("{\"impl\":\"rust\""), "{l}");
         let mut line = serde_json::to_vec(request).unwrap();
         line.push(b'\n');
         s.write_all(&line).unwrap();
@@ -513,9 +448,8 @@ impl Node {
             }
             assert!(
                 Instant::now() < deadline,
-                "{} ({}): {what} did not happen; last status:\n{v:#}",
-                self.name,
-                self.imp.label()
+                "{}: {what} did not happen; last status:\n{v:#}",
+                self.name
             );
             // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(100));
@@ -629,11 +563,11 @@ pub fn text(o: &Output) -> String {
 
 mod programs;
 pub use programs::*;
-// Gate G2b (Phase 2b): the login service, background CLI children, the shared topology matrix and masking.
+// Gate G2b (Phase 2b): the login service, background CLI children, transcript comparison and masking.
 pub mod account;
 // Gate G2b: a raw HTTP client for the dashboard page.
 pub mod http;
-// Gate G2b: the Rust phone over a relay client socket and the Go reference phone.
+// Gate G2b: the phone over a relay client socket.
 pub mod phone;
 
 /// Replaces each `(from, to)` in `s` (longest first), so outputs of different runs compare.
@@ -675,6 +609,7 @@ pub fn stranger_session(
             ChannelTag::Release,
             id,
             goat2_pen_proto::noise::PqMode::Prefer,
+            goat2_pen_node::standby::StandbyPolicy::without_home(ChannelTag::Release),
         );
         let request = goat2_pen_node::services::OpenRequest {
             node_id: node_id.to_owned(),

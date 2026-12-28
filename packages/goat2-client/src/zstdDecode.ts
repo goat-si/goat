@@ -6,7 +6,6 @@ const ZSTD_MAGIC = 0xfd2fb528;
 const DICT_MAGIC = 0xec30a437;
 const MAX_BLOCK_SIZE = 128 * 1024;
 export const ZSTD_WINDOW_LOG_MAX = 23;
-const MAX_WINDOW_SIZE = 1 << ZSTD_WINDOW_LOG_MAX; // 8 MiB
 
 const LL_DEFAULT_NORM = new Int16Array([
   4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1,

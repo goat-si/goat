@@ -1009,6 +1009,14 @@ fn declared_tool_schemas_have_only_nonempty_string_enums() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The bridge leaves a tool with an impossible schema out of a list, so no tool of GOAT may have one.
+#[test]
+fn no_tool_of_goat_is_quarantined() {
+    let mut list = json!({"tools": registry()});
+    let out = goat2_acp_mcp_bridge::tool_catalog::quarantine_malformed(&mut list);
+    assert!(out.is_empty(), "{out:?}");
+}
+
 /// The listed goat_screen_run / goat_run schemas (`listed_contract_schema`) accept and reject
 /// exactly what the full generated contract schemas do, nested limits and the title rules included.
 #[test]

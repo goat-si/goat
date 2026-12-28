@@ -2,8 +2,7 @@
 // setting and makes the copies, so this section reads and changes that machine's settings, wherever it is.
 import { useId, useState, useSyncExternalStore } from "react";
 import type { FleetMachine, FleetSnapshot, HostSettings } from "@goat2/contracts-rs";
-import { summarizeFleetHub } from "@goat2/client";
-import { machineOnline } from "../../fleet/machineState.ts";
+import { summarizeFleetHub, fleetMachineOnline } from "@goat2/client";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT } from "../../i18n/index.ts";
@@ -72,7 +71,7 @@ function StandbyCard({
   const on = feed.settings?.hubStandbyReplication === true;
 
   const copies = snapshot?.controlPlane?.standbyCopyNodeIds;
-  const homeOnline = local || machineOnline(home.status);
+  const homeOnline = local || fleetMachineOnline(home.status);
   const blocked =
     !live || !homeOnline
       ? webT("settings.machines.standby.homeOffline", { home: homeName })
@@ -85,7 +84,7 @@ function StandbyCard({
   const members = new Set([...overview.voterNodeIds, ...overview.learnerNodeIds]);
   const candidates = machines.filter((m) => m !== home && members.has(m.status.machine.nodeId));
   const nameOf = (id: string) => machines.find((m) => m.status.machine.nodeId === id)?.status.machine.name ?? id;
-  const online = candidates.filter((m) => machineOnline(m.status)).map((m) => m.status.machine.nodeId);
+  const online = candidates.filter((m) => fleetMachineOnline(m.status)).map((m) => m.status.machine.nodeId);
   const status = standbyStatus({ live, chosen, online, copies: copies ?? [] });
   const pick = choosing || chosen.length > 0;
   const disabled = saving || blocked !== null || feed.status !== "live";

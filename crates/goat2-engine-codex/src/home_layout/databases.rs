@@ -145,12 +145,14 @@ fn is_own_file_in_use(own: &Path, shared: &Path) -> Result<bool, HomeLayoutError
 }
 
 /// Which databases an instance home holds. An empty file is none yet.
+#[cfg(windows)]
 #[derive(Default)]
 struct MainFiles {
     own: bool,
     linked: bool,
 }
 
+#[cfg(windows)]
 fn main_files(
     shared: &Path,
     effective: &Path,

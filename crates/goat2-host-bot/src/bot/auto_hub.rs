@@ -33,6 +33,7 @@ pub(crate) mod voters;
 
 pub(crate) use voters::set_voters;
 use voters::{finish_voters, promote, replace_voter};
+mod webhook_move;
 pub mod webhook_transfer;
 
 use formation::Assignment;
@@ -53,6 +54,7 @@ pub(crate) struct Coordinator {
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     standby: transfer::Standby,
     replacement: replacement::Attempts,
+    webhooks: webhook_move::Moves,
     /// Computers this leader last told to join without their bots. They retire them on that answer,
     /// so a Grant of theirs that is still on its way must not be committed. Used under transitions.
     refused: std::sync::Mutex<BTreeSet<String>>,
@@ -388,6 +390,7 @@ enum Request {
         cluster: String,
         data: Value,
     },
+    Webhook(webhook_move::Message),
 }
 
 fn node(host: &Host) -> Result<Arc<ControlNode>> {
@@ -469,6 +472,9 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
         Request::Transfer { cluster, data } => {
             member(&n, peer, &cluster)?;
             transfer::receive(host, peer, data).await
+        }
+        Request::Webhook(message) => {
+            Box::pin(webhook_move::receive(host, mesh, peer, message)).await
         }
         Request::Joint { cluster, challenge } => {
             member(&n, peer, &cluster)?;
@@ -891,6 +897,7 @@ pub(crate) fn start(host: &Host) {
             {
                 tracing::debug!(%reason, "device replacement pending");
             }
+            Box::pin(webhook_move::follow(&h)).await;
             tokio::select! {
                 _=tokio::time::sleep(delay)=>{},
                 _=coordinator.wake.notified()=>{},

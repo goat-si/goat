@@ -22,7 +22,9 @@ export async function readBusyThreads(
 }
 
 /** New hosts admit a stop only for the same instance and a monotonic bundled replacement.
- * The server's admission fence decides idle, including work started since the last UI poll. */
+ * The server's admission fence decides idle, including work started since the last UI poll.
+ * A host kept running in the background takes only the explicit form, as `goat2 host restart` sends it: same instance and
+ * same idle fence. It does not compare versions, so the caller has (updateReplacement, canReplaceHost). */
 export async function stopForReplacement(record: HostRecord, bundled: string): Promise<{ status: number; busy: number }> {
   try {
     const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-idle`, {
@@ -31,6 +33,7 @@ export async function stopForReplacement(record: HostRecord, bundled: string): P
         authorization: `Bearer ${record.token}`,
         "x-goat-host-instance": record.instance,
         "x-goat-replacement-version": bundled,
+        ...(record.owner === "service" ? { "x-goat-explicit-stop": "1" } : {}),
       },
       signal: AbortSignal.timeout(3_000),
     });

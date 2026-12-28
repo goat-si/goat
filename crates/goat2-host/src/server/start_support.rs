@@ -106,7 +106,7 @@ pub(super) fn built_in_factories(
             ) {
                 factories.insert(driver, Arc::new(factory));
             }
-            // SDK engines: Pi, OmO and the native Cursor, Muse and OpenCode drivers (Node Exit EH-2 deleted
+            // SDK engines: Pi, OmO and the native Muse and OpenCode drivers (Node Exit EH-2 deleted
             // the engine helper). A retired GOAT2_*_NATIVE switch that asks for it is refused: logged here,
             // and that engine (or Slack) answers the same message until the variable is unset.
             for message in goat2_engine_api::retired_switch::refusals_from_env() {

@@ -23,12 +23,14 @@ class ScreenTree(
 
 /** Turns the windows a host may see into a flat list, top window first and breadth first inside a window. */
 class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher: ProtectedTextMatcher) {
-    fun extract(read: ScreenRead): ScreenTree {
+    /** Throws when [deadline] ends first. A part of the screen is never passed off as all of it. */
+    fun extract(read: ScreenRead, deadline: PassDeadline): ScreenTree {
         val keyboardTop = read.inputMethodTop ?: read.size.height
         val area = Bounds(0, 0, read.size.width, minOf(read.size.height, keyboardTop))
         val hidden = ArrayList<Bounds>()
         val found = ArrayList<UiNode>()
         for (window in read.windows) {
+            deadline.check()
             if (window.kind == WindowKind.INPUT_METHOD) {
                 // Suggestions can show a code, the clipboard or what is being typed.
                 hidden += window.bounds.intersect(read.size.bounds)
@@ -40,29 +42,42 @@ class ScreenTreeExtractor(private val policy: ScreenPolicy, private val matcher:
                 continue
             }
             if (policy.hidesElements(window)) continue
-            window.root?.let { collect(it, area, found, hidden) }
+            window.root?.let { collect(it, area, found, hidden, deadline) }
         }
-        val mentionsCode = found.any { node -> matcher.mentionsCode(node.text) || matcher.mentionsCode(node.contentDescription) }
+        val mentionsCode = found.any { node ->
+            deadline.check()
+            matcher.mentionsCode(node.text) || matcher.mentionsCode(node.contentDescription)
+        }
         val words = if (mentionsCode) CodeWords.ELSEWHERE_ON_SCREEN else CodeWords.NONE
         val hashes = LinkedHashSet<String>()
         // A code can sit in any element, so all of them are scanned, also those that do not fit into the answer.
-        val described = found.map { node -> describe(node, area, read.size, words, hidden, hashes) }
+        val described = found.map { node ->
+            deadline.check()
+            describe(node, area, read.size, words, hidden, hashes)
+        }
         val elements = choose(described, area).mapIndexed { index, it -> it.toElement("@e" + (index + 1)) }
         return ScreenTree(elements, hidden.filterNot { it.isEmpty }, hashes.toList())
     }
 
-    private fun collect(root: UiNode, area: Bounds, found: MutableList<UiNode>, hidden: MutableList<Bounds>) {
+    private fun collect(
+        root: UiNode,
+        area: Bounds,
+        found: MutableList<UiNode>,
+        hidden: MutableList<Bounds>,
+        deadline: PassDeadline,
+    ) {
         val queue = ArrayDeque<UiNode>()
         queue += root
         var visited = 0
         while (queue.isNotEmpty() && visited < MAX_VISITED) {
+            deadline.check()
             val node = queue.removeFirst()
             visited++
             val withheld = PasswordFields.isPassword(node) || node.isDataSensitive
             if (withheld && node.isVisible) hidden += node.bounds
             if (node.isVisible && !node.bounds.intersect(area).isEmpty && isUseful(node)) found += node
             // What is inside a withheld field can repeat its content.
-            if (!withheld) queue += node.children()
+            if (!withheld) queue += node.children(deadline)
         }
         // Whatever was not reached cannot be checked for codes, so its area is painted over in a screenshot.
         queue.forEach { if (it.isVisible) hidden += it.bounds }

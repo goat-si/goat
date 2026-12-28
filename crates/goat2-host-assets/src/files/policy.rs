@@ -213,7 +213,20 @@ const SECRET_CONFIG_DIRS: &[&str] = &[
     "gh", "gcloud", "git", "op", "stripe", "hub", "netlify", "vercel", "sops", "age",
 ];
 
-const SECRET_FILES: &[&str] = &[".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc"];
+const SECRET_FILES: &[&str] = &[
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".enpassdb",
+    ".macaroon",
+    ".psafe3",
+    "1password-credentials",
+    ".sops.yaml",
+];
+const SECRET_FILE_MARKERS: &[&str] = &[".macaroon", ".psafe3", ".enpassdb"];
+const SECRET_FILE_SUBSTRINGS: &[&str] = &["-firebase-adminsdk-", "-recovery-codes"];
 
 const SECRET_PREFIXES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss"];
 
@@ -428,7 +441,15 @@ fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
 }
 
 fn is_always_secret_filename(seg: &str) -> bool {
-    if SECRET_FILES.contains(&seg) || SECRET_PREFIXES.iter().any(|p| seg.starts_with(p)) {
+    if SECRET_FILES.contains(&seg)
+        || SECRET_FILE_MARKERS
+            .iter()
+            .any(|marker| seg.ends_with(marker))
+        || SECRET_FILE_SUBSTRINGS
+            .iter()
+            .any(|marker| seg.contains(marker))
+        || SECRET_PREFIXES.iter().any(|p| seg.starts_with(p))
+    {
         return true;
     }
     Path::new(seg)

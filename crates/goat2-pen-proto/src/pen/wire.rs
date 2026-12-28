@@ -682,6 +682,14 @@ pub fn compiled_relays(channel: ChannelTag) -> Vec<String> {
     }
 }
 
+/// The relay roles `channel`'s compiled list names.
+pub fn compiled_relay_roles(channel: ChannelTag) -> crate::relay_roles::RelayRoles {
+    crate::relay_roles::RelayRoles::from_list_file(match channel {
+        ChannelTag::Release => COMPILED_RELEASE_RELAYS,
+        ChannelTag::Dev => COMPILED_DEV_RELAYS,
+    })
+}
+
 /// Filters `offered` to URLs present on `channel`'s compiled allowlist, preserving offered order
 /// and canonical spelling (`pen/internal/relays/relays.go:Allowed`).
 pub fn allowed_relays(channel: ChannelTag, offered: &[String]) -> Vec<String> {

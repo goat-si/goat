@@ -11,19 +11,34 @@ const LOCKED_INDEX_RETRIES: [Duration; 3] = [
     Duration::from_secs(30),
 ];
 
+/// Repeats a refresh that found the index locked. `again` returns None once the retry is not needed any more.
 pub(super) async fn retry_while_index_locked<F>(
-    mut refresh: impl FnMut() -> F,
+    mut refreshed: Result<(), MemoryError>,
+    mut again: impl FnMut() -> Option<F>,
 ) -> Result<(), MemoryError>
 where
     F: Future<Output = Result<(), MemoryError>>,
 {
     for wait in LOCKED_INDEX_RETRIES {
-        match refresh().await {
-            Err(err) if err.is_index_locked() => tokio::time::sleep(wait).await,
-            done => return done,
+        if !matches!(&refreshed, Err(err) if err.is_index_locked()) {
+            break;
         }
+        tokio::time::sleep(wait).await;
+        let Some(refresh) = again() else {
+            return Ok(());
+        };
+        refreshed = refresh.await;
     }
-    refresh().await
+    refreshed
+}
+
+async fn refresh_after_outside_edit(svc: Arc<MemoryService>) -> Result<(), MemoryError> {
+    if svc.is_memory_pressure_active() {
+        // Under memory pressure, refresh FTS only and leave vectors stale until clear.
+        svc.run_blocking(|s| s.refresh_index()).await.map(drop)
+    } else {
+        svc.rebuild_fts_and_vectors(true).await.map(drop)
+    }
 }
 
 impl MemoryService {
@@ -195,25 +210,24 @@ impl MemoryService {
             current_sem.stale_files.saturating_add(stale_count),
         );
 
-        let svc_clone = Arc::clone(self);
+        // A later edit refreshes every file itself, so only the latest one keeps retrying.
+        let edit = self.outside_edits.fetch_add(1, Ordering::SeqCst) + 1;
+        let svc = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let refreshed = retry_while_index_locked(|| {
-                    let svc = Arc::clone(&svc_clone);
-                    async move {
-                        if svc.is_memory_pressure_active() {
-                            // Under memory pressure, refresh FTS only and leave vectors stale until clear.
-                            svc.run_blocking(|s| s.refresh_index()).await.map(drop)
-                        } else {
-                            svc.rebuild_fts_and_vectors(true).await.map(drop)
-                        }
-                    }
+                let weak = Arc::downgrade(&svc);
+                let refreshed = refresh_after_outside_edit(Arc::clone(&svc)).await;
+                let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
+                drop(svc);
+                let refreshed = retry_while_index_locked(refreshed, || {
+                    weak.upgrade()
+                        .filter(|svc| svc.outside_edits.load(Ordering::SeqCst) == edit)
+                        .map(refresh_after_outside_edit)
                 })
                 .await;
                 if let Err(err) = refreshed {
                     tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory index refresh after an outside edit failed");
                 }
-                let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
         self.mark_status_dirty();
@@ -291,6 +305,7 @@ impl MemoryService {
                 drop(ex);
             }
         }
+        self.outside_edits.fetch_add(1, Ordering::SeqCst);
         self.rebuild_cancel.store(true, Ordering::SeqCst);
         self.model_manager.cancel_download();
         let _ = self.model_manager.unload();

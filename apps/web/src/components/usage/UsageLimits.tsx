@@ -5,30 +5,15 @@ import {
   ProviderConsumeResetCreditInput,
   ServerProvider,
   ServerProviderResetCredits,
-  ServerProviderUsageWindow,
-  UsageProviderKind,
 } from "@goat2/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import {
-  formatDuration,
-  formatResetsIn,
-  type LimitPace,
-  paceOf,
-  paceRemainingPercent,
-  remainingPercent,
-  type ResetCreditChoice,
-  resetCreditChoices,
-} from "@goat2/shared/usageLimits";
+import { formatDuration, type LimitPace, type ResetCreditChoice, resetCreditChoices } from "@goat2/shared/usageLimits";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "~/components/solar";
-import { Fragment, type ReactNode, useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
-import { usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
-import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -40,13 +25,11 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { UsageLimitsPooled } from "./UsageLimitsPooled";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import "../../i18n/groups/usageView.ts";
-import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { localizeDurationText } from "../../durationText.ts";
-import { localizeUsageWindowLabel } from "../../usageWindowLabel.ts";
 
 const PACE: Record<LimitPace, { readonly labelKey: WebTranslationKey; readonly icon: typeof GaugeIcon }> = {
   ahead: { labelKey: "usageView.paceAhead", icon: TrendingUpIcon },
@@ -59,20 +42,6 @@ export function barColor(driver: ServerProvider["driver"]): string {
     (entry) => entry.driverKind === driver,
   );
   return presentation?.color ?? "var(--foreground)";
-}
-
-/** formatResetsIn ("resets in 1h 0m") in the interface language. */
-export function resetsInText(
-  window: ServerProviderUsageWindow,
-  now: number,
-  t: ReturnType<typeof useWebT>,
-  locale: WebLocale,
-): string | null {
-  const text = formatResetsIn(window, now);
-  if (text === null) return null;
-  if (text === "resets now") return t("usage.quota.resetNow");
-  if (text === "Resets momentarily") return t("usage.quota.resetMomentarily");
-  return t("usage.quota.resetIn", { duration: localizeDurationText(text.replace("resets in ", ""), locale) });
 }
 
 export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
@@ -132,134 +101,6 @@ export function usePaceMark(timeLeft: number | null) {
     return observeResize(bar, measure);
   }, [bar]);
   return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
-}
-
-function WindowBar({
-  color,
-  window,
-  now,
-}: {
-  readonly color: string;
-  readonly window: ServerProviderUsageWindow;
-  readonly now: number;
-}) {
-  const locale = useWebLocale();
-  const t = useWebT();
-  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
-  const remaining = remainingPercent(window);
-  const timeLeft = paceRemainingPercent(window, now);
-  const [barRef, paceMark] = usePaceMark(timeLeft);
-  const resetsIn = resetsInText(window, now, t, locale);
-  const resetsAt = window.resetsAt
-    ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, locale)
-    : null;
-  const summary = t(
-    timeLeft === null
-      ? resetsIn
-        ? "usage.quota.summaryWithReset"
-        : "usage.quota.summary"
-      : resetsIn
-        ? "usage.quota.summaryPaceWithReset"
-        : "usage.quota.summaryPace",
-    { label: localizeUsageWindowLabel(window.label, locale), percent: remaining, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
-  );
-
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <div
-            ref={barRef}
-            role="img"
-            aria-label={summary}
-            tabIndex={0}
-            className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          />
-        }
-      >
-        {/* Clip both layers so the gap exposes even a translucent composer surface. */}
-        <div className="absolute inset-0" style={paceMark?.gap}>
-          <div className="absolute inset-x-0 inset-y-1.5 rounded-full bg-muted" />
-          {remaining > 0 ? (
-            <div
-              className="absolute inset-y-1.5 left-0 rounded-full"
-              style={{ width: `${remaining}%`, backgroundColor: color }}
-            />
-          ) : null}
-        </div>
-        {paceMark ? (
-          <span
-            aria-hidden
-            className="absolute inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
-            style={paceMark.tick}
-          />
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-foreground">
-            {timeLeft !== null
-              ? t("usageView.leftPace", { percent: remaining, pace: timeLeft })
-              : t("usageView.left", { percent: remaining })}
-          </span>
-          {timeLeft !== null ? (
-            <span className="text-muted-foreground">{t("usage.quota.paceExplanation")}</span>
-          ) : null}
-          {resetsAt ? (
-            <span className="text-muted-foreground">
-              {t("usage.quota.resets", { when: resetsAt })}
-              {resetsIn ? ` · ${resetsIn}` : ""}
-            </span>
-          ) : null}
-        </div>
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-export function LimitWindows({
-  driver,
-  windows,
-  now,
-  compact = false,
-}: {
-  readonly driver: ServerProvider["driver"];
-  readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
-  readonly now: number;
-  readonly compact?: boolean;
-}) {
-  const t = useWebT();
-  const locale = useWebLocale();
-  const color = barColor(driver);
-  return (
-    <div
-      className={
-        compact
-          ? "grid grid-cols-[minmax(0,9rem)_minmax(3rem,1fr)_auto] gap-x-3 gap-y-0.5"
-          : "grid grid-cols-[11rem_minmax(0,1fr)_7rem] gap-x-4 gap-y-1"
-      }
-    >
-      {windows.map((window) => {
-        const pace = paceOf(window, now);
-        const resetsIn = resetsInText(window, now, t, locale);
-        return (
-          <Fragment key={window.id}>
-            <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{localizeUsageWindowLabel(window.label, locale)}</span>
-              <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
-                {t("usageView.left", { percent: remainingPercent(window) })}
-              </span>
-            </span>
-            <WindowBar color={color} window={window} now={now} />
-            <span className="flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-              {pace ? <PaceIcon pace={pace} /> : null}
-              <span className="ms-auto shrink-0">{resetsIn ?? ""}</span>
-            </span>
-          </Fragment>
-        );
-      })}
-    </div>
-  );
 }
 
 const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, WebTranslationKey> = {
@@ -339,22 +180,13 @@ function ResetCreditDialog({
   );
 }
 
-export function resetCreditsSummary(
-  credits: ServerProviderResetCredits,
-  now: number,
-  compact = false,
-): string {
-  const expiresIn = credits.nextExpiresAt
-    ? formatDuration(Date.parse(credits.nextExpiresAt) - now)
-    : null;
-  if (credits.availableCount === 0) return webT("usageView.creditsNone");
+/** The banked reset credits in the interface language. */
+function resetCreditsSummary(credits: ServerProviderResetCredits, now: number): string {
   const count = credits.availableCount;
-  if (expiresIn === null)
-    return webT(compact ? "usageView.creditsShort" : count === 1 ? "usageView.creditsOne" : "usageView.creditsOther", { count });
-  return webT(
-    compact ? "usageView.creditsShortExpires" : count === 1 ? "usageView.creditsOneExpires" : "usageView.creditsOtherExpires",
-    { count, duration: localizeDurationText(expiresIn) },
-  );
+  if (count === 0) return webT("usageView.creditsNone");
+  if (!credits.nextExpiresAt) return webT(count === 1 ? "usageView.creditsOne" : "usageView.creditsOther", { count });
+  const duration = localizeDurationText(formatDuration(Date.parse(credits.nextExpiresAt) - now));
+  return webT(count === 1 ? "usageView.creditsOneExpires" : "usageView.creditsOtherExpires", { count, duration });
 }
 
 export function ResetCredits({
@@ -376,7 +208,7 @@ export function ResetCredits({
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
       {resetCreditChoices(credits, input, now).map((choice) => (
         <div key={choice.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="tabular-nums">{choice.summary}</span>
+          <span className="tabular-nums">{choice.key === "next" ? resetCreditsSummary(credits, now) : choice.summary}</span>
           {choice.availableCount > 0 ? (
             <Button
               size="xs"
@@ -399,54 +231,4 @@ export function ResetCredits({
       />
     </div>
   );
-}
-
-/** Advance now only on explicit refresh to avoid page repaints from ticking. */
-export function UsageLimitsSection({
-  selectedEnvironmentIds,
-  hiddenProviders,
-  now,
-  cursorPrompt,
-}: {
-  readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
-  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
-  readonly now: number;
-  readonly cursorPrompt?: ReactNode;
-}) {
-  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
-  const hiddenDrivers = new Set<ServerProvider["driver"]>(
-    [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
-  );
-  const isVisible = (driver: ServerProvider["driver"]) => !hiddenDrivers.has(driver);
-  const selected = new Map(
-    [...presentations].flatMap(([id, presentation]) => {
-      if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(id)) return [];
-      const config = presentation.serverConfig;
-      if (hiddenDrivers.size === 0 || config === null) return [[id, presentation] as const];
-      return [
-        [
-          id,
-          {
-            ...presentation,
-            serverConfig: {
-              ...config,
-              providers: config.providers.filter((provider) => isVisible(provider.driver)),
-              usageLimitSources: config.usageLimitSources?.flatMap((source) => {
-                const accounts = source.accounts.filter((account) => isVisible(account.driver));
-                return accounts.length === 0 && source.accounts.length > 0
-                  ? []
-                  : [{ ...source, accounts }];
-              }),
-            },
-          },
-        ] as const,
-      ];
-    }),
-  );
-  return <UsageLimitsPooled presentations={selected} now={now} cursorPrompt={cursorPrompt} />;
-}
-
-export function ZeroSpendCap() {
-  const t = useWebT();
-  return <span className="text-muted-foreground">{t("usageView.zeroCap")}</span>;
 }

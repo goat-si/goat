@@ -480,6 +480,8 @@ function remarkBreakAroundImageLines() {
 
 type MarkdownAstNode = {
   type?: string;
+  value?: string;
+  title?: string | null;
   meta?: unknown;
   url?: string;
   data?: {
@@ -774,10 +776,22 @@ function remarkPreserveCodeMeta() {
   };
 }
 
+// Some replies write [GitHub PR URL](#number). Only repair an exact match.
+const GITHUB_PR_LABEL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/([1-9][0-9]*)$/u;
+
+function repairReversedGitHubPr(node: MarkdownAstNode) {
+  if (node.type !== "link" || !node.url?.startsWith("#") || node.title != null || node.children?.length !== 1) return;
+  const label = node.children[0];
+  if (label?.type !== "text" || !label.value) return;
+  const match = GITHUB_PR_LABEL.exec(label.value);
+  if (match && node.url === `#${match[1]}`) [node.url, label.value] = [label.value, node.url];
+}
+
 function remarkNormalizeLinksAndTagInlineCode() {
   return (tree: MarkdownAstNode) => {
     const visit = (node: MarkdownAstNode, insideLink: boolean) => {
       if ((node.type === "link" || node.type === "definition") && typeof node.url === "string") {
+        repairReversedGitHubPr(node);
         const path = node.url.replace(/%5C/gi, "\\");
         if (/^[A-Za-z]:[\\/]/.test(path)) {
           node.url = `file:///${path.replaceAll("\\", "/")}`;

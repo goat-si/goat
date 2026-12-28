@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use super::McpOAuthBroker;
 use super::host_call::HostCall;
 use super::refusal_text::server_label;
+use super::session_loss::UpstreamSessions;
 
 /// Time for everything one request needs: its cards and the model call. The ACP bridge ends a tool call after 330 s.
 const REQUEST_TIME: Duration = Duration::from_secs(270);
@@ -149,6 +150,7 @@ impl McpOAuthBroker {
 pub(super) struct ServerSession {
     state: Mutex<SessionState>,
     open_answers: Arc<Semaphore>,
+    pub(super) upstream: UpstreamSessions,
 }
 
 impl Default for ServerSession {
@@ -156,6 +158,7 @@ impl Default for ServerSession {
         Self {
             state: Mutex::default(),
             open_answers: Arc::new(Semaphore::new(MAX_OPEN_ANSWERS)),
+            upstream: UpstreamSessions::default(),
         }
     }
 }
@@ -205,8 +208,15 @@ struct SessionState {
     /// Requests the engine may still answer, by id.
     handed_on: HashMap<String, EngineRequest>,
     /// Requests a person is deciding, by id.
-    held: HashMap<String, Option<AbortHandle>>,
+    held: HashMap<String, HeldRequest>,
+    /// Requests held so far. A new session of the server counts its ids from the start again.
+    held_before: u64,
     describe_name_taken: bool,
+}
+
+struct HeldRequest {
+    number: u64,
+    task: Option<AbortHandle>,
 }
 
 impl ServerSession {
@@ -229,21 +239,35 @@ impl ServerSession {
         self.state().handed_on.remove(&id.to_string())
     }
 
-    fn hold(&self, id: &Value) -> bool {
+    /// The number of the held request, None when it cannot be held.
+    fn hold(&self, id: &Value) -> Option<u64> {
         let mut state = self.state();
         let key = id.to_string();
         if state.held.len() >= MAX_HELD || state.held.contains_key(&key) {
-            return false;
+            return None;
         }
-        state.held.insert(key, None);
-        true
+        state.held_before += 1;
+        let number = state.held_before;
+        state.held.insert(key, HeldRequest { number, task: None });
+        Some(number)
+    }
+
+    /// The server ended the session these requests came in.
+    pub(super) fn forget_requests(&self) {
+        let mut state = self.state();
+        state.handed_on.clear();
+        for (_, held) in state.held.drain() {
+            if let Some(task) = held.task {
+                task.abort();
+            }
+        }
     }
 
     /// Ends the request the server took back. False when it is not one of the host's.
     pub(super) fn cancel(&self, id: &Value) -> bool {
         match self.state().held.remove(&id.to_string()) {
-            Some(task) => {
-                if let Some(task) = task {
+            Some(held) => {
+                if let Some(task) = held.task {
                     task.abort();
                 }
                 true
@@ -265,11 +289,20 @@ impl ServerSession {
 struct Held {
     session: Arc<ServerSession>,
     id: Value,
+    number: u64,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.session.state().held.remove(&self.id.to_string());
+        let mut state = self.session.state();
+        let key = self.id.to_string();
+        if state
+            .held
+            .get(&key)
+            .is_some_and(|h| h.number == self.number)
+        {
+            state.held.remove(&key);
+        }
     }
 }
 
@@ -340,9 +373,10 @@ pub(super) fn answer(
             // The same request again, on a resumed stream.
             return None;
         }
-        session.hold(&id).then(|| Held {
+        session.hold(&id).map(|number| Held {
             session: session.clone(),
             id: id.clone(),
+            number,
         })
     } else {
         None
@@ -352,6 +386,7 @@ pub(super) fn answer(
         return None;
     };
     let (call, method, key) = (call.clone(), method.to_owned(), id.to_string());
+    let number = held.as_ref().map(|held| held.number);
     let task = tokio::spawn(async move {
         let mut message = match (method.as_str(), &held) {
             ("elicitation/create", Some(_)) => form_answer(&call, &params).await,
@@ -368,8 +403,10 @@ pub(super) fn answer(
         drop(open);
     })
     .abort_handle();
-    if let Some(slot) = session.state().held.get_mut(&key) {
-        *slot = Some(task.clone());
+    if let Some(slot) = session.state().held.get_mut(&key)
+        && Some(slot.number) == number
+    {
+        slot.task = Some(task.clone());
     }
     Some(task)
 }

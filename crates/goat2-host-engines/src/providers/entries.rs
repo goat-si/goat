@@ -71,8 +71,11 @@ impl Providers {
         producer: UsageProducer,
         session_id: String,
         commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
-        skills: Vec<goat2_contracts::ServerProviderSkill>,
+        mut skills: Vec<goat2_contracts::ServerProviderSkill>,
     ) {
+        // Reads the disk, so not under the lock.
+        let driver = account_select::driver_of(&self.state.lock().expect("providers"), instance_id);
+        live_skills::drop_distrusted(&mut skills, driver.as_deref(), cwd);
         let mut state = self.state.lock().expect("providers");
         if state
             .workspace_epochs
@@ -136,8 +139,10 @@ impl Providers {
         if let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) {
             let mut item = inventories.remove(index);
             item.snapshot.checked_at = checked_at.clone();
+            live_skills::take_report(&mut item, &skills);
             inventories.push(item);
         } else {
+            let skills_inherited = live_skills::says_nothing(&skills);
             inventories.push(WorkspaceInventory {
                 snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
                     cwd: cwd.to_owned(),
@@ -147,7 +152,8 @@ impl Providers {
                     slash_commands_pending: None,
                 },
                 commands_inherited: false,
-                skills_inherited: false,
+                skills_inherited,
+                skills_from_session: true,
                 host_skills: machine_host_skills,
             });
         }
@@ -273,15 +279,23 @@ impl Providers {
                                     .get(&(instance.instance_id.clone(), snapshot.cwd.clone()));
                                 // A live session catalog is the driver's own list for its cwd;
                                 // the host's skills still come first (they win a name).
+                                let checked = if inventory.skills_inherited {
+                                    own_skills.clone()
+                                } else {
+                                    Some(std::mem::take(&mut snapshot.skills))
+                                };
                                 let own = if let Some(live) = live {
                                     snapshot.checked_at = live.checked_at.clone();
                                     snapshot.slash_commands = live.commands.clone();
                                     snapshot.slash_commands_pending = None;
-                                    Some(live.skills.clone())
-                                } else if inventory.skills_inherited {
-                                    own_skills.clone()
+                                    // Many agents list commands only. That says nothing of skills.
+                                    if live_skills::says_nothing(&live.skills) {
+                                        checked
+                                    } else {
+                                        Some(live.skills.clone())
+                                    }
                                 } else {
-                                    Some(snapshot.skills)
+                                    checked
                                 };
                                 snapshot.skills = row_skills(
                                     &instance.driver,
@@ -333,7 +347,7 @@ impl Providers {
                 &plan_mode,
             ));
             // When GOAT owns credentials stored in `sign_in_environment` (e.g. Claude setup-token
-            // or API key, Cursor API key), signing out removes them even if the underlying CLI
+            // or API key), signing out removes them even if the underlying CLI
             // reports `can_logout: false` for environment-sourced credentials.
             if !instance.sign_in_environment.is_empty()
                 && probe.auth.status == ServerProviderAuthStatus::Authenticated
@@ -353,6 +367,7 @@ impl Providers {
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: trim_non_empty_opt(instance.display_name.clone()),
+                account_name: None,
                 enabled: instance.enabled,
                 acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
@@ -436,7 +451,25 @@ impl Providers {
                 ),
             });
         }
+        account_name::fill(&mut out, |id| sign_in_check::accepted_auth(state, id));
         out
+    }
+
+    /// What people know this account by: the name they gave it, else what its sign-in says it is.
+    pub fn shown_name(&self, instance_id: &str) -> Option<String> {
+        if let Some(name) = self
+            .instance(instance_id)
+            .and_then(|i| trim_non_empty_opt(i.display_name))
+        {
+            return Some(name);
+        }
+        self.with_current(|rows| {
+            rows?
+                .iter()
+                .find(|row| row.instance_id.as_str() == instance_id)?
+                .account_name
+                .clone()
+        })
     }
 
     /// Latest probed CLI/engine version for `instance_id` (metadata-only telemetry).
@@ -586,6 +619,7 @@ mod live_catalog_restamp_tests {
             },
             commands_inherited: false,
             skills_inherited: false,
+            skills_from_session: false,
             host_skills: vec![],
         }
     }

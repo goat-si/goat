@@ -139,6 +139,11 @@ impl Inner {
                 st.add_child(child);
             }
         }
+        // The goal is the session's, whether or not a turn runs.
+        if own && kind == super::goal::CHANGED {
+            self.on_goal_changed(st, event);
+            return None;
+        }
         let owned = own || session.as_deref().is_some_and(|id| st.has_child(id));
         st.track_shell(event, owned);
         if !owned {
@@ -434,6 +439,13 @@ impl Inner {
         }
         let inbox_id = field(event, "inboxID").unwrap_or_default().to_owned();
         if kind == "session.inbox.enqueued"
+            && turn.goal_start
+            && turn.goal_input.is_none()
+            && data(event)["item"]["payload"]["metadata"]["source"] == "goal"
+        {
+            turn.goal_input = Some(inbox_id.clone());
+        }
+        if kind == "session.inbox.enqueued"
             && data(event)["item"]["type"] == "user"
             && inbox_id != turn.prompt_id
             && turn.steer(&inbox_id).is_none()
@@ -604,7 +616,7 @@ impl Inner {
         let delivered = kind(event) == "session.inbox.delivered";
         if let Some(turn) = st.active.as_mut()
             && delivered
-            && inbox_id == turn.prompt_id
+            && (inbox_id == turn.prompt_id || turn.goal_input.as_deref() == Some(inbox_id))
         {
             turn.taking_wake = false;
         }

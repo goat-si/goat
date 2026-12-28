@@ -1,0 +1,50 @@
+{
+  "answers": [
+    "{\"pending\":null}\n",
+    "{\"requests\":[]}\n",
+    "{\"error\":\"give the request id (8 characters) or the full fingerprint (40)\"}\n",
+    "{\"error\":\"no pending request matches \\\"abcdefgh\\\"\"}\n",
+    "{\"error\":\"no pending request matches \\\"ABCD EF01\\\"\"}\n",
+    "{\"error\":\"give the request id (8 characters) or the full fingerprint (40)\"}\n",
+    "{\"error\":\"give the request id (8 characters) or the full fingerprint (40)\"}\n",
+    "{\"error\":\"no pending request matches \\\"abcdefgh\\\"\"}\n",
+    "{\"error\":\"requestId, joinChallenge, and newDevicePubKeyHash are required\"}\n",
+    "{\"error\":\"this mesh is not bound to an account\"}\n",
+    "{\"error\":\"requestId, joinChallenge, verifyCode, approverPhoneId, approvedAtMs, and signature are required\"}\n",
+    "{\"error\":\"invalid_signature: signature must be canonical base64url\"}\n",
+    "{\"error\":\"invalid_signature: malformed signature\"}\n",
+    "{\"error\":\"qr_approval_timestamp_skew: approvedAtMs outside +/-60s window\"}\n",
+    "{\"error\":\"login-bind needs an account\"}\n",
+    "{\"error\":\"remote_self_lockout_blocked\"}\n",
+    "{\"error\":\"remote_self_lockout_blocked\"}\n",
+    "{\"requests\":[],\"t\":\"account-pending\"}\n",
+    "{\"requests\":[],\"t\":\"account-pending\"}\n"
+  ],
+  "home": {
+    "channel": "release\n",
+    "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"t3node\"\n}\n",
+    "identity.json": "{\n  \"signSeed\": \"beREMrZlf4DhRHdmuuXP7w9b9_qq-sCzvS3RQ0CEpMU\",\n  \"noisePriv\": \"kpfVojy5xLP6U7ZBxJa0U_MPF9i4BAmtUXdaPng8eY0\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"b6iieoz6mbhh7obuwfdqsupbzi\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiWHBfQno1ZDlFUndkeDdNTTVVUF9xS0d3RE5HUWlFOHYzdTdzTVdjRmluSSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMyODI3Mzc3NywiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSkZkMVk1UkVGR1F6RnVZVmxKYWs1eGFXVlFZM2xSSWl3aWJtOWtaVWxrSWpvaWRHVnVZbUppYUdkNmRYUm5OVGRuYzNnemVuVTBaV3Q1YldVaUxDSnphV2R1VUhWaUlqb2lXSEJmUW5vMVpEbEZVbmRrZURkTlRUVlZVRjl4UzBkM1JFNUhVV2xGT0hZemRUZHpUVmRqUm1sdVNTSXNJbTV2YVhObFVIVmlJam9pVTBwalFuSldRMkZCZUhkRGQzUktjWFJOTjA4MVpFOXhRVEpOYjNoVlJVOVFSM0JsTVhaUFdtOXVVU0lzSW01aGJXVWlPaUowTTI1dlpHVWlmUSIsInNpZyI6IkF2dDB6QXY5VmhOc2VYSy1fclpXTHpaVUE2VUwyVmxpdWw4QTVhaWVUdkdfcDJ6a3RKZTVpdF8xcWZxbUhHaUxoQzU1Y09WbW15N0lFanBWRlA5WURRIn19\",\n      \"sig\": \"cxsPfsOGOdCZO3gK6sdtP3cIW1mlb0iDDduFTl6bWpKYOOg0jOGn7DDnlqlWAAe9AvNbMuOjy2BEuxGD58CVCw\"\n    },\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiYjZpaWVvejZtYmhoN29idXdmZHFzdXBiemkiLCJ0eXBlIjoib3duZXIiLCJieSI6IlhwX0J6NWQ5RVJ3ZHg3TU01VVBfcUtHd0ROR1FpRTh2M3U3c01XY0ZpbkkiLCJuIjoyLCJwcmV2IjpbIkQ1Q0NPejVnVG4tNE5MRkhDVkhoeW5MY1ZOWUVCbmt4WVpNM3dzaXJ6V2ciXSwiYXQiOjE3OTgzMjgyNzM3NzcsIm93bmVyTmFtZSI6IlQzIE93bmVyIiwibGFtcG9ydCI6MSwidXBkYXRlZEF0IjoxNzk4MzI4MjczNzc3fQ\",\n      \"sig\": \"584a5so4sQhj-aOb84mk-ANrRgCax8vQSZyVSenKmA3PeEIShWqi1NSYZ7kMh1nVeMIxRJ9lJjln3L9e3RbACA\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 2,\n  \"selfLast\": \"V9KiB9DJfalPTcRzDroxZU1ZP_J0rH3a_kYtyXDEfH4\",\n  \"shares\": true\n}\n"
+  },
+  "lines": [
+    "{\"op\":\"pending\"}",
+    "{\"op\":\"account.pending\"}",
+    "{\"op\":\"approve\"}",
+    "{\"op\":\"approve\",\"subject\":\"abcdefgh\"}",
+    "{\"op\":\"account.approve\",\"id\":\"ABCD EF01\"}",
+    "{\"op\":\"deny\",\"subject\":\"x\\\"y\"}",
+    "{\"op\":\"deny\",\"id\":\"abcdefgh\"}",
+    "{\"op\":\"account.deny\",\"id\":\"abcdefgh\"}",
+    "{\"op\":\"account.qr.inspect\"}",
+    "{\"op\":\"account.qr.inspect\",\"requestId\":\"r\",\"joinChallenge\":\"c\",\"newDevicePubKeyHash\":\"h\"}",
+    "{\"op\":\"account.qr.approve\"}",
+    "{\"op\":\"account.qr.approve\",\"requestId\":\"r\",\"joinChallenge\":\"c\",\"verifyCode\":\"1\",\"approverPhoneId\":\"p\",\"approvedAtMs\":1,\"signature\":\"short\"}",
+    "{\"op\":\"account.qr.approve\",\"requestId\":\"r\",\"joinChallenge\":\"c\",\"verifyCode\":\"1\",\"approverPhoneId\":\"p\",\"approvedAtMs\":1,\"signature\":\"**************************************************************************************\"}",
+    "{\"op\":\"account.qr.approve\",\"requestId\":\"r\",\"joinChallenge\":\"c\",\"verifyCode\":\"1\",\"approverPhoneId\":\"p\",\"approvedAtMs\":1,\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
+    "{\"op\":\"login-bind\"}",
+    "{\"op\":\"login-bind\",\"caller\":\"remote\"}",
+    "{\"op\":\"account-unbind\",\"caller\":\"remote\"}",
+    "{\"op\":\"pending.watch\"}",
+    "{\"op\":\"account.pending.watch\"}"
+  ]
+}

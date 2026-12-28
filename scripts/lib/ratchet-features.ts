@@ -61,7 +61,6 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "fleet/fleetControlMeta.ts",
   WEB + "fleet/fleetSnapshot.ts",
   WEB + "fleet/localMachine.ts",
-  WEB + "fleet/machineState.ts",
   WEB + "fleet/useFleetFeed.ts",
   // motion
   WEB + "motion/microMotion.css",

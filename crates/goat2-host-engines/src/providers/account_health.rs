@@ -31,7 +31,6 @@ const UPSTREAM_PREFIX: &str = "provider:";
 const CLAUDE: &str = "claudeAgent";
 const CODEX: &str = "codex";
 const ANTIGRAVITY: &str = "antigravity";
-const CURSOR: &str = "cursor";
 const OPENCODE: &str = "opencode";
 
 /// What one provider error means for an account.
@@ -142,8 +141,7 @@ pub fn classify(
             (401 | 403, ANTIGRAVITY) => Some((R::RateLimited, Kind::Pause)),
             (401, _) => terminal(R::NeedsReauth),
             // OpenCode Go: not offered on this plan. Codex and Claude: a policy or model refusal.
-            // Cursor names its refused sign-ins.
-            (403, OPENCODE | CODEX | CLAUDE | CURSOR) => None,
+            (403, OPENCODE | CODEX | CLAUDE) => None,
             (403, _) => terminal(R::NeedsReauth),
             _ => None,
         },
@@ -480,7 +478,7 @@ fn spent_windows(facts: &AccountFacts<'_>) -> Option<Spent> {
     if usage.status == Some(ProviderUsageStatus::Unavailable) {
         return None;
     }
-    // Codex and Claude stop at 100% of these windows. Others go on past it (Cursor bills on demand), so
+    // Codex and Claude stop at 100% of these windows. Others can go on past it, so
     // only their own verdict counts.
     let hard = matches!(facts.driver, CODEX | CLAUDE);
     let mut spent: Option<Spent> = None;

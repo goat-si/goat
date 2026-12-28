@@ -109,7 +109,7 @@ const LEDGER_PROVIDER_TO_DRIVER: ReadonlyMap<string, string> = new Map<string, s
 ]);
 
 const EXTRA_LEDGER_LABELS: ReadonlyMap<string, string> = new Map<string, string>([
-  ["gemini", "Gemini"],
+  ["gemini", "Gemini CLI"],
   ["other", "Other"],
 ]);
 

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 /// `packages/shared/src/composerInlineTokens.ts` and `builtinSkills/registry.ts`).
 ///
 /// - Leading `/` native slash commands yield an empty list.
-/// - Numeric currency values (`$100`, `$5k`, `$1e6`, `$42_000`) are ignored.
+/// - Numeric currency values (`$100`, `$5k`, `$1.5k`, `$1e6`, `$42_000`) are ignored.
 /// - Token must start at line/string start or after whitespace, begin with `$` (or Unicode
 ///   currency symbol `\p{Sc}`), contain at least one ASCII letter, and end at whitespace or EOF
 ///   (optional trailing sentence punctuation like `.` `,` `)` `;` `:` `!` `?` is stripped only
@@ -38,7 +38,7 @@ pub fn mentioned_skill_names(text: &str) -> Vec<String> {
         }
         let valid_chars = trimmed
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'));
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.'));
         let starts_alnum = trimmed
             .chars()
             .next()
@@ -83,7 +83,7 @@ fn is_numeric_amount(s: &str) -> bool {
         return false;
     }
     let mut i = 0;
-    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'_' | b'.')) {
         i += 1;
     }
     if i == bytes.len() {

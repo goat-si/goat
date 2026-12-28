@@ -7,9 +7,7 @@
 //! so it checks neither `Host` nor `Origin`: a page elsewhere gains nothing here without a link.
 
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
@@ -18,12 +16,11 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use goat2_host_assets::artifact_render::{FrameAncestor, frame_headers};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::Sleep;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use super::{ArtifactShares, GuestMiss};
+use crate::gateway::connections::BoundedConnections;
 
 pub const PAGE_ROUTE: &str = "/share/artifact";
 pub const OPEN_ROUTE: &str = "/api/artifacts/shared/open";
@@ -49,92 +46,8 @@ pub(super) fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::from_std(listener)
 }
 
-/// Accepts a few connections at a time, each for a limited life.
-pub(super) struct GuestConnections {
-    listener: TcpListener,
-    slots: Arc<Semaphore>,
-    life: Duration,
-}
-
-impl GuestConnections {
-    pub(super) fn new(listener: TcpListener, most: usize, life: Duration) -> Self {
-        Self {
-            listener,
-            slots: Arc::new(Semaphore::new(most)),
-            life,
-        }
-    }
-}
-
-impl axum::serve::Listener for GuestConnections {
-    type Io = GuestConnection;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let slot = self.slots.clone().acquire_owned().await.ok();
-        let (stream, addr) = axum::serve::Listener::accept(&mut self.listener).await;
-        let connection = GuestConnection {
-            stream,
-            end: Box::pin(tokio::time::sleep(self.life)),
-            _slot: slot,
-        };
-        (connection, addr)
-    }
-
-    fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-}
-
-pub(super) struct GuestConnection {
-    stream: TcpStream,
-    end: Pin<Box<Sleep>>,
-    _slot: Option<OwnedSemaphorePermit>,
-}
-
-impl GuestConnection {
-    /// Fails once the connection's life is over. Also wakes a connection that waits for its guest.
-    fn alive(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
-        match self.end.as_mut().poll(cx) {
-            Poll::Ready(()) => Err(std::io::ErrorKind::TimedOut.into()),
-            Poll::Pending => Ok(()),
-        }
-    }
-}
-
-impl AsyncRead for GuestConnection {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        self.alive(cx)?;
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for GuestConnection {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        self.alive(cx)?;
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        self.alive(cx)?;
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
 pub(super) async fn serve(listener: TcpListener, shares: Arc<ArtifactShares>) {
-    let guests = GuestConnections::new(listener, MAX_CONNECTIONS, CONNECTION_LIFE);
+    let guests = BoundedConnections::new(listener, MAX_CONNECTIONS, CONNECTION_LIFE);
     if let Err(e) = axum::serve(guests, router(shares)).await {
         tracing::warn!(error_kind = %e.kind(), "the listener of artifact links stopped");
     }

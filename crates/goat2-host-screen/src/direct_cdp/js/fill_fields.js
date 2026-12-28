@@ -14,10 +14,13 @@
     while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
     return el;
   }
+  function fail(error, locatorError) {
+    return { error: error, locator_error: locatorError };
+  }
   var hasTarget = typeof args.id === "number";
   var self = hasTarget ? lookup(args.id) : focused();
-  if (hasTarget && !self) return "target_gone";
-  if (!self && args.kind === "secret") return "field_mismatch";
+  if (hasTarget && !self) return fail("target_gone", { reason: "element_not_found" });
+  if (!self && args.kind === "secret") return fail("field_mismatch", { reason: "element_not_found" });
   if (!self) self = document.body || document.documentElement;
   var view = self && self.ownerDocument && self.ownerDocument.defaultView;
   // self.origin is the document's real origin; location.origin still names the site inside a sandboxed frame.
@@ -67,6 +70,15 @@
     var box = el.getBoundingClientRect();
     return box.width >= 2 && box.height >= 2 && box.right + own.scrollX > 0 && box.bottom + own.scrollY > 0;
   }
+  function fieldIdOf(el) {
+    return String((el && (el.id || el.name)) || (hasTarget ? args.id : "target"));
+  }
+  function classifyRejectedField(el) {
+    var tag = (el && el.tagName ? el.tagName : "").toUpperCase();
+    if (tag === "INPUT" && (el.disabled || el.readOnly)) return { reason: "field_not_editable" };
+    if (tag === "INPUT" || tag === "TEXTAREA" || (el && el.isContentEditable)) return { reason: "field_type_mismatch" };
+    return { reason: "field_invalid" };
+  }
   function fill(el, value) {
     if (typeof el.focus === "function") el.focus();
     var realm = el.ownerDocument.defaultView;
@@ -79,6 +91,14 @@
   }
   function notAField(el) { return hasTarget && ((el.tagName || "").toUpperCase() === "TEXTAREA" || el.isContentEditable); }
 
+  if (typeof args.submitId === "number") {
+    var submitEl = lookup(args.submitId);
+    var submitTag = submitEl && submitEl.tagName ? submitEl.tagName.toUpperCase() : "";
+    var submitValid = Boolean(submitEl) && !submitEl.disabled && shown(submitEl) &&
+      (submitTag === "BUTTON" || (submitTag === "INPUT" && (typeOf(submitEl) === "submit" || typeOf(submitEl) === "button")));
+    if (!submitValid) return fail("field_mismatch", { reason: "submit_invalid" });
+  }
+
   if (args.kind === "secret" || args.kind === "one_time_code") {
     var accepts = function (el) {
       if (!isInput(el)) return false;
@@ -90,7 +110,8 @@
         (type === "text" && (/otp|code|2fa|mfa|totp|pin|token|verif/i.test(hints) || (el.maxLength > 0 && el.maxLength <= 10)));
     };
     var field = innerInput(self, accepts);
-    if (!accepts(field)) return "field_mismatch";
+    if (!accepts(field)) return fail("field_mismatch", classifyRejectedField(field));
+    if (hasTarget && !shown(field)) return fail("field_mismatch", { field_id: fieldIdOf(field), reason: "not_user_visible" });
     fill(field, args.value);
     return { delivery: "complete" };
   }
@@ -100,7 +121,7 @@
     var isPass = function (el) { return isInput(el) && typeOf(el) === "password"; };
     var isUser = function (el) { return isInput(el) && notUser.indexOf(typeOf(el)) === -1; };
     var at = innerInput(self, function (el) { return isPass(el) || isUser(el); });
-    if (notAField(at)) return "field_mismatch";
+    if (notAField(at)) return fail("field_mismatch", { reason: "field_type_mismatch" });
     // A sign-in component that holds its own fields is filled inside that component.
     var holds = hasTarget && at === self && Boolean(at.shadowRoot) && inputsUnder(at).some(isPass);
     var inputs = inputsUnder(holds ? at : scopeOf(at)).filter(isInput);
@@ -121,7 +142,7 @@
   var notCard = ["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"];
   var fillable = function (el) { return isInput(el) && notCard.indexOf(typeOf(el)) === -1; };
   var named = innerInput(self, fillable);
-  if (notAField(named)) return "field_mismatch";
+  if (notAField(named)) return fail("field_mismatch", { reason: "field_type_mismatch" });
   var group = hasTarget && named === self && Boolean(named.shadowRoot) && inputsUnder(named).some(fillable);
   var controls = inputsUnder(group ? named : scopeOf(named)).filter(fillable);
   if (hasTarget && fillable(named)) controls = [named].concat(controls.filter(function (el) { return el !== named; }));

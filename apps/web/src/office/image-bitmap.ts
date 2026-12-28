@@ -1,7 +1,4 @@
-import {
-  IMAGE_DIMENSIONS_HEADER_BYTES,
-  readImageDimensions,
-} from "@goat2/shared/imageDimensions";
+import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/client/image-dimensions";
 import { PreviewError } from "./previewFailure";
 
 export const MAX_OFFICE_IMAGE_PIXELS = 16_777_216;

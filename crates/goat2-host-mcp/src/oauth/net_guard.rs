@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use goat2_acp_mcp_bridge::endpoint_url::canonical_http_url;
 use url::{Host, Url};
 
 /// Address class of one IP address.
@@ -196,7 +197,8 @@ impl Resolve for SystemResolver {
 /// Why a URL was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardRefusal {
-    /// Not http(s), userinfo present, fragment present, or no host.
+    /// Not http(s), userinfo present, fragment present, no host, or an address that can be read in two ways
+    /// ([canonical_http_url]).
     Shape,
     /// Plain http to a non-loopback address.
     InsecureScheme,
@@ -238,7 +240,7 @@ impl NetGuard {
     /// name with one public and one private answer is public, so its OAuth endpoints may only be
     /// public; any forbidden answer makes the whole name forbidden.
     pub async fn server_class(&self, raw: &str) -> Result<IpClass, GuardRefusal> {
-        let url = Url::parse(raw).map_err(|_| GuardRefusal::Shape)?;
+        let url = canonical_http_url(raw).map_err(|_| GuardRefusal::Shape)?;
         let addrs = self.addresses(&url).await?;
         let classes: Vec<IpClass> = addrs.iter().map(|a| classify_ip(a.ip())).collect();
         if classes.is_empty() || classes.contains(&IpClass::Forbidden) {
@@ -272,12 +274,8 @@ impl NetGuard {
         raw: &str,
         policy: EndpointPolicy,
     ) -> Result<CheckedUrl, GuardRefusal> {
-        let url = Url::parse(raw).map_err(|_| GuardRefusal::Shape)?;
-        if !matches!(url.scheme(), "https" | "http")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-        {
+        let url = canonical_http_url(raw).map_err(|_| GuardRefusal::Shape)?;
+        if url.fragment().is_some() {
             return Err(GuardRefusal::Shape);
         }
         let host = url.host_str().ok_or(GuardRefusal::Shape)?.to_owned();
@@ -445,6 +443,8 @@ mod tests {
         );
         for url in [
             "https://user:pw@public.example/token",
+            "https://public.example:/token",
+            "https://public\u{3002}example/token",
             "file:///etc/passwd",
             "https://public.example/token#frag",
         ] {

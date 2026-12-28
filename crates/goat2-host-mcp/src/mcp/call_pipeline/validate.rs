@@ -466,7 +466,11 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
-            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+            if decoded
+                .instance_id
+                .as_deref()
+                .is_some_and(|id| !crate::control::provider::validate_instance_id(id))
+            {
                 return Some(invalid(e, "invalid instanceId".into()));
             }
             if !crate::control::provider::validate_instance_id(&decoded.driver) {
@@ -481,6 +485,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 return Some(invalid(
                     e,
                     "acpAgentId is required for driver acpRegistry".into(),
+                ));
+            }
+            // Every registry agent is its own program, so there is no next account to number.
+            if decoded.driver == "acpRegistry" && decoded.instance_id.is_none() {
+                return Some(invalid(
+                    e,
+                    "instanceId is required for driver acpRegistry".into(),
                 ));
             }
         }

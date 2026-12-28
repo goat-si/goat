@@ -29,7 +29,9 @@ impl AcpFlavor for Antigravity {
         c.sessions.supports_model_switch_in_session = true;
         c.sessions.supports_runtime_mode_switch_in_session = true;
         c.tools.supports_mcp_tools = true;
-        c.subagents.supports_subagents = true;
+        super::antigravity_subagent::declare_capabilities(&mut c);
+        // `session/resume` or `session/load` goes on with the same conversation.
+        c.turns.supports_native_resume = Some(true);
         c
     }
     /// v1 `buildAntigravityAcpSpawnInput` (antigravityAuthSupport.ts:513-554) with the credential
@@ -508,6 +510,9 @@ impl AcpFlavor for Antigravity {
     fn answer_usage_limit(&self, answer: &str) -> Option<(String, Option<String>)> {
         crate::agents::antigravity_recovery::answer::usage_limit(answer)
     }
+    fn answer_failure(&self, answer: &str) -> Option<String> {
+        antigravity_recovery::answer::service_failure(answer)
+    }
     fn retire_session(&self, session_id: &str) {
         self.retired_sessions.retire(session_id);
     }
@@ -771,7 +776,8 @@ impl AcpFlavor for Antigravity {
                 {
                     StderrLine::FailAndRetire(message.to_owned())
                 } else {
-                    StderrLine::Fail(crate::stderr::sanitize_error_text(&msg, extra_secrets))
+                    use antigravity_recovery::service_failures::fatal_line_message;
+                    StderrLine::Fail(fatal_line_message(line, extra_secrets).unwrap_or(msg))
                 }
             }
             other => other,

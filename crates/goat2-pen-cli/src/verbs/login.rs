@@ -32,6 +32,7 @@ use goat2_pen_node::account::client::{
 use goat2_pen_node::account::{
     AccountDialer, LEFT_MARKER, NetAccountDialer, entitlement_refuses_relay, load_entitlement_token,
 };
+use goat2_pen_node::standby::StandbyPolicy;
 use goat2_pen_proto::identity::{PenIdentity, fingerprint};
 use goat2_pen_proto::mesh::{owner, record};
 use goat2_pen_proto::noise::PqMode;
@@ -167,12 +168,17 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             client_cancel.cancel();
             on_signal.cancel();
         });
+        // A home that does not open is reported by the login itself.
+        let standby = open_state(inv.channel).map_or_else(
+            |_| StandbyPolicy::without_home(super::common::tag(inv.channel)),
+            |h| super::pipe::home_standby(&h),
+        );
         let setup = Setup {
             channel: inv.channel,
             pq: process_pq(inv),
             ctx,
             cancel,
-            dialer: Arc::new(NetAccountDialer::default()),
+            dialer: Arc::new(NetAccountDialer::new(standby)),
             timing: Timing::default(),
             settings: Box::new(|home, no_service| up::Start::after(inv, home, no_service)),
             may_start: Box::new(up::may_start),

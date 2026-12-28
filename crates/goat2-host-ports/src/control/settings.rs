@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 53] = [
+pub const PERSON_ONLY_KEYS: [&str; 56] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -174,12 +174,15 @@ pub const PERSON_ONLY_KEYS: [&str; 53] = [
     "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
     "artifactStorageLimitGiB",
+    "projectServerIdleMinutes",
+    "projectServerMaxPerProject",
+    "projectServerMaxGlobal",
+    "projectServerMemoryCapMiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
     "lanConnections",
     "directMode",
-    "penImpl",
     "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
@@ -211,7 +214,7 @@ pub const PERSON_ONLY_KEYS: [&str; 53] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 74] = [
+pub const ALL_KNOWN_KEYS: [&str; 77] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -255,12 +258,15 @@ pub const ALL_KNOWN_KEYS: [&str; 74] = [
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
     "artifactStorageLimitGiB",
+    "projectServerIdleMinutes",
+    "projectServerMaxPerProject",
+    "projectServerMaxGlobal",
+    "projectServerMemoryCapMiB",
     "keepAwakeDisplay",
     "hubStandbyReplication",
     "hubStandbyMachines",
     "lanConnections",
     "directMode",
-    "penImpl",
     "publicWebhookBaseUrl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
@@ -298,7 +304,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 77] = [
     SettingDescriptor {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -504,6 +510,30 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
         description: "How much compressed text this machine's artifacts may use, in GiB (1 to 1024, default 10). The search index comes on top.",
     },
     SettingDescriptor {
+        key: "projectServerIdleMinutes",
+        value_type: "number",
+        agent_writable: false,
+        description: "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30).",
+    },
+    SettingDescriptor {
+        key: "projectServerMaxPerProject",
+        value_type: "number",
+        agent_writable: false,
+        description: "How many servers one project may run at once (1 to 6, default 3).",
+    },
+    SettingDescriptor {
+        key: "projectServerMaxGlobal",
+        value_type: "number",
+        agent_writable: false,
+        description: "How many project servers this machine may run at once (1 to 16, default 8).",
+    },
+    SettingDescriptor {
+        key: "projectServerMemoryCapMiB",
+        value_type: "number",
+        agent_writable: false,
+        description: "Memory one project server may use, in MiB (256 to 6144, default 2048). One over it for a minute is ended.",
+    },
+    SettingDescriptor {
         key: "keepAwakeDisplay",
         value_type: "boolean",
         agent_writable: false,
@@ -532,12 +562,6 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
         value_type: "enum",
         agent_writable: false,
         description: "How other machines and phones reach this one directly: off (relays only), tailnet (Tailscale addresses only) or lan (this network and Tailscale); off on Windows.",
-    },
-    SettingDescriptor {
-        key: "penImpl",
-        value_type: "enum",
-        agent_writable: false,
-        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
     },
     SettingDescriptor {
         key: "publicWebhookBaseUrl",
@@ -795,14 +819,17 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "runningSessionSwitchPolicy" => "A person decides what happens to running sessions.",
         "claudeOAuthUsageChecks" => "It uses the person's Claude sign-in. A person allows it.",
         "artifactStorageLimitGiB" => "This machine's artifact storage limit is person-only.",
+        "projectServerIdleMinutes"
+        | "projectServerMaxPerProject"
+        | "projectServerMaxGlobal"
+        | "projectServerMemoryCapMiB" => {
+            "A person decides how much of this machine project servers may use."
+        }
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
         "hubStandbyReplication" | "hubStandbyMachines" => {
             "A person decides whether bot data leaves its home machine."
         }
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
-        "penImpl" => {
-            "A person chooses which Pen implementation carries this machine's connections."
-        }
         "publicWebhookBaseUrl" => {
             "A person chooses the public address webhook senders are given for this machine."
         }
@@ -1127,18 +1154,6 @@ pub fn parse_direct_mode(
         .ok_or_else(|| invalid_value_error(key))
 }
 
-/// penImpl's value: "go" or "rust".
-pub fn parse_pen_impl(
-    key: &str,
-    value: &Value,
-) -> Result<goat2_contracts::PenImplChoice, Box<SurfaceError>> {
-    match value.as_str() {
-        Some("go") => Ok(goat2_contracts::PenImplChoice::Go),
-        Some("rust") => Ok(goat2_contracts::PenImplChoice::Rust),
-        _ => Err(invalid_value_error(key)),
-    }
-}
-
 pub fn parse_memory_episodic_retention(
     key: &str,
     value: &Value,
@@ -1266,6 +1281,19 @@ fn parse_artifact_storage_limit(key: &str, value: &Value) -> Result<u32, Box<Sur
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| (1..=goat2_contracts::ARTIFACT_MAX_STORAGE_LIMIT_GIB).contains(n))
+        .ok_or_else(|| invalid_value_error(key))
+}
+
+/// The limits of project servers, in the ranges of [goat2_contracts::HostSettings].
+fn parse_project_server_limit(key: &str, value: &Value) -> Result<u32, Box<SurfaceError>> {
+    let range = match key {
+        "projectServerIdleMinutes" => 1..=1440,
+        "projectServerMaxPerProject" => 1..=6,
+        "projectServerMaxGlobal" => 1..=16,
+        _ => 256..=6144,
+    };
+    (value.as_u64().and_then(|n| u32::try_from(n).ok()))
+        .filter(|n| range.contains(n))
         .ok_or_else(|| invalid_value_error(key))
 }
 
@@ -1533,12 +1561,15 @@ pub fn build_update_frame(
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
         artifact_storage_limit_gib: None,
+        project_server_idle_minutes: None,
+        project_server_max_per_project: None,
+        project_server_max_global: None,
+        project_server_memory_cap_mib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
         public_webhook_base_url: None,
         direct_mode: None,
-        pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         automatic_update_window: None,
@@ -1616,12 +1647,15 @@ pub fn text_generation_update_frame(
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
         artifact_storage_limit_gib: None,
+        project_server_idle_minutes: None,
+        project_server_max_per_project: None,
+        project_server_max_global: None,
+        project_server_memory_cap_mib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
         public_webhook_base_url: None,
         direct_mode: None,
-        pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         automatic_update_window: None,
@@ -1789,6 +1823,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "artifactStorageLimitGiB" => parse_artifact_storage_limit(key, value).map(|_| ()),
+        "projectServerIdleMinutes"
+        | "projectServerMaxPerProject"
+        | "projectServerMaxGlobal"
+        | "projectServerMemoryCapMiB" => parse_project_server_limit(key, value).map(|_| ()),
         "keepAwakeWhileAgentsWork"
         | "keepAwakeDisplay"
         | "hubStandbyReplication"
@@ -1897,10 +1935,6 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_direct_mode(key, value)?;
             Ok(())
         }
-        "penImpl" => {
-            parse_pen_impl(key, value)?;
-            Ok(())
-        }
         "memoryEpisodicRetention" => {
             parse_memory_episodic_retention(key, value)?;
             Ok(())
@@ -1998,6 +2032,10 @@ pub fn build_human_update_frame(
     let mut keep_awake_while_agents_work = None;
     let mut keep_awake_display = None;
     let mut artifact_storage_limit_gib = None;
+    let mut project_server_idle_minutes = None;
+    let mut project_server_max_per_project = None;
+    let mut project_server_max_global = None;
+    let mut project_server_memory_cap_mib = None;
     let mut hub_standby_replication = None;
     let mut hub_standby_machines = None;
     let mut driver_default_accounts = None;
@@ -2024,7 +2062,6 @@ pub fn build_human_update_frame(
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
     let mut direct_mode = None;
-    let mut pen_impl = None;
     let mut cursor_window_border = None;
     let mut memory_enabled = None;
     let mut memory_sync_enabled = None;
@@ -2091,6 +2128,18 @@ pub fn build_human_update_frame(
             }
             "artifactStorageLimitGiB" => {
                 artifact_storage_limit_gib = Some(parse_artifact_storage_limit(key, value)?);
+            }
+            "projectServerIdleMinutes" => {
+                project_server_idle_minutes = Some(parse_project_server_limit(key, value)?);
+            }
+            "projectServerMaxPerProject" => {
+                project_server_max_per_project = Some(parse_project_server_limit(key, value)?);
+            }
+            "projectServerMaxGlobal" => {
+                project_server_max_global = Some(parse_project_server_limit(key, value)?);
+            }
+            "projectServerMemoryCapMiB" => {
+                project_server_memory_cap_mib = Some(parse_project_server_limit(key, value)?);
             }
             "hubStandbyReplication" => {
                 hub_standby_replication = Some(parse_bool_value(key, value)?);
@@ -2174,9 +2223,6 @@ pub fn build_human_update_frame(
             }
             "directMode" => {
                 direct_mode = Some(parse_direct_mode(key, value)?);
-            }
-            "penImpl" => {
-                pen_impl = Some(parse_pen_impl(key, value)?);
             }
             "cursorWindowBorder" => {
                 cursor_window_border = Some(parse_bool_value(key, value)?);
@@ -2323,12 +2369,15 @@ pub fn build_human_update_frame(
         keep_awake_while_agents_work,
         keep_awake_display,
         artifact_storage_limit_gib,
+        project_server_idle_minutes,
+        project_server_max_per_project,
+        project_server_max_global,
+        project_server_memory_cap_mib,
         hub_standby_replication,
         hub_standby_machines,
         lan_connections,
         public_webhook_base_url,
         direct_mode,
-        pen_impl,
         automatic_runtime_updates,
         automatic_server_updates,
         automatic_update_window,
@@ -2578,7 +2627,6 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "cursorNameLabel"
             | "browserCaptureRedaction"
             | "directMode"
-            | "penImpl"
             | "runningSessionSwitchPolicy"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"

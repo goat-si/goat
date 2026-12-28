@@ -6,9 +6,10 @@ import { FakeCloudAgents } from "../host/fakeCloudAgents.ts";
 import { openCloudDialog, handoffStarted, type HandoffRequest } from "./cloudDialogs.ts";
 import { loadCloudAccounts, readCloudAccounts } from "./cloudOverviews.ts";
 import { NO_CHOICES } from "./cloudSpawn.ts";
+import { capabilitiesOf } from "./cloudTargets.ts";
 import { startAndShow } from "./startCloudAgent.ts";
 import { controlCloudSession, isAnotherStart, startCloudSession, type CloudClient } from "./cloudAgentClient.ts";
-import { runCloudCheck, startDecision, type CloudCheckout } from "./cloudCheck.ts";
+import { checkCloudTarget, runCloudCheck, startDecision, type CloudCheckout } from "./cloudCheck.ts";
 import { forgetOpenStarts, openStarts } from "./cloudStartKeys.ts";
 import { keepCloudSession, readCloudSessions, refreshCloudSessions } from "./cloudSessions.ts";
 import { withLocalWork } from "../host/fakeCloudAgents.ts";
@@ -185,6 +186,25 @@ it("starts nothing when the typed limit cannot go along", async () => {
   expect(scene.seen.some((frame) => frame.type === "cloud_agent" && frame.request.kind === "spawn")).toBe(false);
   expect((await startAndShow(client, { ...start, target: { providerId: "devinCloud", providerInstanceId: "devin-work", machine: null } })).ok).toBe(true);
   expect(scene.seen.at(-1)).toMatchObject({ request: { kind: "spawn", input: { maxCostCents: 500 } } });
+});
+
+it("shows the models a provider named while it was asked about the account", async () => {
+  const { fake, client } = setup();
+  const scene = fake.serveCloudAgents();
+  await tick();
+  await loadCloudAccounts(client, null);
+  scene.named = { "devin-work": [{ id: "swe-3", label: "SWE-3", efforts: ["low", "max"] }] };
+  const at = (providerInstanceId: string) => ({ providerId: "devinCloud", providerInstanceId, machine: null }) as const;
+  const checkout: CloudCheckout = { cwd: "/repo", machine: null, threadId: null, remoteUrl: "git@github.com:goat-si/goat.git", remoteName: "origin", branch: "main", fromFolder: false };
+  await checkCloudTarget(client, at("devin-work"), checkout);
+  const models = (account: string) => capabilitiesOf(readCloudAccounts(client), at(account))?.models.map((model) => model.id);
+  expect(models("devin-work")).toEqual(["swe-3"]);
+  // Another account of the provider keeps its own.
+  expect(models("devin-personal")).toEqual(["swe-2", "swe-2-fast"]);
+  // A check that failed learned nothing, so nothing is read again.
+  scene.refusals.preflight = error("internal", "internal");
+  await checkCloudTarget(client, at("devin-work"), checkout);
+  expect(scene.seen.at(-1)).toMatchObject({ request: { kind: "preflight" } });
 });
 
 it("keeps what it knew about the accounts when a later read fails", async () => {

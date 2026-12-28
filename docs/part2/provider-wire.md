@@ -8,7 +8,8 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 - ClientFrame subscribe_providers {subId}
 - HostFrame providers {subId, providers: ServerProviderEntry[]}  (full list on subscribe and on every change; 11 local
   driver kinds + installed ACP registry agents; small enough to resend whole)
-- ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?, enabled,
+- ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?,
+  accountName? (what the sign-in says the account is, shown while it has no displayName; computed by the host, never sent back), enabled,
   acpAgentId?, setup?: {canAuthenticate, canInstall, documentationUrl?}, capabilities: ProviderCapabilities,
   probe: ProviderProbeResult (lane C, probe.rs), workspaceSnapshots?: ServerProviderWorkspaceSnapshot[],
   catalogDigest?: string, authFlow?: ProviderAuthState, install?: ProviderInstallState}
@@ -41,7 +42,7 @@ deliberately follows GOAT 2's resolved-worktree rule.
 | search_acp_registry | server.searchAcpRegistry | {query, limit?} | AcpRegistrySearchResult {agents[]} |
 | prepare_acp_registry_agent | server.prepareAcpRegistryAgent | {agentId} | AcpRegistryPrepareResult |
 | uninstall_acp_registry_managed_binary | server.uninstallAcpRegistryManagedBinary | {agentId} | {registryUninstall: {agentId, removed}}; kept (removed false) while an instance uses the agent or it was prepared in the last 30 s. The Web sends it after deleting a registry agent (GOAT 1) |
-| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?} | none |
+| set_provider_instance | settings providerInstances upsert (v1 updateSettings) | {instanceId, driver, acpAgentId?, enabled, displayName?, createOnly?} | none. With `createOnly` a taken id (in any letter case) is refused as `conflict` / `instance_exists`; without it the instance is changed |
 
 EngineEvent::AuthRequired{url} during a run maps to probe.auth.action (AcpRegistryUrlAuthAction) on the entry, so the
 settings card and the inbox show the same URL. Model change stays change_thread (already on the wire); bot model =

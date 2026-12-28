@@ -5,12 +5,8 @@ import type {
   UsageModelPriceOverride,
   UsageProviderKind,
 } from "@goat2/contracts";
-import {
-  formatCount,
-  formatPercent,
-  formatTokens,
-  formatUsd,
-} from "./usageNumberFormat";
+import { formatCount, formatPercent, formatUsd } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 import type {
   LedgerChartSeries,
   LedgerHeatmap,

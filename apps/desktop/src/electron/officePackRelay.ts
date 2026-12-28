@@ -40,8 +40,10 @@ async function releaseTag(assetDirectory: string, name: string): Promise<string 
 }
 
 export async function serveOfficePackAsset(request: Request, options: OfficePackRelayOptions): Promise<Response> {
+  const { host, pathname } = new URL(request.url);
+  if (host !== "app") return new Response(null, { status: 404 });
   if (request.method !== "GET") return new Response(null, { status: 405 });
-  const name = ASSET_PATH.exec(new URL(request.url).pathname)?.[1];
+  const name = ASSET_PATH.exec(pathname)?.[1];
   if (name === undefined) return new Response(null, { status: 404 });
   const tag = await releaseTag(options.assetDirectory, name).catch(() => null);
   if (tag === null) return new Response(null, { status: 404 });

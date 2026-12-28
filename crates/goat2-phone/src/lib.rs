@@ -23,6 +23,7 @@ mod cover;
 #[cfg(test)]
 mod curtain_epoch_tests;
 mod device_tools;
+mod disconnect;
 mod engine;
 #[cfg(all(test, unix))]
 mod false_pause_tests;
@@ -43,6 +44,8 @@ mod input_budget;
 pub mod ios_diagnostics;
 #[cfg(all(test, unix))]
 mod open_app_tests;
+#[cfg(test)]
+mod pause_fence_tests;
 #[cfg(all(test, unix))]
 mod phone_batch_regression_tests;
 pub mod pin;
@@ -90,6 +93,7 @@ pub use device_tools::{
     DEFAULT_RECORD_MS, MAX_LOG_LINES, MAX_PHONE_FILE_BYTES, MAX_RECORD_MS, PhoneDeviceTools,
     PhoneSetting, PhoneToolCall, PhoneToolError, PhoneToolRequest, ScreenCheck, ToolFence,
 };
+pub use disconnect::{DISCONNECT_DIAGNOSTICS_FIELD, DisconnectCause};
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease,
@@ -98,7 +102,7 @@ pub use guards::{
     EmergencyStopDeviceError, EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES,
     IMMUTABLE_PROTECTED_PHONE_BUNDLES, InMemorySecretProvider, InMemoryVault,
     LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN, MAX_CUSTOM_PROTECTED_APP_ENTRIES, MAX_OPEN_URL_BYTES,
-    NeutralPolicyGuard, PROTECTED_APPS_SCHEMA_VERSION, PhoneGuardToggles, PixelGuard,
+    NeutralPolicyGuard, PROTECTED_APPS_SCHEMA_VERSION, PauseFence, PhoneGuardToggles, PixelGuard,
     PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold, ProtectedAppsConfig,
     ProtectedAppsMigrationResult, ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak,
     SurfaceCause, TaintState, TaintTracker, UrlOpenPolicy, UrlValidationError, ValidatedOpenUrl,

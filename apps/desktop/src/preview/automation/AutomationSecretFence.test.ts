@@ -63,6 +63,24 @@ function browser(tabs: Partial<AutomationTabSource>) {
 const urlOf = (shown: ReturnType<typeof state> | undefined): string =>
   shown !== undefined && shown.navStatus.kind !== "Idle" ? shown.navStatus.url : "about:blank";
 
+/**
+ * A refused fill answers with its reason and submission_diagnostics (#7637), and with nothing else: the attempt events name
+ * phases and origin rejections only, never the credential.
+ */
+function assertRefused(
+  outcome: Awaited<ReturnType<typeof serveRequest>>,
+  reason: string,
+  terminalRejection: "request_origin" | null,
+  message?: string,
+): void {
+  const { submission_diagnostics: diagnostics, ...rest } = outcome;
+  assert.deepEqual(rest, { kind: "refused", reason }, message);
+  assert.ok(diagnostics !== undefined, message);
+  assert.equal(diagnostics.terminal_rejection, terminalRejection, message);
+  assert.equal(diagnostics.attempt_events.at(-1)?.outcome, "rejected", message);
+  for (const secret of ["pw-canary-1", "jun"]) assert.ok(!JSON.stringify(outcome).includes(secret), message);
+}
+
 /** What observing a page without content reads. */
 const emptyPage = (url: string) =>
   ({
@@ -119,8 +137,8 @@ describe("secret fence: a field in a frame of another origin", () => {
     const tab = await h.open(`${PAGE}/login`);
     const sibling = await h.open(`${FRAME}/account`);
     // Without a frame the field is the page's own, so the page's origin still decides.
-    assert.deepEqual(await h.fill(tab, { origin: FRAME }), { kind: "refused", reason: "origin_mismatch" });
-    assert.deepEqual(await h.fill(tab, { origin: FRAME, target: { kind: "ref", elementRef: { backendNodeId: 7 } } }), { kind: "refused", reason: "origin_mismatch" });
+    assertRefused(await h.fill(tab, { origin: FRAME }), "origin_mismatch", "request_origin");
+    assertRefused(await h.fill(tab, { origin: FRAME, target: { kind: "ref", elementRef: { backendNodeId: 7 } } }), "origin_mismatch", "request_origin");
     assert.deepEqual(seen, []);
     assert.equal((await h.fill(tab, { origin: FRAME, target: IN_FRAME })).kind, "ok");
     assert.deepEqual(seen, [[7, FRAME, "frame-idp"]]);
@@ -133,7 +151,7 @@ describe("secret fence: a field in a frame of another origin", () => {
   it("refuses a frame whose document is not of the credential's origin, and fences nothing", async () => {
     using h = browser({ fillLoginFields: async () => "origin_mismatch" });
     const tab = await h.open(`${PAGE}/login`);
-    assert.deepEqual(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), { kind: "refused", reason: "origin_mismatch" });
+    assertRefused(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), "origin_mismatch", "request_origin");
     assert.equal(await h.evaluate(tab), "ok");
   });
 
@@ -144,7 +162,7 @@ describe("secret fence: a field in a frame of another origin", () => {
       const tab = await h.open(`${PAGE}/login`);
       const sibling = await h.open(`${FRAME}/account`);
       assert.equal(await h.evaluate(evaluatedOn === "page" ? tab : sibling), "ok");
-      assert.deepEqual(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), { kind: "refused", reason: "redaction_refused" }, evaluatedOn);
+      assertRefused(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), "redaction_refused", null, evaluatedOn);
       assert.equal(fills, 0);
     }
   });

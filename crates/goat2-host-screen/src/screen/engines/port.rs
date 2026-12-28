@@ -12,9 +12,7 @@ use super::chrome_authorizer::{
 };
 use super::routing::{self, EngineSelection};
 use crate::screen::browser_policy::BrowserPolicySource;
-use crate::screen::headless_browser::{
-    FallbackTabPort, append_tabs, listed_tabs, request_tab, tag_tabs,
-};
+use crate::screen::headless_browser::{FallbackTabPort, append_tabs, listed_tabs, tag_tabs};
 use crate::screen::relay::{TabPort, TabSend, TabUnavailableReason};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{
@@ -848,6 +846,17 @@ impl TabPort for RoutingTabPort {
             .find_map(|engine| engine.chrome_bridge_broker())
     }
 
+    fn take_last_fill_diagnostics(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        self.builtin.take_last_fill_diagnostics(thread, tab_id)
+    }
+
     async fn send(
         &self,
         thread: &ThreadId,
@@ -911,7 +920,7 @@ impl TabPort for RoutingTabPort {
         if matches!(request, ScreenTabRequest::ListTabs {}) {
             return self.list_all(thread, &thread_key, deadline).await;
         }
-        let target = request_tab(&request)
+        let target = crate::screen::headless_browser::request_tab_owned(&request)
             .map(|tab| {
                 (
                     tab.thread_id.as_str().to_owned(),

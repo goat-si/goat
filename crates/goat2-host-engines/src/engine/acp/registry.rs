@@ -1,6 +1,8 @@
 //! The ACP registry catalog and [RegistrySource]: registry agent settings, the catalog commands
 //! (search, prepare, uninstall, URL sign-in consent) and one [RegistryAgentEngine] per agent.
 
+use goat2_engine_acp::computer_use::{ComputerUseArbitration, DesktopControlProbe};
+
 use super::*;
 
 /// The ACP registry catalog (index cache, managed installs) under the data dir, v1's layout
@@ -33,7 +35,7 @@ pub fn registry_agent_settings(agent_id: &str) -> RegistrySettings {
 
 /// Build [RegistrySettings] for an `acpRegistry` provider instance from its optional `acpAgentId`
 /// and per-instance `config` keys (`source`, `commandPath`, `commandArgs`, `authMethodId`,
-/// `distribution`, `readMiniMaxCodeQuota`). Built-in local presets (`omp`, `minimax-code`) supply
+/// `distribution`, `readMiniMaxCodeQuota`, `refusalFallbackModels`, `computerUseArbitration`). Built-in local presets (`omp`, `minimax-code`) supply
 /// default `source: local`, `commandPath`, and `commandArgs` unless explicitly overridden.
 pub fn registry_agent_settings_from_config(
     agent_id: Option<&str>,
@@ -92,6 +94,16 @@ pub fn registry_agent_settings_from_config(
     }
     if let Some(quota) = config.get(cfg::READ_MINIMAX_CODE_QUOTA) {
         settings.read_mini_max_code_quota = quota.trim().eq_ignore_ascii_case("true");
+    }
+    if let Some(models) = config.get(cfg::REFUSAL_FALLBACK_MODELS) {
+        settings.refusal_fallback_models =
+            goat2_engine_acp::registry::settings::usable_fallback_models(models.split(','));
+    }
+    if let Some(arbitration) = config
+        .get(cfg::COMPUTER_USE_ARBITRATION)
+        .and_then(|value| ComputerUseArbitration::parse(value))
+    {
+        settings.computer_use_arbitration = arbitration;
     }
     settings
 }
@@ -181,6 +193,8 @@ pub(super) struct SourceInner {
     pub(super) usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
     /// Where a session keeps command output its agent gets cut. Set by the host.
     pub(super) tool_output_sink: OnceLock<goat2_engine_api::output_cap::ToolOutputSink>,
+    /// Whether GOAT controls this desktop now ([ComputerUseArbitration]). Set by the host.
+    pub(super) desktop_control: OnceLock<DesktopControlProbe>,
     /// Shared HTTP transport for MiniMax Code quota reads (reqwest in production, mock in tests).
     pub(super) quota_http: Option<Arc<dyn QuotaHttp>>,
     /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
@@ -287,6 +301,7 @@ impl RegistrySource {
                 environment_store: OnceLock::new(),
                 usage_sink: OnceLock::new(),
                 tool_output_sink: OnceLock::new(),
+                desktop_control: OnceLock::new(),
                 quota_http: ReqwestQuotaHttp::new()
                     .map(|http| Arc::new(http) as Arc<dyn QuotaHttp>),
                 quota_readers: Mutex::new(HashMap::new()),
@@ -331,6 +346,12 @@ impl RegistrySource {
     /// Set once, before the first session: factories built earlier keep none.
     pub fn set_tool_output_sink(&self, sink: goat2_engine_api::output_cap::ToolOutputSink) {
         let _ = self.inner.tool_output_sink.set(sink);
+    }
+
+    /// How registry agents learn that GOAT controls this desktop, so that their own computer use does not act
+    /// beside it unnoticed. Set once, before the first session: factories built earlier never ask.
+    pub fn set_desktop_control_probe(&self, probe: DesktopControlProbe) {
+        let _ = self.inner.desktop_control.set(probe);
     }
 
     /// v1 `server.searchAcpRegistry` (ws.ts:2062, AcpRegistrySupport.ts:1478-1529): compatible

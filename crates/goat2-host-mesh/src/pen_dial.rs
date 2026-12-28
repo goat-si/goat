@@ -18,12 +18,6 @@
 //! owner-checked bridge ([goat2_mesh::pen::connect]). Before, every host stream on Windows ran a `goat2-pen pipe`
 //! process, two per bound peer for as long as the link lived (/mesh/cards and /mesh/live-heads), which looked like a
 //! leak of 20+ pipe children on a ten-machine mesh.
-//!
-//! `GOAT_PEN_IMPL` (Phase 0 blueprint, "One implementation check"): with `rust` selected the dial goes through
-//! [goat2_mesh::pen::connect_with] on every OS, so the request follows the same-connection check, and a Go daemon, an
-//! unverified one or a check that timed out ends the open as [PenOpenError::ImplCheck] without a pipe. With the default,
-//! the request goes out alone exactly as before; a Rust leftover's `impl_unverified` refusal or marked `t=ready` ends
-//! the open as [PenOpenError::ImplRefused], and while the supervisor reports a Rust daemon no pipe is started.
 
 use std::path::Path;
 use std::pin::Pin;
@@ -55,21 +49,6 @@ pub enum PenOpenError {
     /// No answer within the pipe's ready deadline.
     #[error("no service.dial answer within the deadline")]
     Deadline,
-    /// `GOAT_PEN_IMPL=rust` and the daemon did not pass the implementation check (Go, unverified, or no answer in time):
-    /// it received nothing but the check line, and no pipe is started.
-    #[error("{0}")]
-    ImplCheck(String),
-    /// A host on Go met a Rust daemon: it marked its answer (since Phase 4b the stream was opened and is dropped here,
-    /// nothing was sent through it), refused the dial (`impl_unverified`, one from before Phase 4b), or the supervisor
-    /// reports one for this node (the pipe is paused).
-    #[error("the Pen 2 node is goat2-pen-rust, which this host does not drive")]
-    ImplRefused,
-}
-
-/// True when the default-path host must start no pipe for `node`: its supervisor reports a Rust daemon there.
-fn pipe_paused(node: &PenNode) -> bool {
-    goat2_mesh::pen::impl_selection().requested == goat2_mesh::pen::PenImpl::Go
-        && goat2_mesh::pen::rust_daemon_reported(&node.dir)
 }
 
 /// An open service stream: through the node's control socket, or through a pipe.
@@ -179,9 +158,6 @@ pub async fn open_pen_service(
             }
         }
     }
-    if pipe_paused(node) {
-        return Err(PenOpenError::ImplRefused);
-    }
     Ok(PenServiceStream::Pipe(Box::new(
         open_service(node, binary, target, service).await?,
     )))
@@ -269,8 +245,8 @@ pub(crate) mod uds {
     use std::time::Duration;
 
     use goat2_mesh::pen::{
-        ControlError, PathWatch, PenImpl, PenNode, READY_DEADLINE, ServiceTarget, decode_key32,
-        impl_selection, marked_rust, parse_path_line, refused_unverified, valid_service_name,
+        PathWatch, PenNode, READY_DEADLINE, ServiceTarget, decode_key32, parse_path_line,
+        valid_service_name,
     };
     use std::sync::{Arc, Mutex};
 
@@ -302,17 +278,9 @@ pub(crate) mod uds {
     /// Connects only to a socket file that admits this user alone (goat2-mesh refuses any other as PermissionDenied).
     #[cfg(windows)]
     async fn connect(node: &PenNode) -> std::io::Result<Sock> {
-        goat2_mesh::pen::connect_with(node, PenImpl::Go)
+        goat2_mesh::pen::connect(node)
             .await
-            .map(|(sock, _)| sock)
             .map_err(std::io::Error::other)
-    }
-
-    /// The Rust-selected connection: the socket after the same-connection check passed (both OSes).
-    async fn connect_checked(node: &PenNode) -> Result<Sock, ControlError> {
-        goat2_mesh::pen::connect_with(node, PenImpl::Rust)
-            .await
-            .map(|(sock, _)| sock)
     }
 
     #[cfg(unix)]
@@ -400,26 +368,6 @@ pub(crate) mod uds {
         limits: Limits,
         op: DialOp<'_>,
     ) -> Outcome {
-        try_open_as(
-            node,
-            target,
-            service,
-            limits,
-            op,
-            impl_selection().requested,
-        )
-        .await
-    }
-
-    /// [try_open_op] for an explicit implementation.
-    pub(crate) async fn try_open_as(
-        node: &PenNode,
-        target: &ServiceTarget,
-        service: &str,
-        limits: Limits,
-        op: DialOp<'_>,
-        implementation: PenImpl,
-    ) -> Outcome {
         let started = tokio::time::Instant::now();
         // The pipe's own checks answer a malformed target, and a folder of the other channel or none (CONTRACT "State
         // folder": the channel is checked before connecting to control.sock).
@@ -437,41 +385,15 @@ pub(crate) mod uds {
         }
         let mut line = line.to_string().into_bytes();
         line.push(b'\n');
-        let sock = match implementation {
-            PenImpl::Go => {
-                let connected = tokio::time::timeout(limits.connect, async {
-                    let mut s = connect(node).await?;
-                    s.write_all(&line).await?;
-                    Ok::<_, std::io::Error>(s)
-                })
-                .await;
-                // No node, a node that takes no connection now, or a request that did not go out whole: the node
-                // opened nothing.
-                let Ok(Ok(sock)) = connected else {
-                    return Outcome::Fallback;
-                };
-                sock
-            }
-            PenImpl::Rust => {
-                let checked = tokio::time::timeout(limits.connect, connect_checked(node)).await;
-                let mut sock = match checked {
-                    Ok(Ok(sock)) => sock,
-                    // no node at all: the (Rust) pipe, which runs the same check itself
-                    Ok(Err(ControlError::NoNode(_))) => return Outcome::Fallback,
-                    // a Go daemon, an unverified one, or a check that did not end in time: never a fallback
-                    Ok(Err(e)) => return Outcome::Failed(PenOpenError::ImplCheck(e.to_string())),
-                    Err(_) => {
-                        return Outcome::Failed(PenOpenError::ImplCheck(
-                            ControlError::ImplUnverified.to_string(),
-                        ));
-                    }
-                };
-                // the request goes out on the connection that passed; one that cannot take it opened nothing
-                if sock.write_all(&line).await.is_err() {
-                    return Outcome::Fallback;
-                }
-                sock
-            }
+        let connected = tokio::time::timeout(limits.connect, async {
+            let mut s = connect(node).await?;
+            s.write_all(&line).await?;
+            Ok::<_, std::io::Error>(s)
+        })
+        .await;
+        // No node, a node that takes no connection now, or a request that did not go out whole: the node opened nothing.
+        let Ok(Ok(sock)) = connected else {
+            return Outcome::Fallback;
         };
         let mut io = BufReader::new(sock);
         let left = limits.answer.saturating_sub(started.elapsed());
@@ -481,7 +403,7 @@ pub(crate) mod uds {
             Ok(Err(AnswerError::Malformed)) => return Outcome::Failed(PenOpenError::Answer),
             Ok(Ok(a)) => a,
         };
-        decide(answer, target, io, op, implementation)
+        decide(answer, target, io, op)
     }
 
     enum AnswerError {
@@ -535,19 +457,9 @@ pub(crate) mod uds {
         target: &ServiceTarget,
         io: BufReader<Sock>,
         op: DialOp<'_>,
-        implementation: PenImpl,
     ) -> Outcome {
-        let Ok(value @ serde_json::Value::Object(_)) =
-            serde_json::from_slice::<serde_json::Value>(&answer)
+        let Ok(serde_json::Value::Object(a)) = serde_json::from_slice::<serde_json::Value>(&answer)
         else {
-            return Outcome::Failed(PenOpenError::Answer);
-        };
-        // A Rust daemon refuses a dial from a client that did not pass its check before it dials anything; a default
-        // host never takes a stream from one that marked its answer either. Neither falls back to a pipe.
-        if refused_unverified(&value) || (implementation == PenImpl::Go && marked_rust(&value)) {
-            return Outcome::Failed(PenOpenError::ImplRefused);
-        }
-        let serde_json::Value::Object(a) = value else {
             return Outcome::Failed(PenOpenError::Answer);
         };
         let text = |k: &str| a.get(k).and_then(|v| v.as_str());
@@ -781,9 +693,6 @@ pub(crate) mod uds {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "pen_dial_impl_tests.rs"]
-mod impl_tests;
 #[cfg(all(test, unix))]
 #[path = "pen_dial_tests.rs"]
 mod tests;

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::catalog::RootKey;
+use super::scan::{RootKey, SkillLayout};
 use super::*;
 
 fn write(root: &Path, folder: &str, description: &str) {
@@ -112,6 +112,8 @@ fn an_unchanged_root_is_read_once() {
     let key = RootKey {
         path: f.root(),
         confinement: Some(f.project().canonicalize().unwrap()),
+        layout: SkillLayout::NESTED,
+        ..RootKey::default()
     };
     assert_eq!(f.skills.catalog.kept.folders(&key).len(), 2);
     let missing = 5; // The other workspace roots and the data folder's do not exist.
@@ -247,6 +249,21 @@ fn a_skill_that_is_a_link_deeper_into_its_root_is_followed() {
     write(&f.root().join(".store"), "real", "edited");
     f.wait_told(1);
     assert_eq!(f.list(), [named("real", "edited")]);
+}
+
+#[test]
+fn a_skill_that_comes_in_a_folder_of_folders_is_told() {
+    let f = Fixture::new();
+    write(&f.root().join("group"), "one", "first");
+    assert_eq!(f.list(), [named("one", "first")]);
+    f.wait_quiet();
+    write(&f.root().join("group"), "two", "second");
+    f.wait_told(1);
+    f.wait_quiet();
+    let told = f.told();
+    write(&f.root().join("group"), "one", "edited");
+    f.wait_told(told + 1);
+    assert_eq!(f.list(), [named("one", "edited"), named("two", "second")]);
 }
 
 #[test]

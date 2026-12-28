@@ -74,6 +74,23 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - That lane also found that the limit bar's render function changed with every render, so the banners rendered again for each
   streamed word and typed letter (`timelineStreamingRenders.browser.test.tsx`). It now takes one computed value.
 
+## Delete on every added account's card (2026-12-28)
+
+- Reported by the owner: a paused or signed-out account's card held Resume alone. Delete was only in the sign-out dialog and in
+  the header of the account's own page. iOS and Android already had it on every added account.
+- Baseline `1f3037478a`. The card now has Delete for every account but the built-in one, in every state. It asks the same
+  question as the header button, and both share one function (`ProviderDetail.tsx` `deleteInstance`).
+- An account without a name is asked about by its number ("Codex · Account 3"). The header used to say "Delete Codex?".
+- The question comes before the page turns busy. A busy page disables the pressed button, and Cancel could not give it the focus back.
+- After a deletion the focus goes to the next card, else the one before, else the heading. A deleted account's own page hands over to
+  the provider's next account and its heading takes the focus (`providerFocus.ts`). The sign-out dialog's Delete ends the same way.
+- Review of `b61d4d523a` (gpt-6.1-terra, xhigh): no P0, two P1, both fixed with tests seen failing first. An account that another
+  window replaced or removed while the question was open is asked about again or left alone. A pending focus move stays on its machine.
+- Proof: `ProviderAccounts.test.tsx` and `ProvidersMode.groups.test.tsx` (10 tests, all seen failing first), and five tests in
+  `e2e/multi-account.spec.ts` in Chromium, Light and Dark, 1440 and 390 px.
+- Two older tests in that spec ("Settings lists a provider once") expect 9 provider rows and get 8, on the baseline too.
+- NOT RUN: packaged desktop app, a live host.
+
 ## Known limits
 
 - Closing the window or leaving the page during a sign-in leaves the unfinished account in the list.

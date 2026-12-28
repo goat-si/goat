@@ -37,6 +37,10 @@ pub const COMMAND_ARGS: &str = "commandArgs";
 pub const AUTH_METHOD_ID: &str = "authMethodId";
 pub const DISTRIBUTION: &str = "distribution";
 pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
+/// Comma-separated models Devin goes on with when a provider's policy refuses a request.
+pub const REFUSAL_FALLBACK_MODELS: &str = "refusalFallbackModels";
+/// An agent's own computer use while GOAT controls the desktop: `"warn"` (default), `"deny"` or `"off"`.
+pub const COMPUTER_USE_ARBITRATION: &str = "computerUseArbitration";
 /// Per-provider Universal Code Mode preference (`"auto"` or `"off"`, D-2026-12-01-R).
 pub const CODE_MODE: &str = "codeMode";
 // Grok Build × Cursor dual-slot auth & Private Inference settings (Q1=A-1, Q2-Q6=A).
@@ -54,6 +58,12 @@ pub const GROK_PRIVATE_ENDPOINT: &str =
 /// Optional read-only OpenCodex (`ocx`) loopback passthrough opt-in (`"true"` | `"false"`).
 pub const GROK_OCX_PASSTHROUGH: &str =
     goat2_engine_acp::agents::grok_slots::GROK_OCX_PASSTHROUGH_CONFIG_KEY;
+// Aside ACP settings (Remote Control token stored in 0600 provider-secrets.json).
+pub const ASIDE_API_TOKEN: &str = "apiToken";
+pub const ASIDE_API_URL: &str = "apiUrl";
+pub const ASIDE_ACCOUNT: &str = "asideAccount";
+pub const ASIDE_PROFILE: &str = "asideProfile";
+pub const ASIDE_HOST: &str = "asideHost";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
@@ -84,7 +94,7 @@ pub fn is_antigravity_auth_patch(driver: &str, patch: &ProviderConfigPatch) -> b
 pub fn is_secret_config_key(driver: &str, key: &str) -> bool {
     matches!(
         (driver, key),
-        ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY)
+        ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY) | ("aside", ASIDE_API_TOKEN)
     )
 }
 
@@ -133,6 +143,16 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             GROK_PRIVATE_ENDPOINT,
             GROK_OCX_PASSTHROUGH,
         ],
+        "aside" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            ASIDE_API_TOKEN,
+            ASIDE_API_URL,
+            ASIDE_ACCOUNT,
+            ASIDE_PROFILE,
+            ASIDE_HOST,
+            CODE_MODE,
+        ],
         "acpRegistry" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
@@ -142,6 +162,8 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             AUTH_METHOD_ID,
             DISTRIBUTION,
             READ_MINIMAX_CODE_QUOTA,
+            REFUSAL_FALLBACK_MODELS,
+            COMPUTER_USE_ARBITRATION,
             CODE_MODE,
         ],
         _ => &[BINARY_PATH, LAUNCH_ARGS, CODE_MODE],
@@ -316,6 +338,26 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 "config key {key}: must be auto, binary, npx, or uvx"
             )),
         },
+        ("acpRegistry", REFUSAL_FALLBACK_MODELS) => {
+            use goat2_engine_acp::registry::settings::{MAX_FALLBACK_MODELS, is_model_id};
+            let models: Vec<&str> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .collect();
+            if models.len() > MAX_FALLBACK_MODELS || !models.iter().all(|model| is_model_id(model))
+            {
+                return Err(format!(
+                    "config key {key}: must be at most {MAX_FALLBACK_MODELS} comma-separated model ids"
+                ));
+            }
+            Ok(models.join(","))
+        }
+        ("acpRegistry", COMPUTER_USE_ARBITRATION) => {
+            goat2_engine_acp::computer_use::ComputerUseArbitration::parse(value)
+                .map(|_| value.to_owned())
+                .ok_or_else(|| format!("config key {key}: must be warn, deny or off"))
+        }
         ("acpRegistry", READ_MINIMAX_CODE_QUOTA) => {
             if value.eq_ignore_ascii_case("true") {
                 Ok("true".to_owned())
@@ -337,6 +379,26 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
         ("grok", GROK_PRIVATE_ENDPOINT) => {
             validate_opencode_server_url(value)
                 .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_API_URL) => {
+            validate_opencode_server_url(value)
+                .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_API_TOKEN) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
+            if value.len() < 6 {
+                return Err(format!("config key {key}: must be at least 6 characters"));
+            }
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_ACCOUNT | ASIDE_PROFILE | ASIDE_HOST) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
             Ok(value.to_owned())
         }
         (_, CODE_MODE) => {

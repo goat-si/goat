@@ -10,6 +10,7 @@
 //! - [magicnames]: The process cache of MagicDNS names resolved through Quad100 (TTL, one lookup in flight).
 //! - [login]: Ed25519 login proofs and strict-JSON assertion verification.
 //! - [session]: The closed set of phone sessions (`Listed`, `ServicePair`, `Account`, `Addrs`) and their handshakes.
+//! - [dial_policy]: Relay roles and what the process remembers between dials ([offline_memory], [standby_backoff]).
 //! - [failback]: Live failback of a relay socket to the node's primary relay (injectable clock, coalesced).
 //! - [account]: The account phone admission (one raw `phone-admit` record each way, SAS check).
 //! - [client]: Async WebSocket-over-Pen client with platform-selected TLS and binary/Z1 hook.
@@ -19,11 +20,14 @@
 
 pub mod account;
 pub mod client;
+pub mod dial_policy;
 pub mod direct_hints;
 pub mod failback;
 pub mod magicnames;
+pub mod offline_memory;
 pub mod pathrace;
 pub mod session;
+pub mod standby_backoff;
 
 pub use goat2_pen_proto::pen::{identity, login, noise, stream, wire};
 pub use goat2_pen_proto::{machine_check, secret_seal};

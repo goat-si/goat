@@ -122,6 +122,12 @@ pub const UNIX_CREDENTIAL_FILES: &[&str] = &[
     ".npmrc",
     ".pypirc",
     ".vault-token",
+    ".enpassdb",
+    ".keychain-db",
+    ".macaroon",
+    ".psafe3",
+    "1password-credentials",
+    ".sops.yaml",
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".codex/auth.json",
@@ -301,6 +307,12 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".npmrc",
     ".pypirc",
     ".vault-token",
+    ".enpassdb",
+    ".keychain-db",
+    ".macaroon",
+    ".psafe3",
+    "1password-credentials",
+    ".sops.yaml",
     ".cargo\\credentials",
     ".cargo\\credentials.toml",
     ".codex\\auth.json",
@@ -397,6 +409,27 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".goat2-release\\statev2.sqlite-wal",
     ".goat2-release\\statev2.sqlite-shm",
 ];
+
+pub const SENSITIVE_CREDENTIAL_FILE_PATTERNS: &[&str] = &[".macaroon", ".psafe3", ".enpassdb"];
+pub const SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS: &[&str] =
+    &["-firebase-adminsdk-", "-recovery-codes"];
+
+pub fn is_sensitive_credential_file_name(name: &str) -> bool {
+    let normalized = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    UNIX_CREDENTIAL_FILES
+        .iter()
+        .chain(WINDOWS_CREDENTIAL_FILES)
+        .any(|known| {
+            let known = known.replace('\\', "/");
+            normalized == known || (known.starts_with('.') && normalized.ends_with(&known))
+        })
+        || SENSITIVE_CREDENTIAL_FILE_PATTERNS
+            .iter()
+            .any(|pattern| normalized.ends_with(pattern))
+        || SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS
+            .iter()
+            .any(|pattern| normalized.contains(pattern))
+}
 
 /// Sensitive subdirectories relative to any GOAT data folder root (default `.goat2*` or custom
 /// `GOAT2_DATA_DIR` / `GOAT2_HOME`). Managed `worktrees/` is intentionally excluded.
@@ -533,17 +566,23 @@ fn configured_custom_goat_data_dirs(windows: bool) -> Vec<PathBuf> {
 
 /// Build the deduplicated list of Unix credential targets for a single Unix absolute `home`
 /// (plus any configured custom Unix `GOAT2_DATA_DIR` / `GOAT2_HOME`).
+///
+/// `granted` is what the policy opens: those folders are searched first for credential files known by name. A
+/// folder that could not be searched to its end is a target itself. On macOS the person's content folders are
+/// not searched, and the Seatbelt profile has rules for the names.
 pub fn unix_credential_targets_for_home(
     home: &str,
     include_macos: bool,
+    granted: &[PathBuf],
 ) -> Vec<CredentialMaskTarget> {
-    unix_credential_targets_for_home_os(Path::new(home), include_macos)
+    unix_credential_targets_for_home_os(Path::new(home), include_macos, granted)
 }
 
 /// [unix_credential_targets_for_home] for a home that need not be UTF-8.
 pub fn unix_credential_targets_for_home_os(
     home: &Path,
     include_macos: bool,
+    granted: &[PathBuf],
 ) -> Vec<CredentialMaskTarget> {
     // Always with `/`, also when a plan is made on Windows.
     let base = home.components().as_path().as_os_str();
@@ -579,6 +618,7 @@ pub fn unix_credential_targets_for_home_os(
             kind: CredentialMaskKind::File,
         });
     }
+    crate::credential_scan::add_home_file_targets(home, granted, &mut targets);
     let default_roots = [join(".goat2"), join(".goat2-dev"), join(".goat2-release")];
     for custom_root in configured_custom_goat_data_dirs(false) {
         if !default_roots.contains(&custom_root) {
@@ -589,8 +629,12 @@ pub fn unix_credential_targets_for_home_os(
 }
 
 /// Build the list of Windows credential targets for a Windows `%USERPROFILE%` path
-/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`).
-pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialMaskTarget> {
+/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`). For `granted` see
+/// [unix_credential_targets_for_home].
+pub fn windows_credential_targets_for_profile(
+    profile: &Path,
+    granted: &[PathBuf],
+) -> Vec<CredentialMaskTarget> {
     let mut targets = Vec::new();
     for rel in WINDOWS_CREDENTIAL_DIRS {
         targets.push(CredentialMaskTarget {
@@ -604,6 +648,7 @@ pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialM
             kind: CredentialMaskKind::File,
         });
     }
+    crate::credential_scan::add_home_file_targets(profile, granted, &mut targets);
     let default_roots = [
         profile.join(".goat2"),
         profile.join(".goat2-dev"),
@@ -685,7 +730,7 @@ mod tests {
 
     #[test]
     fn unix_credential_targets_protect_secrets_without_blanket_masking_worktrees_or_cargo_root() {
-        let targets = unix_credential_targets_for_home("/Users/alice", true);
+        let targets = unix_credential_targets_for_home("/Users/alice", true, &[]);
         assert!(targets.iter().any(|t| {
             t.path == Path::new("/Users/alice/.ssh") && t.kind == CredentialMaskKind::Directory
         }));
@@ -725,9 +770,25 @@ mod tests {
     }
 
     #[test]
+    fn expanded_credential_file_patterns_are_sensitive() {
+        for name in [
+            ".enpassdb",
+            "login.keychain-db",
+            "service.macaroon",
+            "vault.psafe3",
+            "1password-credentials",
+            "firebase-adminsdk-prod-firebase-adminsdk-abc.json",
+            "account-recovery-codes.txt",
+            ".sops.yaml",
+        ] {
+            assert!(is_sensitive_credential_file_name(name), "{name}");
+        }
+    }
+
+    #[test]
     fn delivered_secret_files_are_hidden_in_every_data_folder() {
-        let unix = unix_credential_targets_for_home("/home/alice", false);
-        let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"));
+        let unix = unix_credential_targets_for_home("/home/alice", false, &[]);
+        let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"), &[]);
         for data in [".goat2", ".goat2-dev", ".goat2-release"] {
             for folder in [
                 "secrets",

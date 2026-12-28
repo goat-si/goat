@@ -553,6 +553,7 @@ mod multi_account_usage_tests {
             installed: true,
             status: ServerProviderState::Ready,
             auth,
+            provider_sources: None,
             models: Vec::new(),
             slash_commands: None,
             skills: None,

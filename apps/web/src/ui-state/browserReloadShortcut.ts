@@ -3,7 +3,8 @@
 // them while focus is in the Browser panel's own chrome (Goat2BrowserHost) and while a person holds live control of a
 // browser session (PreviewSessionPicture). Consuming the keydown there keeps it from the desktop's View > Reload and
 // Force Reload accelerators, which reload the whole GOAT window and run only for a keydown the page left unhandled.
-import { isMacPlatform, type ShortcutKeyEventLike } from "./shortcuts.ts";
+import type { ShortcutKeyEventLike } from "./shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 export type BrowserReloadChord = "refresh" | "hard-reload";
 

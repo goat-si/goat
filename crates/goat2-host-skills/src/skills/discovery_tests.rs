@@ -586,15 +586,18 @@ enabled = true
 fn skill_source_for_driver_maps_all_known_drivers_and_ignores_unknown() {
     for driver in ["antigravity", "gemini"] {
         assert_eq!(
-            skill_source_for_driver(driver),
+            skill_source_for_driver(driver).map(|active| active.source),
             Some(SkillSource::Antigravity),
             "driver={driver}"
         );
     }
-    assert_eq!(skill_source_for_driver("codex"), Some(SkillSource::Codex));
+    assert_eq!(
+        skill_source_for_driver("codex").map(|active| active.source),
+        Some(SkillSource::Codex)
+    );
     for driver in ["claude", "claudeAgent", "claude-code", "claude_code"] {
         assert_eq!(
-            skill_source_for_driver(driver),
+            skill_source_for_driver(driver).map(|active| active.source),
             Some(SkillSource::Claude),
             "driver={driver}"
         );
@@ -602,7 +605,6 @@ fn skill_source_for_driver_maps_all_known_drivers_and_ignores_unknown() {
     for driver in [
         "pi",
         "omo",
-        "cursor",
         "opencode",
         "opencode2",
         "muse",
@@ -614,12 +616,12 @@ fn skill_source_for_driver_maps_all_known_drivers_and_ignores_unknown() {
         "acp",
     ] {
         assert_eq!(
-            skill_source_for_driver(driver),
+            skill_source_for_driver(driver).map(|active| active.source),
             Some(SkillSource::Agents),
             "driver={driver}"
         );
     }
-    for unknown in ["", "unknown", "futureDriver", "PI", "Codex"] {
+    for unknown in ["", "unknown", "cursor", "futureDriver", "PI", "Codex"] {
         assert_eq!(skill_source_for_driver(unknown), None, "driver={unknown}");
     }
 }
@@ -660,7 +662,6 @@ fn discover_skill_roots_for_driver_prioritizes_agents_for_agents_drivers() {
     for driver in [
         "pi",
         "omo",
-        "cursor",
         "opencode",
         "opencode2",
         "muse",
@@ -680,6 +681,8 @@ fn discover_skill_roots_for_driver_prioritizes_agents_for_agents_drivers() {
         );
         let sources: Vec<SkillSource> = roots
             .iter()
+            // The driver's own folder comes first, though this home has none.
+            .filter(|r| r.path.is_dir())
             .map(|r| r.source)
             .filter(|s| {
                 matches!(

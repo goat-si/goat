@@ -27,11 +27,7 @@ import {
   openComposerStatusSheet,
   type ComposerStatusSnapshot,
 } from "./composerStatusSheet.ts";
-import type {
-  ComposerSkillEntry,
-  ComputerUseTargets,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, ComputerUseTargets } from "@goat2/client";
 import { parseMentionQuery } from "./mentionSections.ts";
 import { isTriggerAtPromptStart } from "./composerSkillSlashSources.ts";
 import { isPinShortcut, togglePinnedSkill, type PinnedSkill } from "./pinnedSkills.ts";
@@ -126,7 +122,7 @@ export interface UseComposerTriggersResult {
   readonly dismiss: () => void;
 }
 
-const EMPTY_EXPANDED_HARNESSES: ReadonlySet<SkillSourceKind> = new Set();
+const EMPTY_EXPANDED_HARNESSES: ReadonlySet<string> = new Set();
 
 export function useComposerTriggers(input: UseComposerTriggersInput): UseComposerTriggersResult {
   const {
@@ -174,7 +170,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const activeTrigger = suspended ? null : triggerState.trigger;
   const open = activeTrigger !== null;
 
-  const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<SkillSourceKind>>(
+  const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<string>>(
     () => EMPTY_EXPANDED_HARNESSES,
   );
 

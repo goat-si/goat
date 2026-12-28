@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
+import { readRepositoryVariables } from "./stable-hold.ts";
 import { mapGitHubPromotedNightlyRelease, verifyPromotedNightly } from "./promoted-nightly.ts";
 import {
   ReleaseGateError,
@@ -34,13 +35,12 @@ function execChecked(command: string, args: readonly string[], cwd: string): str
   return result.stdout ?? "";
 }
 
-function ghApiJson(endpoint: string, cwd: string, options: { allowNotFound?: boolean; paginate?: boolean } = {}): unknown {
+function ghApiJson(endpoint: string, cwd: string, options: { paginate?: boolean } = {}): unknown {
   const args = options.paginate ? ["api", "--paginate", "--slurp", endpoint] : ["api", endpoint];
   const result = NodeChildProcess.spawnSync("gh", args, capturedSpawnOptions(cwd));
   if (result.error) throw new ReleaseGateError(`Failed to run gh api: ${result.error.message}`);
   if (result.status !== 0) {
     const stderr = (result.stderr ?? "").trim();
-    if (options.allowNotFound && /\b404\b|Not Found/i.test(stderr)) return null;
     throw new ReleaseGateError(`gh api ${endpoint} failed (exit ${result.status})${stderr ? `: ${stderr}` : ""}`);
   }
   try {
@@ -173,10 +173,8 @@ export function createLiveReleaseGatePorts(input: {
       return [...new Set([...local, ...remote])];
     },
     getRepoVariable: async (name: string) => {
-      const raw = ghApiJson(`repos/${input.repo}/actions/variables/${encodeURIComponent(name)}`, cwd, { allowNotFound: true });
-      if (raw === null) return null;
-      if (!isRecord(raw) || typeof raw.value !== "string") throw new ReleaseGateError(`Unexpected GitHub Actions variable payload for ${name}.`);
-      return raw.value;
+      const variables = await readRepositoryVariables(input.repo, (endpoint) => ghApiJson(endpoint, cwd));
+      return variables.get(name.toUpperCase()) ?? null;
     },
     countOpenReleaseBlockers: async () =>
       ghApiPaginatedArray(`repos/${input.repo}/issues?labels=release-blocker&state=open&per_page=100`, cwd)

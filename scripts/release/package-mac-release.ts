@@ -8,11 +8,13 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeReleaseTarGz } from "./release-tar.ts";
 import { checkPreparedCompileCache } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
+  GOAT2_ASIDE_ACP_BINARY,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARIES,
   GOAT2_SANDBOX_BINARY,
@@ -33,6 +35,7 @@ import {
   requireCommand,
   releaseServerArchiveEntries,
   serverPenRelPaths,
+  serverPenRustRelPath,
   serverSandboxRelPaths,
   shortShaOf,
   validateAppleTeamId,
@@ -312,13 +315,11 @@ export async function buildCliArchive(
         runner,
       );
     }
-    // The Pen 2 nodes (Go goat2-pen and Rust goat2-pen-rust) the desktop bundle signs beside goat2-host
-    // (Contents/Resources/bin); goat2-host finds the selected one beside itself before PATH, so the server archive
-    // carries the same signed copies.
+    // The Pen 2 node the desktop bundle signs beside goat2-host (Contents/Resources/bin), under both its names.
+    const penSrc = join(binDir, serverPenRustRelPath("darwin"));
+    await assertRegularFile(penSrc, `Pen 2 node ${serverPenRustRelPath("darwin")}`);
     const penRels = serverPenRelPaths("darwin");
     for (const penRel of penRels) {
-      const penSrc = join(binDir, penRel);
-      await assertRegularFile(penSrc, `Pen 2 node ${penRel}`);
       const penDest = join(stageDir, penRel);
       await copyFile(penSrc, penDest);
       await chmod(penDest, 0o755);
@@ -334,6 +335,12 @@ export async function buildCliArchive(
       await chmod(dest, 0o755);
       await verifyCodeSignature(dest, teamId, { deep: false, requireRuntime: true }, runner);
     }
+    const asideAcpSrc = join(binDir, GOAT2_ASIDE_ACP_BINARY);
+    await assertRegularFile(asideAcpSrc, `Aside ACP bridge ${GOAT2_ASIDE_ACP_BINARY}`);
+    const asideAcpDest = join(stageDir, GOAT2_ASIDE_ACP_BINARY);
+    await copyFile(asideAcpSrc, asideAcpDest);
+    await chmod(asideAcpDest, 0o755);
+    await verifyCodeSignature(asideAcpDest, teamId, { deep: false, requireRuntime: true }, runner);
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -353,7 +360,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels],
+      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels, GOAT2_ASIDE_ACP_BINARY],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -441,12 +448,7 @@ export async function buildCliArchive(
 
     await mkdir(outputDir, { recursive: true });
     await rm(archivePath, { force: true });
-    await requireCommand(
-      runner,
-      "tar",
-      ["-czf", archivePath, "-C", tempParent, stem],
-      { env: { COPYFILE_DISABLE: "1" } },
-    );
+    await writeReleaseTarGz(runner, archivePath, tempParent, stem);
     return archivePath;
   } finally {
     await rm(tempParent, { recursive: true, force: true });
@@ -486,11 +488,11 @@ export async function packageMacRelease(
 
   // Verify the built .app is already signed with the expected Apple Team ID.
   await verifyCodeSignature(appPath, teamId, { deep: true, requireRuntime: false }, runner);
-  // The Pen 2 nodes (Go goat2-pen and Rust goat2-pen-rust) ship beside the goat2-host the app launches
-  // (apps/desktop/src/main.ts: <Resources>/bin/goat2-host), where goat2-host looks for the selected one first.
-  // scripts/build-dev-app.sh copies them there before the app is signed; an app without either, or with one not signed
+  // The Pen 2 node ships under both its names beside the goat2-host the app launches (apps/desktop/src/main.ts:
+  // <Resources>/bin/goat2-host), where goat2-host looks for goat2-pen-rust first.
+  // scripts/build-dev-app.sh copies it there before the app is signed; an app without either, or with one not signed
   // by the team with hardened runtime, is refused before any notarization. The same holds for the sandbox launcher.
-  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) {
+  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY]) {
     const appBin = join(appPath, "Contents", "Resources", "bin", name);
     await assertRegularFile(appBin, `desktop app Contents/Resources/bin/${name}`);
     await verifyCodeSignature(appBin, teamId, { deep: false, requireRuntime: true }, runner);

@@ -85,6 +85,22 @@ impl ExtraWritePolicy {
                 handoff_title: "This needs a person's process.stop approval for process.stop. GOAT asked them on the needs-you card; call again once they answer."
                     .to_owned(),
             }),
+            "server.start" | "server.restart" | "server.stop" | "server.stop_all" => Some(Self {
+                scope: path.to_owned(),
+                allow_session: true,
+                summary: match path {
+                    "server.start" => "Allow this agent to start local servers?",
+                    "server.restart" => "Allow this agent to restart local servers?",
+                    _ => "Allow this agent to stop this project's local servers?",
+                }
+                .to_owned(),
+                detail: format!(
+                    "The agent wants to run {path}. A project server runs a shell command and goes on after the turn and the thread."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {path} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
             _ => None,
         }
     }
@@ -799,6 +815,9 @@ pub(crate) async fn authorize_extra_write(
             if decoded.process_id.trim().is_empty() {
                 return Err(invalid_params("processId must not be blank"));
             }
+        }
+        "server.start" | "server.restart" | "server.stop" | "server.stop_all" => {
+            server::check_write(host, caller, path, args)?;
         }
         "ssh.host_prepare" => {
             let (_, _, policy) = validate_ssh_host_prepare(host, caller, args)?;

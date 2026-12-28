@@ -196,19 +196,8 @@ export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
   }
 }
 
-export const WORKSPACE_BROWSER_PREVIEW_EXTENSIONS = [".htm", ".html", ".pdf"] as const;
-
 export function isWorkspaceFontPreviewPath(path: string): boolean {
   return /\.(ttf|otf|woff2?)$/i.test(path);
-}
-
-function hasPreviewExtension(path: string, extensions: ReadonlyArray<string>): boolean {
-  const literalPath = path.toLowerCase();
-  return extensions.some((extension) => literalPath.endsWith(extension));
-}
-
-export function isWorkspaceBrowserPreviewPath(path: string): boolean {
-  return hasPreviewExtension(path, WORKSPACE_BROWSER_PREVIEW_EXTENSIONS);
 }
 
 /** File viewers receive literal filesystem paths, not Markdown URLs. */

@@ -1,35 +1,11 @@
 //! P3-D: `relay serve` refuses a bad command line exactly as Go's `goat2-pen relay serve` does (exit code, stdout,
-//! stderr with the flag package's usage), and `-h` prints the same usage. Both binaries run with a scratch `HOME`
-//! and a cleared environment; neither gets far enough to listen. The webhook listener is only in the Rust relay (#6402), so
+//! stderr with the flag package's usage), and `-h` prints the same usage. The reference output comes from Go pen/
+//! at 2b747c0bf5. The webhook listener is only in the Rust relay (#6402), so
 //! its flags are taken out of the Rust usage before the comparison, and nothing else is.
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
-
-/// The Go oracle, built once for this test binary from this checkout.
-fn go() -> &'static Path {
-    static GO: OnceLock<PathBuf> = OnceLock::new();
-    GO.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pen-oracle-p3d/goat2-pen");
-        let mut cmd = Command::new("go");
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let ok = cmd
-            .env("GOTOOLCHAIN", "local")
-            .current_dir(root.join("pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .status()
-            .expect("go is required")
-            .success();
-        assert!(ok, "Go release build failed");
-        out
-    })
-}
-
 fn rust() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_goat2-pen-rust"))
 }
@@ -61,11 +37,18 @@ fn run(bin: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) 
 }
 
 /// The flags only the Rust relay has, in the usage's order.
-const RUST_ONLY_FLAGS: [&str; 6] = [
+const RUST_ONLY_FLAGS: [&str; 13] = [
     "webhook-cert",
     "webhook-host",
     "webhook-key",
     "webhook-listen",
+    "webhook-offline-items",
+    "webhook-offline-key",
+    "webhook-offline-mib",
+    "webhook-offline-route-items",
+    "webhook-offline-route-mib",
+    "webhook-offline-status",
+    "webhook-offline-ttl-secs",
     "webhook-state",
     "webhook-store-deadline-ms",
 ];
@@ -341,11 +324,22 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
         .chain(more.iter().map(|c| c.iter().map(String::as_str).collect()))
         .collect();
     let mut diffs = Vec::new();
-    for args in &all {
-        let g = json_reason(run(go(), home.path(), args));
+    type Recording = Vec<(Vec<String>, (Option<i32>, String, String))>;
+    let recorded: Recording =
+        serde_json::from_str(include_str!("go_recorded/p3d_relay_serve.json")).unwrap();
+    assert_eq!(recorded.len(), all.len(), "number of CLI cases");
+    for (args, (recorded_args, expected)) in all.iter().zip(recorded) {
+        let stable_args: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                arg.replace(&home.path().to_string_lossy().to_string(), "<HOME>")
+                    .replace(&keys.path().to_string_lossy().to_string(), "<KEYS>")
+            })
+            .collect();
+        assert_eq!(recorded_args, stable_args);
         let r = without_rust_only_flags(json_reason(run(rust(), home.path(), args)));
-        if g != r {
-            diffs.push(format!("{args:?}\n  go:   {g:?}\n  rust: {r:?}"));
+        if expected != r {
+            diffs.push(format!("{args:?}\n  Go:   {expected:?}\n  rust: {r:?}"));
         }
     }
     assert!(

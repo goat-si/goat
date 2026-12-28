@@ -72,6 +72,7 @@ impl EngineSession for AcpSession {
             };
             state.turn_counter += 1;
             state.prompt_counter += 1;
+            state.drop_unresolved();
             let turn_id = turn_id_of(
                 &shared.session_id(),
                 &shared.launch_nonce,
@@ -299,6 +300,48 @@ impl EngineSession for AcpSession {
         }
     }
 
+    async fn interject_withdraw(
+        &self,
+        interject_id: &str,
+    ) -> Result<goat2_engine_api::InterjectWithdrawal, EngineError> {
+        self.shared.withdraw_interject(interject_id).await
+    }
+
+    /// ACP `session/cancel` for the subagent's own session. It has no answer: the end is what the agent
+    /// reports of that session, or what the idle watch reads.
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        let shared = &self.shared;
+        let init = shared.init.get().cloned().unwrap_or_default();
+        if !shared.flavor.cancels_child_sessions(&init) {
+            return Err(EngineError::Unsupported(
+                "this agent cannot stop one of its subagents".into(),
+            ));
+        }
+        let target = shared.state().subagents.stop_target(target_id);
+        let Some((item_id, bound)) = target else {
+            return Err(EngineError::Unavailable("it is not running".into()));
+        };
+        let child = match bound {
+            Some(child) => Some(child),
+            None => shared.unbound_child(&item_id).await,
+        };
+        let own = shared.session_id();
+        // The agent's own session would stop the whole turn.
+        let Some(child) = child.filter(|child| !child.eq_ignore_ascii_case(&own)) else {
+            // It runs, so this is not the Unavailable of work that has ended.
+            return Err(EngineError::Transport(
+                "the agent has not named its session yet".into(),
+            ));
+        };
+        let mut cancel = CancelNotification::new(child);
+        if let Some(meta) = meta_of(shared.flavor.cancel_meta()) {
+            cancel = cancel.meta(meta);
+        }
+        shared.notify("session/cancel", json_or_null(&cancel))?;
+        shared.state().subagents.note_stop_requested(target_id);
+        Ok(())
+    }
+
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let shared = &self.shared;
         // The host's stop during a start names no turn yet: it stops the start in flight, so a
@@ -359,7 +402,7 @@ impl EngineSession for AcpSession {
                     _ => None,
                 };
                 if let Some((_, _, preserve)) = &settled {
-                    shared.cancel_pending(&mut state, &mut out);
+                    shared.cancel_pending(&mut state, &mut out, false);
                     if !*preserve {
                         // T3Code #49409: settled-turn Stop clears carryover subagents and
                         // in-flight MCP calls when the runtime is not preserved.
@@ -413,7 +456,7 @@ impl EngineSession for AcpSession {
                     timer.abort();
                 }
                 let rx = turn.settled_tx.subscribe();
-                shared.cancel_pending(&mut state, &mut out);
+                shared.cancel_pending(&mut state, &mut out, false);
                 // v1 cancelPendingRuntimeRequests: MCP calls the agent made over ACP stop too.
                 if let Some(bridge) = shared.mcp_over_acp.get() {
                     bridge.stop_calls();
@@ -494,10 +537,17 @@ impl EngineSession for AcpSession {
         let (pending, permission) = {
             let mut guard = self.shared.state();
             let state = &mut *guard;
-            let pending = state
-                .pending
-                .remove(key)
-                .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
+            let Some(pending) = state.pending.remove(key) else {
+                let mode = self.shared.approval_mode(state);
+                let held = state.answer_held(key, &answer, mode);
+                drop(guard);
+                if !held {
+                    return Err(EngineError::Unavailable(format!("no open request {key}")));
+                }
+                self.shared.journal_requests();
+                return Ok(());
+            };
+            state.note_closed(key, false);
             if answer.outcome == RequestOutcome::Accept
                 && let Pending::Elicitation {
                     responder,
@@ -526,6 +576,7 @@ impl EngineSession for AcpSession {
                     identity,
                     shown_command,
                     suppress_session,
+                    computer,
                     ..
                 } => self.shared.resolve_permission_answer(
                     state,
@@ -535,6 +586,7 @@ impl EngineSession for AcpSession {
                         identity: identity.as_ref(),
                         shown_command: shown_command.as_ref(),
                         suppress_session: *suppress_session,
+                        computer: *computer,
                     },
                     &mut out,
                 ),
@@ -545,6 +597,7 @@ impl EngineSession for AcpSession {
         for event in out {
             emit(&self.shared, event);
         }
+        self.shared.journal_requests();
         match pending {
             Pending::Permission {
                 responder,
@@ -673,11 +726,11 @@ impl EngineSession for AcpSession {
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
         let redaction = Arc::clone(&self.shared.tool_redaction);
         let parent_session_id = self.shared.session_id.get().cloned();
-        let (child, item_title, unbound_lookup, live_fallback) = {
+        let (child, item_title, unbound, live_fallback) = {
             let state = self.shared.state();
             let child = state.subagents.child_session_of_item(item_id);
             let title = state.subagents.title_of_item(item_id);
-            let unbound = state.subagents.unbound_lookup_for_item(item_id);
+            let unbound = state.subagents.unbound_lookup_for_item(item_id).is_some();
             let fallback = state
                 .subagents
                 .detail_for_item(item_id, &|text| redaction.replace_all(text));
@@ -686,20 +739,8 @@ impl EngineSession for AcpSession {
         let flavor = Arc::clone(&self.shared.flavor);
         let resolved_child = if child.is_some() {
             child
-        } else if let (Some(parent), Some((target_native_id, unbound_siblings, excluded))) =
-            (parent_session_id.clone(), unbound_lookup)
-        {
-            let lookup_flavor = Arc::clone(&flavor);
-            tokio::task::spawn_blocking(move || {
-                lookup_flavor
-                    .resolve_subagent_children(&parent, &unbound_siblings, &excluded)
-                    .into_iter()
-                    .find(|(native_id, _)| native_id == &target_native_id)
-                    .map(|(_, child_id)| child_id)
-            })
-            .await
-            .ok()
-            .flatten()
+        } else if unbound && parent_session_id.is_some() {
+            self.shared.unbound_child(item_id).await
         } else if let (Some(parent), Some(role)) = (parent_session_id, item_title) {
             let lookup_flavor = Arc::clone(&flavor);
             tokio::task::spawn_blocking(move || lookup_flavor.find_subagent_session(&parent, &role))

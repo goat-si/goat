@@ -33,10 +33,9 @@ import {
 import { reopenSignInPageFromTap, startSignInFromTap } from "../auth/signInTab.ts";
 import { useHubOwner } from "../fleet/hubOwner.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { machineOnline } from "../fleet/machineState.ts";
+import { fleetMachineOnline, type FleetFeed, EMPTY_PHONES_FEED } from "@goat2/client";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import type { FleetFeed } from "@goat2/client";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
 import type { ConnectionState } from "../host/transport.ts";
@@ -149,7 +148,6 @@ const NOOP_SUBSCRIBE = () => () => {};
 /** A live sign-in that could not start: the account store already shows the host's reason on the session. */
 class SignInStartReported extends Error {}
 const EMPTY_FLEET: FleetFeed = { snapshot: null, unavailable: null };
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 const INLINE_CONTENT: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
 const ACTION_ROW: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 const ROW_BETWEEN: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };
@@ -257,7 +255,7 @@ export function AccountSettingsMain({
     machineIdentity.status === "ready" && machineIdentity.identity.machineName != null ? machineIdentity.identity : null;
 
   const [fleetFeed, setFleetFeed] = useState<FleetFeed>(EMPTY_FLEET);
-  const [phonesFeed, setPhonesFeed] = useState<PhonesFeed>(EMPTY_PHONES);
+  const [phonesFeed, setPhonesFeed] = useState<PhonesFeed>(EMPTY_PHONES_FEED);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [scopedActionError, setScopedActionError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const [scopedInlineFlow, setScopedInlineFlow] = useState<{ readonly scope: string; readonly flow: AccountSignInFlow } | null>(null);
@@ -458,7 +456,7 @@ export function AccountSettingsMain({
     onlineMachinesCount !== undefined
       ? onlineMachinesCount
       : fleetFeed.snapshot !== null
-        ? fleetFeed.snapshot.machines.filter((machine) => machineOnline(machine.status)).length
+        ? fleetFeed.snapshot.machines.filter((machine) => fleetMachineOnline(machine.status)).length
         : null;
   const resolvedDevicesCount: number | null =
     linkedDevicesCount !== undefined ? linkedDevicesCount : phonesFeed.phones !== null ? phonesFeed.phones.length : null;

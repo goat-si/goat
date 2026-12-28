@@ -428,6 +428,13 @@ pub enum LiveInputEvent {
     },
 }
 
+impl LiveInputEvent {
+    /// Whether the event takes a finger away. That is never held back.
+    pub(crate) const fn lifts_touch(&self) -> bool {
+        matches!(self, Self::TouchEnd { .. } | Self::TouchCancel { .. })
+    }
+}
+
 pub(crate) fn is_default_swipe_motion(motion: &SwipeMotion) -> bool {
     *motion == SwipeMotion::Flick
 }

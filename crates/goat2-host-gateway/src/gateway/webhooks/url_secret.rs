@@ -63,6 +63,6 @@ pub(super) fn compare_with_unknown(sent: Option<&str>) {
 }
 
 /// Digests have one length, so neither length nor content shows in the timing.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn same(a: &[u8], b: &[u8]) -> bool {
     Sha256::digest(a).ct_eq(&Sha256::digest(b)).into()
 }

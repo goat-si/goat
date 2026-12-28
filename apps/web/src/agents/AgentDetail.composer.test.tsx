@@ -147,6 +147,8 @@ describe("AgentDetail interactive composer (ModelChip + unified Stop/Send)", () 
       canStop: true,
       canOpenDetail: true,
     };
+    const { displayName: _name, ...baseProvider } = demoProviderEntries("2026-12-01T10:00:00Z")[0]!;
+    const provider = { ...baseProvider, accountName: "a•••@example.com" };
 
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -158,6 +160,7 @@ describe("AgentDetail interactive composer (ModelChip + unified Stop/Send)", () 
           <ProvidersProvider port={makeProviderPort()}>
             <AgentDetail
               agent={agent}
+              provider={provider}
               visible
               loadDetail={loadDetail}
               onBack={() => {}}
@@ -173,6 +176,7 @@ describe("AgentDetail interactive composer (ModelChip + unified Stop/Send)", () 
     await vi.waitFor(() => {
       expect(container?.querySelector("[data-model-chip]")).not.toBeNull();
     });
+    expect(container?.textContent).toContain("a•••@example.com");
     expect(container.querySelector("[data-agent-composer-model]")).toBeNull();
 
     // Click ModelChip trigger to open picker and switch child thread model

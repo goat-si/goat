@@ -10,6 +10,7 @@
 //! - Listings keep what they read of each root and watch it for changes ([catalog]).
 //! - `read_for_turn`: builds bounded `<goat_skill>` blocks + truncation/omission notice
 
+mod aside;
 pub mod budget;
 pub mod builtin;
 mod catalog;
@@ -21,6 +22,9 @@ pub mod cloud_agents;
 mod disk;
 pub mod frontmatter;
 pub mod genui;
+pub(crate) mod harness;
+#[cfg(test)]
+mod harness_tests;
 pub mod instructions;
 mod mentions;
 pub mod phone_use;
@@ -29,8 +33,11 @@ mod prompt_paths;
 pub mod provider;
 pub mod read_dedup;
 mod roots;
+pub(crate) mod safe_fs;
+mod scan;
 pub mod skill_approval;
 mod turn;
+pub(crate) mod workspace;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -45,7 +52,8 @@ use goat2_contracts::{
 
 use self::catalog::Catalog;
 use self::disk::{
-    dedup_aliases, is_safe_skill_file, merge_duplicate_entry, read_skill_meta_nofollow,
+    dedup_aliases, is_name_disabled, is_safe_skill_file, merge_duplicate_entry,
+    read_skill_meta_nofollow,
 };
 use self::frontmatter::{SkillFrontmatter, parse_skill_frontmatter};
 use self::prompt_paths::env_home_dir;
@@ -57,6 +65,7 @@ pub use self::budget::{
     MAX_BUILTIN_SKILLS_PER_TURN, SkillIndexBudgets, format_first_turn_skill_index,
     format_first_turn_skill_index_with_budgets,
 };
+pub use self::harness::{ActiveHarness, harness_id_for_driver, skill_source_for_driver};
 pub use self::instructions::{
     DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionHead, InstructionLoadError,
     LoadedInstructionFile, WORKSPACE_INSTRUCTION_CLIP_BYTES, WORKSPACE_INSTRUCTION_MAX_BYTES,
@@ -75,8 +84,9 @@ pub use self::read_dedup::{
 };
 pub use self::roots::{
     DiscoveredSkillRoot, SkillListOptions, discover_skill_roots, discover_skill_roots_for_driver,
-    discover_skill_roots_tagged, effective_workspace_cwd, skill_source_for_driver,
+    discover_skill_roots_tagged, effective_workspace_cwd,
 };
+pub use self::scan::{SkillLayout, SkillRules};
 
 /// Maximum directory entries scanned in `<dataDir>/skills` (v1 `MAX_SCAN`).
 pub const MAX_SCAN: usize = 200;
@@ -151,7 +161,7 @@ impl GlobalSkills {
             if dir.parent() != Some(self.root.as_path()) || !is_safe_skill_file(&dir, None) {
                 continue;
             }
-            let Ok(meta) = read_skill_meta_nofollow(&dir, None) else {
+            let Ok(meta) = read_skill_meta_nofollow(&dir, None, MAX_FILE) else {
                 continue;
             };
             let fm = parse_skill_frontmatter(&meta.head_text);
@@ -183,6 +193,7 @@ impl GlobalSkills {
                 aliases: None,
                 plugin_name: None,
                 also_in: None,
+                ..Default::default()
             });
         }
 
@@ -215,7 +226,7 @@ impl GlobalSkills {
     pub(crate) fn list_unified_for(
         &self,
         opts: &SkillListOptions<'_>,
-        active_source: Option<SkillSource>,
+        active_source: Option<ActiveHarness>,
     ) -> GlobalSkillsInventory {
         let disabled_global: HashSet<&str> = opts
             .disabled_global_skills
@@ -239,14 +250,15 @@ impl GlobalSkills {
         let scanned = self.catalog.skills_of(&roots);
 
         let mut by_realpath: HashMap<String, usize> = HashMap::new();
-        let mut by_source_slug: HashMap<(SkillSource, Option<String>, String), usize> =
-            HashMap::new();
+        // Harnesses that travel as agents are told apart, so each keeps its own version of a name.
+        let mut by_source_slug: HashMap<SkillOwner<'_>, usize> = HashMap::new();
         let mut by_slug_hash: HashMap<(String, String), usize> = HashMap::new();
         let mut seen_disk_slugs: HashSet<String> = HashSet::new();
         let mut skills: Vec<GlobalSkillEntry> = Vec::new();
 
         for (root, found) in roots.iter().zip(&scanned) {
             let source = root.source;
+            let harness = root.harness_id.filter(|_| source == SkillSource::Agents);
             let plugin_name = &root.plugin_name;
             for skill in found.iter() {
                 let folder = skill.folder.clone();
@@ -296,15 +308,26 @@ impl GlobalSkills {
 
                 // 1. Physical duplicate (same canonical realpath of SKILL.md).
                 if let Some(&idx) = by_realpath.get(&skill.realpath) {
-                    merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
+                    merge_duplicate_entry(
+                        &mut skills[idx],
+                        source,
+                        root.harness_id,
+                        &slug,
+                        &candidate_aliases,
+                    );
                     by_source_slug
-                        .entry((source, plugin_name.clone(), slug_lower))
+                        .entry((source, harness, plugin_name.clone(), slug_lower))
                         .or_insert(idx);
                     continue;
                 }
 
                 // 2. Same-harness, same-plugin duplicate (same (source, plugin_name, slug.to_lowercase())).
-                if by_source_slug.contains_key(&(source, plugin_name.clone(), slug_lower.clone())) {
+                if by_source_slug.contains_key(&(
+                    source,
+                    harness,
+                    plugin_name.clone(),
+                    slug_lower.clone(),
+                )) {
                     continue;
                 }
 
@@ -312,28 +335,36 @@ impl GlobalSkills {
                 if let Some(&idx) =
                     by_slug_hash.get(&(slug_lower.clone(), skill.content_hash.clone()))
                 {
-                    merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
+                    merge_duplicate_entry(
+                        &mut skills[idx],
+                        source,
+                        root.harness_id,
+                        &slug,
+                        &candidate_aliases,
+                    );
                     by_source_slug
-                        .entry((source, plugin_name.clone(), slug_lower))
+                        .entry((source, harness, plugin_name.clone(), slug_lower))
                         .or_insert(idx);
                     continue;
                 }
 
-                let goat_prefixed_folder = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
-                let goat_prefixed_slug = format!("{GOAT_SKILL_NAME_PREFIX}{slug}");
-                let disabled_by_plugin = plugin_name.as_deref().is_some_and(|plugin| {
-                    disabled_global.contains(format!("{plugin}:{slug}").as_str())
-                        || disabled_global.contains(format!("{plugin}:{folder}").as_str())
+                let enabled = ![slug.as_str(), folder.as_str()].into_iter().any(|name| {
+                    is_name_disabled(&disabled_global, name)
+                        || is_name_disabled(
+                            &disabled_global,
+                            &format!("{GOAT_SKILL_NAME_PREFIX}{name}"),
+                        )
+                        || plugin_name.as_deref().is_some_and(|plugin| {
+                            is_name_disabled(&disabled_global, &format!("{plugin}:{name}"))
+                        })
                 });
-                let enabled = !disabled_global.contains(slug.as_str())
-                    && !disabled_global.contains(folder.as_str())
-                    && !disabled_global.contains(goat_prefixed_folder.as_str())
-                    && !disabled_global.contains(goat_prefixed_slug.as_str())
-                    && !disabled_by_plugin;
 
                 let idx = skills.len();
                 by_realpath.insert(skill.realpath.clone(), idx);
-                by_source_slug.insert((source, plugin_name.clone(), slug_lower.clone()), idx);
+                by_source_slug.insert(
+                    (source, harness, plugin_name.clone(), slug_lower.clone()),
+                    idx,
+                );
                 by_slug_hash.insert((slug_lower, skill.content_hash.clone()), idx);
 
                 skills.push(GlobalSkillEntry {
@@ -351,7 +382,9 @@ impl GlobalSkills {
                     content_hash: Some(skill.content_hash.clone()),
                     aliases: (!candidate_aliases.is_empty()).then_some(candidate_aliases),
                     plugin_name: plugin_name.clone(),
+                    harness_id: root.harness_id.map(str::to_owned),
                     also_in: None,
+                    ..Default::default()
                 });
             }
         }
@@ -378,6 +411,7 @@ impl GlobalSkills {
                     aliases: None,
                     plugin_name: None,
                     also_in: None,
+                    ..Default::default()
                 });
             }
             for &(slug, display_name, description) in builtin::EXTRA_NAMED_BUILT_IN_SKILLS {
@@ -400,6 +434,7 @@ impl GlobalSkills {
                     aliases: None,
                     plugin_name: None,
                     also_in: None,
+                    ..Default::default()
                 });
             }
         }
@@ -449,6 +484,9 @@ impl GlobalSkills {
         }
     }
 }
+
+/// Source, harness (of those that travel as agents), plugin and lowercase name of a skill.
+type SkillOwner<'a> = (SkillSource, Option<&'a str>, Option<String>, String);
 
 /// Inputs for resolving skills on a turn (`read_for_turn_with_roots` / `prepare_turn_text`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -505,7 +543,7 @@ fn read_entries(root: &Path) -> Result<Vec<String>, io::Error> {
 
 /// Lenient, bounded directory listing for multi-root discovery: returns empty on missing,
 /// non-directory, or unreadable roots and skips unreadable individual entries without failing.
-fn read_entries_lenient(root: &Path) -> Vec<String> {
+pub(crate) fn read_entries_lenient(root: &Path) -> Vec<String> {
     let Ok(dir) = fs::read_dir(root) else {
         return Vec::new();
     };

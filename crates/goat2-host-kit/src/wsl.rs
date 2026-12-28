@@ -718,6 +718,11 @@ pub fn windows_unc_to_wsl_path(unc_path: &str) -> Result<WslUncPath, WslError> {
     let Some(rest) = unc_path.strip_prefix(r"\\") else {
         return Err(WslError::UnsupportedUncPath(unc_path.to_owned()));
     };
+    // Windows returns verbatim UNC paths after resolving a link.
+    let rest = match rest.get(..6) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(r"?\UNC\") => &rest[6..],
+        _ => rest,
+    };
     let Some((host, after_host)) = rest.split_once('\\') else {
         return Err(WslError::UnsupportedUncPath(unc_path.to_owned()));
     };

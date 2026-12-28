@@ -48,194 +48,6 @@ const CATALOG_REFRESH_POLL: Duration = Duration::from_millis(100);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_VERSION_STDOUT_BYTES: u64 = 64 * 1024;
 
-pub(crate) fn parse_skills_list(
-    value: &Value,
-    cwd: &str,
-) -> Result<Vec<goat2_contracts::ServerProviderSkill>, String> {
-    let entries = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or("invalid skills/list response")?;
-    let selected: Vec<&Value> = if let Some(entry) = entries
-        .iter()
-        .find(|entry| entry.get("cwd").and_then(Value::as_str) == Some(cwd))
-    {
-        vec![entry]
-    } else {
-        entries.iter().collect()
-    };
-    let mut skills = Vec::new();
-    for entry in selected {
-        for skill in entry
-            .get("skills")
-            .and_then(Value::as_array)
-            .ok_or("invalid skills/list entry")?
-        {
-            let required = |field: &str| {
-                skill
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .ok_or("invalid skill")
-            };
-            let optional = |value: Option<&Value>| {
-                value
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-            };
-            let interface = skill.get("interface");
-            skills.push(goat2_contracts::ServerProviderSkill {
-                name: required("name")?,
-                path: required("path")?,
-                enabled: skill
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or("invalid skill enabled")?,
-                description: optional(skill.get("description")),
-                scope: optional(skill.get("scope")),
-                display_name: optional(interface.and_then(|v| v.get("displayName"))),
-                short_description: optional(skill.get("shortDescription"))
-                    .or_else(|| optional(interface.and_then(|v| v.get("shortDescription")))),
-                user_invocation_only: None,
-                user_invocable: None,
-            });
-        }
-    }
-    Ok(skills)
-}
-
-/// Read workspace skills from the instance's own app-server without sending a prompt.
-pub async fn probe_workspace(
-    own: &CodexEngineOptions,
-    target: &ProviderTarget,
-    cwd: &str,
-) -> Result<goat2_engine_api::WorkspaceProbeResult, goat2_engine_api::EngineError> {
-    use goat2_engine_api::EngineError;
-    let layout = instance_layout(own, Some(target));
-    if let Some(layout) = layout.as_ref() {
-        materialize(layout)
-            .map_err(|_| EngineError::Unavailable("Could not prepare provider home.".into()))?;
-    }
-    let options = instance_options(own, target.launch.as_ref());
-    let redactor = Redactor::for_layout(layout.as_ref());
-    let mut launch = base_launch(
-        &options,
-        &options.program,
-        PathBuf::from(cwd),
-        layout.as_ref(),
-    );
-    launch.kill_grace = FORCE_KILL_AFTER;
-    fence::set(&mut launch, own, Some(target), Purpose::Helper)
-        .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
-    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let answer = loop {
-        let Some(candidate) = attempts.next() else {
-            unreachable!("first attempt always exists")
-        };
-        let mut child = match ChildProcess::start(&candidate).await {
-            Ok(child) => child,
-            Err(_) => {
-                attempts.failed("could not start");
-                if attempts.has_more() {
-                    continue;
-                }
-                return Err(EngineError::Unavailable(format!(
-                    "Could not start Codex workspace probe.{}",
-                    attempts.tried_suffix()
-                )));
-            }
-        };
-        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-            child.terminate_group().await;
-            return Err(EngineError::Unavailable(
-                "Codex workspace probe has no stdio.".into(),
-            ));
-        };
-        let (conn, mut inbound) =
-            Connection::start_with(stdin, stdout, None, options.transport.clone());
-        let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
-        let mut closed = false;
-        let exchange = async {
-            probe_initialize(&conn, &options, &mut closed)
-                .await
-                .map_err(|_| ())?;
-            attempts.started();
-            conn.notify(methods::INITIALIZED, &Value::Null)
-                .map_err(|_| ())?;
-            conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true}))
-                .await
-                .map_err(|_| ())
-        };
-        let answer = timeout_at(deadline, exchange).await;
-        conn.close_input();
-        child.terminate_group().await;
-        drain.abort();
-        if closed {
-            attempts.closed(None);
-            if attempts.has_more() {
-                continue;
-            }
-            return Err(EngineError::Unavailable(format!(
-                "Codex workspace discovery failed.{}",
-                attempts.tried_suffix()
-            )));
-        }
-        break answer;
-    };
-    let response = answer
-        .map_err(|_| EngineError::Unavailable("Codex workspace discovery timed out.".into()))?
-        .map_err(|_| EngineError::Unavailable("Codex workspace discovery failed.".into()))?;
-    let mut skills = parse_skills_list(&response, cwd)
-        .map_err(|_| EngineError::Unavailable("Codex returned invalid skills.".into()))?;
-    sanitize_skill_paths(&mut skills, &redactor)?;
-    Ok(goat2_engine_api::WorkspaceProbeResult {
-        slash_commands: None,
-        slash_commands_pending: false,
-        skills: Some(skills),
-        checked_at: rfc3339_now(),
-    })
-}
-
-fn sanitize_skill_paths(
-    skills: &mut [goat2_contracts::ServerProviderSkill],
-    redactor: &Redactor,
-) -> Result<(), goat2_engine_api::EngineError> {
-    use goat2_engine_api::EngineError;
-    for skill in skills {
-        if redactor.mentions(&skill.name) {
-            return Err(EngineError::Unavailable(
-                "Codex returned an invalid skill name.".into(),
-            ));
-        }
-        if redactor.mentions(&skill.path) {
-            let plugin = skill.path.contains("/plugins/");
-            skill.path = format!(
-                "codex://skill/{}",
-                url::form_urlencoded::byte_serialize(skill.name.as_bytes()).collect::<String>()
-            );
-            if skill.scope.is_none() || plugin {
-                skill.scope = Some(if plugin { "plugin" } else { "user" }.into());
-            }
-        }
-        skill.description = skill.description.take().map(|value| redactor.apply(&value));
-        skill.scope = skill.scope.take().map(|value| redactor.apply(&value));
-        skill.display_name = skill
-            .display_name
-            .take()
-            .map(|value| redactor.apply(&value));
-        skill.short_description = skill
-            .short_description
-            .take()
-            .map(|value| redactor.apply(&value));
-    }
-    Ok(())
-}
-
 /// Probe the Codex this factory would start.
 pub async fn probe(options: &CodexEngineOptions) -> ProviderProbeResult {
     probe_with(options, PROBE_TIMEOUT).await
@@ -710,6 +522,7 @@ fn command_missing(error: &std::io::Error, binary_path: Option<&str>, cwd: &Path
 mod account;
 mod model_selection;
 mod models;
+mod skills;
 mod version;
 mod wire;
 pub(crate) use account::{UsageRoute, session_usage_route};
@@ -726,6 +539,11 @@ pub(crate) use models::{
 };
 use models::{chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models};
 pub use models::{format_model_name, model_from_codex};
+use skills::machine_skills;
+pub(crate) use skills::parse_skills_list;
+pub use skills::probe_workspace;
+#[cfg(test)]
+use skills::sanitize_skill_paths;
 pub(crate) use version::cli_version;
 pub use version::version_from_cli_output;
 use version::{could_not_start, failed, failure_after_version};
@@ -882,33 +700,6 @@ async fn discover(
     })
 }
 
-async fn machine_skills(
-    conn: &Connection,
-    cwd: &Path,
-    deadline: Instant,
-    redact: &Redactor,
-) -> (Option<Vec<goat2_contracts::ServerProviderSkill>>, bool) {
-    let result = timeout_at(
-        deadline,
-        conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true})),
-    )
-    .await;
-    let skills = match result {
-        Ok(Ok(value)) => parse_skills_list(&value, &cwd.to_string_lossy()).ok(),
-        _ => None,
-    };
-    match skills {
-        Some(mut skills) => {
-            if sanitize_skill_paths(&mut skills, redact).is_ok() {
-                (Some(skills), false)
-            } else {
-                (None, true)
-            }
-        }
-        _ => (None, true),
-    }
-}
-
 /// The factory's OPENAI_BASE_URL for Codex, else the host's (Codex inherits it).
 fn openai_base_url_env(options: &CodexEngineOptions) -> Option<String> {
     options
@@ -973,6 +764,7 @@ fn from_snapshot(
         binary_path,
         status,
         auth,
+        provider_sources: None,
         models: models.clone().unwrap_or_default(),
         catalog_freshness: models
             .as_ref()

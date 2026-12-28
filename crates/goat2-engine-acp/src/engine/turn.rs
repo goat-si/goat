@@ -115,6 +115,14 @@ impl ActiveTurn {
             .is_some_and(|first| first < self.prompt_seq)
     }
 
+    /// The latest prompt before `prompt_seq` that the agent has not answered, in wire order.
+    pub(super) fn open_prompt_before(&self, prompt_seq: u64) -> Option<u64> {
+        self.in_flight_prompts
+            .range(..prompt_seq)
+            .next_back()
+            .copied()
+    }
+
     /// Highest prompt sequence strictly older than `prompt_seq` that has not yet passed
     /// `note_prompt_finished` (registered before `tokio::spawn` and never cleared early by the
     /// stdout RPC probe).

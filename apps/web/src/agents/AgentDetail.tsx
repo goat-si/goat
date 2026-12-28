@@ -611,7 +611,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const modelMeta = [hydratedModel, agent.effort].filter(Boolean).join(' · ')
   const task = taskTitle(agent.task)
   const role = agent.origin === 'provider_native' ? (agent.driver === 'codex' ? tr('agents.detail.codexSubagent') : tr('agents.detail.providerSubagent')) : tr('agents.detail.goatThread')
-  const providerName = provider?.displayName?.trim() || null
+  const providerName = provider?.displayName?.trim() || provider?.accountName?.trim() || null
   const meta = [role, providerName && !role.toLowerCase().includes(providerName.toLowerCase()) ? providerName : null, hydratedModel, agent.effort, agent.remotePeerLabel ?? null].filter(Boolean).join(' · ')
   const nativeStartedMs =
     agent.createdAt ??

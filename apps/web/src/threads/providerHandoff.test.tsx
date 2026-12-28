@@ -304,21 +304,21 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
     });
     expect(trigger?.textContent).toContain("Opus 5.5");
 
-    // Immediately pick C (Cursor -> Composer 2) while B is still in flight.
+    // Immediately pick C (OpenCode -> Big Pickle) while B is still in flight.
     act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Cursor"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="OpenCode"]')?.click();
     });
-    const cursorBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Composer 2"),
+    const openCodeBtn = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
+      b.textContent?.includes("Big Pickle"),
     );
-    expect(cursorBtn).not.toBeNull();
+    expect(openCodeBtn).not.toBeNull();
     await act(async () => {
-      cursorBtn?.click();
+      openCodeBtn?.click();
       await Promise.resolve();
     });
 
-    // Chip immediately shows C (Composer 2).
-    expect(trigger?.textContent).toContain("Composer 2");
+    // Chip immediately shows C (Big Pickle).
+    expect(trigger?.textContent).toContain("Big Pickle");
     expect(changeCommands()).toHaveLength(1); // C is queued behind B in order.
 
     // Resolve B -> card briefly reflects B, chip MUST stay on C and NOT flash back to B.
@@ -341,12 +341,12 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
         cardSeq: 3,
       }),
     );
-    expect(trigger?.textContent).toContain("Composer 2");
+    expect(trigger?.textContent).toContain("Big Pickle");
 
     // Now C was sent in order; resolve C and update card to C.
     const cmdsAfterB = changeCommands();
     expect(cmdsAfterB).toHaveLength(2);
-    expect(cmdsAfterB[1]!.modelSelection).toMatchObject({ instanceId: "cursor", model: "composer-2" });
+    expect(cmdsAfterB[1]!.modelSelection).toMatchObject({ instanceId: "opencode", model: "opencode/big-pickle" });
 
     await act(async () => {
       transport.emit({ type: "command_result", reqId: cmdsAfterB[1]!.reqId, ok: true, value: { threadId: "t-started" } });
@@ -356,8 +356,8 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
       startedCard({
         engineRef: null,
         engine: {
-          providerInstanceId: "cursor",
-          modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: false }] },
+          providerInstanceId: "opencode",
+          modelSelection: { instanceId: "opencode", model: "opencode/big-pickle" },
           runtimeMode: "full-access",
           cwd: "/tmp/demo",
         },
@@ -366,7 +366,7 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
       }),
     );
 
-    expect(trigger?.textContent).toContain("Composer 2");
+    expect(trigger?.textContent).toContain("Big Pickle");
     expect(document.body.textContent).not.toContain("Applying model…");
     expect(document.querySelector("[data-handoff-ready]")?.textContent).toBe("Context carries on next message");
   });

@@ -181,6 +181,18 @@ pub trait TabPort: Send + Sync {
     ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
         None
     }
+    /// Consumes the granular non-secret `locator_error` and `submission_diagnostics` captured from
+    /// the last credential fill on `(thread, tab_id)`.
+    fn take_last_fill_diagnostics(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        None
+    }
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.

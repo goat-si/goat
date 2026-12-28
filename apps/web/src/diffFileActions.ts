@@ -9,14 +9,6 @@ import {
 import { openFileTab } from "./rightPanel/openPanelTab";
 import { resolvePathLinkTarget } from "@goat2/client/file-links";
 
-export const diffRepositoryRoot = (
-  thread: { worktreePath?: string | null | undefined } | null | undefined,
-  project:
-    | { repositoryIdentity?: { rootPath?: string | undefined } | null | undefined }
-    | null
-    | undefined,
-) => (thread?.worktreePath ? undefined : project?.repositoryIdentity?.rootPath);
-
 interface OpenDiffFilePrimaryActionInput {
   /** The thread whose right panel shows the file. */
   readonly threadRef: ScopedThreadRef | null;

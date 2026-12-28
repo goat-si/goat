@@ -458,7 +458,7 @@ public struct ComposerPickerState: Sendable, Equatable {
             case "low", "minimal": return .low
             case "medium", "med": return .medium
             case "high": return .high
-            case "max", "xhigh", "__ultracode", "extra high": return .max
+            case "max", "xhigh", "__ultracode", "ultrabrowse", "extra high": return .max
             default: continue
             }
         }

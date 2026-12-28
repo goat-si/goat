@@ -24,7 +24,6 @@ export const PROVIDER_DRIVER_RUNTIME_MODES: Readonly<Record<string, ReadonlyArra
   claudeAgent: ALL_MODES,
   antigravity: ALL_MODES,
   opencode: ALL_MODES,
-  cursor: ALL_MODES,
   acpRegistry: ALL_MODES,
   grok: ["approval-required", "auto", "full-access"],
   fx: ["approval-required", "auto", "full-access"],
@@ -32,7 +31,6 @@ export const PROVIDER_DRIVER_RUNTIME_MODES: Readonly<Record<string, ReadonlyArra
   omo: ALL_MODES,
   mhc: ["approval-required", "auto-accept-edits", "full-access"],
   muse: ["approval-required", "full-access"],
-  cursorCloud: ["full-access"],
   devinCloud: ["full-access"],
   claudeCloud: ["approval-required"],
 };

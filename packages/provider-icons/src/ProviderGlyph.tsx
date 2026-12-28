@@ -4,7 +4,7 @@
 import { useId, type CSSProperties, type ReactNode } from "react";
 import { AntigravityIcon, ClaudeAI, OpenAI } from "./Icons.tsx";
 import {
-  cursorIcon,
+  asideIcon,
   devinCloudIcon,
   fxIcon,
   grokIcon,
@@ -17,12 +17,11 @@ import {
 } from "./providerIconDefs.ts";
 
 const DEF_BY_DRIVER: Record<string, ProviderIcon> = {
+  aside: asideIcon,
   pi: piIcon,
   opencode: opencodeIcon,
   grok: grokIcon,
   muse: museIcon,
-  cursor: cursorIcon,
-  cursorCloud: cursorIcon,
   fx: fxIcon,
   omo: omoIcon,
   mhc: mhcIcon,

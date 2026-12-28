@@ -1,13 +1,14 @@
 //! Session dialing: the Noise initiator handshake, the confirmed `PenDialed` session, the cached and
 //! hinted dial entry points, and direct address refresh.
 
+use crate::pen::dial_policy::DialPolicy;
 use crate::pen::identity::PenIdentity;
 use crate::pen::magicnames::{MAX_NODE_NAMES, magic_names};
 use crate::pen::noise::{
-    InitiatorHandshake, NoiseError, NoiseSession, SessionPayload, pair_code, pair_sas,
+    InitiatorHandshake, KIND_SESSION, NoiseError, NoiseSession, SessionPayload, pair_code, pair_sas,
 };
 use crate::pen::pathrace::{
-    DirectAddrCache, RelayWinnerCache, direct_ws_url, path_generation, plan_candidates,
+    DirectAddrCache, RelayWinnerCache, direct_ws_url, path_generation, plan_with_roles,
     validate_direct_socket_addr,
 };
 use crate::pen::session::{PenSession, SessionSpec};
@@ -120,8 +121,8 @@ pub struct PenDialed {
     pub session: NoiseSession,
     pub path: WinningPathKind,
     pub relay: Option<String>,
-    /// The node's primary relay for this dial: the first relay of the list the race used (the relays the node
-    /// told the phone first, then the saved ones, allowlist-filtered when enforced). Failback probes it.
+    /// The node's primary relay for this dial: the first relay of the list the race used that is not standby (the
+    /// relays the node told the phone first, then the saved ones, allowlist-filtered when enforced). Failback probes it.
     pub primary: Option<String>,
     pub raced: Vec<String>,
     /// The network path generation ([path_generation]) the dial started under: a caller that learns from the race (the
@@ -192,6 +193,36 @@ pub async fn dial_session_over(
     canceled_flag: &AtomicBool,
     legs: DialLegs<'_>,
 ) -> Result<PenDialed, PenClientError> {
+    dial_session_with(
+        DialPolicy::process(),
+        opts,
+        session,
+        identity,
+        winners,
+        cached,
+        cancel,
+        canceled_flag,
+        legs,
+    )
+    .await
+}
+
+/// [dial_session_over] with the relay roles and the memory of `policy` in place of the process's own.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "dial_session_over's inputs plus the policy"
+)]
+pub async fn dial_session_with(
+    policy: &DialPolicy,
+    opts: &PenDialOptions,
+    session: &PenSession,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    cached: &CachedHints,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+    legs: DialLegs<'_>,
+) -> Result<PenDialed, PenClientError> {
     let spec = session
         .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
         .map_err(|e| PenClientError::Refused {
@@ -211,6 +242,7 @@ pub async fn dial_session_over(
                 .await;
         }
         dial_session_inner(
+            policy,
             opts,
             identity,
             winners,
@@ -373,6 +405,7 @@ pub(super) async fn bounded_dial<T>(
     reason = "the dial's inputs plus the deadline its caller's bound shares with the socket writers"
 )]
 pub(super) async fn dial_session_inner(
+    policy: &DialPolicy,
     opts: &PenDialOptions,
     identity: &PenIdentity,
     winners: &RelayWinnerCache,
@@ -462,10 +495,18 @@ pub(super) async fn dial_session_inner(
     };
     let relay_urls: Vec<String> = ws_for(&effective_relays);
     let fallback_urls: Vec<String> = ws_for(&effective_fallbacks);
-    // The primary is the first relay the race can dial (a relay whose URL does not build is dropped from it).
-    let primary = relay_urls.first().and_then(|u| relay_of.get(u).cloned());
+    let roles = policy.roles(opts.channel);
+    // The primary is the first relay the race can dial (a relay whose URL does not build is dropped from it) that is not
+    // standby, so a session on a standby relay moves back to it. With standby relays only, it is the first of them.
+    let primary = relay_urls
+        .first()
+        .and_then(|first| {
+            let mut all = relay_urls.iter().chain(&fallback_urls);
+            all.find(|u| !roles.is_standby(u)).or(Some(first))
+        })
+        .and_then(|u| relay_of.get(u).cloned());
 
-    let candidates = plan_candidates(&direct_urls, &relay_urls, &fallback_urls);
+    let candidates = plan_with_roles(&direct_urls, &relay_urls, &fallback_urls, &roles);
     if candidates.is_empty() {
         return Err(PenClientError::Transport("relay: no relays".into()));
     }
@@ -475,12 +516,14 @@ pub(super) async fn dial_session_inner(
     let dial_gate: WriteGate = Arc::new(move || {
         tokio::time::Instant::now() < deadline && live.as_ref().is_none_or(|g| g())
     });
-    let legs = RelayLegs {
+    let memory = || Arc::new(policy.dial(&opts.node_id, hs.kind == KIND_SESSION));
+    let mut legs = RelayLegs {
         dial_gate,
         tunnels: legs.tunnels.cloned(),
         base: Arc::new(relay_of.clone()),
         control: is_ctrl,
         generation,
+        memory: memory(),
     };
     let first_attempt = run_race_once(
         candidates,
@@ -496,8 +539,9 @@ pub(super) async fn dial_session_inner(
     let result = match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
-            // Direct winner failed during Confirm(): retry relay-only.
-            let relay_only = plan_candidates(&[], &relay_urls, &fallback_urls);
+            // Direct winner failed during Confirm(): retry relay-only, with what the first race learned about the relays.
+            legs.memory = memory();
+            let relay_only = plan_with_roles(&[], &relay_urls, &fallback_urls, &roles);
             run_race_once(
                 relay_only,
                 opts,
@@ -585,6 +629,7 @@ pub async fn fetch_direct_answer(
             mut session,
             ..
         } = dial_session_inner(
+            DialPolicy::process(),
             opts,
             identity,
             &readonly_winners,

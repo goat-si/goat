@@ -295,7 +295,6 @@ async fn start_inner(
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
     };
-    goat2_host_mesh::pen_node::init_from_settings(&data_dir); // the host that won the lock: GOAT_PEN_IMPL, then Labs penImpl
     let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker_stall = stall.clone();
@@ -511,7 +510,12 @@ async fn start_inner(
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
         match crate::engine::acp::RegistrySource::new(&data_dir) {
-            Ok(registry) => host.set_acp_registry(registry),
+            Ok(registry) => {
+                registry.set_desktop_control_probe(std::sync::Arc::new(
+                    goat2_host_cua::driver::is_helper_busy,
+                ));
+                host.set_acp_registry(registry);
+            }
             // A fixed message from the HTTPS client builder: no path.
             Err(why) => tracing::warn!(%why, "ACP registry not available"),
         }

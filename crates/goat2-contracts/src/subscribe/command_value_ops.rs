@@ -27,6 +27,10 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub secret_providers: Option<Box<crate::SecretProvidersReply>>,
+            /// Result of every `project_server_*` command.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub project_servers: Option<Box<crate::ProjectServersReply>>,
             /// Result of `memory_list_files`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -131,8 +135,8 @@ macro_rules! command_value_ops {
                 skip_serializing_if = "Option::is_none",
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
-            #[ts(optional)]
-            #[schemars(with = "crate::UsageLedgerSnapshot")]
+            #[ts(optional, as = "Option<crate::usage_schema::UsageLedgerSnapshot>")]
+            #[schemars(with = "crate::usage_schema::UsageLedgerSnapshot")]
             pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
             /// Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with
             /// its own totals or why it did not answer. Absent-only; null is invalid.
@@ -852,8 +856,8 @@ macro_rules! command_value_ops {
                 skip_serializing_if = "Option::is_none",
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
-            #[ts(optional)]
-            #[schemars(with = "crate::ProviderResetCreditOutcome")]
+            #[ts(optional, as = "Option<crate::usage_schema::ProviderResetCreditOutcome>")]
+            #[schemars(with = "crate::usage_schema::ProviderResetCreditOutcome")]
             pub reset_credit_outcome: Option<crate::ProviderResetCreditOutcome>,
             /// set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
             /// fence is on. A sentence for the person. Absent when everything counts.

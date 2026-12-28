@@ -102,6 +102,47 @@ NodeTest.test("PR Fast Gate fails unless a wire budget that was asked for succee
   NodeAssert.equal(gate("false", "failure"), 1);
 });
 
+NodeTest.test("PR Fast Gate fails unless every Fast Rust check that was asked for succeeded", POSIX, () => {
+  const run = (env: Record<string, string>) => {
+    const names = [...job(ciYml, "ci-pr-gate").matchAll(/\n          (R_[A-Z_]+): /g)].map((match) => match[1] as string);
+    return NodeChild.spawnSync("bash", ["-c", script(job(ciYml, "ci-pr-gate"), "Verify PR checks")], {
+      env: { PATH: process.env["PATH"] ?? "", PR_MODE: "fast", ...Object.fromEntries(names.map((name) => [name, "success"])), ...env },
+    }).status;
+  };
+  const checks = ["R_FAST_RUST", "R_FAST_RUST_MORE", "R_FAST_WINDOWS", "R_FAST_WINDOWS_MORE"];
+  const skipped = Object.fromEntries([...checks, "R_FAST_RUST_GOLDEN"].map((name) => [name, "skipped"]));
+  NodeAssert.equal(run({ RUST_NEEDED: "false", GOLDEN_NEEDED: "false", ...skipped }), 0, "no Rust change");
+  NodeAssert.equal(run({ RUST_NEEDED: "true", GOLDEN_NEEDED: "false", R_FAST_RUST_GOLDEN: "skipped" }), 0);
+  for (const check of checks) {
+    for (const result of ["skipped", "cancelled", "failure"]) NodeAssert.equal(run({ RUST_NEEDED: "true", [check]: result }), 1, check + " " + result);
+  }
+  NodeAssert.equal(run({ RUST_NEEDED: "true", GOLDEN_NEEDED: "true", R_FAST_RUST_GOLDEN: "skipped" }), 1);
+});
+
+NodeTest.test("the golden vectors run when goat2-contracts, the workspace or the vectors are affected", POSIX, () => {
+  const plan = (vectors: string, parts: string) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-parts-"));
+    try {
+      NodeFS.writeFileSync(NodePath.join(dir, "python3"), "#!/bin/sh\necho '" + parts + "'\n", { mode: 0o755 });
+      const output = NodePath.join(dir, "output");
+      const res = NodeChild.spawnSync("bash", ["-c", script(job(ciYml, "changes"), "Plan the parts of the Fast Rust checks")], {
+        env: { PATH: dir + ":" + (process.env["PATH"] ?? ""), EVENT_NAME: "pull_request", BEFORE_SHA: "", RUST_FULL: "false", VECTORS: vectors, GITHUB_OUTPUT: output }, encoding: "utf8",
+      });
+      NodeAssert.equal(res.status, 0, res.stderr);
+      return NodeFS.readFileSync(output, "utf8");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  NodeAssert.match(plan("false", '["other","contracts"]'), /\ngolden=true\n/);
+  NodeAssert.match(plan("true", '["other"]'), /\ngolden=true\n/);
+  NodeAssert.equal(plan("false", '["other"]'), 'parts=["other"]\ngolden=false\n');
+  // The planning step runs for Rust changes only, so a change of the vectors alone has to count as one.
+  const detected = detect(["packages/goat2-client/fixtures/golden/a.json"]);
+  NodeAssert.deepEqual([detected.get("rust"), detected.get("vectors")], ["true", "true"]);
+  NodeAssert.ok(job(ciYml, "changes").includes("\n      golden: $" + "{{ steps.rust_parts.outputs.golden }}\n"));
+});
+
 NodeTest.test("ci.yml calls wire-budget.yml for pull requests, and the workflow leaves them to ci.yml", () => {
   const caller = withoutComments(job(ciYml, "wire-budget"));
   NodeAssert.match(caller, /\n    needs: \[changes\]\n/);

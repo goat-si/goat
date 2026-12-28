@@ -5,6 +5,8 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let instanceID: String
     public let driver: String
     public var displayName: String?
+    /// The computer-derived account label. It is separate from the person's typed `displayName` and is never written back.
+    public let accountName: String?
     public let enabled: Bool
     public let installed: Bool
     public var authStatus: String
@@ -27,8 +29,10 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
                 documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
                 routeReason: String? = nil, routeEndpoint: String? = nil,
                 status: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil,
+                accountName: String? = nil,
                 accentColor: String? = nil, hasHostAccent: Bool = false, configuredKeys: [String] = []) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
+        self.accountName = accountName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
         self.email = email; self.canLogout = canLogout; self.canAuthenticate = canAuthenticate
         self.documentationURL = documentationURL; self.modelRoute = modelRoute
@@ -121,7 +125,7 @@ public struct SettingsProviderEnvironment: Identifiable, Equatable, Sendable {
 
 /// Provider instance mutations carry an expected instance for optimistic concurrency (providerInstance.ts).
 public enum SettingsProviderInstanceMutation: Sendable {
-    case create(instanceID: String, instance: SettingsProviderJSONValue)
+    case create(instanceID: String, instance: SettingsProviderJSONValue, clientRequestID: String)
     case upsert(instanceID: String, instance: SettingsProviderJSONValue, expectedInstance: SettingsProviderJSONValue?)
     case remove(instanceID: String)
 }

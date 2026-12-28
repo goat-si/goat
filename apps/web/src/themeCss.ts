@@ -4,7 +4,7 @@
 // selectors it lists, scoped under [data-goat-theme-root] (set on <html> so portaled popups match too); anything else
 // refuses the whole stylesheet, the palette colors still apply and ThemeCssRejectionNotice says why.
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
-import { isThemeCssResourceError } from "./themeCssErrors";
+import { isThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
 export type ThemeCssRejection = false | "resource" | "invalid";
 

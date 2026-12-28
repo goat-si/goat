@@ -367,6 +367,14 @@ fn assemble_windows_plan(
     capabilities: Vec<CapabilitySid>,
     wfp_egress: WindowsWfpEgressPlan,
 ) -> Result<WindowsSandboxPlan, SandboxError> {
+    #[cfg(windows)]
+    let filtered = {
+        let mut grants = policy.clone();
+        crate::windows_paths::skip_locked_grants(&mut grants);
+        grants
+    };
+    #[cfg(windows)]
+    let policy = &filtered;
     let credential_masks: Vec<PathBuf> = if policy.mask_credentials {
         let mut masks = Vec::new();
         if let Some(profile) = user_profile {
@@ -378,8 +386,9 @@ fn assemble_windows_plan(
                 });
             };
             validate_windows_file_link_target("user_profile", raw_profile)?;
+            let granted = [policy.read_paths.as_slice(), &policy.write_paths].concat();
             masks.extend(
-                windows_credential_targets_for_profile(profile)
+                windows_credential_targets_for_profile(profile, &granted)
                     .into_iter()
                     .map(|t| t.path),
             );

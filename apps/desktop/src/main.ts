@@ -74,15 +74,9 @@ import {
   resolveDesktopDataDir,
   resolveDesktopHostPort,
 } from "./app/desktopChannel.ts";
-import { prepareDesktopDataDir } from "./app/desktopDataDir.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
-import {
-  attachDevToolsCloseShortcut,
-  configureApplicationMenu,
-  type MainWindowContentsCommand,
-  type MainWindowZoomDirection,
-} from "./window/DesktopApplicationMenu.ts";
+import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 import {
   getWindowTitleBarOptions,
   readWindowBackground,
@@ -128,6 +122,7 @@ import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.t
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
 import { createAppWindowLoader } from "./window/appWindowLoader.ts";
+import { installGpuCrashFallback, shouldDisableHardwareAcceleration } from "./runtime/gpuCrashFallback.ts";
 
 // SB-02 (P4-A2): the subsystems that serve windows, the tray, the built-in browser and later requests (updates,
 // snapshot, passkeys, screen relay, computer-use safety, permission guide, editors, CLI links, the login-shell probe)
@@ -191,17 +186,16 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
-const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
-prepareDesktopDataDir(DATA_DIR);
+// A folder that is refused or cannot be used shows the #5639 dialog and never boots (app/startupDiagnostics.ts).
+const { dataDir: DATA_DIR, problem: dataDirProblem } = checkDataDir(resolveDesktopDataDir(CHANNEL, process.env, homedir()), { app, dialog, clipboard }, DISPLAY_NAME);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
-const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
+const logsDir = join(DATA_DIR, "logs");
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
-const userDataDir = join(DATA_DIR, "desktop");
-app.setPath("userData", userDataDir);
-applyDesktopDiskCacheCap(app.commandLine);
-let crashDumps: ReturnType<typeof startCrashReports> = { dir: null, summary: "" };
+const userDataDir = join(DATA_DIR, "desktop"); app.setPath("userData", userDataDir); if (process.argv.includes("--goat2-disable-gpu")) app.disableHardwareAcceleration(); installGpuCrashFallback(app, join(DATA_DIR, "gpu-crash-fallback.json"), [...process.argv.slice(1), "--goat2-disable-gpu"]);
+if (shouldDisableHardwareAcceleration(join(DATA_DIR, "gpu-crash-fallback.json"))) app.disableHardwareAcceleration();
+applyDesktopDiskCacheCap(app.commandLine); let crashDumps: ReturnType<typeof startCrashReports> = { dir: null, summary: "" };
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
 const compileCache = startMainCompileCache({ platform: PLATFORM, homeDir: desktopHome(process.env, homedir()), bundleId: CHANNEL.bundleId,
   userDataDir, version: app.getVersion(), commit: build.commit, env: process.env,
@@ -302,7 +296,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_APP_OWNER_ID: dataDirProblem === null ? appOwnerId() : "",
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
-const bench = startMainBench(process.env, hostEnv, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
+const bench = dataDirProblem === null ? startMainBench(process.env, hostEnv, log) : null; // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
 
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
@@ -620,7 +614,7 @@ function createWindow(): BrowserWindow {
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
-  attachDevToolsCloseShortcut(win.webContents, PLATFORM);
+  lazy.attachDevToolsCloseShortcut(win.webContents, PLATFORM);
   backgroundThrottling.attachWindow(win, { observeClose: false });
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
@@ -911,7 +905,7 @@ const boot = () => {
       ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
         run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });
-    refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
+    refreshApplicationMenu = () => lazy.configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
     desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,

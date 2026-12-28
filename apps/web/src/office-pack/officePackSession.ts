@@ -1,4 +1,5 @@
 // One download per pack and window, shared by every open document. Closing a document does not stop it; Cancel does.
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import type { OfficePackBlobs } from "./officePackFiles.ts";
 import type { OfficePackReply, OfficePackRequest } from "./officePackProtocol.ts";
 import type { OfficePackId } from "./officePacks.ts";
@@ -21,16 +22,31 @@ export interface OfficePackSession {
   reportDamaged(): void;
 }
 
-export function createOfficePackSession(pack: OfficePackId, createWorker: () => Worker): OfficePackSession {
+/**
+ * How long a worker may say nothing. A blocked worker cannot run a timer of its own, so the page watches. Longer than the worker's
+ * own limits, 30 s for the server and 20 s for a storage step (officePackStore.ts), because those know the reason. A window that
+ * waits gives the first one time to be ended before it.
+ */
+const SILENT_MS = { working: 45_000, waiting: 75_000 };
+
+export function createOfficePackSession(
+  pack: OfficePackId,
+  createWorker: () => Worker,
+  silentMs: typeof SILENT_MS = SILENT_MS,
+): OfficePackSession {
   let snapshot: OfficePackSnapshot = { status: "checking" };
   let worker: Worker | null = null;
   let recheck = false;
+  // Set by a freeze and kept until the app starts again. A frozen worker can keep its lock even after its end.
+  let withoutStorage = false;
+  let stopWatch = () => {};
   const listeners = new Set<() => void>();
   const publish = (next: OfficePackSnapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
   };
   const stop = () => {
+    stopWatch();
     worker?.terminate();
     worker = null;
   };
@@ -43,9 +59,22 @@ export function createOfficePackSession(pack: OfficePackId, createWorker: () => 
       stop();
       publish(next);
     };
+    // Counts short ticks, so that a sleeping computer, a busy page or a hidden window does not use up the time.
+    const tickMs = silentMs.working / 45;
+    let silent = 0;
+    let limit = silentMs.working;
+    stopWatch = visibleInterval(() => {
+      silent += tickMs;
+      if (silent < limit) return;
+      withoutStorage = true;
+      settle({ status: "error", code: "office-pack-interrupted" });
+    }, tickMs);
     active.addEventListener("message", (event: MessageEvent<OfficePackReply>) => {
       if (worker !== active) return;
       const message = event.data;
+      silent = 0;
+      limit = message.type === "waiting" ? silentMs.waiting : silentMs.working;
+      if (message.type === "working" || message.type === "waiting") return;
       if (message.type === "progress") {
         publish({ status: "downloading", receivedBytes: message.receivedBytes, totalBytes: message.totalBytes });
       } else if (message.type === "ready") {
@@ -56,7 +85,7 @@ export function createOfficePackSession(pack: OfficePackId, createWorker: () => 
       }
     });
     active.addEventListener("error", () => settle({ status: "error", code: "office-pack-interrupted" }));
-    active.postMessage({ pack, recheck } satisfies OfficePackRequest);
+    active.postMessage({ pack, recheck, withoutStorage } satisfies OfficePackRequest);
   };
 
   return {

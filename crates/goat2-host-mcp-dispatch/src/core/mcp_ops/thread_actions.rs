@@ -36,7 +36,9 @@ impl McpSurface {
             }
             // A bot run can carry several messages: one ack per message and one to three result
             // messages per message (guards::MAX_RESULT_BUBBLES).
-            first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());
+            first = self
+                .bot_runtime()
+                .may_send(self, &caller.run_id, args.kind.clone());
             if first {
                 self.runtime_update(&caller.thread_id, |rt| {
                     rt.notified.insert(args.kind.clone());
@@ -75,7 +77,13 @@ impl McpSurface {
         ) {
             Ok(_) => {
                 if caller.kind == ThreadKind::Bot {
-                    crate::bot::guards::sent(self, &caller.run_id, args.kind, &args.text);
+                    self.bot_runtime().sent(
+                        self,
+                        &caller.thread_id,
+                        &caller.run_id,
+                        args.kind,
+                        &args.text,
+                    );
                 }
                 SurfaceResult::ok(json!({ "sent": true }))
             }

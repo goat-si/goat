@@ -15,6 +15,7 @@ use crate::cua::js::{collapse_js_space, is_js_space, js_trim, utf16_len, utf16_p
 use crate::cua::refusal_routing::{RecoveryAction, SafeRefusalCode, clamp_recovery_action};
 use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
 use crate::cua::terminal::{TerminalState, terminal_failure};
+use crate::cua::window_liveness::NOT_RESPONDING;
 
 /// v1 ComputerUseRefusalReason (contracts/computerUseProtocol.ts).
 pub const REFUSAL_REASONS: &[&str] = &[

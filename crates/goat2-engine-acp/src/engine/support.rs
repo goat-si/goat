@@ -27,6 +27,18 @@ pub(super) fn probe_url_auth_action(
 }
 
 pub(super) fn emit(shared: &Shared, event: EngineEvent) {
+    if let EngineEvent::SteerUpdated {
+        input_ids,
+        status: SteerStatus::Completed,
+        ..
+    } = &event
+    {
+        shared
+            .read_interjects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .note(input_ids);
+    }
     let _ = shared.events.send(event);
 }
 

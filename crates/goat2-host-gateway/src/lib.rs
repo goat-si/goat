@@ -9,6 +9,7 @@ pub mod gateway {
     pub mod artifact_links;
     pub mod artifact_shares;
     pub mod bot_api;
+    mod connections;
     pub mod edge;
     pub mod isolated_webhook_listener;
     pub mod outbound_webhooks;

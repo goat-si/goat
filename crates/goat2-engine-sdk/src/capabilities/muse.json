@@ -27,6 +27,7 @@
     "supportsActiveSteering": true,
     "supportsSteeringByInterruptRestart": false,
     "supportsQueuedMessages": true,
+    "supportsNativeGoals": true,
     "terminalStatusQuality": "strong"
   },
   "streaming": {

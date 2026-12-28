@@ -52,6 +52,26 @@ function makeClipboardPasteEvent(plainText: string): ClipboardEvent {
   return event;
 }
 
+/**
+ * Pastes and waits for the secret detector, which loads with the first paste that may hold a key (composerPasteDispatch.ts).
+ * The browser's own paste must be stopped at once, while that detector is still loading.
+ */
+async function pasteAndDetect(editor: HTMLElement, plainText: string): Promise<void> {
+  await act(async () => {
+    const event = makeClipboardPasteEvent(plainText);
+    editor.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await vi.dynamicImportSettled();
+  });
+}
+
+/** The tray that shows the chips is its own chunk, fetched when the first chip mounts it (deferredComposerSecretTray.ts). */
+async function trayChunkLoaded(): Promise<void> {
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+}
+
 describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
   it("isolates pasted secrets (including zero-width hidden-char bypass attempts) out of persisted draft text and DOM attributes", async () => {
     const container = document.createElement("div");
@@ -95,10 +115,11 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
 
     // Inject hidden bidi override inside sk- prefix to verify sanitizePastedText runs before secret detection.
     const obfuscatedPaste = `Deploy with sk-\u202Eproj-99887766554433221100abcd right now`;
-    await act(async () => {
-      proseMirror!.dispatchEvent(makeClipboardPasteEvent(obfuscatedPaste));
-      await Promise.resolve();
-    });
+    // Every DOM state from the paste to the finished chip, so a key that shows only while a chunk loads is caught too.
+    const domStates: string[] = [];
+    const observer = new MutationObserver(() => domStates.push(document.body.innerHTML));
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    await pasteAndDetect(proseMirror!, obfuscatedPaste);
     flushComposerDraftPersistence();
 
     // Draft text and localStorage must NEVER contain the raw secret (only the safe placeholder).
@@ -113,8 +134,14 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
 
     // DOM text and all DOM attributes must NEVER contain the raw secret.
     expect(container.innerHTML).not.toContain(SECRET_A);
+    await trayChunkLoaded();
+    observer.disconnect();
+    expect(container.innerHTML).not.toContain(SECRET_A);
     expect(container.textContent).toContain("sk-••••abcd");
     expect(container.querySelector("[data-composer-secret-chips='true']")).not.toBeNull();
+    expect(domStates.some((html) => html.includes("[secret:API_KEY_ABCD]"))).toBe(true);
+    // The part of the key after the hidden character, so the pasted form counts as well as the cleaned one.
+    expect(domStates.filter((html) => html.includes("99887766554433221100abcd"))).toEqual([]);
   });
 
   it("isolates a key that is dragged in from another window, and leaves other drops to the editor", async () => {
@@ -322,10 +349,8 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     envLines[5] = `OPENAI_API_KEY=${SECRET_A}`;
     const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
 
-    await act(async () => {
-      proseMirror!.dispatchEvent(makeClipboardPasteEvent(envLines.join("\n")));
-      await Promise.resolve();
-    });
+    await pasteAndDetect(proseMirror!, envLines.join("\n"));
+    await trayChunkLoaded();
 
     // LargePasteChip was created WITHOUT the raw secret!
     expect(currentPastes).toHaveLength(1);
@@ -435,10 +460,8 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
     envLines[9] = `GITHUB_TOKEN=${SECRET_B}`;
     const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
 
-    await act(async () => {
-      proseMirror!.dispatchEvent(makeClipboardPasteEvent(envLines.join("\n")));
-      await Promise.resolve();
-    });
+    await pasteAndDetect(proseMirror!, envLines.join("\n"));
+    await trayChunkLoaded();
 
     expect(currentPastes).toHaveLength(1);
     expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");

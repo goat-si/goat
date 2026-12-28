@@ -419,13 +419,7 @@ impl Clients {
             mesh_id: sc.mesh_id.clone(),
             epoch: cur.epoch,
             room_key: encode_b64url(&*cur.key).into(),
-            relay_url: self
-                .core
-                .config()
-                .relay_list()
-                .into_iter()
-                .next()
-                .unwrap_or_default(),
+            relay_url: self.core.primary_relay(),
         })
     }
 

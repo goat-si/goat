@@ -738,49 +738,6 @@ fn a_legacy_bun_link_is_relinked_and_restored_when_bun_fails() {
     }
 }
 
-/// #4749: the Cursor IDE launcher (`~/.local/bin/cursor` without the IDE) is no runtime row; the
-/// standalone agent CLI (`agent`, or only `cursor-agent` on older installs) is, and updates itself.
-#[cfg(unix)]
-#[test]
-fn cursor_is_the_standalone_agent_cli_never_the_ide_launcher() {
-    let m = Machine::new();
-    let local_bin = m.home.join(".local/bin");
-    exe(
-        &local_bin.join("cursor"),
-        "#!/bin/sh\necho \"Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent.\"\nexit 1\n",
-    );
-    m.record(&[&local_bin], &[]);
-    assert!(
-        installs(&m.probe()).iter().all(|r| r.row != "cursor"),
-        "the IDE launcher became a row"
-    );
-
-    let agent = m
-        .home
-        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
-    exe(&agent, &cli("cursor-agent", "2026.12.04-3564be9", &m.log));
-    link(&agent, &local_bin.join("cursor-agent"));
-    let rows = installs(&m.probe());
-    let cursor = row(&rows, "cursor");
-    assert_eq!(
-        cursor.command,
-        local_bin.join("cursor-agent").display().to_string()
-    );
-    assert_eq!(cursor.version_text, "2026.12.04-3564be9");
-    assert_eq!(cursor.refusal(), None);
-
-    link(&agent, &local_bin.join("agent"));
-    let rows = installs(&m.probe());
-    let cursor = row(&rows, "cursor");
-    assert_eq!(
-        cursor.command,
-        local_bin.join("agent").display().to_string()
-    );
-    let update = update_command(cursor, &m.login_path(), "2026.12.05-aaaaaaa", None).unwrap();
-    assert_eq!(m.run(&update.script).0, 0);
-    assert!(m.log().starts_with("cursor-agent update "), "{}", m.log());
-}
-
 /// #4748: Claude Code's native update through a dead loopback proxy from its settings fails; one
 /// retry with an empty, temporary CLAUDE_CONFIG_DIR and no proxy variables gets through, and the
 /// person's ~/.claude is left as it was.
@@ -1235,9 +1192,7 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
 #[track_caller]
 fn refused_by(kind: InstallKind, word: &str) {
     match kind {
-        InstallKind::Refused(why) | InstallKind::OtherProgram(why) => {
-            assert!(why.contains(word), "{why}")
-        }
+        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
         other => panic!("refused naming {word}: {other:?}"),
     }
 }
@@ -1350,11 +1305,6 @@ fn grok_and_omo_are_runtimes_with_their_own_installs() {
     assert_eq!(
         posix("omo", "/u/.local/bin/omo", None),
         InstallKind::native(&["update"])
-    );
-    // xAI's installer also links `agent` to Grok: that is not Cursor Agent.
-    refused_by(
-        posix("cursor", "/u/.grok/downloads/grok-1.0.96", None),
-        "Grok's CLI",
     );
 }
 
@@ -1982,39 +1932,6 @@ fn grok_and_omo_native_installs_self_update_safely() {
     assert!(log.contains("native-omo update "), "{log}");
 }
 
-/// Gap 7A: When Grok's `agent` shadows `agent` on PATH, Cursor finds the real `cursor-agent` alias.
-#[cfg(unix)]
-#[test]
-fn cursor_finds_real_cursor_agent_when_grok_owns_agent() {
-    let m = Machine::new();
-    let local_bin = m.home.join(".local/bin");
-    let grok_host = m.home.join(".grok/downloads/agent-host-2.0.21");
-    exe(
-        &grok_host,
-        &cli("grok-agent", "grok 2.0.21 [unified]", &m.log),
-    );
-    link(&grok_host, &local_bin.join("agent"));
-
-    let real_cursor = m
-        .home
-        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
-    exe(
-        &real_cursor,
-        &cli("real-cursor", "2026.12.04-3564be9", &m.log),
-    );
-    link(&real_cursor, &local_bin.join("cursor-agent"));
-
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
-    let cursor = row(&rows, "cursor");
-    assert_eq!(
-        cursor.command,
-        local_bin.join("cursor-agent").display().to_string()
-    );
-    assert_eq!(cursor.version_text, "2026.12.04-3564be9");
-    assert_eq!(cursor.refusal(), None);
-}
-
 /// Gap 3 security: Homebrew formula/cask name validation rejects flags and path traversal, and
 /// OpenCodex under Homebrew remains refused (cannot pin exact Home-first version).
 #[test]
@@ -2153,82 +2070,6 @@ fn claude_native_macos_app_bundle_under_versions_updates_itself() {
         ),
     ] {
         refused_by(posix(runtime, real, None), word);
-    }
-}
-
-/// When only Grok's unified `agent-host` owns `agent` and `cursor-agent` (no Cursor Agent installed),
-/// Cursor is omitted as not installed instead of emitting a spurious warning row.
-#[cfg(unix)]
-#[test]
-fn cursor_is_omitted_when_only_grok_owns_agent_and_cursor_agent() {
-    let m = Machine::new();
-    let local_bin = m.home.join(".local/bin");
-    let grok_host = m.home.join(".grok/bin/agent-host");
-    exe(
-        &grok_host,
-        &cli("grok-host", "grok 2.0.21 [unified]", &m.log),
-    );
-    link(&grok_host, &local_bin.join("agent"));
-    link(&grok_host, &local_bin.join("cursor-agent"));
-
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
-    assert!(
-        rows.iter().all(|r| r.row != "cursor"),
-        "Grok-only machine must not emit a cursor row: {rows:#?}"
-    );
-
-    // Even if a stale provider record pointed cursor at Grok's agent, Cursor is still omitted.
-    m.record(&[&local_bin], &[("cursor", &local_bin.join("agent"))]);
-    let rows = installs(&m.probe());
-    assert!(
-        rows.iter().all(|r| r.row != "cursor"),
-        "stale Grok provider record must not emit a cursor row: {rows:#?}"
-    );
-}
-
-/// When Grok owns both `~/.local/bin/agent` and `~/.local/bin/cursor-agent`, a real Cursor Agent
-/// later on PATH (under either `agent` or `cursor-agent`) is still discovered and updated normally.
-#[cfg(unix)]
-#[test]
-fn cursor_skips_grok_agent_and_cursor_agent_to_find_real_cursor_later_on_path() {
-    for alias in ["agent", "cursor-agent"] {
-        let m = Machine::new();
-        let local_bin = m.home.join(".local/bin");
-        let later_bin = m.root.join("cursor-bin");
-        let grok_host = m.home.join(".grok/bin/agent-host");
-        exe(
-            &grok_host,
-            &cli("grok-host", "grok 2.0.21 [unified]", &m.log),
-        );
-        link(&grok_host, &local_bin.join("agent"));
-        link(&grok_host, &local_bin.join("cursor-agent"));
-
-        let real_cursor = m
-            .home
-            .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
-        exe(
-            &real_cursor,
-            &cli("real-cursor", "2026.12.04-3564be9", &m.log),
-        );
-        link(&real_cursor, &later_bin.join(alias));
-
-        m.record(&[&local_bin, &later_bin], &[]);
-        let rows = installs(&m.probe());
-        let cursor = row(&rows, "cursor");
-        assert_eq!(
-            cursor.command,
-            later_bin.join(alias).display().to_string(),
-            "alias={alias}"
-        );
-        assert_eq!(cursor.version_text, "2026.12.04-3564be9");
-        assert_eq!(cursor.kind, InstallKind::native(&["update"]));
-        assert_eq!(cursor.refusal(), None);
-        assert!(
-            cursor.shadowed.is_empty(),
-            "Grok's binaries must not appear as shadowed Cursor copies: {:?}",
-            cursor.shadowed
-        );
     }
 }
 

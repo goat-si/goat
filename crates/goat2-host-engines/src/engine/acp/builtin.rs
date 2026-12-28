@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The three ACP drivers GOAT 2 registers beside Codex and Claude, keyed by driver kind.
+/// The built-in ACP drivers GOAT 2 registers beside Codex and Claude, keyed by driver kind.
 pub fn acp_factories(
     data_dir: &Path,
     grok_bin: Option<&Path>,
@@ -14,6 +14,7 @@ pub fn acp_factories(
         grok_factory(data_dir, grok_bin),
         fx_factory(data_dir, fx_bin),
         antigravity_factory(data_dir, antigravity_bin),
+        aside_factory(data_dir, None),
     ]
     .into_iter()
     .map(|factory| (factory.flavor().driver().to_owned(), factory))
@@ -89,6 +90,7 @@ pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactor
         slot_config,
         slot_resolver: Some(slot_resolver),
         target_instance_id: None,
+        workspace_trust: workspace_trust(),
         ..Grok::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
@@ -99,7 +101,19 @@ pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactor
 pub fn fx_factory(data_dir: &Path, fx_bin: Option<&Path>) -> AcpEngineFactory {
     let flavor = Fx {
         binary_path: fx_bin.map(|bin| bin.to_string_lossy().into_owned()),
+        workspace_trust: workspace_trust(),
         ..Fx::default()
+    };
+    host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
+}
+
+/// Aside: `aside-acp` beside `goat2-host`, via `GOAT2_ASIDE_ACP_BIN`, instance `binaryPath`, or
+/// `PATH`. Per-instance Remote Control token (`apiToken`) and optional `apiUrl`/account/profile
+/// overrides flow through `ProviderTarget` via `Aside::with_target`.
+pub fn aside_factory(data_dir: &Path, aside_acp_bin: Option<&Path>) -> AcpEngineFactory {
+    let flavor = Aside {
+        binary_path: aside_acp_bin.map(Path::to_path_buf),
+        ..Aside::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
 }

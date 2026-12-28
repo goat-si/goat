@@ -623,6 +623,8 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     } catch (err) {
       if (!isSessionDetachedError(err)) throw err;
       dropSession(tabId, frameId);
+      // A chooser's node id is meaningful only on the target that reported it.
+      if (method === "DOM.setFileInputFiles") throw err;
       const retrySessionId = await ensureSessionId(tabId, debuggerOf, route);
       return runOnSession(retrySessionId);
     }
@@ -974,6 +976,11 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     setInProcessFrames,
     setTabRoutes,
     frameOffset,
+    sessionForFrame(tabId: string, frameId: string) {
+      const route = routesByTab.get(tabId)?.get(frameId);
+      const host = route?.isInProcessAlias ? route.parentFrameId : frameId;
+      return host ? sessionsByTab.get(tabId)?.get(host) : undefined;
+    },
     sendForFrame,
     createOopifStitcher,
   };

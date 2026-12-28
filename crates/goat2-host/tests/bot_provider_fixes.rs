@@ -239,6 +239,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
         display_name: None,
         config: Default::default(),
         environment: vec![],
+        create_only: false,
         machine: None,
     })
     .await

@@ -9,15 +9,21 @@ impl CommandEngine {
         reason: &str,
         timeout_ms: u64,
     ) -> Result<WaitAuthIssue, PhoneError> {
-        let driver = {
+        let (driver, release, debt) = {
             let state = self.state.lock().await;
             state
                 .sessions
                 .get(device_id)
-                .map(|s| Arc::clone(&s.driver))
+                .map(|s| {
+                    (
+                        Arc::clone(&s.driver),
+                        Arc::clone(&s.release),
+                        s.release.owe(),
+                    )
+                })
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?
         };
-        let _ = driver.release_hid(device_id).await;
+        let _ = release.settle(driver, device_id, debt).await;
         let mut state = self.state.lock().await;
         let session = state
             .sessions
@@ -159,12 +165,10 @@ impl CommandEngine {
             ));
         }
 
-        let lifts_touch = matches!(
-            event,
-            LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
-        );
+        let lifts_touch = event.lifts_touch();
         let is_cancel = matches!(event, LiveInputEvent::TouchCancel { .. });
 
+        self.settle_release_before_input(device_id).await;
         let (driver, platform, last_obs, call_id) = {
             let mut state = self.state.lock().await;
             if state.emergency_stopped
@@ -183,7 +187,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"
@@ -351,7 +355,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"
@@ -471,11 +475,7 @@ impl CommandEngine {
                     detail,
                 }
             }
-            Err(err) => refused(
-                None,
-                error_code_for(&err),
-                json!({ "method": method, "reason": err.to_string() }),
-            ),
+            Err(err) => refused_by(None, method, &err),
         }
     }
 }

@@ -251,6 +251,7 @@ pub(super) fn provider_refusal(
     use crate::providers::ProviderRefusal as R;
     match refusal {
         R::NotFound(m) => command_error(Reason::ProviderNotFound, m),
+        R::Exists(m) => command_error(Reason::InstanceExists, m),
         R::DriverUnavailable(m) => command_error(Reason::DriverUnavailable, m),
         R::NotAvailable(m) => command_error(Reason::NotAvailable, m),
         R::NotAllowed(m) => command_error(Reason::NotAllowed, m),

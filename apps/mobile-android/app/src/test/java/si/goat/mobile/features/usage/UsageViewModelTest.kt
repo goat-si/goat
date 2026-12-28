@@ -19,7 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -43,7 +42,7 @@ class UsageViewModelTest {
     }
 
     @Test
-    fun loadsPreviewSnapshotAndDrivesFiltersScopesRedeemAndCursorKeychain() = runTest(testDispatcher) {
+    fun loadsPreviewSnapshotAndDrivesFiltersScopesAndRedeem() = runTest(testDispatcher) {
         val client = PreviewGoatCoreClient()
         val vm = UsageViewModel(
             coreClient = client,
@@ -119,11 +118,6 @@ class UsageViewModelTest {
         vm.dismissResetFeedback()
         assertNull(vm.uiState.value.resetCreditFeedback)
 
-        // Cursor keychain enable refreshes snapshot and clears cursorKeychainEnvs.
-        assertEquals(1, vm.uiState.value.mergedSeries?.cursorKeychainEnvs?.size)
-        vm.enableCursorKeychain("host-studio")
-        assertNull(vm.uiState.value.enablingCursorEnvId)
-        assertEquals(0, vm.uiState.value.mergedSeries?.cursorKeychainEnvs?.size)
     }
 
     @Test
@@ -555,7 +549,5 @@ class UsageViewModelTest {
         ): CoreValueResult<ScopedUsageLedgerData> =
             onLoadScoped?.invoke(target, refresh) ?: delegate.loadScopedUsageLedger(target, refresh)
 
-        override suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
-            delegate.enableCursorKeychainUsage(environmentId)
     }
 }

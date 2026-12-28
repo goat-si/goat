@@ -484,6 +484,8 @@ fn refusal(errors: &str) -> Option<DriverError> {
         )
     } else if has(&["--cloud cannot", "Cloud resume uses"]) {
         refused("Codex Cloud does not take a setting of this account or of this start.")
+    } else if has(&["Unsupported --effort level"]) {
+        refused("This version of Codex does not take this effort level. Choose another one.")
     } else if has(&["unexpected argument", "unrecognized subcommand"]) {
         refused("This version of Codex cannot run cloud sessions. Update it.")
     } else {

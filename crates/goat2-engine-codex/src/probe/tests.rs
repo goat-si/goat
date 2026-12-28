@@ -43,6 +43,48 @@ fn private_home_skill_paths_use_distinct_stable_scoped_uris() {
 }
 
 #[test]
+fn a_skill_codex_never_picks_by_itself_stays_callable_by_the_person() {
+    let skill = |extra: Value| {
+        let mut skill = json!({"name":"a","path":"/a/SKILL.md","enabled":true});
+        skill
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let value = json!({"data":[{"cwd":"/w","skills":[skill]}]});
+        parse_skills_list(&value, "/w").unwrap().remove(0)
+    };
+    for extra in [
+        json!({"allowImplicitInvocation": false}),
+        json!({"allow_implicit_invocation": false}),
+        json!({"policy": {"allowImplicitInvocation": false}}),
+        json!({"policy": {"allow_implicit_invocation": false}}),
+    ] {
+        let parsed = skill(extra.clone());
+        assert_eq!(parsed.user_invocation_only, Some(true), "{extra}");
+        assert_ne!(parsed.user_invocable, Some(false), "{extra}");
+    }
+    for extra in [json!({}), json!({"allowImplicitInvocation": true})] {
+        assert_eq!(skill(extra).user_invocation_only, None);
+    }
+}
+
+#[test]
+fn a_private_home_never_shows_in_a_plugin_name() {
+    let layout = HomeLayout::AuthOverlay {
+        shared: "/shared".into(),
+        effective: "/private".into(),
+    };
+    let redactor = Redactor::for_layout(Some(&layout));
+    let value = json!({"data":[{"cwd":"/w","skills":[
+        {"name":"a","path":"/a/SKILL.md","enabled":true,"pluginId":"/private/x@market"}
+    ]}]});
+    let mut skills = parse_skills_list(&value, "/w").unwrap();
+    assert!(skills[0].plugin_name.is_some());
+    sanitize_skill_paths(&mut skills, &redactor).unwrap();
+    assert!(!serde_json::to_string(&skills).unwrap().contains("/private"));
+}
+
+#[test]
 fn codex_advertises_only_implemented_commands() {
     let normal = codex_commands(false);
     assert_eq!(

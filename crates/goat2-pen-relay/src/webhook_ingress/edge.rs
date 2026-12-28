@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::link::HubReply;
-use super::registry::{Route as Binding, RouteState, RouteTable};
+use super::offline::NotKept;
+use super::registry::{Route as Binding, RouteState, RouteTable, token_hash};
 use super::wire::{
     Delivery, EdgeAck, RETRY_AFTER_SECS, is_allowed_rejection, is_valid_token, is_valid_url_secret,
     normalize_host,
@@ -34,6 +35,9 @@ pub const MIN_STORE_DEADLINE: Duration = Duration::from_millis(2_000);
 pub const MAX_STORE_DEADLINE: Duration = Duration::from_millis(10_000);
 /// How long reading one request body may take.
 pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Retry-After for a route that has as much waiting as it may: only its Hub can make room.
+const FULL_RETRY_AFTER_SECS: u32 = 60;
 
 /// Body of `GET /healthz`.
 pub const HEALTHZ_BODY: &str = r#"{"service":"goat2-webhook-ingress","ready":true}"#;
@@ -73,6 +77,8 @@ impl IngressSettings {
 pub enum UplinkState {
     Online,
     Offline,
+    /// It is connected and may not host this webhook, for example because its plan ended.
+    Refused,
 }
 
 /// The uplink went away before the Hub answered.
@@ -83,10 +89,14 @@ pub struct UplinkClosed;
 /// never earlier.
 pub trait HubUplink: Send + Sync {
     fn state(&self, route: &Binding) -> UplinkState;
+    /// Whether the Hub understands kept deliveries, that is, knows a repeated one by its id.
+    fn takes_kept(&self, route: &Binding) -> bool;
+    /// kept is the id of a delivery that was kept while the Hub was offline.
     fn store(
         &self,
         route: Arc<Binding>,
         delivery: Delivery,
+        kept: Option<String>,
     ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>>;
 }
 
@@ -281,6 +291,40 @@ pub fn ack_response(ack: EdgeAck, error_code: Option<&'static str>) -> Response<
     }
 }
 
+/// The answer for a delivery that is kept until its Hub is back.
+fn kept_response(code: u16) -> Response<Body> {
+    json_response(
+        status(code),
+        json!({"stored": true, "buffered": true}),
+        None,
+    )
+}
+
+fn not_kept_response(why: NotKept) -> Response<Body> {
+    match why {
+        NotKept::RouteFull => json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"error": "offline_buffer_full", "retryable": true}),
+            Some(FULL_RETRY_AFTER_SECS),
+        ),
+        NotKept::RelayFull => {
+            ack_response(EdgeAck::Rejected(503), Some("relay_offline_buffer_full"))
+        }
+        NotKept::TooLarge => ack_response(EdgeAck::Rejected(413), None),
+        NotKept::Gone => plain(StatusCode::NOT_FOUND),
+        NotKept::Storage => ack_response(EdgeAck::Rejected(503), Some("relay_storage")),
+    }
+}
+
+enum Way {
+    /// To the Hub, while the sender waits.
+    Live,
+    Keep,
+    Offline,
+    /// Earlier ones are on their way to the Hub. The sender tries again.
+    Backlog,
+}
+
 enum Route<'a> {
     Health,
     Hook {
@@ -289,6 +333,26 @@ enum Route<'a> {
     },
     HookWrongMethod,
     NotFound,
+}
+
+/// Returns `true` iff every `%` in `input` is followed by two ASCII hex digits (RFC 3986).
+pub(crate) fn has_valid_percent_encoding(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
 }
 
 fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
@@ -350,6 +414,38 @@ impl WebhookIngress {
         &self.table
     }
 
+    pub(super) fn uplink(&self) -> &Arc<dyn HubUplink> {
+        &self.uplink
+    }
+
+    pub(super) fn store_deadline(&self) -> Duration {
+        self.settings.store_deadline
+    }
+
+    pub(super) fn now_ms(&self) -> u64 {
+        let now = self.clock.now().duration_since(UNIX_EPOCH);
+        now.map_or(0, |d| d.as_millis() as u64)
+    }
+
+    /// Where a delivery goes now, with or without earlier ones that still wait. Those go first, also when nothing new is
+    /// kept any more. Only a Hub too old to take them gets new ones ahead of them.
+    fn way(&self, route: &Binding, earlier: bool) -> Way {
+        let keeps = self.table.offline().ttl(route) > 0;
+        match self.uplink.state(route) {
+            UplinkState::Offline if keeps => Way::Keep,
+            UplinkState::Offline | UplinkState::Refused => Way::Offline,
+            UplinkState::Online => {
+                if !earlier || !self.uplink.takes_kept(route) {
+                    Way::Live
+                } else if keeps {
+                    Way::Keep
+                } else {
+                    Way::Backlog
+                }
+            }
+        }
+    }
+
     /// Serve one request. `peer` is the accepted TCP connection. The Hub sees its address, or the one a trusted proxy
     /// named.
     pub async fn handle<B>(&self, req: Request<B>, peer: Peer) -> Response<Body>
@@ -357,6 +453,14 @@ impl WebhookIngress {
         B: hyper::body::Body<Data = Bytes> + Send,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if !has_valid_percent_encoding(req.uri().path())
+            || req
+                .uri()
+                .query()
+                .is_some_and(|q| !has_valid_percent_encoding(q))
+        {
+            return plain(StatusCode::BAD_REQUEST);
+        }
         let (token, url_secret) = match route(req.method(), req.uri().path()) {
             Route::Health => {
                 let mut response =
@@ -379,7 +483,9 @@ impl WebhookIngress {
         let Some(_slot) = self.load.enter(addr_source_key(sender)) else {
             return busy();
         };
-        let Some(route) = self.table.lookup(&token) else {
+        // Before anything else: a token without a route reaches neither a Hub nor a quota.
+        let token_hash = token_hash(&token);
+        let Some(route) = self.table.lookup_hash(&token_hash, self.now_ms()) else {
             return plain(StatusCode::NOT_FOUND);
         };
 
@@ -435,18 +541,26 @@ impl WebhookIngress {
         if route.state != RouteState::Active {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
-        let offline = || {
-            let code = if route.portable {
-                "hub_offline"
-            } else {
-                "hub_webhook_pinned_offline"
+        let refusal = |way: &Way| {
+            let code = match way {
+                Way::Live | Way::Keep => return None,
+                Way::Backlog => "offline_backlog",
+                Way::Offline if route.portable => "hub_offline",
+                Way::Offline => "hub_webhook_pinned_offline",
             };
-            ack_response(EdgeAck::HubOffline, Some(code))
+            Some(ack_response(EdgeAck::HubOffline, Some(code)))
         };
-        if self.uplink.state(&route) == UplinkState::Offline {
-            return offline();
+        // Refused before the body is read when there is no way or no room.
+        let way = self.way(&route, self.table.offline().has_earlier(&token_hash));
+        if let Some(refused) = refusal(&way) {
+            return refused;
         }
-        let Some(_memory) = self.load.body(expected) else {
+        if matches!(way, Way::Keep)
+            && let Err(why) = self.table.offline().room(&token_hash, &route.account_id, 1)
+        {
+            return not_kept_response(why);
+        }
+        let Some(memory) = self.load.body(expected) else {
             return busy();
         };
 
@@ -462,16 +576,22 @@ impl WebhookIngress {
             Ok(Ok(collected)) => collected.to_bytes(),
         };
 
-        let received_at_ms = self
-            .clock
-            .now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
         // The registration may have changed while the body streamed in (an ingress hold, a token rotation or a
         // re-bind). Re-read it and frame the delivery only for the binding that holds now; anything else is a
         // retryable 503. The Hub stays the authority: a fenced or re-bound Hub refuses the store by itself.
-        if self.table.lookup(&token).as_ref() != Some(&route) {
+        let now = self.table.lookup_hash(&token_hash, self.now_ms());
+        if now.as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
+        }
+        // So may the Hub's connection and what waits for it. Looking at both, the time of arrival and the place behind
+        // the others are one step, or a request could pass one that was decided before it.
+        let ((way, received_at_ms), place) = self.table.offline().decide(&token_hash, |earlier| {
+            let way = self.way(&route, earlier);
+            let keep = matches!(way, Way::Keep);
+            ((way, self.now_ms()), keep)
+        });
+        if let Some(refused) = refusal(&way) {
+            return refused;
         }
         let delivery = Delivery {
             webhook_id: route.webhook_id.clone(),
@@ -485,7 +605,27 @@ impl WebhookIngress {
             peer_ip: sender.ip.to_string(),
             received_at_ms,
         };
-        let stored = self.uplink.store(Arc::clone(&route), delivery);
+        if let Some(mut place) = place {
+            let table = self.table.clone();
+            // In a task of its own: a sender that hangs up while it waits must not let the next one pass those before it.
+            let kept = tokio::spawn(async move {
+                place.turn().await;
+                let written = tokio::task::spawn_blocking(move || {
+                    let _held = (place, memory);
+                    table
+                        .offline()
+                        .keep(&token_hash, &route, &delivery, received_at_ms, || {
+                            table.lookup_hash(&token_hash, received_at_ms).is_some()
+                        })
+                });
+                written.await.unwrap_or(Err(NotKept::Storage))
+            });
+            return match kept.await.unwrap_or(Err(NotKept::Storage)) {
+                Ok(()) => kept_response(self.table.offline().accepted_status()),
+                Err(why) => not_kept_response(why),
+            };
+        }
+        let stored = self.uplink.store(Arc::clone(&route), delivery, None);
         match tokio::time::timeout(self.settings.store_deadline, stored).await {
             Ok(Ok(HubReply { ack, reason })) => {
                 let ack = match ack {

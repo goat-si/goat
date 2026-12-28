@@ -14,7 +14,7 @@ use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
 use super::new_pages::CreateInFlight;
-use super::process::{BrowserProcess, LaunchError, LaunchSpec};
+use super::process::{BrowserProcess, LaunchError, LaunchSpec, STARTUP_TIMEOUT};
 use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::{BrowserOwnership, CallFenceRegistry, create_target_with_window_fallback};
@@ -43,6 +43,14 @@ pub(crate) struct Browser {
     pub(crate) downloads: super::ops_download::ContextDownloads,
     /// Secrets filled into pages, and what stays shut because of them (ops_fill.rs).
     pub(crate) fills: super::ops_fill::FillMemory,
+    /// Live per-session origin grant table checked on navigation, fetch, observe, and reads.
+    pub(crate) origin_grants: super::origin_grants::OriginGrantTable,
+    /// Optional fixed session key for origin grants (Chrome MV3 profile key; `None` uses tab thread key).
+    pub(crate) grant_session_key: Option<String>,
+    /// Session AEAD sealing key for consent-gated browser state export/import (`None` disables handoff).
+    pub(crate) state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+    /// Trusted host-owned registry of explicit browser state handoff approvals.
+    pub(crate) state_consents: super::state_handoff::StateHandoffConsentRegistry,
     pub(crate) call_fences: CallFenceRegistry,
     pub(crate) reattaching_tabs: Mutex<HashSet<String>>,
     pub(crate) egress: EgressOptions,
@@ -193,12 +201,14 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    /// Starts the browser-wide proxy and the browser, then turns on auto-attach.
+    /// Starts the browser-wide proxy and the browser, then turns on auto-attach, all before "deadline" and within
+    /// [STARTUP_TIMEOUT].
     pub(crate) async fn launch(
         options: &BrowserOptions,
         tab_prefix: String,
         deadline: Instant,
     ) -> Result<Arc<Self>, LaunchError> {
+        let deadline = deadline.min(Instant::now() + STARTUP_TIMEOUT);
         // The browser-wide proxy never allows loopback; contexts get their own.
         let proxy = EgressProxy::start(ProxyConfig {
             allow_loopback: false,
@@ -230,6 +240,10 @@ impl Browser {
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
             fills: Default::default(),
+            origin_grants: options.origin_grants.clone(),
+            grant_session_key: None,
+            state_seal_key: options.state_seal_key.clone(),
+            state_consents: options.state_consents.clone(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions {
@@ -257,8 +271,8 @@ impl Browser {
     }
 
     /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
-    /// (such as the Chrome MV3 Native Messaging bridge) sharing the full `direct_cdp` ops core.
-    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+    /// with standalone origin grants and state handoff registries (used by tests).
+    #[allow(dead_code)] // reason: helper for external-transport unit tests
     pub(crate) fn from_external_transport(
         transport: Arc<dyn CdpTransport>,
         lifecycle: Arc<dyn TabLifecycleAdapter>,
@@ -267,6 +281,48 @@ impl Browser {
         allow_loopback: bool,
         tab_prefix: String,
         tab_limits: (usize, usize),
+    ) -> Arc<Self> {
+        let state_seal_key = match goat2_host_secrets::state_seal::StateSealKey::generate() {
+            Ok(key) => Some(Arc::new(key)),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "could not generate browser state handoff sealing key; state handoff disabled"
+                );
+                None
+            }
+        };
+        Self::from_external_transport_shared(
+            transport,
+            lifecycle,
+            events,
+            policy,
+            allow_loopback,
+            tab_prefix,
+            tab_limits,
+            super::origin_grants::OriginGrantTable::new(),
+            None,
+            state_seal_key,
+            super::state_handoff::StateHandoffConsentRegistry::new(),
+        )
+    }
+
+    /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
+    /// sharing authoritative origin grants, sealing key, and state-handoff consents with the
+    /// Chrome bridge broker (so live revocations and consents stay unified without restarts).
+    #[allow(clippy::too_many_arguments)] // reason: wires external transport with shared broker security state
+    pub(crate) fn from_external_transport_shared(
+        transport: Arc<dyn CdpTransport>,
+        lifecycle: Arc<dyn TabLifecycleAdapter>,
+        events: mpsc::UnboundedReceiver<TransportEvent>,
+        policy: PolicyFn,
+        allow_loopback: bool,
+        tab_prefix: String,
+        tab_limits: (usize, usize),
+        origin_grants: super::origin_grants::OriginGrantTable,
+        grant_session_key: Option<String>,
+        state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+        state_consents: super::state_handoff::StateHandoffConsentRegistry,
     ) -> Arc<Self> {
         let browser = Arc::new(Self {
             transport,
@@ -278,6 +334,10 @@ impl Browser {
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
             fills: Default::default(),
+            origin_grants,
+            grant_session_key,
+            state_seal_key,
+            state_consents,
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions { allow_loopback },
@@ -295,6 +355,12 @@ impl Browser {
         ));
         *browser.event_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
         browser
+    }
+
+    /// Authoritative session key used for [Self::origin_grants] checks: the Chrome profile key
+    /// for external bridge sessions, or the tab's thread key for headless Chromium.
+    pub(crate) fn grant_session_for<'a>(&'a self, thread: &'a str) -> &'a str {
+        self.grant_session_key.as_deref().unwrap_or(thread)
     }
 
     /// Access the tab lifecycle adapter attached to this browser.

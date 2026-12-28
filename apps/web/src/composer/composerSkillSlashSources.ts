@@ -4,17 +4,12 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import type { BuiltInSkillName, GlobalSkillEntry } from "@goat2/contracts-rs";
-import type {
-  ComposerSkillEntry,
-  MentionUsageMetadata,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
-import {
-  mergeCatalogAndProviderSkills,
-  rankSkillsTwoZone,
-} from "./skillRanking.ts";
+import type { ComposerSkillEntry, MentionUsageMetadata, SkillSourceKind } from "@goat2/client";
+import { mergeCatalogAndProviderSkills, rankSkillsTwoZone } from "./skillRanking.ts";
+import { skillAlternates, skillItemIdForCatalogEntry, skillPlace, type SkillPlace } from "./skillHarness.ts";
 import {
   getProviderSlashCommandsForSlashMenu,
+  skillsWithoutCommand,
   isProviderSkillUserInvocable,
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
@@ -28,7 +23,7 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@goat2/contracts";
-import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";
 import {
@@ -42,18 +37,11 @@ import {
 
 export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret";
 
-export type ComposerSkillCategory =
-  | "Pinned"
-  | "Skills"
-  | "Global & Workspace"
-  | "Antigravity"
-  | "Codex"
-  | "Claude"
-  | "Built-in"
-  | "Other harnesses"
-  | "Global skills"
-  | "Provider skills"
-  | "Built-in skills";
+/** A section title: a fixed one ("Pinned", "Skills", "Global & Workspace", "Agents", "Built-in", "Other harnesses", ...), or the thread's harness by name. */
+export type ComposerSkillCategory = string;
+
+/** Which groups under "Other harnesses" are open, by harness id. */
+export type ExpandedHarnesses = ReadonlySet<string> | "all";
 
 export interface ComposerSkillTriggerItem {
   readonly pickBehavior?: "provider-text" | "skill-chip" | undefined;
@@ -64,7 +52,10 @@ export interface ComposerSkillTriggerItem {
   readonly displayName: string;
   readonly sourceKind: ProviderSkillSourceKind;
   readonly catalogSource?: SkillSourceKind | undefined;
-  readonly shadowed?: ReadonlyArray<SkillSourceKind> | undefined;
+  /** The harness of a skill whose source kind does not name it. */
+  readonly harnessId?: string | undefined;
+  /** The other places that offer the same skill. */
+  readonly alsoIn?: ReadonlyArray<SkillPlace> | undefined;
   readonly zone?: "available" | "other" | undefined;
   readonly pluginName?: string | undefined;
   readonly label: string;
@@ -75,7 +66,7 @@ export interface ComposerSkillHarnessGroupItem {
   readonly id: string;
   readonly kind: "skill-harness-group";
   readonly category: "Other harnesses";
-  readonly harness: SkillSourceKind;
+  readonly harness: string;
   readonly count: number;
   readonly expanded: boolean;
   readonly label: string;
@@ -155,6 +146,8 @@ export interface BuildSkillTriggerItemsInput {
   readonly now?: number | undefined;
   /** Optional active provider driver; when set, gates legacy `goat:*` & built-in fallback skills by `BUILTIN_SKILL_PROVIDER_DRIVERS`. */
   readonly providerDriver?: string | null | undefined;
+  /** The thread's harness when the driver alone does not name it (registry agents). */
+  readonly activeHarness?: string | null | undefined;
   /** Optional provider-discovered skills (repo/project/personal/app/system/other); merged & deduped. */
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   /** Optional list of built-in skills advertised as delivered by the host environment. */
@@ -162,53 +155,21 @@ export interface BuildSkillTriggerItemsInput {
   /** When true, formats item `label` as `/skill:<name>` for the `/` slash menu (GOAT 1 useComposerMenuItems.ts:347-357). */
   readonly formatForSlashMenu?: boolean | undefined;
   /** Set of non-active harness groups expanded inline under "Other harnesses" on empty `$`. */
-  readonly expandedOtherHarnesses?: ReadonlySet<SkillSourceKind> | undefined;
+  readonly expandedOtherHarnesses?: ExpandedHarnesses | undefined;
 }
 
-function catalogSourceToProviderKind(source: SkillSourceKind): ProviderSkillSourceKind {
-  switch (source) {
-    case "workspace":
-      return "repo";
-    case "goat":
-      return "goat";
-    case "builtIn":
-      return "builtin";
-    case "antigravity":
-    case "codex":
-    case "claude":
-    case "agents":
-      return "personal";
-  }
-}
+const PROVIDER_KIND_BY_SOURCE: Partial<Record<SkillSourceKind, ProviderSkillSourceKind>> = { workspace: "repo", goat: "goat", builtIn: "builtin" };
 
-export function skillItemIdForCatalogEntry(skill: ComposerSkillEntry): string {
-  if (skill.source === "goat") return `skill:global:${skill.name}`;
-  if (skill.source === "builtIn") return `skill:builtin:${skill.name}`;
-  return `skill:catalog:${skill.source}:${skill.name}`;
-}
-
-function mergeShadowedSources(skill: ComposerSkillEntry): SkillSourceKind[] {
-  const seen = new Set<SkillSourceKind>();
-  const out: SkillSourceKind[] = [];
-  for (const list of [skill.shadowed, skill.alsoIn]) {
-    if (!list) continue;
-    for (const src of list) {
-      if (src === skill.source || seen.has(src)) continue;
-      seen.add(src);
-      out.push(src);
-    }
-  }
-  return out;
-}
-
-function catalogEntryToTriggerItem(
+/** One catalog skill as a menu row, for "$", "/" and "@". */
+export function catalogEntryToTriggerItem(
   skill: ComposerSkillEntry,
   category: ComposerSkillCategory,
   zone: "available" | "other",
   formatForSlashMenu: boolean,
 ): ComposerSkillTriggerItem {
   const displayName = skill.displayName?.trim() || skill.name;
-  const shadowed = mergeShadowedSources(skill);
+  const place = skillPlace(skill);
+  const alsoIn = skillAlternates(skill);
   return {
     id: skillItemIdForCatalogEntry(skill),
     kind: "skill",
@@ -216,11 +177,12 @@ function catalogEntryToTriggerItem(
     category,
     name: skill.name,
     displayName,
-    sourceKind: catalogSourceToProviderKind(skill.source),
+    sourceKind: PROVIDER_KIND_BY_SOURCE[skill.source] ?? "personal",
     catalogSource: skill.source,
+    ...(place === skill.source ? {} : { harnessId: place }),
     zone,
     ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
-    ...(shadowed.length > 0 ? { shadowed } : {}),
+    ...(alsoIn.length > 0 ? { alsoIn } : {}),
     label: formatForSlashMenu ? `/skill:${skill.name}` : displayName,
     description: skill.description?.trim() ?? "",
   };
@@ -257,6 +219,7 @@ export function buildSkillTriggerItems(
     getUsage,
     now,
     providerDriver,
+    activeHarness,
     providerSkills,
     deliveredBuiltInSkills,
     formatForSlashMenu = false,
@@ -274,13 +237,14 @@ export function buildSkillTriggerItems(
       disabledGlobalSkills,
       disabledBuiltInSkills,
       providerDriver,
+      activeHarness,
     });
     const ranked = rankSkillsTwoZone({
       skills: mergedSkills,
       query: q,
       providerDriver,
+      activeHarness,
       getUsage,
-      getItemId: skillItemIdForCatalogEntry,
       now,
     });
 
@@ -289,14 +253,14 @@ export function buildSkillTriggerItems(
         (entry) =>
           catalogEntryToTriggerItem(
             entry.skill,
-            entry.sectionTitle as ComposerSkillCategory,
+            entry.sectionTitle,
             "available",
             formatForSlashMenu,
           ),
       );
       if (!formatForSlashMenu) {
         for (const group of ranked.otherHarnessGroups) {
-          const expanded = Boolean(expandedOtherHarnesses?.has(group.harness));
+          const expanded = expandedOtherHarnesses === "all" || Boolean(expandedOtherHarnesses?.has(group.harness));
           out.push({
             id: `skill-harness-group:${group.harness}`,
             kind: "skill-harness-group",
@@ -628,7 +592,7 @@ function dedupeProviderSlashCommandsByName(
 
 export function buildProviderSlashCommandItems(input: {
   readonly providerSlashCommands: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
-  readonly visibleSkillNames: ReadonlyArray<{ readonly name: string }>;
+  readonly visibleSkillNames: ReadonlyArray<{ readonly name: string; readonly pluginName?: string | undefined }>;
   readonly providerDriver: string;
   readonly query: string;
   readonly isAtPromptStart: boolean;
@@ -640,7 +604,7 @@ export function buildProviderSlashCommandItems(input: {
 
   const dedupedAgainstSkills = getProviderSlashCommandsForSlashMenu(
     providerSlashCommands,
-    visibleSkillNames as ReadonlyArray<ServerProviderSkill>,
+    visibleSkillNames,
   );
   const uniqueCommands = dedupeProviderSlashCommandsByName(dedupedAgainstSkills);
 
@@ -712,6 +676,7 @@ export function buildSlashMenuItems(input: {
   readonly disabledGlobalSkills: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly providerDriver?: string | null | undefined;
+  readonly activeHarness?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
   readonly compactSlashCommandAvailable?: boolean | undefined;
@@ -736,20 +701,22 @@ export function buildSlashMenuItems(input: {
     locale: input.locale,
   });
 
-  const allSkills: ComposerSkillTriggerItem[] = input.showSkillsInSlashMenu
-    ? buildSkillTriggerItems({
-        globalSkills: input.globalSkills,
-        catalogSkills: input.catalogSkills,
-        getUsage: input.getUsage,
-        disabledGlobalSkills: input.disabledGlobalSkills,
-        disabledBuiltInSkills: input.disabledBuiltInSkills,
-        providerDriver: input.providerDriver,
-        providerSkills: input.providerSkills,
-        deliveredBuiltInSkills: input.deliveredBuiltInSkills,
-        formatForSlashMenu: true,
-        query: "",
-      }).filter((item): item is ComposerSkillTriggerItem => item.kind === "skill")
-    : [];
+  const skillsFor = (query: string): ComposerSkillTriggerItem[] =>
+    buildSkillTriggerItems({
+      globalSkills: input.globalSkills,
+      catalogSkills: input.catalogSkills,
+      getUsage: input.getUsage,
+      disabledGlobalSkills: input.disabledGlobalSkills,
+      disabledBuiltInSkills: input.disabledBuiltInSkills,
+      providerDriver: input.providerDriver,
+      activeHarness: input.activeHarness,
+      providerSkills: input.providerSkills,
+      deliveredBuiltInSkills: input.deliveredBuiltInSkills,
+      formatForSlashMenu: true,
+      query,
+    }).filter((item): item is ComposerSkillTriggerItem => item.kind === "skill");
+  // Without a query these are the thread's own skills: only they stand in for a command of the same name.
+  const allSkills = input.showSkillsInSlashMenu ? skillsFor("") : [];
 
   const filteredProviderSlashCommands = input.providerSlashCommands?.filter((command) => {
     if (input.compactSlashCommandAvailable === false && command.name === "compact") return false;
@@ -778,21 +745,11 @@ export function buildSlashMenuItems(input: {
         ? normalizedQuery.slice("skill:".length)
         : normalizedQuery;
 
-  const matchedSkills: ComposerSkillTriggerItem[] =
-    skillQuery.length === 0
-      ? allSkills
-      : buildSkillTriggerItems({
-          globalSkills: input.globalSkills,
-          catalogSkills: input.catalogSkills,
-          getUsage: input.getUsage,
-          disabledGlobalSkills: input.disabledGlobalSkills,
-          disabledBuiltInSkills: input.disabledBuiltInSkills,
-          providerDriver: input.providerDriver,
-          providerSkills: input.providerSkills,
-          deliveredBuiltInSkills: input.deliveredBuiltInSkills,
-          formatForSlashMenu: true,
-          query: skillQuery,
-        }).filter((item): item is ComposerSkillTriggerItem => item.kind === "skill");
+  // The thread's harness runs its own command, so another harness's skill of that name is not a second row for it.
+  const commands = isAtPromptStart ? (filteredProviderSlashCommands ?? []) : [];
+  const found = skillQuery.length === 0 ? allSkills : skillsFor(skillQuery);
+  const offeredElsewhere = new Set(skillsWithoutCommand(found.filter((item) => item.zone === "other"), commands));
+  const matchedSkills = found.filter((item) => item.zone !== "other" || offeredElsewhere.has(item));
 
   // Match GOAT v1 composerSlashCommandSearch.ts: typing a prefix of "skill" (e.g. `/sk`) also surfaces skills.
   if (
@@ -804,18 +761,9 @@ export function buildSlashMenuItems(input: {
     const matchedIds = new Set(matchedSkills.map((item) => item.id));
     const fallbackSkills = allSkills.filter((item) => !matchedIds.has(item.id));
     // Keep categories contiguous so ComposerTriggerMenu never splits a category into duplicate React keys.
-    const orderedCategories: ReadonlyArray<ComposerSkillCategory> = [
-      "Skills",
-      "Global & Workspace",
-      "Antigravity",
-      "Codex",
-      "Claude",
-      "Built-in",
-      "Other harnesses",
-      "Global skills",
-      "Provider skills",
-      "Built-in skills",
-    ];
+    const titles = new Set(["Skills", ...[...allSkills, ...matchedSkills].map((item) => item.category)]);
+    titles.delete("Other harnesses");
+    const orderedCategories = [...titles, "Other harnesses"];
     const mergedSkills: ComposerSkillTriggerItem[] = [];
     for (const category of orderedCategories) {
       mergedSkills.push(...matchedSkills.filter((item) => item.category === category));

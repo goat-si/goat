@@ -178,6 +178,9 @@ describe("resolveThreadDetailsQuota", () => {
     expect(onSecondary.windows[0]?.remaining).toBe(94);
     expect(onSecondary.accountLabel).toBe("wo***@example.com");
     expect(onSecondary.accountLabel).not.toContain("work-secret@example.com");
+    const automatic = { ...secondary, accountName: "w•••@example.com" };
+    const named = resolveThreadDetailsQuota({ card: makeCard({ providerInstanceId: "antigravity-work" }), entries: [primary, automatic], feed: LIVE_FEED, fleetUsage: EMPTY_FLEET, now: NOW });
+    expect(named.accountLabel).toBe("w•••@example.com");
   });
 
   it("never falls back to primary account when secondary is unfetched, stale, unavailable, or mismatched", () => {

@@ -90,6 +90,7 @@ pub enum EngineDriver {
     Pi,
     Omo,
     Mhc,
+    Aside,
     AcpRegistry { agent_id: String },
 }
 
@@ -108,6 +109,7 @@ impl EngineDriver {
             Self::Pi => "pi",
             Self::Omo => "omo",
             Self::Mhc => "mhc",
+            Self::Aside => "aside",
             Self::AcpRegistry { .. } => "acpRegistry",
         }
     }
@@ -792,7 +794,8 @@ pub struct ThreadCard {
     /// `run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a
     /// run arrive as the non-stored `thread_usage` frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional, as = "Option<crate::usage_schema::ThreadTokenUsageSnapshot>")]
+    #[schemars(with = "Option<crate::usage_schema::ThreadTokenUsageSnapshot>")]
     pub context_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
     /// Open `resend` requests (a run waiting for the person's resend or drop), the complement of
     /// `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside

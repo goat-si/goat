@@ -378,7 +378,10 @@ impl SidecarBridge {
             },
             sender_id: msg.sender_id.clone(),
             linked: false,
-            text: gate::message_text_with_attachment_notices(&msg, manifest.allow_attachments),
+            text: gate::frame_untrusted_external_app_payload(
+                &format!("sidecar:{}", manifest.slot_id),
+                &gate::message_text_with_attachment_notices(&msg, manifest.allow_attachments),
+            ),
             effective_runtime_mode: manifest.effective_runtime_mode.clone(),
             target_bot_id,
             client_request_id: format!("sidecar:{}:{key}", manifest.slot_id),

@@ -43,9 +43,10 @@ pub use self::format::{
 };
 pub use self::gateway::{
     DISCORD_DEFAULT_INTENTS, DiscordGatewayInteraction, DiscordGatewayMessage,
-    DiscordMessageAttachment, GatewayAction, GatewayDispatch, GatewayError, GatewayFrame,
-    GatewayLoopEvent, GatewaySessionState, INTENT_DIRECT_MESSAGES, INTENT_GUILD_MESSAGES,
-    INTENT_GUILDS, INTENT_MESSAGE_CONTENT, parse_gateway_frame, run_gateway_loop,
+    DiscordMessageAttachment, DiscordQuotedReference, GatewayAction, GatewayDispatch, GatewayError,
+    GatewayFrame, GatewayLoopEvent, GatewaySessionState, INTENT_DIRECT_MESSAGES,
+    INTENT_GUILD_MESSAGES, INTENT_GUILDS, INTENT_MESSAGE_CONTENT, parse_gateway_frame,
+    run_gateway_loop,
 };
 pub use self::manager::{
     AcceptedDiscordInput, DiscordAuthDenyReason, DiscordBotCatalog, DiscordBridgeUnbinder,

@@ -300,8 +300,6 @@ data class UsageEnvironmentSummary(
     val models: List<UsageModelSummary> = emptyList(),
     val limitGroups: List<UsageLimitGroup> = emptyList(),
     val configuredWidgetProviders: Set<UsageProviderKind> = emptySet(),
-    val needsCursorKeychainEnable: Boolean = false,
-    val hasCursorAccount: Boolean = false,
     val sharedTranscriptSource: String? = null,
     val sourceMessages: List<String> = emptyList(),
     val externalUsageLinks: List<UsageExternalLink> = emptyList(),

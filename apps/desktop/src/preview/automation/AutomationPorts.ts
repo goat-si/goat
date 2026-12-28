@@ -78,7 +78,7 @@ export function createAutomationPorts(deps: {
   });
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
-  const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress, maskUrl: (id, url) => maskAgentUrl(sessions, agentTabs.get(id)?.threadKey, url) });
+  const emulation = createAgentScopeKeeper({ fence, readDoc, tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress, maskUrl: (id, url) => maskAgentUrl(sessions, agentTabs.get(id)?.threadKey, url) });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     AppEventAttemptView, AppEventCatalogItem, AppEventProvider, AppEventSourceConfig,
-    AppEventTransport, ScheduledTaskWebhookFilter, ScheduledTaskWebhookFilterOp,
+    AppEventTransport, ScheduledTaskWebhookFilter,
 };
 use goat2_host_channels::app_event_sink::{
     AppEventAdmission, AppEventEnvelope, AppEventSink, AppEventSinkError,
@@ -21,10 +21,7 @@ use goat2_host_channels::email_trigger::{
 };
 
 use super::store::QueuedAppEvent;
-use super::{
-    ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter,
-    StoredWebhookFilterOp, TaskRecord,
-};
+use super::{ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter, TaskRecord};
 
 /// A queued batch closes at this many events.
 pub const MAX_COALESCED_EVENTS: usize = 20;
@@ -328,31 +325,11 @@ pub fn contract_from_stored(schedule: StoredSchedule) -> goat2_contracts::Schedu
 }
 
 pub fn filter_from_contract(f: ScheduledTaskWebhookFilter) -> StoredWebhookFilter {
-    StoredWebhookFilter {
-        path: f.path,
-        op: match f.op {
-            ScheduledTaskWebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
-            ScheduledTaskWebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
-            ScheduledTaskWebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
-            ScheduledTaskWebhookFilterOp::In => StoredWebhookFilterOp::In,
-            ScheduledTaskWebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
-        },
-        value: f.value,
-    }
+    f.into()
 }
 
 pub fn filter_to_contract(f: StoredWebhookFilter) -> ScheduledTaskWebhookFilter {
-    ScheduledTaskWebhookFilter {
-        path: f.path,
-        op: match f.op {
-            StoredWebhookFilterOp::Equals => ScheduledTaskWebhookFilterOp::Equals,
-            StoredWebhookFilterOp::NotEquals => ScheduledTaskWebhookFilterOp::NotEquals,
-            StoredWebhookFilterOp::StartsWith => ScheduledTaskWebhookFilterOp::StartsWith,
-            StoredWebhookFilterOp::In => ScheduledTaskWebhookFilterOp::In,
-            StoredWebhookFilterOp::Exists => ScheduledTaskWebhookFilterOp::Exists,
-        },
-        value: f.value,
-    }
+    f.into()
 }
 
 /// What admission does with one event for one routine.

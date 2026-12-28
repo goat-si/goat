@@ -101,11 +101,16 @@ fn staged_transfer_is_quarantined_until_activation_and_keeps_72h_replay() {
             .all(|(_, exp)| *exp >= START_MS + GITHUB_REPLAY_RETENTION_SECS * 1000),
         "GitHub nonces keep their 72h expiry"
     );
+    let kinds = ["sha256:", "id:", "relay-seen:"].map(|kind| {
+        let keys = snapshot.replay_nonces.iter();
+        keys.filter(|(key, _)| key.starts_with(kind)).count()
+    });
     assert_eq!(
-        snapshot.replay_nonces.len(),
-        2,
-        "signature and delivery-id keys"
+        kinds,
+        [1, 1, 2],
+        "signature and delivery-id keys, and both for what a relay may bring later"
     );
+    assert_eq!(snapshot.replay_nonces.len(), 4);
 
     let b = WebhookIngressGateway::with_store(clock(&now), b_store.clone()).unwrap();
     b_store

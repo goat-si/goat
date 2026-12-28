@@ -253143,62 +253143,62 @@
         }
       }
     },
-    "source:Name, e.g. Work" : {
+    "source:Account name (optional)" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Name, z. B. Arbeit"
+            "value" : "Kontoname (optional)"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Name, e.g. Work"
+            "value" : "Account name (optional)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nombre, p. ej. Trabajo"
+            "value" : "Nombre de cuenta (opcional)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nom, p. ex. Travail"
+            "value" : "Nom du compte (facultatif)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名前（例: 仕事）"
+            "value" : "アカウント名（任意）"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이름 (예: 회사)"
+            "value" : "계정 이름(선택)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nome, por ex. Trabalho"
+            "value" : "Nome da conta (opcional)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Имя, например «Работа»"
+            "value" : "Имя аккаунта (необязательно)"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称（例如：工作）"
+            "value" : "账户名称（可选）"
           }
         }
       }
@@ -253263,62 +253263,62 @@
         }
       }
     },
-    "source:Next, sign in to the new account." : {
+    "source:Leave it blank to use the account name after sign-in." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Melde dich als Nächstes beim neuen Konto an."
+            "value" : "Lass das Feld leer, um den Kontonamen nach der Anmeldung zu verwenden."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Next, sign in to the new account."
+            "value" : "Leave it blank to use the account name after sign-in."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A continuación, inicia sesión en la cuenta nueva."
+            "value" : "Déjalo vacío para usar el nombre de la cuenta después de iniciar sesión."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connectez-vous ensuite au nouveau compte."
+            "value" : "Laissez vide pour utiliser le nom du compte après la connexion."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "次に、新しいアカウントにサインインします。"
+            "value" : "空欄のままにすると、サインイン後にアカウント名が表示されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "다음 단계에서 새 계정에 로그인합니다."
+            "value" : "비워 두면 로그인 후 계정 이름을 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Em seguida, entre na nova conta."
+            "value" : "Deixe em branco para usar o nome da conta após entrar."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Затем войдите в новый аккаунт."
+            "value" : "Оставьте поле пустым, чтобы использовать имя аккаунта после входа."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接下来登录新账号。"
+            "value" : "留空即可在登录后使用账户名称。"
           }
         }
       }
@@ -253563,66 +253563,7 @@
         }
       }
     },
-    "source:Enter a name for this account." : {
-      "extractionState" : "manual",
-      "generatesSymbol" : false,
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gib einen Namen für dieses Konto ein."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter a name for this account."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escribe un nombre para esta cuenta."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saisissez un nom pour ce compte."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このアカウントの名前を入力してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "계정 이름을 입력하세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Digite um nome para esta conta."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Введите имя для этого аккаунта."
-          }
-        },
-        "zh" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请输入此账号的名称。"
-          }
-        }
-      }
-    },
+
     "source:Could not add the account." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,

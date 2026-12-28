@@ -1,0 +1,30 @@
+[package]
+name = "goat2-pen-testkit"
+version = "0.0.0"
+description = "Pen 2 test peers in Rust (the fake login service, the reference phone responder, the goat2-pen-rust binary of this checkout); a dev-dependency only."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 0, so that goat2-mobile-transport (layer 0) can list it in same_layer_deps. It never depends on a Pen crate above
+# goat2-pen-proto: a test that needs the daemon or the relay runs the goat2-pen-rust binary (src/pen_binary.rs).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-engine-api", "goat2-pen-proto"]
+
+[dependencies]
+# The raw initiator's own Noise handshake, with goat2-pen-proto's versions.
+blake2 = { version = "0.10.6", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+futures-util.workspace = true
+# scrub_host_runtime_env, the spawn lock and the hidden console for the cargo child that builds goat2-pen-rust.
+goat2-engine-api.workspace = true
+goat2-pen-proto.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true

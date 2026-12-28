@@ -39,7 +39,20 @@
   var CARD_CANDIDATE_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
   var CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
   var tracker = globalThis.__goat2_sensitive_tracker__ || null;
+  // The isolated registry lives for one document. Count even a change that
+  // is undone between reads, without keeping detached documents alive.
+  if (!reg.mutations) {
+    reg.generation = 0;
+    reg.mutations = new MutationObserver(function () { reg.generation += 1; });
+    reg.watched = new WeakSet();
+  }
+  function watch(root) {
+    if (reg.watched.has(root)) return;
+    reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    reg.watched.add(root);
+  }
   function trackDocument(doc) {
+    watch(doc);
     if (tracker && typeof tracker.ensureDocument === "function") {
       try { tracker.ensureDocument(doc); } catch (_) {}
     }
@@ -775,6 +788,7 @@
         return;
       }
       if (hasShadow) {
+        watch(current.shadowRoot);
         walkComposed(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
       } else {
         var childEls = current.children || [];
@@ -788,6 +802,7 @@
   }
 
   return {
+    domGeneration: reg.generation,
     url: location.href,
     title: document.title || "",
     contentType: isPdf ? "application/pdf" : undefined,

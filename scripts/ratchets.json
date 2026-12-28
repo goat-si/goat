@@ -122,7 +122,7 @@
       "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md \u00a72: domain sub-structs)"
     },
     "host-core-inner-locks": {
-      "max": 20,
+      "max": 19,
       "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md \u00a71.3)"
     },
     "host-core-inner-pub-fields": {
@@ -134,7 +134,7 @@
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
     },
     "host-core-src-lines": {
-      "max": 88000,
+      "max": 81182,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
@@ -186,7 +186,7 @@
       "description": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "web-components-dir-files": {
-      "max": 709,
+      "max": 655,
       "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "client-runtime-nonshim-prod-files": {

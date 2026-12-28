@@ -690,11 +690,6 @@ pub(super) async fn execute_batch(
             "targetRef": minted_ref,
             "args": [Value::Object(step_args)],
         });
-        let mut step_delivery = CallDelivery {
-            clipboard_paste: TabClipboardPaste::NotPaste,
-            delivered_site_note_origins: Vec::new(),
-        };
-
         // 3. Execute step `idx` directly through `call_single_step` (zero recursion, zero retry).
         let (mut step_body, step_landed) = call_single_step(
             Some(port),
@@ -703,13 +698,13 @@ pub(super) async fn execute_batch(
             &step_frame,
             tabs,
             images,
-            &mut step_delivery,
+            delivery,
         )
         .await;
         if step.method == TabMethod::DomSettle {
             explain_settle_refusal(&mut step_body);
         }
-        for origin in step_delivery.delivered_site_note_origins {
+        for origin in delivery.delivered_site_note_origins.drain(..) {
             reserved_origins.push(idx, origin);
         }
 

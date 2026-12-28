@@ -1,6 +1,6 @@
 // Client-side localStorage persistence for composer mention/skill pick frecency & query latches.
 // Merges seamlessly with host-provided `usage` metadata so day-1 learning is immediate.
-import type { MentionLatchRecord, MentionUsageMetadata } from "./composerCatalogTypes.ts";
+import type { MentionLatchRecord, MentionUsageMetadata } from "@goat2/client";
 import { LATCH_DECAY_PER_DAY, normalizeQueryForLatch } from "./mentionRanking.ts";
 
 const STORAGE_KEY = "goat2.composer.mentionUsage.v1";

@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 use crate::runtime::http::{Http, HttpError, Reply, Request};
 
 /// Error tags the TS session treats as a clear refusal (`session.ts:31` `clearRejections`).
-const CLEAR_REJECTIONS: [&str; 5] = [
+const CLEAR_REJECTIONS: [&str; 6] = [
     "InvalidRequestError",
+    "CommandExecutionError",
     "ConflictError",
     "UnauthorizedError",
     "CommandNotFoundError",
@@ -80,6 +81,11 @@ impl ApiError {
             }
             _ => false,
         }
+    }
+
+    /// The command itself refused what it was asked; it changed nothing.
+    pub(crate) fn command_refused(&self) -> bool {
+        matches!(self, Self::Declared { body, .. } if tag_of(body) == Some("CommandExecutionError"))
     }
 
     /// `goatEntry.ts:21-31` `isMissingEntryEndpoint`: the server answered without an instructions
@@ -335,6 +341,41 @@ impl Api {
         })
         .await
         .map(data)
+    }
+
+    /// `session.command({sessionID, name, text})`: run a command of the server's own.
+    pub(crate) async fn session_command(
+        &self,
+        id: &str,
+        name: &str,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        let request = Request::post(Self::session_path(id, "/command"))
+            .json(json!({ "name": name, "text": text }));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_500,
+            empty: true,
+        })
+        .await
+        .map(drop)
+    }
+
+    /// `rpc.call({rpcID: "opencode.goal", method: "get"})` -> `output`: the session's goal, or null.
+    pub(crate) async fn goal_get(&self, id: &str, directory: &str) -> Result<Value, ApiError> {
+        let request = Request::post("/api/rpc/opencode.goal/get")
+            .query("location[directory]", directory)
+            .json(json!({ "input": { "sessionID": id } }));
+        let answer = self
+            .run(Op {
+                request,
+                success: 200,
+                declared: D_500,
+                empty: false,
+            })
+            .await?;
+        answer.get("output").cloned().ok_or(ApiError::Malformed)
     }
 
     /// `session.compact({sessionID, id})`.

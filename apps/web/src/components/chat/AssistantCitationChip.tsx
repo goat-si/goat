@@ -15,7 +15,7 @@ import { CheckIcon, CopyIcon, QuoteIcon } from "../solar";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
 import { prefersReducedMotion } from "../../lib/reducedMotion.ts";
 import { cn } from "../../lib/utils";
-import { textDirection } from "../../textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 import { HintTooltip } from "../../HintTooltip.tsx";
 
 const flat = (text: string) => text.replace(/\s+/g, " ");

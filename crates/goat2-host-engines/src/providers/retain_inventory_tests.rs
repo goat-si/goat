@@ -20,11 +20,12 @@ fn skill(name: &str) -> ServerProviderSkill {
         short_description: None,
         user_invocation_only: None,
         user_invocable: None,
+        ..Default::default()
     }
 }
 
 #[test]
-fn claude_rows_let_their_own_skill_win_a_name_and_others_let_the_host_win() {
+fn claude_and_codex_rows_let_their_own_skill_win_a_name_and_others_let_the_host_win() {
     let mut host = skill("review");
     host.path = "/host/review".into();
     let mut own = skill("review");
@@ -37,7 +38,9 @@ fn claude_rows_let_their_own_skill_win_a_name_and_others_let_the_host_win() {
     .unwrap();
     assert_eq!(claude, vec![own.clone(), skill("host-only")]);
     let codex = row_skills("codex", vec![host.clone()], Some(vec![own.clone()])).unwrap();
-    assert_eq!(codex, vec![host.clone()]);
+    assert_eq!(codex, vec![own.clone()]);
+    let grok = row_skills("grok", vec![host.clone()], Some(vec![own.clone()])).unwrap();
+    assert_eq!(grok, vec![host.clone()]);
     // No list of its own (a failed or unsupported discovery): the host's skills only.
     assert_eq!(
         row_skills("claudeAgent", vec![host.clone()], None),

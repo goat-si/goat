@@ -7,6 +7,8 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::agents::{Agent, Outliving};
+use super::goal::KnownGoal;
+use super::skills::SkillRefresh;
 use super::tasks::{BackgroundTasks, FinishedItems};
 use crate::muse::approvals::ShownQuestion;
 use crate::muse::items::BoundedDelta;
@@ -136,6 +138,8 @@ pub(super) struct State {
     /// The model Muse last confirmed. Blank: unknown.
     pub(super) model: String,
     pub(super) delta_kinds: HashMap<String, &'static str>,
+    pub(super) goal: KnownGoal,
+    pub(super) skill_refresh: SkillRefresh,
 }
 
 impl State {
@@ -163,6 +167,8 @@ impl State {
             preamble_sent: false,
             model,
             delta_kinds: HashMap::new(),
+            goal: watch::channel(None).0,
+            skill_refresh: SkillRefresh::default(),
         }
     }
 

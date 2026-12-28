@@ -59,6 +59,8 @@ pub struct Grok {
     pub slot_resolver: Option<GrokSlotResolver>,
     /// Instance id bound by [AcpFlavor::with_target] (defaults to `"grok"`).
     pub target_instance_id: Option<String>,
+    /// Which workspaces may offer skills of their own.
+    pub workspace_trust: super::skill_access::WorkspaceTrust,
 }
 
 impl std::fmt::Debug for Grok {
@@ -570,6 +572,13 @@ impl AcpFlavor for Grok {
     fn supports_image_prompts(&self, _: &InitializeInfo) -> bool {
         true
     }
+    fn workspace_skills(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        cwd: &std::path::Path,
+    ) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+        self.list_skills(target, cwd)
+    }
     /// v1 `rewriteUserText` (adapter.ts:365-383).
     fn rewrite_user_text_for(
         &self,
@@ -579,7 +588,12 @@ impl AcpFlavor for Grok {
         if grok_skills::leading_skill_mention(&text).is_none() {
             return Box::pin(std::future::ready(text));
         }
-        Box::pin(grok_skills::rewrite_skill_mention(text, context.clone()))
+        let trust = self.workspace_trust.clone();
+        Box::pin(grok_skills::rewrite_skill_mention(
+            text,
+            context.clone(),
+            trust,
+        ))
     }
     /// v1 auto mode (adapter.ts:429-431): Auto prompts are classifier refusals and must reach the
     /// user.

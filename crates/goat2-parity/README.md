@@ -252,12 +252,12 @@ A scenario may carry `providers.json` beside `scenario.json`: provider name -> a
 `goat2-parity-goat2-runner --provider <name>` replays that variant through a real goat2-host
 (`LoadedScenario::load_for_provider`): the same steps and the same host-level expectation, with the v1
 target marked unsupported (the session is written for GOAT 2). `tests/provider_matrix.rs` runs six
-canonical scenarios for Claude, Cursor, Antigravity, Grok and Pi. The recordings are written by
+canonical scenarios for Claude, Antigravity, Grok and Pi. The recordings are written by
 `scripts/provider_transcripts.py` and `providers.json` is rewritten from them by
 `scripts/providers_json.py` (each transcript_start's `metadata` carries its `engine` and
 `authored` provenance).
 
-Engines: `{"acp": {"flavor": "fx" | "antigravity" | "grok" | "cursor"}}` replay through
+Engines: `{"acp": {"flavor": "fx" | "antigravity" | "grok"}}` replay through
 `goat2-parity-fake-acp` (the flavor's `GOAT2_<FLAVOR>_BIN`; `GOAT2_PARITY_ACP_FLAVOR` tells it which
 launch arguments and probes to accept); `"claude"` through `goat2-parity-fake-claude`
 (`GOAT2_CLAUDE_BIN`, protocol `claude.stream-json`); `"pi"` through `goat2-parity-fake-pi` (the

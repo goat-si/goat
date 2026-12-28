@@ -24,7 +24,6 @@ use crate::slack_agent::{AgentState, ReplyLine, Target, unshown};
 use crate::slack_bridge::{conversation_of, short_hash};
 use crate::util::jstr;
 
-pub const SLACK_OAUTH_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
 pub const SLACK_OAUTH_KEY_NAME: &str = "slack-oauth-seal-key";
 pub const SLACK_OAUTH_RECORD_PREFIX: &str = "slack-oauth-record-";
 pub const DEFAULT_SLACK_CONNECTION_ID: &str = "slack-default";

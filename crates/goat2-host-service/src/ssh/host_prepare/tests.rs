@@ -213,8 +213,7 @@ fn sample_provider_diag_stdout() -> String {
         "PROVIDER\tcodex\t1\t/usr/local/bin/codex\t1\tcodex-cli 0.12.0",
         "PROVIDER\tclaude\t1\t/home/ubuntu/.local/bin/claude\t1\t2.1.3 (Claude Code)",
         "PROVIDER\tagy\t0\t\t0\tnot installed",
-        "PROVIDER\tcursor\t1\t/usr/local/bin/cursor\t0\texit 1: missing token",
-        "PROVIDER\topencode\t0\t\t0\tnot installed",
+        "PROVIDER\topencode\t1\t/usr/local/bin/opencode\t0\texit 1: missing token",
         "PROVIDER\tpi\t0\t\t0\tnot installed",
         "PROVIDER\tocx\t1\t/home/ubuntu/.local/bin/ocx\t1\tocx 1.0.0",
     ]
@@ -344,7 +343,7 @@ async fn already_ready_host_skips_install_and_diagnoses_providers() {
     assert_eq!(res.arch.as_deref(), Some("x64"));
     assert_eq!(res.version.as_deref(), Some("0.4.0"));
     assert_eq!(res.error, None);
-    assert_eq!(res.providers_diagnosed.len(), 7);
+    assert_eq!(res.providers_diagnosed.len(), 6);
     assert!(res.providers_diagnosed[0].installed);
     assert!(res.providers_diagnosed[0].healthy);
     assert_eq!(res.providers_diagnosed[0].provider, "codex");
@@ -404,7 +403,7 @@ async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_hea
     assert_eq!(res.arch.as_deref(), Some("arm64"));
     assert_eq!(res.version.as_deref(), Some("0.5.0"));
     assert_eq!(res.error, None);
-    assert_eq!(res.providers_diagnosed.len(), 7);
+    assert_eq!(res.providers_diagnosed.len(), 6);
 
     let uploads = transport.uploaded();
     assert_eq!(uploads.len(), 2);

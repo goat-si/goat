@@ -199,6 +199,7 @@ pub async fn check_fx_provider_status(
             ServerProviderState::Disabled
         },
         auth,
+        provider_sources: None,
         models: fx_models(&config.custom_models, default_model, listed),
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -334,16 +335,19 @@ pub async fn check_fx_provider_status(
                 .then(|| fx_full_access_note().to_owned()),
         ),
     };
-    snapshot(
-        true,
-        binary_path,
-        version,
-        state,
-        auth,
-        message,
-        default_model.as_deref(),
-        listed.as_deref().unwrap_or_default(),
-    )
+    ProviderProbeResult {
+        skills: super::machine_skills(factory, config, &program).await,
+        ..snapshot(
+            true,
+            binary_path,
+            version,
+            state,
+            auth,
+            message,
+            default_model.as_deref(),
+            listed.as_deref().unwrap_or_default(),
+        )
+    }
 }
 
 /// v1 `fxDefaultModelId` (status.ts:259-261).

@@ -32,7 +32,7 @@
     "@noble/hashes": "catalog:"
   },
   "devDependencies": {
-    "@goat2/shared": "workspace:*",
+    "@goat2/client": "workspace:*",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "typescript": "npm:@tsc-rs/typescript@0.8.0",

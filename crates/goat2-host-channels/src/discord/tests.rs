@@ -16,6 +16,115 @@ use tokio::time::Instant;
 
 use super::*;
 
+#[test]
+fn message_update_refreshes_cached_quote_reference() {
+    let frame = parse_gateway_frame(
+        r#"{"op":0,"t":"MESSAGE_UPDATE","s":9,"d":{"id":"quoted-1","content":"edited quote"}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        frame,
+        GatewayFrame::Dispatch {
+            event,
+            ..
+        } if matches!(*event, GatewayDispatch::MessageUpdate { .. })
+    ));
+}
+
+#[test]
+fn a_message_update_is_used_by_the_next_quoted_message() {
+    let mut state = GatewaySessionState::default();
+    let token = SecretToken::new("token".into());
+    let create = |content: &str| GatewayFrame::Dispatch {
+        seq: Some(1),
+        event: Box::new(GatewayDispatch::MessageCreate(DiscordGatewayMessage {
+            message_id: "reply-1".into(),
+            guild_id: Some("guild-1".into()),
+            channel_id: "channel-1".into(),
+            thread_id: None,
+            author_id: "person-1".into(),
+            author_username: "person".into(),
+            author_is_bot: false,
+            content: "answer".into(),
+            attachments: Vec::new(),
+            referenced_message_id: Some("quoted-1".into()),
+            quoted_reference: (content != "missing").then(|| DiscordQuotedReference {
+                message_id: "quoted-1".into(),
+                content: content.into(),
+                author_username: "author".into(),
+                author_is_bot: false,
+            }),
+        })),
+    };
+    let GatewayAction::InboundMessage(first) =
+        state.on_frame(create("before edit"), &token, DISCORD_DEFAULT_INTENTS, 0.5)
+    else {
+        panic!("expected first message");
+    };
+    assert_eq!(
+        first.quoted_reference.as_ref().unwrap().content,
+        "before edit"
+    );
+    let update = parse_gateway_frame(
+        r#"{"op":0,"t":"MESSAGE_UPDATE","s":2,"d":{"id":"quoted-1","content":"after edit"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        state.on_frame(update, &token, DISCORD_DEFAULT_INTENTS, 0.5),
+        GatewayAction::None
+    );
+    let GatewayAction::InboundMessage(next) =
+        state.on_frame(create("missing"), &token, DISCORD_DEFAULT_INTENTS, 0.5)
+    else {
+        panic!("expected cached quoted message");
+    };
+    assert_eq!(
+        next.quoted_reference.as_ref().unwrap().content,
+        "after edit"
+    );
+}
+
+#[test]
+fn quote_cache_is_bounded_and_ignores_unknown_updates() {
+    let mut state = GatewaySessionState::default();
+    let token = SecretToken::new("token".into());
+    for index in 0..300 {
+        let message_id = format!("quoted-{index}");
+        let frame = GatewayFrame::Dispatch {
+            seq: Some(index),
+            event: Box::new(GatewayDispatch::MessageCreate(DiscordGatewayMessage {
+                message_id: format!("reply-{index}"),
+                guild_id: None,
+                channel_id: "channel-1".into(),
+                thread_id: None,
+                author_id: "person-1".into(),
+                author_username: "person".into(),
+                author_is_bot: false,
+                content: "answer".into(),
+                attachments: Vec::new(),
+                referenced_message_id: Some(message_id.clone()),
+                quoted_reference: Some(DiscordQuotedReference {
+                    message_id,
+                    content: "quote".into(),
+                    author_username: "author".into(),
+                    author_is_bot: false,
+                }),
+            })),
+        };
+        let _ = state.on_frame(frame, &token, DISCORD_DEFAULT_INTENTS, 0.5);
+    }
+    assert_eq!(state.quote_cache_len(), 256);
+    let update = parse_gateway_frame(
+        r#"{"op":0,"t":"MESSAGE_UPDATE","s":301,"d":{"id":"unknown","content":"ignored"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        state.on_frame(update, &token, DISCORD_DEFAULT_INTENTS, 0.5),
+        GatewayAction::None
+    );
+    assert_eq!(state.quote_cache_len(), 256);
+}
+
 pub(super) async fn spawn_axum(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -701,4 +810,77 @@ fn a_shared_folder_gets_a_rollback_journal() {
             super::config_store::DiscordStateStore::open(dir.join("discord.sqlite")).unwrap();
         },
     );
+}
+
+/// Every message stores its dedup key; without the periodic clean-up expired ones stayed until the connection was deleted.
+#[test]
+fn expired_dedup_keys_are_removed_while_new_ones_arrive() {
+    use super::config_store::{DiscordDedupKeyKind, DiscordStateStore};
+    let store = DiscordStateStore::open_in_memory().unwrap();
+    let record = |value: &str, at: u64| {
+        store
+            .record_dedup_key("conn", DiscordDedupKeyKind::MessageId, value, at)
+            .unwrap();
+    };
+    let kept = |value: &str| -> bool {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM discord_dedup_keys WHERE key_value = ?1",
+                [value],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
+    };
+    record("expired", 1_000);
+    record("live", 2_000);
+    let now = 1_000 + DISCORD_DEDUP_TTL_MS;
+    for i in 0..128 {
+        record(&format!("new-{i}"), now);
+        // Other writes to the store must not use up the turn of the dedup clean-up.
+        store.maybe_maintain_locked(&store.lock());
+    }
+    assert!(!kept("expired"), "an expired key is removed");
+    assert!(kept("live"), "a key inside its 24 hours stays");
+    assert!(kept("new-0"));
+}
+
+/// The first clean-up of an old store may find years of keys: it deletes a bounded part and the next ones go on.
+#[test]
+fn a_large_backlog_of_expired_dedup_keys_is_removed_in_parts() {
+    let store = super::config_store::DiscordStateStore::open_in_memory().unwrap();
+    store
+        .lock()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             INSERT INTO discord_dedup_keys SELECT 'conn', 'old', 'old-' || i, 0, 1 FROM n;",
+        )
+        .unwrap();
+    let expired = || -> i64 {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM discord_dedup_keys WHERE key_kind = 'old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let write = |from: i64| {
+        for i in from..from + 128 {
+            store
+                .record_dedup_key(
+                    "conn",
+                    super::config_store::DiscordDedupKeyKind::MessageId,
+                    &format!("new-{i}"),
+                    10_000,
+                )
+                .unwrap();
+        }
+    };
+    write(0);
+    assert_eq!(expired(), 500, "one clean-up deletes at most its limit");
+    write(1_000);
+    assert_eq!(expired(), 0, "the next one finishes the backlog");
 }

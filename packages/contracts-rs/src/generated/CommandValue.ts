@@ -123,6 +123,7 @@ import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
+import type { ProjectServersReply } from "./ProjectServersReply.ts";
 import type { ProviderAccounts } from "./ProviderAccounts.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
@@ -492,6 +493,10 @@ machineCheck?: MachineCheckReply,
  * Result of `secret_providers`.
  */
 secretProviders?: SecretProvidersReply,
+/**
+ * Result of every `project_server_*` command.
+ */
+projectServers?: ProjectServersReply,
 /**
  * Result of `memory_list_files`.
  */

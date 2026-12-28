@@ -307,6 +307,11 @@ async fn drive_frames(cross_host: Option<&str>) {
     })
     .await;
 
+    assert!(
+        seen["frameGenerations"]
+            .as_object()
+            .is_some_and(|frames| frames.len() >= 2)
+    );
     // Boxes are in the tab's viewport: frame position + border + padding + the element's own.
     for (label, x, y) in [
         ("Inner go", 40 + 5 + 3 + 10, 100 + 5 + 3 + 20),

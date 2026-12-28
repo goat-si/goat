@@ -2,7 +2,7 @@
 // thread, the host's cards and terminals. The host model stays flat; this only arranges what it has.
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { terminalTitle as resolveTerminalTitle } from "@goat2/client";
+import { terminalTitle as resolveTerminalTitle, fleetMachineOnline } from "@goat2/client";
 import {
   launchMuxTerminal,
   focusMuxTerminal,
@@ -15,7 +15,6 @@ import {
   useTerminalRuntimeRevision,
   type MuxTerminalRow,
 } from "../../surfaces.ts";
-import { machineOnline } from "../../fleet/machineState.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
 import { remoteActionDetail } from "../../host/remoteAction.ts";
@@ -66,7 +65,7 @@ function useFleetKey(client: HostClient): string {
   useEffect(() => client.watchFleet((feed) => {
     if (!feed.snapshot) return;
     const machines = feed.snapshot.machines;
-    const ids = (online: boolean) => machines.filter((m) => machineOnline(m.status) === online).map((m) => m.status.machine.nodeId).sort().join(",");
+    const ids = (online: boolean) => machines.filter((m) => fleetMachineOnline(m.status) === online).map((m) => m.status.machine.nodeId).sort().join(",");
     setKey("known|" + ids(true) + "|" + ids(false));
   }), [client]);
   return key;

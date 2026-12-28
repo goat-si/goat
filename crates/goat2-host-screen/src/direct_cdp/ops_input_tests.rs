@@ -1658,3 +1658,28 @@ async fn a_drag_inside_a_cross_origin_frame_drops_without_links() {
     }
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_checked_retry_does_not_press_a_replacement_control() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(
+        r#"<!doctype html><input id="choice" type="checkbox">
+        <p id="out">initial</p><script>
+        document.addEventListener('click', event => {
+          if (event.target.id !== 'choice') return;
+          if (out.textContent === 'initial') {
+            event.target.replaceWith(event.target.cloneNode());
+            document.querySelector('#choice').checked = false;
+            out.textContent = 'replaced';
+          } else out.textContent = 'duplicate';
+        });
+        </script>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let request = json!({"op":"click","target":selector("#choice"),"checked":true});
+    ok_parts(run_op(&port, &tab, request).await);
+    let text = page_text(&port, &tab).await;
+    port.shutdown().await;
+    assert!(text.contains("replaced"), "{text}");
+}

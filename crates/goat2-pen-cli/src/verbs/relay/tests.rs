@@ -89,7 +89,7 @@ fn offline_edits_print_and_save_as_go_does() {
         (
             2,
             String::new(),
-            "usage: goat2-pen relay add <url>\n".into()
+            "usage: goat2-pen relay add [--standby] <url>\n".into()
         )
     );
     assert_eq!(
@@ -301,4 +301,33 @@ fn a_go_daemon_is_refused_and_nothing_changes() {
     go.join().unwrap();
     assert_eq!(config_bytes(&s), before);
     assert!(!Path::new(&s.home.path("relays-learned.json")).exists());
+}
+
+#[test]
+fn a_standby_role_is_recorded_beside_an_unchanged_config_and_goes_with_the_relay() {
+    let s = scratch(ChannelTag::Release, &[A]);
+    let ls = |s: &Scratch| relay(s, &["ls"]).1;
+    assert_eq!(
+        relay(&s, &["add", "--standby", B]),
+        (0, format!("{A}\n{B}\n"), String::new())
+    );
+    assert_eq!(s.home.load_config().unwrap().relay_list(), vec![A, B]);
+    let standby = format!("{A}\tdaemon not running\n{B}\tdaemon not running\trole standby\n");
+    assert_eq!(ls(&s), standby);
+    let config = config_bytes(&s);
+    assert_eq!(
+        relay(&s, &["add", "--standby", B]).1,
+        format!("{B} is already a relay\n")
+    );
+    // adding it again without the flag makes it a primary: only the role changes
+    assert_eq!(relay(&s, &["add", B]).1, format!("{A}\n{B}\n"));
+    assert!(!ls(&s).contains("standby"));
+    assert_eq!(config_bytes(&s), config);
+    assert_eq!(relay(&s, &["add", "--standby", B]).0, 0);
+    assert_eq!(relay(&s, &["rm", B]).0, 0);
+    assert_eq!(relay(&s, &["add", B]).0, 0);
+    assert!(
+        !ls(&s).contains("standby"),
+        "a removed relay leaves no role"
+    );
 }

@@ -23,7 +23,7 @@ pub enum SkillFrontmatter {
 }
 
 /// Extract the body between leading `---` fences (`/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/`).
-fn extract_frontmatter(contents: &str) -> Option<&str> {
+pub(super) fn extract_frontmatter(contents: &str) -> Option<&str> {
     let rest = contents
         .strip_prefix("---\r\n")
         .or_else(|| contents.strip_prefix("---\n"))?;
@@ -149,8 +149,23 @@ fn is_valid_key(key: &str) -> bool {
 
 /// Parses YAML frontmatter from the head of a `SKILL.md` file.
 pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
+    match parse_fields(contents) {
+        Ok(fields) => skill_fields(&fields),
+        Err(why) => why,
+    }
+}
+
+/// One top-level text field of the frontmatter.
+pub(crate) fn frontmatter_field(contents: &str, key: &str) -> Option<String> {
+    let mut fields = parse_fields(contents).ok()?;
+    let value = fields.remove(key)?.trim().to_owned();
+    (!value.is_empty()).then_some(value)
+}
+
+/// The top-level scalars. Err is why there are none: `Missing` or `Malformed`.
+fn parse_fields(contents: &str) -> Result<HashMap<String, String>, SkillFrontmatter> {
     let Some(block) = extract_frontmatter(contents) else {
-        return SkillFrontmatter::Missing;
+        return Err(SkillFrontmatter::Missing);
     };
 
     let lines: Vec<&str> = block.lines().collect();
@@ -166,18 +181,18 @@ pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
         }
         // Top-level YAML list or indented stray line without a preceding key is malformed.
         if line.starts_with([' ', '\t']) || trimmed.starts_with('-') {
-            return SkillFrontmatter::Malformed;
+            return Err(SkillFrontmatter::Malformed);
         }
         let Some((raw_key, raw_rest)) = line.split_once(':') else {
-            return SkillFrontmatter::Malformed;
+            return Err(SkillFrontmatter::Malformed);
         };
         let key = raw_key.trim();
         if !is_valid_key(key) {
-            return SkillFrontmatter::Malformed;
+            return Err(SkillFrontmatter::Malformed);
         }
         // YAML requires end-of-line or whitespace after `:`.
         if !raw_rest.is_empty() && !raw_rest.starts_with([' ', '\t']) {
-            return SkillFrontmatter::Malformed;
+            return Err(SkillFrontmatter::Malformed);
         }
         let val_part = raw_rest.trim_start_matches([' ', '\t']);
 
@@ -236,7 +251,7 @@ pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
         // Quoted scalar.
         if val_part.starts_with('"') {
             let Ok(parsed) = parse_double_quoted(val_part) else {
-                return SkillFrontmatter::Malformed;
+                return Err(SkillFrontmatter::Malformed);
             };
             fields.insert(key.to_owned(), parsed);
             i += 1;
@@ -244,7 +259,7 @@ pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
         }
         if val_part.starts_with('\'') {
             let Ok(parsed) = parse_single_quoted(val_part) else {
-                return SkillFrontmatter::Malformed;
+                return Err(SkillFrontmatter::Malformed);
             };
             fields.insert(key.to_owned(), parsed);
             i += 1;
@@ -272,7 +287,10 @@ pub fn parse_skill_frontmatter(contents: &str) -> SkillFrontmatter {
         }
         fields.insert(key.to_owned(), scalar);
     }
+    Ok(fields)
+}
 
+fn skill_fields(fields: &HashMap<String, String>) -> SkillFrontmatter {
     let name = fields
         .get("name")
         .map(|s| s.trim().to_owned())

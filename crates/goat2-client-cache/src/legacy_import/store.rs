@@ -17,7 +17,7 @@ use crate::shell_cards::{
     self, ShellCardCountFilter, ShellCardCounts, ShellCardDelta, ShellCardPage, ShellCardPageQuery,
     ShellCardQuery, ShellCardRecord, ShellCardSyncReport, ShellCardUpsert,
 };
-use crate::sibling_store::{SchemaHook, SiblingStoreLayout};
+use crate::sibling_store::SchemaHook;
 use crate::{CacheConfig, LifecycleOutcome, Phase, QuiesceReport, ReadClass, WriteClass};
 
 /// Target `PRAGMA user_version` for `shell-store.sqlite` (v2: narrowed `shell_cards_au` FTS5 trigger).
@@ -71,20 +71,6 @@ impl SiblingShellStore {
         let engine =
             SiblingDbEngine::open_lazy(path, generation, config, Arc::new(ShellStoreSchema));
         Self { engine }
-    }
-
-    /// Derives `shell-store.sqlite` next to `conversations_path` via `SiblingStoreLayout` (lazy).
-    pub fn from_conversations_path_lazy(
-        conversations_path: impl Into<PathBuf>,
-        generation: u64,
-        config: CacheConfig,
-    ) -> Result<Self, CacheError> {
-        let layout = SiblingStoreLayout::from_conversations_path(conversations_path)?;
-        Ok(Self::open_lazy(
-            layout.shell_store_path().to_path_buf(),
-            generation,
-            config,
-        ))
     }
 
     pub fn path(&self) -> &Path {

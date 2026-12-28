@@ -28,12 +28,14 @@ use goat2_engine_acp::agents::antigravity_auth::{
     AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, browser_command,
     instance_directories,
 };
+use goat2_engine_acp::agents::aside::Aside;
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::GrokAuth;
 #[cfg(test)]
 use goat2_engine_acp::agents::grok_slots::GrokAuthSlot;
 use goat2_engine_acp::agents::grok_slots::{GrokSlotConfig, GrokSlotResolver};
+use goat2_engine_acp::agents::skill_access::WorkspaceTrust;
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::minimax::{
@@ -71,6 +73,7 @@ use goat2_engine_api::{
 /// v1 ProviderDriverKind slugs, as each flavor names its driver.
 pub const GROK: &str = "grok";
 pub const FX: &str = "fx";
+pub const ASIDE: &str = "aside";
 pub const ANTIGRAVITY: &str = "antigravity";
 /// v1 `ProviderDriverKind` of every registry agent; the instance's `acpAgentId` names the agent.
 pub const ACP_REGISTRY: &str = "acpRegistry";
@@ -109,6 +112,7 @@ fn host_factory(
     AcpEngineFactory::new(flavor)
         .with_attachment_resolver(attachment_resolver(data_dir))
         .with_threads_dir(data_dir.join("threads"))
+        .with_request_journals(data_dir.join("caches").join("acp-requests"))
         .with_probe_config(probe)
 }
 
@@ -117,6 +121,11 @@ fn attachment_resolver(data_dir: &Path) -> AttachmentResolver {
     Arc::new(move |thread_id, attachment| {
         super::codex::attachment_path(&threads, thread_id, attachment)
     })
+}
+
+/// Skills of a workspace the person marked as untrusted are not offered (the host's workspace policy).
+fn workspace_trust() -> WorkspaceTrust {
+    WorkspaceTrust::new(|path| !goat2_host_kit::workspace_policy::for_path(path).untrusted_project)
 }
 
 /// The host's environment as the driver's lookups read it (names and values that are UTF-8).

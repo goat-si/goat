@@ -1,5 +1,5 @@
-// THIRD-PARTY-NOTICES.txt of a release: what the npm manifest (third-party-licenses.ts) does not know, the Rust crates and Go
-// modules the shipped binaries link, and the file itself. scripts/release/third-party-notices.ts writes it.
+// THIRD-PARTY-NOTICES.txt of a release: what the npm manifest (third-party-licenses.ts) does not know, the Rust crates
+// the shipped binaries link, and the file itself. scripts/release/third-party-notices.ts writes it.
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -17,9 +17,7 @@ export type NoticeCommand = (
 ) => Promise<string>;
 
 /** The workspace packages whose binaries a release ships. */
-export const SHIPPED_CARGO_PACKAGES = ["goat2-host", "goat2-acp-mcp-bridge", "goat2-screen-cell", "goat2-sandbox", "goat2-pen-cli"] as const;
-/** A release ships goat2-pen for each of these, and a module can be linked on one of them only. */
-const GO_SYSTEMS = ["darwin", "linux", "windows"] as const;
+export const SHIPPED_CARGO_PACKAGES = ["goat2-host", "goat2-acp-mcp-bridge", "goat2-aside-acp", "goat2-screen-cell", "goat2-sandbox", "goat2-pen-cli"] as const;
 const LICENSE_FILE = /^(?:licen[cs]es?|copying|copyright|notices?|unlicense|third[._ -]?party[._ -]?(?:notices?|licen[cs]es?))(?:[._-].*)?$/iu;
 const LICENSE_FOLDER = /^licen[cs]es$/iu;
 /** At the top of a package these accompany its license and do not replace it. */
@@ -186,56 +184,17 @@ export async function collectCargoNotices(input: {
   );
 }
 
-interface GoModule {
-  readonly Path: string;
-  readonly Version?: string;
-  readonly Main?: boolean;
-  readonly Dir?: string;
-}
-
-/** go list -json prints one object after another, each closed by a brace in the first column. */
-function parseGoList(output: string): readonly unknown[] {
-  return output.split(/(?<=^\})\s*$/mu).filter((part) => part.trim() !== "").map((part) => JSON.parse(part) as unknown);
-}
-
-/** The modules goat2-pen links on any system a release ships it for. Go's own license is in third-party-licenses.config.json. */
-export async function collectGoNotices(input: { readonly repoRoot: string; readonly run?: NoticeCommand }): Promise<readonly ThirdPartyLicenseEntry[]> {
-  const modules = new Map<string, GoModule>();
-  for (const system of GO_SYSTEMS) {
-    const output = await (input.run ?? runCommand)("go", ["list", "-deps", "-mod=readonly", "-json=ImportPath,Standard,Module", "."], {
-      cwd: join(input.repoRoot, "pen"),
-      env: { GOOS: system, CGO_ENABLED: "0" },
-    });
-    for (const item of parseGoList(output)) {
-      const linked = isRecord(item) ? (item["Module"] as GoModule | undefined) : undefined;
-      if (linked !== undefined && linked.Main !== true) modules.set(linked.Path, linked);
-    }
-  }
-  return Promise.all(
-    [...modules.values()].sort((a, b) => (a.Path < b.Path ? -1 : 1)).map(async (linked) => {
-      const { own, carried } = linked.Dir === undefined ? { own: "", carried: [] } : await sourceNotices(linked.Dir);
-      if (own === "") throw new Error(`The Go module ${linked.Path} has no license text.`);
-      const noticeText = joinTexts([own, ...carried]);
-      return {
-        bundles: ["host"], kind: "package" as const, license: "see text", name: linked.Path, noticeText,
-        sourceUrl: `https://${linked.Path}`, version: linked.Version ?? null,
-      };
-    }),
-  );
-}
-
-/** The whole file for this checkout. Needs installed npm packages, cargo and go; a package without a license fails it. */
+/** The whole file for this checkout. Needs installed npm packages and cargo; a package without a license fails it. */
 export async function buildThirdPartyNotices(repoRoot: string): Promise<{ readonly text: string; readonly entries: number }> {
   const configFile = join(repoRoot, "third-party-licenses.config.json");
-  const [npm, cargo, go] = await Promise.all([
+  const [npm, cargo] = await Promise.all([
     generateThirdPartyLicenseManifest({
       configFile,
       bundleName: "assets",
       packageManifests: ["web", "desktop"].map((bundle) => ({ bundle, path: join(repoRoot, "apps", bundle, "package.json") })),
     }),
     collectCargoNotices({ configFile, repoRoot }),
-    collectGoNotices({ repoRoot }),
   ]);
-  const entries = [...npm.entries, ...cargo, ...go];
+  const entries = [...npm.entries, ...cargo];
   return { text: renderThirdPartyNotices(entries), entries: entries.length };
 }

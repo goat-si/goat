@@ -1,0 +1,47 @@
+name: Fast check cache refresh
+
+# Starts ci.yml lane=warm-fast-cache on goat2 when a dependency cache that Fast Rust check or Fast Windows Rust check
+# restores is missing or out of date (rules and tests: .github/scripts/fast-check-cache.cjs). Pull requests never save a
+# cache, and the checks are skipped after a merge, so without this the entries go missing or grow old. windows-sdk-cache.yml
+# keeps the Windows SDK entry. This job only reads lists and dispatches; it builds nothing. Hosted runner only.
+# A dispatch made with GITHUB_TOKEN does start a run (workflow_dispatch is exempt from the no-recursion rule).
+
+on:
+  schedule:
+    - cron: "47 */3 * * *"
+  push:
+    branches: [goat2]
+    paths:
+      - 'rust-toolchain.toml'
+      - '.github/scripts/fast-check-cache.cjs'
+      - '.github/workflows/fast-check-cache-refresh.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fast-check-cache-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Check the Fast Rust check caches
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Check out the refresh rules (default branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Warm the caches when one is missing or out of date
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { refreshFastCheckCache } = require('./.github/scripts/fast-check-cache.cjs');
+            await refreshFastCheckCache({ github, context, core });

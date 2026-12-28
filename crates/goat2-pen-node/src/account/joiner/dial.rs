@@ -22,7 +22,7 @@ use goat2_pen_net::pathrace::plan::RelayWinnerCache;
 use goat2_pen_net::pathrace::runtime::{NetDialer, Race, RaceError, StartError};
 use goat2_pen_net::socket::{DialOptions, Racer};
 use goat2_pen_net::ws::NetEnv;
-use goat2_pen_proto::identity::PenIdentity;
+use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 use goat2_pen_proto::noise::{
     InitiatorHandshake, KIND_ACCOUNT, MLKEM768_CT_LEN, NoiseError, SessionPayload,
 };
@@ -36,6 +36,7 @@ use goat2_pen_proto::wire::ChannelTag;
 use crate::membership::{MeshLink, SessionError};
 use crate::sessions::race::{Initiator, Target};
 use crate::sessions::secure::{Cut, Secure};
+use crate::standby::StandbyPolicy;
 
 /// A session's payload (Go's `session.Payload{V: 1, Stream: stream, Name: name}`; an empty name is omitted).
 pub(crate) fn payload(stream: &str, name: &str) -> SessionPayload {
@@ -96,10 +97,12 @@ pub trait AccountDialer: Send + Sync {
 }
 
 /// The network's [`AccountDialer`].
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct NetAccountDialer {
     pub env: NetEnv,
     pub winners: RelayWinnerCache,
+    /// The relay roles and the standby backoff of the dialing home.
+    pub standby: StandbyPolicy,
 }
 
 impl std::fmt::Debug for NetAccountDialer {
@@ -211,6 +214,15 @@ pub(crate) async fn initiate(
 }
 
 impl NetAccountDialer {
+    /// A dialer on the system network with `standby`'s roles and backoff.
+    pub fn new(standby: StandbyPolicy) -> Self {
+        Self {
+            env: NetEnv::default(),
+            winners: RelayWinnerCache::default(),
+            standby,
+        }
+    }
+
     /// `OpenAny`: races the relays left, runs the handshake on the winner, and on a handshake failure that is not the
     /// node's refusal (4401), a crypto failure (4400) or the caller's cancel, drops that relay and races the rest.
     // discipline-allow: suppression-reason Go's OpenAny takes these dial arguments one by one
@@ -232,15 +244,21 @@ impl NetAccountDialer {
             if cancel.is_cancelled() {
                 return Err(last.unwrap_or_else(|| SessionError::other("context canceled")));
             }
-            let (conn, used) = match Racer::default()
-                .dial(&self.env, &left, &target.node_id, &opts)
-                .await
-            {
+            let standby = self.standby.dial(&encode_b64url(&target.noise_pub));
+            let racer = Racer {
+                roles: self.standby.roles(),
+                standby: Some(Arc::clone(&standby)),
+                ..Racer::default()
+            };
+            let (conn, used) = match racer.dial(&self.env, &left, &target.node_id, &opts).await {
                 Ok(x) => x,
                 Err(e) => return Err(last.unwrap_or_else(|| e.into())),
             };
             match initiate(dc, id, conn.clone(), KIND_ACCOUNT, target, payload.clone()).await {
-                Ok(sec) => return Ok(Arc::new(sec)),
+                Ok(sec) => {
+                    standby.reached();
+                    return Ok(Arc::new(sec));
+                }
                 Err(e) => {
                     conn.close(close_code::NORMAL).await;
                     let err = start_err(&e);
@@ -310,7 +328,9 @@ impl AccountDialer for NetAccountDialer {
                 env: self.env.clone(),
                 opts: opts(entitlement),
             });
-            let race = Race::new(self.env.clock.clone(), self.winners.clone());
+            let mut race = Race::new(self.env.clock.clone(), self.winners.clone());
+            race.roles = self.standby.roles();
+            race.standby = Some(self.standby.dial(&encode_b64url(&noise)));
             let won = race
                 .open(
                     dialer,

@@ -909,6 +909,7 @@ pub fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeR
         binary_path: None,
         status,
         auth: unknown_auth(),
+        provider_sources: None,
         models: Vec::new(),
         checked_at: crate::util::now_rfc3339(),
         message: Some(message.to_owned()),
@@ -967,9 +968,9 @@ pub(super) fn invalidate_row(state: &mut State, instance_id: &str) {
 }
 
 /// Drivers whose engine runs a `$name` from its own list natively (Claude, v1
-/// ClaudeSkillDispatch.ts:23-35 over the provider's skills), so their own skills win a name on
-/// the row as on the send path; for every other driver the host's skills win, as on theirs.
-pub(super) const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent"];
+/// ClaudeSkillDispatch.ts:23-35 over the provider's skills; Codex, its `skills/list`), so their
+/// own skills win a name on the row; for every other driver the host's skills win.
+pub(super) const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent", "codex"];
 
 /// A row's (or workspace snapshot's) skills: the host's and the driver's own, with the side that
 /// owns a name on this driver's send path first.

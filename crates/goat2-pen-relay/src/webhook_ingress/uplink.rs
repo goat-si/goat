@@ -26,16 +26,20 @@ impl PenHubUplink {
 
 impl HubUplink for PenHubUplink {
     fn state(&self, route: &Route) -> UplinkState {
-        match (self.rooms)(&route.hub_node_id).and_then(|room| room.webhook_link(route)) {
-            Some(_) => UplinkState::Online,
-            None => UplinkState::Offline,
-        }
+        (self.rooms)(&route.hub_node_id)
+            .map_or(UplinkState::Offline, |room| room.webhook_state(route))
+    }
+
+    fn takes_kept(&self, route: &Route) -> bool {
+        let link = (self.rooms)(&route.hub_node_id).and_then(|room| room.webhook_link(route));
+        link.is_some_and(|(_, link)| link.takes_kept())
     }
 
     fn store(
         &self,
         route: Arc<Route>,
         delivery: Delivery,
+        kept: Option<String>,
     ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>> {
         let room = (self.rooms)(&route.hub_node_id);
         Box::pin(async move {
@@ -45,7 +49,11 @@ impl HubUplink for PenHubUplink {
             let turn = link.turn().await.ok_or(UplinkClosed)?;
             // Dropping the ticket (the deadline passed) forgets the delivery.
             let (ticket, reply) = link.expect().ok_or(UplinkClosed)?;
-            let Some(frame) = encode_frame(ticket.id, &ToNode::Deliver { delivery }) else {
+            let deliver = ToNode::Deliver {
+                delivery,
+                relay_delivery_id: kept,
+            };
+            let Some(frame) = encode_frame(ticket.id, &deliver) else {
                 return Ok(EdgeAck::Rejected(413).into());
             };
             match room.send_delivery(sock, &link, frame, turn) {

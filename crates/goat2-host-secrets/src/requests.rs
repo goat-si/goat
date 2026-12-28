@@ -644,6 +644,8 @@ pub struct SecretRequests {
     /// block an unrelated secret"). The store's own lock ([SecretStore::consume_lock]), so every
     /// service sharing a store shares it and two instances never hand one ref out twice.
     consume_lock: Arc<Mutex<()>>,
+    otp_handles: crate::otp_handle::OtpHandleStore,
+    request_otp_handles: Mutex<HashMap<(String, String), crate::otp_handle::OtpHandle>>,
     now: Clock,
 }
 
@@ -717,11 +719,57 @@ impl SecretRequests {
             salt,
             turn_files,
             consume_lock,
+            otp_handles: crate::otp_handle::OtpHandleStore::new(),
+            request_otp_handles: Mutex::new(HashMap::new()),
             now,
         };
         service.sweep();
         service.schedule_existing_files();
         Ok(service)
+    }
+
+    /// Opaque `[otp-handle:<id>]` verification code store bound to snapshot-pinned approvals.
+    pub fn otp_handles(&self) -> &crate::otp_handle::OtpHandleStore {
+        &self.otp_handles
+    }
+
+    /// Returns the opaque `[otp-handle:<id>]` minted when a sign-in `Code` secret request was
+    /// answered, without exposing plaintext OTP bytes.
+    pub fn saved_otp_handle(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Option<crate::otp_handle::OtpHandle> {
+        self.request_otp_handles
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(
+                thread_id.as_str().to_owned(),
+                request_id.as_str().to_owned(),
+            ))
+            .cloned()
+    }
+
+    /// Issues an opaque `[otp-handle:<id>]` bound to `(thread_id, originating_origin)`.
+    pub fn issue_otp_handle(
+        &self,
+        thread_id: &ThreadId,
+        originating_origin: &str,
+        code: SecretValue,
+        ttl: std::time::Duration,
+    ) -> Result<crate::otp_handle::OtpHandle, crate::otp_handle::OtpHandleError> {
+        self.otp_handles
+            .issue(thread_id, originating_origin, code, ttl)
+    }
+
+    /// Records an explicit snapshot-pinned approval accepting `handle` for the originating origin.
+    pub fn approve_otp_handle(
+        &self,
+        handle: &crate::otp_handle::OtpHandle,
+        thread_id: &ThreadId,
+        pin: &crate::otp_handle::OtpSnapshotPin,
+    ) -> Result<crate::otp_handle::OtpApprovalReceipt, crate::otp_handle::OtpHandleError> {
+        self.otp_handles.approve(handle, thread_id, pin)
     }
 
     /// Let people answer with a saved Vault item.

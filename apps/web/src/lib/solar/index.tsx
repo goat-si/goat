@@ -84,7 +84,6 @@ export const AlarmClockOffIcon = /* @__PURE__ */ solarIcon(solar.alarmTurnOff, "
 export const ArchiveIcon = /* @__PURE__ */ solarIcon(solar.archive, "ArchiveIcon");
 export const ArchiveXIcon = /* @__PURE__ */ solarIcon(solar.archiveUp, "ArchiveXIcon");
 export const ArrowDownIcon = /* @__PURE__ */ solarIcon(solar.arrowDown, "ArrowDownIcon");
-export const ArrowDownUpIcon = /* @__PURE__ */ solarIcon(solar.sortVertical, "ArrowDownUpIcon");
 export const ArrowLeftIcon = /* @__PURE__ */ solarIcon(solar.arrowLeft, "ArrowLeftIcon");
 export const ArrowRightIcon = /* @__PURE__ */ solarIcon(solar.arrowRight, "ArrowRightIcon");
 export const ArrowRightLeftIcon = /* @__PURE__ */ solarIcon(
@@ -92,32 +91,20 @@ export const ArrowRightLeftIcon = /* @__PURE__ */ solarIcon(
   "ArrowRightLeftIcon",
 );
 export const ArrowUpIcon = /* @__PURE__ */ solarIcon(solar.arrowUp, "ArrowUpIcon");
-export const ArrowUpDownIcon = /* @__PURE__ */ solarIcon(solar.sortVertical, "ArrowUpDownIcon");
 export const ArrowUpFromLineIcon = /* @__PURE__ */ solarIcon(
   solar.arrowUpFromLine,
   "ArrowUpFromLineIcon",
 );
 export const ArrowUpLeftIcon = /* @__PURE__ */ solarIcon(solar.arrowLeftUp, "ArrowUpLeftIcon");
 export const ArrowUpRightIcon = /* @__PURE__ */ solarIcon(solar.arrowRightUp, "ArrowUpRightIcon");
-export const BatteryIcon = /* @__PURE__ */ solarIcon(solar.batteryFull, "BatteryIcon");
 export const BellIcon = /* @__PURE__ */ solarIcon(solar.bell, "BellIcon");
 export const BlocksIcon = /* @__PURE__ */ solarIcon(solar.blocks, "BlocksIcon");
 export const BookOpenIcon = /* @__PURE__ */ solarIcon(solar.book, "BookOpenIcon");
-export const BoldIcon = /* @__PURE__ */ solarIcon(solar.textBold, "BoldIcon");
 export const BookmarkIcon = /* @__PURE__ */ solarIcon(solar.bookmark, "BookmarkIcon");
 export const BotIcon = /* @__PURE__ */ solarIcon(BOT_GEOMETRIC_NODE, "BotIcon");
 export const BoxIcon = /* @__PURE__ */ solarIcon(solar.box, "BoxIcon");
-export const BrowserIcon = /* @__PURE__ */ solarIcon(solar.windowFrame, "BrowserIcon");
 export const BrainIcon = /* @__PURE__ */ solarIcon(BRAIN_GEOMETRIC_NODE, "BrainIcon");
 export const BugIcon = /* @__PURE__ */ solarIcon(solar.bug, "BugIcon");
-export const CalendarArrowDownIcon = /* @__PURE__ */ solarIcon(
-  solar.sortFromTopToBottom,
-  "CalendarArrowDownIcon",
-);
-export const CalendarArrowUpIcon = /* @__PURE__ */ solarIcon(
-  solar.sortFromBottomToTop,
-  "CalendarArrowUpIcon",
-);
 export const CalendarClockIcon = /* @__PURE__ */ solarIcon(solar.calendarMark, "CalendarClockIcon");
 export const CalendarIcon = /* @__PURE__ */ solarIcon(solar.calendar, "CalendarIcon");
 export const CameraIcon = /* @__PURE__ */ solarIcon(solar.camera, "CameraIcon");
@@ -130,10 +117,6 @@ export const ChevronDownIcon = /* @__PURE__ */ solarIcon(solar.altArrowDown, "Ch
 export const ChevronLeftIcon = /* @__PURE__ */ solarIcon(solar.altArrowLeft, "ChevronLeftIcon");
 export const ChevronRightIcon = /* @__PURE__ */ solarIcon(solar.altArrowRight, "ChevronRightIcon");
 export const ChevronUpIcon = /* @__PURE__ */ solarIcon(solar.altArrowUp, "ChevronUpIcon");
-export const ChevronsLeftRightEllipsisIcon = /* @__PURE__ */ solarIcon(
-  solar.chevronsLeftRightEllipsis,
-  "ChevronsLeftRightEllipsisIcon",
-);
 export const ChevronsUpDownIcon = /* @__PURE__ */ solarIcon(
   solar.chevronsUpDown,
   "ChevronsUpDownIcon",
@@ -160,7 +143,6 @@ export const CopyIcon = /* @__PURE__ */ solarIcon(solar.copy, "CopyIcon");
 export const CornerLeftUpIcon = /* @__PURE__ */ solarIcon(solar.arrowToTopLeft, "CornerLeftUpIcon");
 export const CornerUpRightIcon = /* @__PURE__ */ solarIcon(solar.forward, "CornerUpRightIcon");
 export const CpuIcon = /* @__PURE__ */ solarIcon(solar.cpu, "CpuIcon");
-export const DatabaseIcon = /* @__PURE__ */ solarIcon(solar.database, "DatabaseIcon");
 export const DownloadIcon = /* @__PURE__ */ solarIcon(solar.download, "DownloadIcon");
 export const EllipsisIcon = /* @__PURE__ */ solarIcon(solar.menuDots, "EllipsisIcon");
 export const ExternalLinkIcon = /* @__PURE__ */ solarIcon(
@@ -180,7 +162,6 @@ export const FileSpreadsheetIcon = /* @__PURE__ */ solarIcon(
 );
 export const FileTextIcon = /* @__PURE__ */ solarIcon(solar.fileText, "FileTextIcon");
 export const FilesIcon = /* @__PURE__ */ solarIcon(solar.documents, "FilesIcon");
-export const FilmIcon = /* @__PURE__ */ solarIcon(solar.clapperboardPlay, "FilmIcon");
 export const FlaskConicalIcon = /* @__PURE__ */ solarIcon(solar.testTube, "FlaskConicalIcon");
 export const FolderClosedIcon = /* @__PURE__ */ solarIcon(solar.folder, "FolderClosedIcon");
 export const FolderGitIcon = /* @__PURE__ */ solarIcon(solar.folderGit, "FolderGitIcon");
@@ -188,10 +169,6 @@ export const FolderIcon = /* @__PURE__ */ solarIcon(solar.folder, "FolderIcon");
 export const FolderOpenIcon = /* @__PURE__ */ solarIcon(solar.folderOpen, "FolderOpenIcon");
 export const FolderPlusIcon = /* @__PURE__ */ solarIcon(solar.addFolder, "FolderPlusIcon");
 export const FolderTreeIcon = /* @__PURE__ */ solarIcon(solar.folderTree, "FolderTreeIcon");
-export const FolderWithFilesIcon = /* @__PURE__ */ solarIcon(
-  solar.folderWithFiles,
-  "FolderWithFilesIcon",
-);
 export const GaugeIcon = /* @__PURE__ */ solarIcon(solar.speedometerMiddle, "GaugeIcon");
 export const GitBranchIcon = /* @__PURE__ */ solarIcon(solar.gitBranch, "GitBranchIcon");
 export const GitBranchPlusIcon = /* @__PURE__ */ solarIcon(solar.gitBranch, "GitBranchPlusIcon");
@@ -213,11 +190,9 @@ export const GitPullRequestDraftIcon = /* @__PURE__ */ solarIcon(
 export const GlobeIcon = /* @__PURE__ */ solarIcon(solar.global, "GlobeIcon");
 export const GripVerticalIcon = /* @__PURE__ */ solarIcon(solar.gripVertical, "GripVerticalIcon");
 export const HammerIcon = /* @__PURE__ */ solarIcon(solar.toolbox, "HammerIcon");
-export const HardDriveIcon = /* @__PURE__ */ solarIcon(solar.ssdRound, "HardDriveIcon");
 export const HistoryIcon = /* @__PURE__ */ solarIcon(solar.history, "HistoryIcon");
 export const HomeIcon = /* @__PURE__ */ solarIcon(solar.home, "HomeIcon");
 export const ImageIcon = /* @__PURE__ */ solarIcon(solar.gallery, "ImageIcon");
-export const InboxIcon = /* @__PURE__ */ solarIcon(solar.inbox, "InboxIcon");
 export const InfoIcon = /* @__PURE__ */ solarIcon(solar.infoCircle, "InfoIcon");
 export const KeyboardIcon = /* @__PURE__ */ solarIcon(solar.keyboard, "KeyboardIcon");
 export const LaptopIcon = /* @__PURE__ */ solarIcon(solar.laptop, "LaptopIcon");
@@ -231,10 +206,8 @@ export const ListOrderedIcon = /* @__PURE__ */ solarIcon(solar.listOrdered, "Lis
 export const ListTodoIcon = /* @__PURE__ */ solarIcon(solar.checklist, "ListTodoIcon");
 export const LoaderCircleIcon = /* @__PURE__ */ solarIcon(solar.loader, "LoaderCircleIcon");
 export const LockIcon = /* @__PURE__ */ solarIcon(solar.lock, "LockIcon");
-export const LogInIcon = /* @__PURE__ */ solarIcon(solar.login, "LogInIcon");
 export const MailIcon = /* @__PURE__ */ solarIcon(solar.letter, "MailIcon");
 export const MaximizeIcon = /* @__PURE__ */ solarIcon(solar.maximize, "MaximizeIcon");
-export const MemoryStickIcon = /* @__PURE__ */ solarIcon(solar.sdCard, "MemoryStickIcon");
 export const MessageCircleIcon = /* @__PURE__ */ solarIcon(solar.chatRound, "MessageCircleIcon");
 export const MessageCircleQuestionIcon = /* @__PURE__ */ solarIcon(
   solar.chatRoundQuestionMark,
@@ -247,10 +220,6 @@ export const MessageSquareDashedIcon = /* @__PURE__ */ solarIcon(
 export const MessageSquareIcon = /* @__PURE__ */ solarIcon(
   solar.chatRoundDots,
   "MessageSquareIcon",
-);
-export const MessageSquareOffIcon = /* @__PURE__ */ solarIcon(
-  solar.chatRoundOff,
-  "MessageSquareOffIcon",
 );
 export const MessageSquareWarningIcon = /* @__PURE__ */ solarIcon(
   solar.chatRoundWarning,
@@ -268,7 +237,6 @@ export const MoreVerticalIcon = /* @__PURE__ */ solarIcon(
   solar.menuDotsVertical,
   "MoreVerticalIcon",
 );
-export const MousePointerIcon = /* @__PURE__ */ solarIcon(solar.cursor, "MousePointerIcon");
 export const MousePointerClickIcon = /* @__PURE__ */ solarIcon(
   solar.cursorSquare,
   "MousePointerClickIcon",
@@ -276,7 +244,6 @@ export const MousePointerClickIcon = /* @__PURE__ */ solarIcon(
 export const OctagonAlertIcon = /* @__PURE__ */ solarIcon(solar.danger, "OctagonAlertIcon");
 export const PackageIcon = /* @__PURE__ */ solarIcon(solar.box, "PackageIcon");
 export const PackagePlusIcon = /* @__PURE__ */ solarIcon(solar.boxMinimalistic, "PackagePlusIcon");
-export const PaintbrushIcon = /* @__PURE__ */ solarIcon(solar.paintBrush, "PaintbrushIcon");
 export const PaletteIcon = /* @__PURE__ */ solarIcon(solar.palette, "PaletteIcon");
 export const PanelBottomIcon = /* @__PURE__ */ solarIcon(PANEL_BOTTOM_NODE, "PanelBottomIcon");
 export const PanelLeftIcon = /* @__PURE__ */ solarIcon(PANEL_LEFT_NODE, "PanelLeftIcon");
@@ -290,23 +257,19 @@ export const PilcrowIcon = /* @__PURE__ */ solarIcon(solar.paragraphSpacing, "Pi
 export const PinIcon = /* @__PURE__ */ solarIcon(solar.pin, "PinIcon");
 export const PinOffIcon = /* @__PURE__ */ solarIcon(solar.pin, "PinOffIcon");
 export const PlayIcon = /* @__PURE__ */ solarIcon(solar.play, "PlayIcon");
-export const PlugIcon = /* @__PURE__ */ solarIcon(solar.plugCircle, "PlugIcon");
 export const PlusIcon = /* @__PURE__ */ solarIcon(solar.add, "PlusIcon");
 export const PowerIcon = /* @__PURE__ */ solarIcon(solar.power, "PowerIcon");
 export const PresentationIcon = /* @__PURE__ */ solarIcon(
   solar.presentationGraph,
   "PresentationIcon",
 );
-export const QrCodeIcon = /* @__PURE__ */ solarIcon(solar.qrCode, "QrCodeIcon");
 export const QuoteIcon = /* @__PURE__ */ solarIcon(solar.quote, "QuoteIcon");
-export const RadioTowerIcon = /* @__PURE__ */ solarIcon(solar.station, "RadioTowerIcon");
 export const RedoIcon = /* @__PURE__ */ solarIcon(solar.undoRight, "RedoIcon");
 export const ReplyIcon = /* @__PURE__ */ solarIcon(solar.undoLeft, "ReplyIcon");
 export const RefreshCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RefreshCwIcon");
 export const RocketIcon = /* @__PURE__ */ solarIcon(solar.squareArrowRightUp, "RocketIcon");
 export const RotateCcwIcon = /* @__PURE__ */ solarIcon(solar.restart, "RotateCcwIcon");
 export const RotateCwIcon = /* @__PURE__ */ solarIcon(solar.refresh, "RotateCwIcon");
-export const RouteIcon = /* @__PURE__ */ solarIcon(solar.route, "RouteIcon");
 export const Rows3Icon = /* @__PURE__ */ solarIcon(ROWS_3_NODE, "Rows3Icon");
 export const ScreenRotationIcon = /* @__PURE__ */ solarIcon(
   solar.smartphoneRotateAngle,
@@ -334,7 +297,6 @@ export const SmilePlusIcon = /* @__PURE__ */ solarIcon(solar.smileCircle, "Smile
 export const SnapShotIcon = /* @__PURE__ */ solarIcon(solar.objectScan, "SnapShotIcon");
 export const SparklesIcon = /* @__PURE__ */ solarIcon(SPARKLES_GEOMETRIC_NODE, "SparklesIcon");
 export const SquareIcon = /* @__PURE__ */ solarIcon(solar.stop, "SquareIcon");
-export const SquareCodeIcon = /* @__PURE__ */ solarIcon(solar.codeSquare, "SquareCodeIcon");
 export const SquareMenuIcon = /* @__PURE__ */ solarIcon(solar.hamburgerMenu, "SquareMenuIcon");
 export const SquarePenIcon = /* @__PURE__ */ solarIcon(solar.penNewSquare, "SquarePenIcon");
 export const SquareSplitHorizontalIcon = /* @__PURE__ */ solarIcon(
@@ -362,10 +324,7 @@ export const TriangleAlertIcon = /* @__PURE__ */ solarIcon(
 );
 export const UndoIcon = /* @__PURE__ */ solarIcon(solar.undoLeft, "UndoIcon");
 export const UnlinkIcon = /* @__PURE__ */ solarIcon(solar.unlink, "UnlinkIcon");
-export const UnplugIcon = /* @__PURE__ */ solarIcon(solar.unlinkMinimalistic, "UnplugIcon");
-export const UploadIcon = /* @__PURE__ */ solarIcon(solar.upload, "UploadIcon");
 export const UserCheckIcon = /* @__PURE__ */ solarIcon(solar.userCheck, "UserCheckIcon");
-export const UserLockIcon = /* @__PURE__ */ solarIcon(solar.shieldUser, "UserLockIcon");
 export const UserPlusIcon = /* @__PURE__ */ solarIcon(solar.userPlus, "UserPlusIcon");
 export const UserRoundIcon = /* @__PURE__ */ solarIcon(solar.userRounded, "UserRoundIcon");
 export const UserRoundXIcon = /* @__PURE__ */ solarIcon(solar.userCrossRounded, "UserRoundXIcon");
@@ -384,7 +343,6 @@ export const PanelLeftCloseIcon = /* @__PURE__ */ solarIcon(
   PANEL_LEFT_CLOSE_NODE,
   "PanelLeftCloseIcon",
 );
-export const LockOpenIcon = /* @__PURE__ */ solarIcon(solar.lockUnlocked, "LockOpenIcon");
 export const ListPlusIcon = /* @__PURE__ */ solarIcon(solar.listPlus, "ListPlusIcon");
 export const VolumeIcon = /* @__PURE__ */ solarIcon(solar.volumeLoud, "VolumeIcon");
 export const VolumeOffIcon = /* @__PURE__ */ solarIcon(solar.volumeCross, "VolumeOffIcon");

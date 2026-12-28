@@ -1,0 +1,3470 @@
+{
+  "admit_mesh": {
+    "given": "c4ff995dd0f7e3b55255b55e42428a52b49b6ffa63dee5b1d624bbee478f2060",
+    "go": [
+      [
+        null,
+        4401,
+        "relay entitlement required",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement required"
+      ],
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        null,
+        "relayserver: malformed entitlement token: room mismatch"
+      ],
+      [
+        null,
+        "relayserver: malformed entitlement token: room mismatch"
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "invalid relay entitlement"
+      ],
+      [
+        0,
+        ""
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        0,
+        "relayserver: revocation event requires at least one of jti, sub, or nodeId"
+      ],
+      null
+    ]
+  },
+  "admit_no_verifier": {
+    "given": "d8040162f04b4efe9e4c995e179c0ca617a4f1b966be58f2fd8af3940efda670",
+    "go": [
+      [
+        null,
+        4401,
+        "relay entitlement required",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement required"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        null,
+        "relayserver: untrusted entitlement signature"
+      ],
+      [
+        null,
+        "relayserver: untrusted entitlement signature"
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "relay entitlement verifier not configured"
+      ],
+      [
+        0,
+        ""
+      ],
+      [
+        null,
+        4401,
+        "relay entitlement verifier not configured",
+        false
+      ],
+      [
+        0,
+        "relayserver: revocation event requires at least one of jti, sub, or nodeId"
+      ],
+      null
+    ]
+  },
+  "admit_open": {
+    "given": "5ca995f3de8bb5d40338ed8954401479f718858c15d3a50b7c8e2321c141d3e2",
+    "go": [
+      [
+        null,
+        0,
+        "",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"client\",\"control\"],\"relayAllowed\":true,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay disabled for entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        0,
+        0,
+        ""
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        0,
+        ""
+      ],
+      [
+        null,
+        403,
+        0,
+        "entitlement node mismatch"
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        0,
+        ""
+      ],
+      [
+        null,
+        403,
+        0,
+        "entitlement scope denied"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay disabled for entitlement"
+      ],
+      [
+        null,
+        "relayserver: entitlement audience mismatch"
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"relayAllowed\":true,\"aud\":\"wss://other.test\",\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        ""
+      ],
+      null,
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        0,
+        ""
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "relay entitlement revoked"
+      ],
+      [
+        0,
+        ""
+      ],
+      [
+        null,
+        4403,
+        "relay entitlement revoked",
+        false
+      ],
+      [
+        0,
+        "relayserver: revocation event requires at least one of jti, sub, or nodeId"
+      ],
+      null
+    ]
+  },
+  "admit_required": {
+    "given": "3845aad70890f5285c9f82abeed75e1909cd397823e1466e23128de07c65fd93",
+    "go": [
+      [
+        null,
+        4401,
+        "relay entitlement required",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"client\",\"control\"],\"relayAllowed\":true,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        false
+      ],
+      [
+        null,
+        4403,
+        "entitlement scope denied",
+        false
+      ],
+      [
+        null,
+        4401,
+        "relay disabled for entitlement",
+        false
+      ],
+      [
+        null,
+        4401,
+        "invalid relay entitlement",
+        false
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay entitlement required"
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        0,
+        ""
+      ],
+      [
+        null,
+        403,
+        0,
+        "entitlement node mismatch"
+      ],
+      [
+        null,
+        0,
+        4403,
+        "entitlement uplink scope required"
+      ],
+      [
+        null,
+        0,
+        4403,
+        "entitlement uplink scope required"
+      ],
+      [
+        null,
+        403,
+        0,
+        "relay disabled for entitlement"
+      ],
+      [
+        null,
+        "relayserver: entitlement audience mismatch"
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"relayAllowed\":true,\"aud\":\"wss://other.test\",\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        ""
+      ],
+      null,
+      [
+        {
+          "json": "{\"accountId\":\"a\",\"scopes\":[\"uplink\"],\"relayAllowed\":true,\"nodeId\":\"abcdefghijklmnopqrstuvwxyz\",\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        0,
+        ""
+      ],
+      null,
+      [
+        null,
+        403,
+        0,
+        "relay entitlement revoked"
+      ],
+      [
+        0,
+        ""
+      ],
+      [
+        null,
+        4403,
+        "relay entitlement revoked",
+        false
+      ],
+      [
+        0,
+        "relayserver: revocation event requires at least one of jti, sub, or nodeId"
+      ],
+      null
+    ]
+  },
+  "ctl_auth": {
+    "given": "c4efd8142f1e17e8845730b2bae44ee5e8899bc26d2cfda86096f6ed476afb66",
+    "go": [
+      "adm",
+      true,
+      false
+    ]
+  },
+  "ctl_auth_blank": {
+    "given": "0263a103ff2abb95642c45bd81c2d279d717639025ac98d90bdd7017e71871a4",
+    "go": [
+      "",
+      false,
+      false
+    ]
+  },
+  "ctl_none": {
+    "given": "9e64528b87023889c7ec8249d850abe4f890b8923a4efa49d97bf29494368755",
+    "go": [
+      "",
+      false,
+      false
+    ]
+  },
+  "ctl_rev_basic": {
+    "given": "d1c9acc1a8bf143783c9213c9b7227c1e94e60ce43ff4b82aa5a6be7f6606aca",
+    "go": [
+      "",
+      true,
+      true
+    ]
+  },
+  "ctl_rev_blank": {
+    "given": "0a3548596b942bfa4fbfc0fac440a4c3343229f20f7d528846b92b5020f1dee7",
+    "go": [
+      "",
+      true,
+      true
+    ]
+  },
+  "ctl_rev_wins": {
+    "given": "ec0289e89bbe2ceed9369c8eed9045d1746acc86a410eab1a03d0726371987ea",
+    "go": [
+      "rev",
+      true,
+      false
+    ]
+  },
+  "ctl_tab": {
+    "given": "8ff76f632aee770291ecae1d2728c5bf24ac7c11ac5624ce1be2779063009114",
+    "go": [
+      "",
+      true,
+      true
+    ]
+  },
+  "ent_alg": {
+    "given": "8c11135f39125a2d1643611addcdfd1f9566f9028ed808107dafad0f1c94c2d0",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: unsupported alg \"HS256\""
+    }
+  },
+  "ent_anon_fold": {
+    "given": "3a19709506049745a7da9b27b5acb28ec15c6a3ef964dec89fa3285bda7dc545",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"tier\":\"ANONYMOUſ\",\"relayAllowed\":true,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_audience": {
+    "given": "9856397c5f55bf0d75ca3db2e241a633690b9b5d4e28078282e494b9508b8c1b",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement audience mismatch"
+    }
+  },
+  "ent_bad_header_b64": {
+    "given": "a00939f25e29377bee108ba5af20a3bb5950536bafb44ce53c9311936b22f69a",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: header encoding"
+    }
+  },
+  "ent_bad_jti": {
+    "given": "8304e1b728bb9e8bc65cb375ea56dc9f40ffd452725a373ff53a12a47fbd50b4",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid jti"
+    }
+  },
+  "ent_bad_room": {
+    "given": "7b08453f3d80f42302a6c47f2a4ece41d0fb6419a9e7d17081e4a02530cf4538",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid room"
+    }
+  },
+  "ent_bad_scope": {
+    "given": "6f6ecef60569a4a6a0007e8f2d23351aabb72a94e2ff9c4d7859c23c2c898b9e",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid scope"
+    }
+  },
+  "ent_bad_vm": {
+    "given": "441719e0f751d6f945e4a74ec6831b2332d8048c2a321c62423beb290bc83ffe",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid vm"
+    }
+  },
+  "ent_cap_big": {
+    "given": "06d59087012abb0f605a12140cb78669449c47d1f5583e57b24215efa20217d5",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: capBytes out of range"
+    }
+  },
+  "ent_cap_float": {
+    "given": "575e4c8b417f5922d5eadd2887b4a381960ba98f0d9a46a8aaef194f889630ef",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_cap_neg": {
+    "given": "c4bdf03d33a7f1e982cd07e61b4c195bf65a5c2ce097ed7b6bc26b5e42b9a271",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_conflict": {
+    "given": "43cc6ae92e283af665e3c2bbb1cca52fb42a43c7d011fa90bbddf917ac8c74ef",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: conflicting accountId and sub"
+    }
+  },
+  "ent_dup_scope": {
+    "given": "45b2cc4fc0604a4726e1b21484316a992ddaf3ef0acfcafa4d15b4fd8d92e893",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: duplicate scope"
+    }
+  },
+  "ent_dups": {
+    "given": "c66249e37f82306d678aea9702bdde0681d6afc29330cdbc81b3b9df3a7486f8",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-3\",\"scopes\":[\"a\",\"c\"],\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_empty": {
+    "given": "e34bec19a59b748ec986db2489372f111a8367bea1430182150227107b5c35dc",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_empty_payload": {
+    "given": "f11f820e9764cafff9206034b890d3aa18ffac22979c4cf603056fa4e36e621c",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_empty_sig": {
+    "given": "948f48cd4af9c9a3b37ae264c261aae7fd7919da08cae87f8d7466e13672eb74",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_escapes": {
+    "given": "b24e15282c2ef797d90a15d14af6e3803c3c9414424addb922b3806b60f72462",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a1\",\"tier\":\"😀\",\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_exp_float": {
+    "given": "cadb23d67e4295b837dc4e118007833399ac0519516382d27c3b3c6c8f3e97fe",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_exp_max": {
+    "given": "95cd85930882cc22a16acab071836433a5e0aa116302692bd4c76b80e24cf195",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement expired or not yet valid: expired"
+    }
+  },
+  "ent_expired": {
+    "given": "8e7975c3bf0f8c506631d88fb0e944bfd57d5d7a6983bac2d1bc392bb3e14df9",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement expired or not yet valid: expired"
+    }
+  },
+  "ent_folded": {
+    "given": "c4a99ec2e75a645c0b4594dbaf5edf2e9b52e52d78eb5a2846a91f96f4dcfd9a",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a1\",\"scopes\":[\"x\"],\"tier\":\"ULTRA\",\"relayAllowed\":true,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        16777216
+      ]
+    }
+  },
+  "ent_four": {
+    "given": "90b6a0486694bfae6a1b854dbd1f217fbe224370c5bf039c5c15f33a5aed694f",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_garbage_sig": {
+    "given": "eb86dab886dbb079c6abb79402d43088404034418e8123ffaac2ff09f1088f51",
+    "go": {
+      "ent": null,
+      "err": "relayserver: untrusted entitlement signature: invalid signature"
+    }
+  },
+  "ent_header_not_json": {
+    "given": "087efc0e4dfc5c68299fa24b17cd0a91e0a1965e86d0558b5e5e0c140dd9bf51",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: header json"
+    }
+  },
+  "ent_iat_future": {
+    "given": "92d0770b8e5c14588f412a63a24fbbff101c88c89482cd1308a951e3c7b08c64",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement expired or not yet valid: issued in the future"
+    }
+  },
+  "ent_in_skew": {
+    "given": "da7794fc12194af6482690d749efd1cd66034d39cb392be79c971057a4ce40e1",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"relayAllowed\":false,\"exp\":1767225301}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_issuer": {
+    "given": "b1e82496ea57a6081627eb6135a0291670bbee160225ba63a7f61c56f6f455b5",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement issuer mismatch"
+    }
+  },
+  "ent_kid_case": {
+    "given": "f9e66114328bbc95a0d8022b2614efcdb40a4b52ddb9e8857aabae4c4f90c47d",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\",\"control\"],\"tier\":\"pro\",\"relayAllowed\":true,\"nodeId\":\"n1\",\"iat\":1767225590,\"exp\":1767229200}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        8388608
+      ]
+    }
+  },
+  "ent_kid_missing": {
+    "given": "5dd01248905488cedcedec781ace682a466c2e73202e5210b9f0c58a7ccec15f",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: missing kid"
+    }
+  },
+  "ent_kid_short": {
+    "given": "bec2718dba2ae3f005fe2c177f099223b2049d36e87644bbcc4c7c327c1ffcda",
+    "go": {
+      "ent": null,
+      "err": "relayserver: untrusted entitlement signature: unknown kid \"short\""
+    }
+  },
+  "ent_kid_unknown": {
+    "given": "f1b34107c8d167ade32f6760913104efad36c97e0bf5cac9e8e7026baf527fca",
+    "go": {
+      "ent": null,
+      "err": "relayserver: untrusted entitlement signature: unknown kid \"kë\""
+    }
+  },
+  "ent_lead_dot": {
+    "given": "c6d653b9052cf54fc6aee13fef16b6c2667c9c35702b0f216625495114c03690",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_many_scopes": {
+    "given": "680d6fc62bb8bd72a6d9e397dc790ab15180e0aa1c6999b2f9751baf3dd07933",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: too many scopes"
+    }
+  },
+  "ent_mibs": {
+    "given": "0a13a24cb37b4089fc1b882a8701eb54a65109348ff709f3b74b8ae4aff780b3",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"tier\":\"free\",\"maxRateMiBs\":0.5,\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        524288
+      ]
+    }
+  },
+  "ent_nbf_future": {
+    "given": "788680fb0a0980ede9d61c56af481e15a0edf541e28ca656c369e007a0c71fe0",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement expired or not yet valid: not yet valid"
+    }
+  },
+  "ent_newline": {
+    "given": "9f6c5b58fad7db17b1dd9176511cf111ae1ad18a9b37f015236f9ab8e866acd3",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\",\"control\"],\"tier\":\"pro\",\"relayAllowed\":true,\"nodeId\":\"n1\",\"iat\":1767225590,\"exp\":1767229200}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        8388608
+      ]
+    }
+  },
+  "ent_no_exp": {
+    "given": "6733bb7876306664de5e4fdfd4ad4916e76e995ec644883d45ffe187d9c377e6",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: missing exp"
+    }
+  },
+  "ent_no_verifier": {
+    "given": "706abc3e50c28c8a987fda4b389912dfc0c1b4f1d910e65a1027419d960823ca",
+    "go": {
+      "ent": null,
+      "err": "relayserver: untrusted entitlement signature"
+    }
+  },
+  "ent_nulls": {
+    "given": "cd035e35fbe9e07f7daf09ed434e99a66e1fd0c4454b98bd11123c2493d1d15f",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_ok": {
+    "given": "a5469ac661b996325c13061c74e097aa92677f342659e8ed858c20c6ad830d7f",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\",\"control\"],\"tier\":\"pro\",\"relayAllowed\":true,\"nodeId\":\"n1\",\"iat\":1767225590,\"exp\":1767229200}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        8388608
+      ]
+    }
+  },
+  "ent_onboarding": {
+    "given": "c1c6b151560373b4e74df753b6400c3affe506dbfa0aa6c4570d806d1a25e651",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"scopes\":[\"onboarding\"],\"relayAllowed\":false,\"nodeId\":\"n\",\"iat\":1767225600,\"exp\":1767226200}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_one": {
+    "given": "b44daa3544319f932c8e03e6b84d994afd4f3caf698c9b7b59db62e0fe21dab6",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_payload_array": {
+    "given": "f10ec41af50a67d3382765a804b24c53833d4ef6c23296f6ed22d23188e2ef6e",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_payload_null": {
+    "given": "423ffcf01c8a018af9fdd244390c686dd5d95313147e83f8a2d6851e76ed1f29",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid accountId"
+    }
+  },
+  "ent_payload_trailing": {
+    "given": "3b2bcfb35945320623951dbfba86cbac3f35941caa937616f6dd192071f4e616",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_proxy": {
+    "given": "28ebfb897709f8287402772c105f4d0c851592025f9a1818e62561cdb894b076",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"scopes\":[\"*\"],\"relayAllowed\":false,\"allow_proxy\":true,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        0
+      ]
+    }
+  },
+  "ent_rate_huge": {
+    "given": "757a45a2c981e6274f91a57e8447df6eb2978b2f80580e98492bc60611611979",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: payload json"
+    }
+  },
+  "ent_rate_neg": {
+    "given": "2f32f1f8aabcdbda5e272f3d218837d099cf6396e19aac6c4cf9f69791d28291",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid controlRate"
+    }
+  },
+  "ent_revocations": {
+    "given": "73eed85bdbece494a6f7643623dee6fa04d11ff897d7cc488f61496ee8087b3e",
+    "go": [
+      null,
+      [
+        null,
+        "relayserver: entitlement revoked"
+      ],
+      null,
+      [
+        {
+          "json": "{\"accountId\":\"z\",\"jti\":\"J1\",\"relayAllowed\":true,\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        ""
+      ],
+      null,
+      [
+        null,
+        "relayserver: entitlement revoked"
+      ],
+      null,
+      [
+        {
+          "json": "{\"accountId\":\"z\",\"jti\":\"J1\",\"relayAllowed\":true,\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        ""
+      ]
+    ]
+  },
+  "ent_room_mismatch": {
+    "given": "ba5bf86cf8ff82512ff089d595544dd7227d949f08cbe65d024187a239da4e2b",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: room mismatch"
+    }
+  },
+  "ent_room_ok": {
+    "given": "bc104226f840ac68f0936b4a67cd88a7641e9392a6871c835a1e35d4fcc5c292",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"room\":\"r1\",\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_scopes_cleared": {
+    "given": "8fbfe28acf73d192234eb9c8642424b4104e64fb1a908c16590daa70c6581e5b",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: invalid scope"
+    }
+  },
+  "ent_scopes_reuse": {
+    "given": "70759215aa3383d541b6ef59a631d44553956508c8eccbe204e91b06fa0eaada",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"a\",\"scopes\":[\"y\",\"b\",\"c\"],\"relayAllowed\":false,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_sig_padded": {
+    "given": "ab64aad2f2577e4cc34906b963b547ff47eedb13e2c86af89dda4314f00cc102",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: signature encoding"
+    }
+  },
+  "ent_sig_short": {
+    "given": "e1d43359fe1ebf8fe1c90daf9e69a8f702134e1448d8dd0e02af660df24ece06",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: signature encoding"
+    }
+  },
+  "ent_small_skew": {
+    "given": "b9149ae64aab77cd78515068084f1d4ebb10f4a13a0f6fe4ad55818d628b29e7",
+    "go": {
+      "ent": null,
+      "err": "relayserver: entitlement expired or not yet valid: expired"
+    }
+  },
+  "ent_sub_only": {
+    "given": "c53d8b9d5a029c94aeca09609336acce46fadf1f14a08d801df4d7e8db016d84",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-2\",\"sub\":\"acct-2\",\"relayAllowed\":true,\"exp\":1767225660}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        0
+      ]
+    }
+  },
+  "ent_too_long": {
+    "given": "9601044767208145404eb24665be3816e350cb850d8f1e7bd1fa1be89e0a50e9",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_two": {
+    "given": "acc10650718eafe71b9b14d1100356763a7709b8b58567ba6efde801010d6b2d",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token"
+    }
+  },
+  "ent_typ_bad": {
+    "given": "13cfbd3994364b8eca4e5d78ebc51cd3debb45a19f233cf4d4b36085661508c4",
+    "go": {
+      "ent": null,
+      "err": "relayserver: malformed entitlement token: unsupported typ \"x\\\"y\""
+    }
+  },
+  "ent_typ_ok": {
+    "given": "af288cefbcd77a4fe6726a94868f4499aedd8b19e5761573f4e12cf93842d847",
+    "go": {
+      "ent": {
+        "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\",\"control\"],\"tier\":\"pro\",\"relayAllowed\":true,\"nodeId\":\"n1\",\"iat\":1767225590,\"exp\":1767229200}",
+        "kid": "k1"
+      },
+      "err": null,
+      "flags": [
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        8388608
+      ]
+    }
+  },
+  "ent_wrong_key": {
+    "given": "bdf256095eca76761378772ee598500720c0a9ef69a3d7764d39af866d5ac2c5",
+    "go": {
+      "ent": null,
+      "err": "relayserver: untrusted entitlement signature: invalid signature"
+    }
+  },
+  "floats": {
+    "given": "bd0914fec6069296967f4d810b157487c6894fc17154cb17991c7d9e14cbe309",
+    "go": [
+      "0",
+      "-0",
+      "1",
+      "0.1",
+      "1e+21",
+      "100000000000000000000",
+      "1e+21",
+      "0.000001",
+      "1e-7",
+      "123456789.125",
+      "33554432",
+      "5e-324",
+      "1.7976931348623157e+308",
+      "2.5e-10",
+      "-1.5e-9",
+      "8192",
+      "1e+100",
+      "1000000000000000.2",
+      "1000000000000000.8",
+      "0.3",
+      "2.675",
+      "9007199254740994",
+      "1.0000000000000002",
+      "4.35",
+      "0.000001",
+      "123456789012345680000"
+    ]
+  },
+  "jwt_ed_hs_alg": {
+    "given": "69ad7456da1399fd86c4e147a8aa8de0ca2f8da5a267c10c67d3063c50695209",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_ed_ok": {
+    "given": "04f5036f6c6d00486502f1b2b0a76ab1609fd7e2a7d855134ceb2c59194da8ca",
+    "go": {
+      "claims": [
+        "",
+        "acct",
+        "",
+        "a",
+        "L",
+        null,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_ed_wrong_key": {
+    "given": "3bbaf6f5ef7d6604f8afe9e4f8541f75c94411a63cae96e8d181edfa84f47d85",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hdr_auth_only": {
+    "given": "4ac53c56df2063b8b8095b0cacc7e52b23e46ea7d8f0f877d35c5f6b5789b0df",
+    "go": {
+      "claims": null,
+      "err": null
+    }
+  },
+  "jwt_hdr_basic": {
+    "given": "d68105838718fd4909197e7760623fe4b401738e4564bc3a52f7a6ff48a21ae6",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hdr_blank": {
+    "given": "1532b27d4eecc12b65f7de9cf4aa81d11caa73c8636e906c2f1ad85f7a971def",
+    "go": {
+      "claims": null,
+      "err": null
+    }
+  },
+  "jwt_hdr_empty_part": {
+    "given": "ca03457d6020c5a30cad1f82c0d0fde34cb5204893aa4940996d454f373f3ea0",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hdr_four_parts": {
+    "given": "64b4dc271c065c49dd61eefc8744f26f35798ce2131e296a50b1e2343b279aad",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hdr_lower": {
+    "given": "f66efa78172d2f62d6a3ea9df625f4ef4ec173581de17d92ee01dbeb2ddb87b2",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        null,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hdr_none": {
+    "given": "5760d112ab2f62a1ede7e5a9dfa8d242791af17e298a5c0c3b0c50080d66f2bd",
+    "go": {
+      "claims": null,
+      "err": null
+    }
+  },
+  "jwt_hdr_scheme_only": {
+    "given": "ad77aaf28651627c31d311182a7dfca68b0fde6ff2ab39a6932b0194a59d6b79",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hdr_two": {
+    "given": "44b87fb9fc7214c0112fa59dc6d99dee36fdfa37ba96631fdf48b3a416c57d60",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_clamped_life": {
+    "given": "3a0c656ed9edca59a6a4386913bf4f4dda43ad1b77f0e84e75c4b13dce2e54db",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        null,
+        1767744000000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_empty_secret": {
+    "given": "c3cd39ae70b4e5be0eec4a79b6f3b86fdada0259381b88e8f726869a677c6c3f",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_exp_float": {
+    "given": "2782bd40a3cffe866b8040fcf645f28bc46cec93d01e6b6e8fb4ed7f6e7dff96",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_exp_huge": {
+    "given": "19adbbcf6ab9f1e133342043802f0a2bbfffb94d1699fede198ebc196aa099d9",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        null,
+        -1000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_expired": {
+    "given": "62ae9f6b1ef15f673c41889069641efd6fd60128677c88eea22bad1bd6b80006",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_folded": {
+    "given": "924ef495982502a6083f145f26076d28e9abb571dd03e954f605ed1c7e319095",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "x",
+        "",
+        "y",
+        null,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_iat_zero": {
+    "given": "26880fc45b87b142f5b090d1e5ff7ddab89c5f84ad56ac7dbf79ddfbd7a754a1",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        0,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_nbf_future": {
+    "given": "9cfcfc06df8f2ef4c5331626aaf7f1297d964b67054174362f4ae569617fb1fa",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_no_exp": {
+    "given": "3ec7c16aaf2c2116bcfff253579f74acafba5940542b0e53ce51f0557bb80467",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_ok": {
+    "given": "8cc1fa8958dfaa0d19dab9f48c591656b0d67cbb0a39c99b28b250703de5a51e",
+    "go": {
+      "claims": [
+        "j",
+        "s",
+        "n",
+        "a",
+        "L",
+        1767225600000000000,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_short_life": {
+    "given": "bc71fcf8435a7f9bcbfd8610ebf237b23f08c75344d02ea5be938aa2b3826d2c",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_too_long": {
+    "given": "157b8f34ab8c1e7395b66c50f0b4c7fb60384cc91d9e352d1891a4e23b761bcc",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_typ_bad": {
+    "given": "63adfcac10aee0b8e2f313f9d7ac73b5afeb77ab490970b50c0ad6e174407e9b",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_typ_case": {
+    "given": "0b8433935aee9047bda9c3015857660ce55affe2c8ca3a98b00ca1f5f5f68d3d",
+    "go": {
+      "claims": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        null,
+        1767225660000000000,
+        null
+      ],
+      "err": null
+    }
+  },
+  "jwt_hs_wrong_alg": {
+    "given": "8f5db2d2e34342f25f27314d97cb55debc429f04e88a8843e16abbd6b03d829e",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_hs_wrong_secret": {
+    "given": "dc959d917410c866713ba4821ae79127601bbb69b48d9d3054943781cc272191",
+    "go": {
+      "claims": null,
+      "err": "relayserver: invalid JWT"
+    }
+  },
+  "jwt_sign_ed": {
+    "given": "2185175cda3a9b057017700ee41b57b822b237ba3c1cfdb91dcc27be6b038e9a",
+    "go": {
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJqMSIsInN1YiI6ImFjY3QiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6MTc2NzIyNTY2MCwibmJmIjoxNzY3MjI1NTk5LCJub2RlSWQiOiJuMSIsImFjY291bnRJZCI6ImFcdTAwM2MxXHUwMDNlIiwib3duZXJMaW5lYWdlSWQiOiJMIn0.8CyFPrkA1IVXqxZ1M4ngjc4P4iv8sMZUxoy4VggE1UgZ70BwZHaTnSY6siIYHMJxleza3lluYMqaHBaycVVBDQ"
+    }
+  },
+  "jwt_sign_hs": {
+    "given": "784afce6bff356360abd8e134ca353e665bf3507adb6113ad6af66aa26905d12",
+    "go": {
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJqMSIsInN1YiI6ImFjY3QiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6MTc2NzIyNTY2MCwibmJmIjoxNzY3MjI1NTk5LCJub2RlSWQiOiJuMSIsImFjY291bnRJZCI6ImFcdTAwM2MxXHUwMDNlIiwib3duZXJMaW5lYWdlSWQiOiJMIn0.U8yhfRT_tz9xIgAlZTaxHL2I3LKbQxQmu882Q6tafbk"
+    }
+  },
+  "jwt_sign_hs_empty": {
+    "given": "a2bea025c122c17e4adf5c9413dd94a196b4932535f39ee6ef3ff2d98ec11cc5",
+    "go": {
+      "err": "relayserver: empty HMAC secret"
+    }
+  },
+  "jwt_sign_min": {
+    "given": "efdee53a4044332b1d6e18cb547943b88c4d6343ab108b4adbd3f1d8d7f41fce",
+    "go": {
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.e30.eDJ4WT6avp5x24XERZ4WeTIb02vfMg4DyGMMzdP7ctT21XJ1pgM7WBwMe08TsiyMPWv9GrcIsAoJmXklxibDDg"
+    }
+  },
+  "meter": {
+    "given": "20898e46aa3f19e4e3732ea448e18bb9a85e9c3b20f983f447ecf231852440ea",
+    "go": [
+      "node:abcdefghijklmnopqrstuvwxyz",
+      [
+        true,
+        0
+      ],
+      false,
+      false,
+      [
+        "2026-01",
+        70,
+        50,
+        20,
+        100,
+        70
+      ],
+      true,
+      false,
+      true,
+      true,
+      true,
+      [
+        true,
+        0
+      ],
+      [
+        true,
+        0
+      ],
+      [
+        "2026-01",
+        970,
+        50,
+        920,
+        100,
+        70
+      ],
+      "{\"v\":2,\"accounts\":[{\"id\":\"node:abcdefghijklmnopqrstuvwxyz\",\"month\":\"2026-01\",\"day\":20454,\"used\":970,\"toNode\":50,\"fromNode\":920,\"controlFree\":100,\"controlOver\":70,\"tokens\":0,\"refilledMs\":1767225600000}]}\n",
+      null,
+      "{\"v\":2,\"accounts\":[{\"id\":\"node:abcdefghijklmnopqrstuvwxyz\",\"month\":\"2026-01\",\"day\":20454,\"used\":970,\"toNode\":50,\"fromNode\":920,\"controlFree\":100,\"controlOver\":70,\"tokens\":50,\"refilledMs\":1767225605000}]}\n",
+      "acct:acct-9",
+      [
+        true,
+        0
+      ],
+      true,
+      [
+        false,
+        4430
+      ],
+      "acct:acct-9",
+      [
+        true,
+        0
+      ],
+      "node:ccc",
+      [
+        false,
+        4429
+      ],
+      [
+        true,
+        0
+      ],
+      [
+        "2026-01",
+        60,
+        60,
+        0,
+        0,
+        0
+      ],
+      null,
+      [
+        "2026-02",
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      1,
+      "{\"v\":2,\"accounts\":[]}\n",
+      "node:bbcdefghijklmnopqrstuvwxyz",
+      "{\"v\":2,\"accounts\":[]}\n",
+      ""
+    ]
+  },
+  "owner_slot_queries": {
+    "given": "886e6c688ace7b8d3f41d6a9dabd9188a0164956287c524dd2520adf81ae0333",
+    "go": [
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"�\",\"lineageId\":\"L\",\"generation\":1,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L\",\"generation\":1,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"�\",\"lineageId\":\"L\",\"generation\":1,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "missing accountId\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L\",\"generation\":1,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":1,\"jti\":\"x\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":1,\"jti\":\"x\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":1}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":1}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      }
+    ]
+  },
+  "owner_slots": {
+    "given": "358b7383b20fa4245a92a9393f1d3c3b6d847f0db96c424ca1be08813e8ebeaf",
+    "go": [
+      {
+        "body": "unauthorized\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      {
+        "body": "invalid json\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"error\":\"relayserver: invalid owner lineage claim\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":2,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"current\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":2,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"},\"error\":\"relayserver: owner lineage slot conflict\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 409
+      },
+      {
+        "body": "{\"current\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":2,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"},\"error\":\"relayserver: stale owner lineage generation\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 409
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":3,\"updatedAt\":\"2024-12-31T22:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":3,\"updatedAt\":\"2024-12-31T22:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "missing accountId\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "missing accountId\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      {
+        "body": "{\"current\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":3,\"updatedAt\":\"2024-12-31T22:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"},\"error\":\"relayserver: owner lineage slot conflict\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 409
+      },
+      {
+        "body": "{\"current\":{\"accountId\":\"a\",\"lineageId\":\"L1\",\"ownerNodeId\":\"n\\u003c1\\u003e\",\"generation\":3,\"updatedAt\":\"2024-12-31T22:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"},\"error\":\"relayserver: stale owner lineage generation\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 409
+      },
+      {
+        "body": "{\"error\":\"relayserver: invalid owner lineage claim\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"kicked\":0,\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L2\",\"generation\":4,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-01T00:01:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"error\":\"relayserver: owner lineage slot not found\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 404
+      },
+      {
+        "body": "{\"error\":\"relayserver: invalid owner lineage claim\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"error\":\"relayserver: invalid owner lineage claim\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"b\",\"lineageId\":\"L1\",\"generation\":1,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-31T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"error\":\"relayserver: owner slot registry at capacity\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 429
+      },
+      null,
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "{\"current\":{\"accountId\":\"a\",\"lineageId\":\"\",\"generation\":4,\"updatedAt\":\"0001-01-01T00:00:00Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"},\"error\":\"relayserver: stale owner lineage generation\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 409
+      },
+      {
+        "body": "{\"ok\":true,\"slot\":{\"accountId\":\"a\",\"lineageId\":\"L3\",\"generation\":5,\"updatedAt\":\"2026-01-01T00:01:01Z\",\"expiresAt\":\"0001-01-01T00:00:00Z\"}}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"error\":\"relayserver: owner slot registry at capacity\",\"ok\":false}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 429
+      }
+    ]
+  },
+  "quota": {
+    "given": "15f0d6b444ce3b03853cb5a7bfd8979eb5cd289a86944014998f74de21e6e455",
+    "go": [
+      "node:abcdefghijklmnopqrstuvwxyz",
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      null,
+      true,
+      "acct:q",
+      true,
+      false,
+      [
+        1,
+        0,
+        0,
+        2
+      ],
+      "acct:q",
+      [
+        1,
+        0,
+        0,
+        2
+      ],
+      0,
+      0,
+      2,
+      null,
+      0
+    ]
+  },
+  "quota_off_rate": {
+    "given": "e7a2aa0a239f4514dbbc649984f63a263525b48d88ef0236761198b5a5e81bcb",
+    "go": [
+      "acct:q",
+      true,
+      false,
+      [
+        1,
+        0,
+        0,
+        1
+      ],
+      "node:abcdefghijklmnopqrstuvwxyz",
+      [
+        1,
+        0,
+        0,
+        1
+      ]
+    ]
+  },
+  "restore_bad_id": {
+    "given": "7e00ab02497f2bc6acb5a746ca2ec2381607fa3ecc4680149709f13dd9301ed1",
+    "go": [
+      "meter state: account \"ab\": bad id",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_bad_month": {
+    "given": "bebf1cf69a3da151e7ccd62622a19c2ac9fc42f150929289b6d5a74dee2531f8",
+    "go": [
+      "meter state: account \"abc\": bad month",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_bad_node": {
+    "given": "13f9d0e19309ae9cd2e22c4683f25f9bafcc05450b34deca7e3956e2975e73be",
+    "go": [
+      "meter state: account \"node:ab\": bad id",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_big_count": {
+    "given": "480aafd90efc3f1e81eb3a0d7f1d076dd4f5de9d2d7869b1e6a4e6097b2caae8",
+    "go": [
+      "meter state: account \"abc\": count out of range",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_dup_accounts": {
+    "given": "313c8a42444bc70fd90af2d9bd07e5cd2610a6a7b64f71d96482c6550ee55cac",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[{\"id\":\"acct:abc\",\"month\":\"2026-01\",\"day\":20454,\"used\":3,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000}]}\n",
+      [
+        "2026-01",
+        3,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "restore_future_day": {
+    "given": "951f5b03c29dadbf655461aa9bfa8bd55d4c92ed851e514a5ad5080f0bf9b171",
+    "go": [
+      "meter state: account \"abc\": month or day after now",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_future_month": {
+    "given": "86c9c88a8815fe04ee9146da4e8a4f554d414b5c861c6c194432fe7588b27581",
+    "go": [
+      "meter state: account \"abc\": month or day after now",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_legacy_ids": {
+    "given": "b25d34ef70d8368d59260b76b883bb32db063f84f8e616e024d0af18a34d3636",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[{\"id\":\"acct:abc\",\"month\":\"2026-01\",\"day\":20454,\"used\":1,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000},{\"id\":\"node:abcdefghijklmnopqrstuvwxyz\",\"month\":\"2026-01\",\"day\":20454,\"used\":2,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000}]}\n",
+      [
+        "2026-01",
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "restore_neg_tokens": {
+    "given": "d42fcd3a8c043389c4e011bbd7693fb78d176651d6fde516badc8aa9c1cd8956",
+    "go": [
+      "meter state: account \"abc\": negative control allowance",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_neg_year": {
+    "given": "339a02e68ab2594a9987c4cbc3732a54e09ce8e2b179bbfc4b28516c390069c3",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[]}\n",
+      [
+        "2026-01",
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "restore_not_json": {
+    "given": "508f9e91845d1c1f1c65805c5b5efe4cd4dafd2116b0ff1968847ce15bcaa0f9",
+    "go": [
+      "meter state: unexpected end of JSON input",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_null_accounts": {
+    "given": "506b3ff9923bb7a7813bdf4d052bbb9408001dd39e421e0b0f6211a0a7c66a9b",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_ok": {
+    "given": "c76b6b334ea099cb992f6001643ea8285a92a94867079d1c15db4ca6f8fb6e99",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[{\"id\":\"acct:a\",\"month\":\"2026-01\",\"day\":20454,\"used\":9,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000}]}\n",
+      null
+    ]
+  },
+  "restore_plus_year": {
+    "given": "3ed45ab0cb98a42a6242903491ba286efa5f050310cbe80b0fc96ccff0d63b51",
+    "go": [
+      "meter state: account \"abc\": bad month",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_reuse_accounts": {
+    "given": "1031127450885177c6eee4fc3927c4643a514fdf5106b2ac9aba418c4ad05d29",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[{\"id\":\"acct:abc\",\"month\":\"2026-01\",\"day\":20454,\"used\":1,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000},{\"id\":\"acct:abd\",\"month\":\"2026-01\",\"day\":20454,\"used\":42,\"toNode\":0,\"fromNode\":0,\"controlFree\":0,\"controlOver\":0,\"tokens\":100,\"refilledMs\":1767225600000}]}\n",
+      [
+        "2026-01",
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "restore_reuse_cleared": {
+    "given": "009507a235ea60dd9d43fd5fae471768756cd740faf1407edbbbda4c54f28575",
+    "go": [
+      "",
+      "{\"v\":2,\"accounts\":[]}\n",
+      [
+        "2026-01",
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "restore_trailing": {
+    "given": "96d667f839861809acd20f26542d35dc28dfbbf6c49d08c45ea0da1a4acc7e9a",
+    "go": [
+      "meter state: invalid character 'x' after top-level value",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_twice": {
+    "given": "407d948fa7e6bf1bcb6c7f6e6affad437e6b8ad8a98c726a16dcdf1ba6d3f6ff",
+    "go": [
+      "meter state: account \"acct:abc\": listed twice",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_v_float": {
+    "given": "80e69f56c85830a98ef3f59be0baec901b3f62bddbbea723c2dfbe4c0091de5d",
+    "go": [
+      "meter state: json: cannot unmarshal number 2.0 into Go struct field meterState.v of type int",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "restore_version": {
+    "given": "82bd2cf6b01e14d516ecc4c1f6a0c8c62c8fb5992fd8037eeffe3c605cb02a9d",
+    "go": [
+      "meter state: version 3, want 2",
+      "{\"v\":2,\"accounts\":[]}\n",
+      null
+    ]
+  },
+  "rev_push": {
+    "given": "e31442de8934ce16b2fc078763979a7e3c1fa96abac4437d60bfcb5357e43c6a",
+    "go": [
+      {
+        "body": "unauthorized\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "forbidden\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      {
+        "body": "unauthorized\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "request entity too large\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 413
+      },
+      {
+        "body": "invalid json\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "relayserver: revocation event requires at least one of jti, sub, or nodeId\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "relayserver: revocation event is already expired\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "invalid json\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":1,\"jti\":\"j1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":2,\"sub\":\"acct-1\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "invalid json\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      true,
+      true,
+      false,
+      true,
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"}\n{\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"}\n{\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      },
+      {
+        "body": "id: EPOCH:4\nevent: revocation\ndata: {\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n\nid: EPOCH:4\nevent: synced\ndata: {\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "text/event-stream"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"}\n{\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"}\n{\"epoch\":\"EPOCH\",\"eventId\":4,\"jti\":\"j1\",\"sub\":\"acct-1\",\"reason\":\"rx\\u003c\\u0026\\u003e\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      },
+      {
+        "body": "forbidden\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      {
+        "body": "unauthorized\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      null,
+      null,
+      {
+        "body": "{\"admittedUplinks\":0,\"admittedClients\":1,\"admittedTunnels\":0,\"refusedUplinks\":0,\"refusedClients\":0,\"refusedTunnels\":1}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      null,
+      {
+        "body": "{\"epoch\":\"EPOCH\",\"eventId\":3,\"nodeId\":\"n1\",\"revokedAt\":\"2025-12-31T22:00:00.5Z\",\"expiresAt\":\"2026-01-08T00:00:00Z\"}\n{\"type\":\"synced\",\"epoch\":\"EPOCH\",\"latestEventId\":4}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/x-ndjson"
+        },
+        "status": 200
+      }
+    ]
+  },
+  "rev_tokens": {
+    "given": "afc8019e591a1fa535c1116bc7a48e1847211e3cbc864c54ed66801bd35c1d7b",
+    "go": [
+      {
+        "body": "stream token must be distinct from admin token\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 500
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":1,\"jti\":\"a\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "relayserver: revocation store is full\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 507
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":2,\"jti\":\"a\",\"reason\":\"again\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"event\":{\"epoch\":\"EPOCH\",\"eventId\":3,\"jti\":\"b\",\"revokedAt\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"},\"kicked\":0,\"ok\":true}\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json"
+        },
+        "status": 200
+      }
+    ]
+  },
+  "rev_unset": {
+    "given": "bf673c510b9d753b8fe77ad517e32ac3c564ac1e52c14e018ad4e45d4f014a37",
+    "go": [
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      },
+      {
+        "body": "not found\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      }
+    ]
+  },
+  "sign_basic": {
+    "given": "407854e5dbd87e1d084afba24e7a15fe4cdc6f2118feca65786cc9c8ea7689f9",
+    "go": {
+      "decode": true,
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJhY2NvdW50SWQiOiJhY2N0LTEiLCJzY29wZXMiOlsiY2xpZW50IiwiY29udHJvbCJdLCJ0aWVyIjoicHJvIiwicmVsYXlBbGxvd2VkIjp0cnVlLCJub2RlSWQiOiJuMSIsImlhdCI6MTc2NzIyNTU5MCwiZXhwIjoxNzY3MjI5MjAwfQ.Il_xl8zOytYuAnp01IVUQVeWFAvEePHqWF6E29VlW-AqHzbjEeVVO2YvVZ_C8pHfRfbu1rp_3pad28wHfHkqCg"
+    }
+  },
+  "sign_flags": {
+    "given": "6777a17b48ff582fcef3b274dbfd02a5843cb2fcd30ea7469dc0fd4e95e24759",
+    "go": {
+      "decode": true,
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImstMiJ9.eyJhY2NvdW50SWQiOiJcdTAwM2NcdTAwMjZcdTAwM2UiLCJyZWxheUFsbG93ZWQiOmZhbHNlLCJicm93c2VyV29ya3NwYWNlIjp0cnVlLCJhbGxvd1Byb3h5Ijp0cnVlLCJhbGxvd19wcm94eSI6dHJ1ZSwiZXhwIjowfQ.2TeIhEea2d3u7dli1Kw4yIoQgN5WV7oRMU2vQagwmkSr44a8jLt5FlXbyGtttIuht8cLx-dNiL5orV-ImoOICQ"
+    }
+  },
+  "sign_float_tie": {
+    "given": "851cbbc2abd510cd57ea9cf499abe119fa31acf377101003d1f61da06740d8ae",
+    "go": {
+      "decode": true,
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJhY2NvdW50SWQiOiJhIiwiY29udHJvbFJhdGUiOjEwMDAwMDAwMDAwMDAwMDAuMiwibWF4UmF0ZU1pQnMiOjEwMDAwMDAwMDAwMDAwMDAuOCwicmVsYXlBbGxvd2VkIjpmYWxzZSwiZXhwIjoxfQ.cUAnQe8CmVNNksBiCh8K3JF6jQgOP7SwIENTe6oaTYCYSjDTWh03vZIow1OJ79nHnT2H8QzH8DnpfA4ZrA2TCw"
+    }
+  },
+  "sign_floats": {
+    "given": "2663e803af0c4eb9511353d1243480bdd5293be6449ad1034b99a64849366f74",
+    "go": {
+      "decode": true,
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJhY2NvdW50SWQiOiJhIiwiY29udHJvbFJhdGUiOjFlKzIxLCJjb250cm9sQnVyc3QiOjEuNWUtNywibWF4UmF0ZUJ5dGVzUGVyU2VjIjozMzU1NDQzMiwibWF4UmF0ZU1pQnMiOjAuMSwicmVsYXlBbGxvd2VkIjpmYWxzZSwiZXhwIjoxfQ.iYeyUlnsv7-8QmI8_Q54i_ocZ-yfitMgkvYvz2_hzkGWOVOLp2aL3VSRgDJvSVGuU81KK_Q6g5M7JHDIcWMnBQ"
+    }
+  },
+  "sign_kid_empty": {
+    "given": "de2b198e0ffa60bc85025539ac4f5490656d46d85742d2d68783c178d2582220",
+    "go": {
+      "decode": true,
+      "err": "relayserver: invalid kid"
+    }
+  },
+  "sign_kid_long": {
+    "given": "825d223b199cfd0b236197998197fe59d720014e98075c1c25db1d9dca8014a9",
+    "go": {
+      "decode": true,
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6Imtra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2trIn0.eyJhY2NvdW50SWQiOiJhY2N0LTEiLCJzY29wZXMiOlsiY2xpZW50IiwiY29udHJvbCJdLCJ0aWVyIjoicHJvIiwicmVsYXlBbGxvd2VkIjp0cnVlLCJub2RlSWQiOiJuMSIsImlhdCI6MTc2NzIyNTU5MCwiZXhwIjoxNzY3MjI5MjAwfQ.2Mh-l_Hv1akBtzLLIxBn4jDjv7eZboJ6VcGk6vLLQTwIRu421_xZfHwzTnv9BQZMBWzPcwTL-llo7AiTKY9RAg"
+    }
+  },
+  "sign_undecodable": {
+    "given": "d26d703217952dd5dd6732c85fafd709abdc46809732a189c7672c111a8e96ab",
+    "go": {
+      "decode": false
+    }
+  },
+  "sp_blank_parts": {
+    "given": "2d758a7f69219438381e875ed321c09b818f3d8d0c7bf78a4abc13d18b5488c0",
+    "go": [
+      true,
+      "",
+      "",
+      false
+    ]
+  },
+  "sp_both": {
+    "given": "aad8d5d6601e1ee11631e34cbcdd4a7a8684b49ba652f67edc9cb07f7419dbce",
+    "go": [
+      true,
+      "abc",
+      "",
+      false
+    ]
+  },
+  "sp_dup": {
+    "given": "5deaf9ae5b28d6883eb5e852725b5445a11b0d70f31b45e2682fa45797385b8c",
+    "go": [
+      true,
+      "",
+      "duplicate ws ticket",
+      false
+    ]
+  },
+  "sp_empty_ticket": {
+    "given": "4612e7566bd5f3e88e436d9f0f920a05e29315da605eac699a09dd435b8b92d2",
+    "go": [
+      false,
+      "",
+      "invalid ws ticket",
+      false
+    ]
+  },
+  "sp_long_ticket": {
+    "given": "998d7ed92d26bde1e80135d876c918404eb3888092aaf557d6550b0f767cecf2",
+    "go": [
+      false,
+      "",
+      "invalid ws ticket",
+      false
+    ]
+  },
+  "sp_query_at_limit": {
+    "given": "ab9c51cb705d2dd871f404be89c9fc1282bc7f8e4b5e6bdb94961db436ee673c",
+    "go": [
+      false,
+      "",
+      "",
+      true
+    ]
+  },
+  "sp_query_bad_escape": {
+    "given": "3de90000886bcaa2d12cc7b4d1880e02937e2f86752f7e354525c24f2e439dd5",
+    "go": [
+      false,
+      "",
+      "",
+      false
+    ]
+  },
+  "sp_query_dotted_i": {
+    "given": "923ae5a684cb3c0261285086150aea2c7f87338213568f15508e6435bcc1c688",
+    "go": [
+      false,
+      "",
+      "",
+      true
+    ]
+  },
+  "sp_query_over_limit": {
+    "given": "48d67946ed6670d5fb41f89cc45b64b120641ad4fb6da53703cf06ff277c81a3",
+    "go": [
+      false,
+      "",
+      "",
+      false
+    ]
+  },
+  "sp_query_plus": {
+    "given": "1debb18545ef1c23ce8fbf13347143f637aeb37a01251954401a4c63640bb9fb",
+    "go": [
+      false,
+      "",
+      "",
+      true
+    ]
+  },
+  "sp_query_semicolon": {
+    "given": "a960266344b2f05119a712e1ed0d302a96426bdf5f03f38a41f0a1095251aaff",
+    "go": [
+      false,
+      "",
+      "",
+      false
+    ]
+  },
+  "sp_query_token": {
+    "given": "dc90360e29a585f265367b1999fc496e9a34e70c6da5a7232f226e88674810e0",
+    "go": [
+      false,
+      "",
+      "",
+      true
+    ]
+  },
+  "src_cf": {
+    "given": "2c1f3cd94faea6f69722629d9cca8189ed595730e6e7d655c7be51ec56c15fdc",
+    "go": "8.8.8.8"
+  },
+  "src_cf_bad": {
+    "given": "fd5337169e60cc75e5a1c3809eb9e74720187a4858442ca445448e93d54692ee",
+    "go": "7.7.7.7"
+  },
+  "src_cf_untrusted_peer": {
+    "given": "033ed2e9408ab87e3518d3cd4e676e1e040eaaba266b1005cff095b76fe9f379",
+    "go": "11.0.0.1"
+  },
+  "src_mapped": {
+    "given": "97c8f52dc9e58306ff75e41d4238eecedcc0979b60103a9074f1959ff19fadbc",
+    "go": "1.2.3.4"
+  },
+  "src_v4": {
+    "given": "59856b88a4aa9cee2f1783b2407ea99c8d8998a6d4ccfee26acf223fda4f3cee",
+    "go": "1.2.3.4"
+  },
+  "src_v6": {
+    "given": "50f5c6f84242a06bc1f88c1ae84a0f6ac5f1e46a16de5e2ccba239569d9f48e5",
+    "go": "2001:db8:1:2::/64"
+  },
+  "src_xff": {
+    "given": "251ff14b122d9254e38ac3f13d6a03b64808c7b54be8e057039628fb5a810216",
+    "go": "7.7.7.7"
+  },
+  "src_xff_all_trusted": {
+    "given": "143bd08ac500efb95d7a0070c88933a4e7049e86ee27938bb4530951401cf421",
+    "go": "10.2.2.2"
+  },
+  "src_xff_leading_zero": {
+    "given": "6735f4304d0bb8c9ec6559d92a8b24837473d1fa98993df5a4f020312d8475fc",
+    "go": "10.0.0.1"
+  },
+  "src_xff_mapped": {
+    "given": "3aa04bdb8eda11297de5e63dcf3ecebbbc399f4ac524733de7dff70e69d8d568",
+    "go": "8.8.4.4"
+  },
+  "src_xff_none": {
+    "given": "a5f5b6791111daa4dfb0d4124a30e1ab9f21b1f0e795e91d5e15e64cb20c0299",
+    "go": "10.0.0.1"
+  },
+  "src_xff_v6": {
+    "given": "572436c6180a89abce4c7c8d544d4cff2c23a36f8b21bed5e8af3428e2a190d9",
+    "go": "2001:db9:a:b::/64"
+  },
+  "src_xff_zone": {
+    "given": "133f4f87ebf4e45ec1eab2489b5d11bab6f2259570ff60da96414f972df94205",
+    "go": "fe80::/64"
+  },
+  "time_0": {
+    "given": "0e8895a0ed8f7c4c3acd29c60d452fac29160513f723f06da589229af65aa9d9",
+    "go": {
+      "json": "\"2026-01-01T00:00:00Z\"",
+      "nanos": 1767225600000000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_1": {
+    "given": "50edf12623cfdf72a30e032e733c26f7b3d9bcd3a8e410374ddeac7f0de05ce4",
+    "go": {
+      "json": "\"2026-01-01T00:00:00.123456789Z\"",
+      "nanos": 1767225600123456789,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_10": {
+    "given": "abc2b60db133cecc195279e5e9c062453bed2e7c795aba8ba330be0e897bcdc4",
+    "go": {
+      "json": null,
+      "nanos": -4852112632933722624,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_11": {
+    "given": "37ae5589638c68e26e85ab4586a873088eb3207f4da453b164070986922b6b2a",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_12": {
+    "given": "961be79830c56ccec42424653675245df376eb5fb92f79952d72ba2970aa06ec",
+    "go": {
+      "json": "\"2024-02-29T00:00:00Z\"",
+      "nanos": 1709164800000000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_13": {
+    "given": "727c8956907c20aa51fc6eb984147456083bc6cb8032ee1f5aae98b3b1e64f57",
+    "go": {
+      "json": "\"1970-01-01T00:00:00Z\"",
+      "nanos": 0,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_14": {
+    "given": "3829fa106e176291ec1b8ba612b9a8804d7ec8e45905ea2578a227e1571d9d6e",
+    "go": {
+      "json": "\"1970-01-01T00:00:00.5Z\"",
+      "nanos": 500000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_15": {
+    "given": "f3c8ce562baf1b86c5206f0b3aa848056557297feda1a77f3ecb5c874c5fa030",
+    "go": {
+      "json": "\"1969-12-31T00:00:00Z\"",
+      "nanos": -86400000000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_16": {
+    "given": "aeab09048ed6690af08e7aa30b3d280cc15c038db44e1851dcc4f9e36a7eda5e",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_17": {
+    "given": "f5e3085a735dda975b5ac0ca1171598a9dad77ed1ad8e2ff542e35b36625b348",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_18": {
+    "given": "451855eb24ee677957fb2b0b12027ddd0737a027019076677d812ca3ea61aff4",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_19": {
+    "given": "74e184615e1713eff598ed6e0e63e1bc18c3f2d82114aabffb4405b34b11fe10",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_2": {
+    "given": "10f8b40124f1061c37d261080e1451c62947f0348ac5a2d05585b895c746d21c",
+    "go": {
+      "json": "\"2026-01-01T00:00:00Z\"",
+      "nanos": 1767225600000000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_20": {
+    "given": "da9cd36c376dcdce7e98bff63c0691a3b448c98f7b45b8051851f7d27a78ce24",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_21": {
+    "given": "309046b7e1fd03a7163979b39bf3b46bc20ad194f1affd4664afde94d453da23",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_22": {
+    "given": "27850e491992382640408e2f265d1c174683bff902f632bee161e46dbaac6616",
+    "go": {
+      "json": "\"1600-01-01T00:00:00Z\"",
+      "nanos": 6770648073709551616,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_3": {
+    "given": "aa3c170549e9df58827509e996a6768d2a94f0666baa7fb811781943c8ebd632",
+    "go": {
+      "json": "\"2026-01-01T23:59:00Z\"",
+      "nanos": 1767311940000000000,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "time_4": {
+    "given": "b0352b55ec872a68b548a8489a5643c6f4b4423cc22955bb995bcd491fcb0ed0",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_5": {
+    "given": "21f4fd6c54ae622dde6f5a3036d1935077cdb4811811e686cf7dd592e230c2b1",
+    "go": {
+      "json": "\"0001-01-01T00:00:00Z\"",
+      "nanos": -6795364578871345152,
+      "ok": true,
+      "zero": true
+    }
+  },
+  "time_6": {
+    "given": "7066b4d688ed084fba57400454fde7dc6606360d7507b9964bcf16a65c25f082",
+    "go": {
+      "ok": false
+    }
+  },
+  "time_7": {
+    "given": "d536708e6ccf51dd7f047846ae7ff710d5358dcbfb6f07e89d14d333d7bccd02",
+    "go": {
+      "json": "\"0001-01-01T00:00:00Z\"",
+      "nanos": -6795364578871345152,
+      "ok": true,
+      "zero": true
+    }
+  },
+  "time_8": {
+    "given": "68a950749c261e2c472312ec5f481b4eb349119ad4e25073e8cb45ce278134c5",
+    "go": {
+      "json": "\"0001-01-01T00:00:00Z\"",
+      "nanos": -6795364578871345152,
+      "ok": true,
+      "zero": true
+    }
+  },
+  "time_9": {
+    "given": "186153a2183a497f8f4d7699a344c887dfa118d9f2e57815f8fc10077c39a8c0",
+    "go": {
+      "json": null,
+      "nanos": -6826990578871345152,
+      "ok": true,
+      "zero": false
+    }
+  },
+  "traffic": {
+    "given": "b9023454656e3762cfc6845ad42be8884d3e7e011167824fd29dccc5bd74be99",
+    "go": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "node:abcdefghijklmnopqrstuvwxyz",
+      false,
+      false,
+      null,
+      "{\"event\":\"session\",\"node\":\"abcdefgh\",\"toNode\":5,\"fromNode\":7,\"ms\":1500,\"end\":\"client\",\"code\":1000,\"at\":\"2026-01-01T00:00:01Z\"}\n{\"event\":\"session\",\"node\":\"abcdefgh\",\"toNode\":2,\"fromNode\":2,\"ms\":-10,\"end\":\"node\",\"code\":4404,\"at\":\"2026-01-01T00:00:00Z\"}\n{\"event\":\"node\",\"node\":\"abcdefgh\",\"toNode\":13,\"fromNode\":14,\"sessions\":3,\"since\":\"2026-01-01T00:00:01Z\",\"at\":\"2026-01-01T00:00:00Z\"}\n{\"event\":\"relay\",\"toNode\":14,\"fromNode\":15,\"sessions\":4,\"unanswered\":1,\"linesDropped\":2,\"controlOver\":1,\"nodes\":1,\"since\":\"2026-01-01T00:00:01Z\",\"at\":\"2026-01-01T00:00:00Z\",\"entitlementObserve\":{\"admittedUplinks\":0,\"admittedClients\":0,\"admittedTunnels\":0,\"refusedUplinks\":1,\"refusedClients\":0,\"refusedTunnels\":0}}\n{\"event\":\"relay\",\"toNode\":14,\"fromNode\":15,\"sessions\":4,\"unanswered\":1,\"linesDropped\":2,\"controlOver\":1,\"nodes\":1,\"since\":\"2026-01-01T00:00:01Z\",\"at\":\"2026-01-01T00:00:03Z\",\"entitlementObserve\":{\"admittedUplinks\":0,\"admittedClients\":0,\"admittedTunnels\":0,\"refusedUplinks\":1,\"refusedClients\":0,\"refusedTunnels\":0}}\n{\"event\":\"control-over\",\"node\":\"abcdefgh\",\"at\":\"2026-01-01T00:00:03Z\"}\n{\"event\":\"node\",\"node\":\"abcdefgh\",\"toNode\":14,\"fromNode\":15,\"sessions\":4,\"since\":\"2026-01-01T00:00:01Z\",\"at\":\"2026-01-01T00:00:03Z\"}\n{\"event\":\"relay\",\"toNode\":15,\"fromNode\":16,\"sessions\":5,\"unanswered\":1,\"linesDropped\":3,\"controlOver\":2,\"nodes\":1,\"since\":\"2026-01-01T00:00:01Z\",\"at\":\"2026-01-01T00:00:03Z\",\"entitlementObserve\":{\"admittedUplinks\":0,\"admittedClients\":0,\"admittedTunnels\":0,\"refusedUplinks\":1,\"refusedClients\":0,\"refusedTunnels\":0}}\n"
+    ]
+  },
+  "traffic_quiet": {
+    "given": "b7a7bd888e654f1653fb7cb5c666cf7c7595e43f8a48f21970357417a35fb7cb",
+    "go": [
+      null,
+      null,
+      "{\"event\":\"relay\",\"toNode\":1,\"fromNode\":1,\"sessions\":1,\"unanswered\":0,\"linesDropped\":0,\"nodes\":0,\"since\":\"2026-01-01T00:00:00Z\",\"at\":\"2026-01-01T00:00:00Z\"}\n"
+    ]
+  },
+  "ws_ticket": {
+    "given": "8d06b788151ba41b02a5b7c3ca162393d64c88ca38b8d6eab6956aabc28c9517",
+    "go": [
+      {
+        "body": "",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "vary": "Origin"
+        },
+        "status": 204
+      },
+      {
+        "body": "origin not allowed\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "method not allowed\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "allow": "POST, OPTIONS",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 405
+      },
+      {
+        "body": "query parameters not allowed\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "authorization bearer required\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "authorization bearer required\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "invalid relay entitlement\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      },
+      {
+        "body": "relay disabled for entitlement\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "entitlement scope denied\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "proxy relay disabled\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "application/json content-type required\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 415
+      },
+      {
+        "body": "application/json content-type required\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 415
+      },
+      {
+        "body": "bad node id\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "invalid json body\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "proxy relay disabled\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "invalid json body\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "bad node id\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "invalid json body\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 400
+      },
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225630000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      [
+        {
+          "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\"],\"relayAllowed\":true,\"browserWorkspace\":true,\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        true
+      ],
+      [
+        null,
+        4403,
+        "invalid or used ws ticket",
+        true
+      ],
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225630000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      [
+        null,
+        4403,
+        "ws ticket only valid on tunnel",
+        false
+      ],
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225630000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      [
+        null,
+        4403,
+        "ws ticket node mismatch",
+        true
+      ],
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225630000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      [
+        null,
+        4403,
+        "ws ticket origin mismatch",
+        true
+      ],
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225630000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      null,
+      [
+        null,
+        4403,
+        "ws ticket expired",
+        true
+      ],
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225660000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225660000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      {
+        "body": "too many pending ws tickets for account\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 429
+      },
+      [
+        null,
+        4403,
+        "query auth forbidden",
+        false
+      ],
+      [
+        null,
+        4403,
+        "duplicate ws ticket",
+        false
+      ],
+      [
+        {
+          "json": "{\"accountId\":\"acct-1\",\"scopes\":[\"client\"],\"relayAllowed\":true,\"browserWorkspace\":true,\"iat\":1767225600,\"exp\":1767229200}",
+          "kid": "k1"
+        },
+        0,
+        "",
+        true
+      ],
+      null,
+      {
+        "body": "relay entitlement revoked\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://app.trygoat.ai",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 401
+      }
+    ]
+  },
+  "ws_ticket_limits": {
+    "given": "d59a84dd1950fbbeb59f3502bd041af20b74b718dfe13ed2d3c6eaa3cef118a9",
+    "go": [
+      {
+        "body": "entitlement scope denied\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://x.test",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225605000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://x.test",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      },
+      {
+        "body": "too many requests\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://x.test",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "retry-after": "1",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 429
+      },
+      null,
+      {
+        "body": "origin not allowed\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 403
+      },
+      {
+        "body": "{\"ticket\":\"TICKET\",\"expiresAtMs\":1767225606000,\"tunnelPath\":\"/v2/tunnel/abcdefghijklmnopqrstuvwxyz\"}\n",
+        "headers": {
+          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-origin": "https://x.test",
+          "access-control-max-age": "600",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "vary": "Origin"
+        },
+        "status": 200
+      }
+    ]
+  },
+  "ws_ticket_off": {
+    "given": "46a9e7cf4469ef5a09e2ab6370aaa961c5b34fb9ff7d6b67d401b89c67cbddee",
+    "go": [
+      {
+        "body": "not found\n",
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "text/plain; charset=utf-8",
+          "vary": "Origin",
+          "x-content-type-options": "nosniff"
+        },
+        "status": 404
+      }
+    ]
+  }
+}

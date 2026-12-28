@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 /// Answers every request. `--version` prints the fake version. A `damaged` file in the folder makes a
 /// start print it as stderr and exit 1 while the named database is still in place (always, with
-/// `always-damaged`). `notes` is written after the turn/start answer.
+/// `always-damaged`). `notes` is written after the turn/start answer. Every start makes the files that
+/// `logs` lists, readable by everyone, and every turn the one `turn-log` names.
 const FAKE: &str = r#"#!/bin/sh
 DIR='@DIR@'
 if [ "$1" = "--version" ]; then
@@ -38,6 +39,9 @@ if [ -f "$DIR/damaged" ]; then
     cat "$DIR/damaged" >&2
     [ -f "$DIR/damage-is-a-warning" ] || exit 1
   fi
+fi
+if [ -f "$DIR/logs" ]; then
+  while IFS= read -r log; do echo entry > "$log"; chmod 644 "$log"; done < "$DIR/logs"
 fi
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$DIR/stdin"
@@ -55,7 +59,9 @@ while IFS= read -r line; do
   esac
   printf '{"id":%s,"result":%s}\n' "$id" "$r"
   case "$line" in
-    *'"method":"turn/start"'*) [ -f "$DIR/notes" ] && cat "$DIR/notes" ;;
+    *'"method":"turn/start"'*)
+      [ -f "$DIR/turn-log" ] && { log=$(cat "$DIR/turn-log"); echo entry > "$log"; chmod 644 "$log"; }
+      [ -f "$DIR/notes" ] && cat "$DIR/notes" ;;
   esac
 done
 "#;
@@ -369,6 +375,76 @@ async fn a_repair_that_does_not_help_never_loops() {
     assert_eq!(fake.lines("starts").len(), 3);
 }
 
+/// Codex makes its log files readable by everyone. The ones a start makes are for the owner only as soon
+/// as the session is there; files that were there before, and files that are no logs, keep their mode.
+#[tokio::test]
+async fn new_codex_log_files_are_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let fake = Fake::new("0.180.0");
+    let databases = fake.path("databases");
+    std::fs::create_dir(&databases).unwrap();
+    std::fs::create_dir(fake.home().join("log")).unwrap();
+    let config = format!("sqlite_home = \"{}\"\n", databases.display());
+    std::fs::write(fake.home().join("config.toml"), config).unwrap();
+    let earlier = databases.join("logs_1.sqlite");
+    let target = fake.path("target.log");
+    for path in [&earlier, &target] {
+        std::fs::write(path, b"earlier").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    std::os::unix::fs::symlink(&target, fake.home().join("log/linked.log")).unwrap();
+    // File times come from a coarser clock than the start's.
+    // discipline-allow: test-fixed-sleep the earlier files only need a different time, nothing races it
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let logs = [
+        databases.join("logs_2.sqlite"),
+        databases.join("logs_2.sqlite-wal"),
+        databases.join("logs_2.sqlite-shm"),
+        fake.home().join("logs_2.sqlite"),
+        fake.home().join("log/codex-login.log"),
+    ];
+    let other = databases.join("state_5.sqlite");
+    let list: Vec<_> = logs.iter().chain([&other]).collect();
+    let list: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
+    std::fs::write(fake.path("logs"), list).unwrap();
+
+    let handle = fake.start(&[]).await.expect("starts");
+    for log in &logs {
+        assert_eq!(mode(log), 0o600, "{}", log.display());
+    }
+    for kept in [&earlier, &target, &other] {
+        assert_eq!(mode(kept), 0o644, "{}", kept.display());
+    }
+    handle.session.shutdown().await;
+}
+
+/// A log file that Codex makes during a turn is closed while that turn still runs.
+#[tokio::test]
+async fn a_log_file_made_during_a_turn_is_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = Fake::new("0.180.0");
+    let log = fake.home().join("logs_3.sqlite");
+    std::fs::write(fake.path("turn-log"), log.display().to_string()).unwrap();
+    let handle = fake.start(&[]).await.expect("starts");
+    start_a_turn(&handle).await;
+    let mode = || {
+        std::fs::metadata(&log)
+            .map(|m| m.permissions().mode() & 0o777)
+            .ok()
+    };
+    for _ in 0..200 {
+        if mode() == Some(0o600) {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep one step of a bounded wait for the mode to change
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(mode(), Some(0o600));
+    handle.session.shutdown().await;
+}
+
 /// The app-server that reads a bot's skill limits comes first, so it repairs too, but only when
 /// Codex ended before it answered: a later failure says nothing about the database.
 #[tokio::test]
@@ -453,11 +529,7 @@ fn mcp_item(server: &str, id: &str, status: &str) -> Value {
     json!({"item": {"type": "mcpToolCall", "id": id, "server": server, "tool": "build", "arguments": {}, "status": status}})
 }
 
-/// The running rows of one turn whose notifications are `notes`, in order.
-async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
-    let fake = Fake::new("0.180.0");
-    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
-    let mut handle = fake.start(&[]).await.expect("start");
+async fn start_a_turn(handle: &EngineHandle) {
     let started = handle
         .session
         .start_turn(
@@ -478,6 +550,14 @@ async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
         matches!(started, TurnStartResult::Accepted { .. }),
         "{started:?}"
     );
+}
+
+/// The running rows of one turn whose notifications are `notes`, in order.
+async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
+    let fake = Fake::new("0.180.0");
+    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
+    let mut handle = fake.start(&[]).await.expect("start");
+    start_a_turn(&handle).await;
     let mut rows = Vec::new();
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
@@ -601,4 +681,36 @@ async fn live_codex_starts_after_goat_repairs_its_database() {
     let rebuilt = std::fs::read(&db).unwrap();
     assert!(rebuilt.starts_with(b"SQLite format 3"));
     handle.session.shutdown().await;
+}
+
+/// Live: the log database the real CLI makes in an empty home is the owner's only once the thread opened,
+/// and after the stop. No prompt is sent.
+#[tokio::test]
+#[ignore = "needs a Codex CLI (GOAT2_LIVE_CODEX=<path>)"]
+async fn live_codex_logs_are_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let codex = PathBuf::from(std::env::var_os("GOAT2_LIVE_CODEX").expect("GOAT2_LIVE_CODEX"));
+    let fake = Fake::new("unused");
+    let mut spec = fake.spec(&["--auth-credentials-store", "file"]);
+    let target = spec.instance.as_mut().unwrap();
+    target.launch.as_mut().unwrap().binary = Some(codex);
+    let logs = || {
+        let files = std::fs::read_dir(fake.home()).unwrap().flatten();
+        let logs = files.filter(|f| f.file_name().to_string_lossy().starts_with("logs_"));
+        logs.map(|f| {
+            let mode = f.metadata().unwrap().permissions().mode() & 0o777;
+            (f.file_name(), mode)
+        })
+        .collect::<Vec<_>>()
+    };
+    let handle = fake.factory().start(spec).await.expect("start");
+    let open = logs();
+    assert!(!open.is_empty(), "Codex made no log database");
+    assert!(open.iter().all(|(_, mode)| *mode == 0o600), "{open:?}");
+    handle.session.shutdown().await;
+    let stopped = logs();
+    assert!(
+        stopped.iter().all(|(_, mode)| *mode == 0o600),
+        "{stopped:?}"
+    );
 }

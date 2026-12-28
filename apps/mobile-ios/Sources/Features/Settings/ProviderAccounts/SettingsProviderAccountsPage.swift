@@ -179,7 +179,10 @@ struct SettingsProviderAccountsPage: View {
         let selected = selection.accounts.compactMap { candidate in environment.providers.first { $0.instanceID == candidate.instanceID } }
         if applies {
             let highlighted = environment.providers.first { $0.instanceID == selection.highlighted?.instanceID }
-            Text(SettingsProviderAccountsSelection.prompt(foundLabel: highlighted.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) }, requestedLabel: SettingsProviderAccountsSelection.label(driver: driver, instanceID: instanceID), locale: effectiveLocale))
+            Text(SettingsProviderAccountsSelection.prompt(foundLabel: highlighted.map {
+                SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID,
+                    displayName: $0.displayName, accountName: $0.accountName, modelRoute: $0.modelRoute)
+            }, requestedLabel: SettingsProviderAccountsSelection.label(driver: driver, instanceID: instanceID), locale: effectiveLocale))
                 .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
         }
         ForEach(selected) { provider in

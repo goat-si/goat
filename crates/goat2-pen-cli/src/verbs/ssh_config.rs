@@ -50,7 +50,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let code = verbs::ssh_config(
         flags,
         &env,
-        exe_path(),
+        exe_path().map(|p| p.to_string_lossy().into_owned()),
         &|| open_state(ch),
         &mut Io {
             out: &mut out,

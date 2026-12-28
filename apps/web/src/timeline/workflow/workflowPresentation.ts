@@ -3,7 +3,7 @@ import "../../i18n/groups/workflow.ts";
 import { workflowStoppedCount, type WorkflowAgentDisplayState, type WorkflowDisplayStatus, type WorkflowPhaseDisplayState, type WorkflowRunView } from "@goat2/client/runtime/state/workflowRun";
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 import type { WorkflowAgentCounts } from "@goat2/contracts-rs";
-import { formatDuration } from "@goat2/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { localizeDurationText } from "../../durationText.ts";
 import { webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 

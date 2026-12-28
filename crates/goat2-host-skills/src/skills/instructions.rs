@@ -76,7 +76,9 @@ pub(crate) fn resolve_confined_workspace_path(
     workspace_root: &Path,
     path: &Path,
 ) -> Result<(PathBuf, PathBuf), InstructionLoadError> {
-    if workspace_root.as_os_str().is_empty() {
+    if workspace_root.as_os_str().is_empty()
+        || goat2_host_kit::workspace_policy::for_path(workspace_root).untrusted_project
+    {
         return Err(InstructionLoadError::InvalidWorkspaceRoot);
     }
     if path.as_os_str().is_empty() {
@@ -107,7 +109,9 @@ pub(crate) fn resolve_confined_workspace_path(
     if canon_target == canon_root {
         return Err(InstructionLoadError::NotAFile);
     }
-    if !canon_target.starts_with(&canon_root) {
+    if !canon_target.starts_with(&canon_root)
+        || goat2_host_kit::workspace_policy::for_path(&canon_target).untrusted_project
+    {
         return Err(InstructionLoadError::SymlinkEscape);
     }
     Ok((canon_root, canon_target))

@@ -1,5 +1,28 @@
 use super::*;
 
+/// Looking a program up on a share already signs in to its server, so the path alone decides.
+#[test]
+fn a_program_on_a_share_or_a_git_bash_drive_is_refused_by_its_path() {
+    for program in [
+        r"\\127.0.0.1\goat2-no-share\tool.exe",
+        "//127.0.0.1/goat2-no-share/tool.exe",
+        r"\\?\UNC\127.0.0.1\goat2-no-share\tool.exe",
+        "/proc/cygdrive/c/Windows/System32/cmd.exe",
+    ] {
+        let refused = checked_program(Path::new(program)).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                SandboxError::InvalidPath {
+                    field: "program",
+                    ..
+                }
+            ),
+            "{program}: {refused}"
+        );
+    }
+}
+
 /// The check before each start is only worth something if it can fail.
 #[test]
 fn the_check_refuses_when_the_container_gets_through() {

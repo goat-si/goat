@@ -3,7 +3,7 @@
 // pickWorkspaceLinkMatch and workspaceLinkLookupQuery rules.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
-import { workspaceRelativeFilePath } from "../workspaceRelativePath";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import {
   pickWorkspaceLinkMatch,
   WORKSPACE_BASENAME_LOOKUP_LIMIT,

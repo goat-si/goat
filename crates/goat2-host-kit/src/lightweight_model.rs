@@ -27,7 +27,6 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     // The official Antigravity session's current model; never sent to ACP as a model id.
     ("antigravity", "antigravity-default"),
     ("claudeAgent", CLAUDE_TEXT_GENERATION_MODEL),
-    ("cursor", "composer-2"),
     // OmO's text generation keeps the model OmO is configured with.
     ("omo", CONFIGURED_MODEL),
     // mhc, like OmO, keeps the model it is configured with.
@@ -39,7 +38,6 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
 pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("codex", "gpt-6-astra"),
     ("claudeAgent", "claude-opus-5-6"),
-    ("cursor", "auto"),
     ("grok", "grok-build"),
     ("fx", CONFIGURED_MODEL),
     ("muse", CONFIGURED_MODEL),
@@ -47,6 +45,8 @@ pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("pi", CONFIGURED_MODEL),
     ("opencode", "openai/gpt-5"),
     ("antigravity", "antigravity-default"),
+    // goat2-aside-acp `ASIDE_NORMAL_MODEL_ID`: Aside's own default, sent to ACP as is.
+    ("aside", "aside/normal"),
 ];
 
 fn lookup(table: &'static [(&'static str, &'static str)], driver: &str) -> Option<&'static str> {

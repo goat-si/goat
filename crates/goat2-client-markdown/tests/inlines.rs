@@ -184,6 +184,53 @@ fn link_targets_are_classified_after_decoding() {
 }
 
 #[test]
+fn reversed_github_pr_links_keep_their_style_and_open_the_pr() {
+    let url = "https://github.com/goat-si/goat/pull/7598";
+    let doc = format!("병합 **[{url}](#7598)** 완료");
+    let t = para(&doc);
+    assert_eq!(t.text, "병합 #7598 완료");
+    assert_eq!(t.links[0].href, url);
+    assert_eq!(t.links[0].target, LinkTarget::Web { url: url.into() });
+    let run = t.runs.iter().find(|r| r.link == Some(0)).unwrap();
+    assert_eq!(run.style, goat2_client_markdown::STYLE_STRONG);
+    assert_eq!(run.display.utf16_len(), 5);
+    assert_eq!(
+        &doc[run.source.byte_start as usize..run.source.byte_end as usize],
+        "#7598"
+    );
+    let rich = goat2_client_markdown::parse_rich(&doc);
+    let goat2_client_markdown::RichNodeKind::Paragraph { text } = &rich.blocks[0].nodes[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!(text.text, t.text);
+    assert_eq!(text.links, t.links);
+}
+
+#[test]
+fn only_a_matching_github_pr_number_can_replace_an_anchor() {
+    let url = "https://github.com/team-1/repo_name/pull/17";
+    check(&format!("[{url}](#17)"), &format!("[#17]({url})"));
+    for label in [
+        "Section",
+        "https://github.com/team-1/repo_name/pull/18",
+        "https://github.com.example/team/repo/pull/17",
+        "https://github.com/team/../pull/17",
+        "https://github.com/team/repo/issues/17",
+        "https://github.com/team/repo/pull/17/files",
+    ] {
+        let doc = format!("[{label}](#17)");
+        check(&doc, &doc);
+    }
+    check(&format!("![{url}](#17)"), &format!("![{url}](#17)"));
+    assert!(para(&format!("`[{url}](#17)`")).links.is_empty());
+    assert_eq!(
+        para(&format!("[{url}](#17 \"Title\")")).links[0].href,
+        "#17"
+    );
+}
+
+#[test]
 fn link_spans() {
     let doc = "x [ab](u) y";
     let t = para(doc);

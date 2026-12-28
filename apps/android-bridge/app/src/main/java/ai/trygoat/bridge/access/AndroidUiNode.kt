@@ -21,7 +21,10 @@ class AndroidUiNode(val info: AccessibilityNodeInfo) : UiNode {
     override val isDataSensitive: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && info.isAccessibilityDataSensitive
 
-    override fun children(): List<UiNode> = (0 until info.childCount).mapNotNull { info.getChild(it)?.let(::AndroidUiNode) }
+    override fun children(deadline: PassDeadline): List<UiNode> = (0 until info.childCount).mapNotNull {
+        deadline.check()
+        info.getChild(it)?.let(::AndroidUiNode)
+    }
 
     override fun refreshed(): UiNode? = if (info.refresh()) AndroidUiNode(info) else null
 }

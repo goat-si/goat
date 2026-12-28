@@ -46,6 +46,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             fresh_session,
             gate_script,
             gate_timeout_ms,
+            expires_at,
         } => {
             // A binding change moves a routine's runs (and a gate's shell) to another thread's folder
             // and runtime mode, which may be a gated or team routine's: bind and unbind stay local-UI.
@@ -63,6 +64,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && notification_policy.is_none()
                 && bound_thread_id.is_none()
                 && fresh_session.is_none()
+                && expires_at.is_none()
             {
                 PhoneFramePolicy::Scope("orchestration:operate")
             } else {
@@ -84,6 +86,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             fresh_session: _,
             gate_script,
             gate_timeout_ms,
+            expires_at: _,
         } => {
             if gate_script.is_some()
                 || gate_timeout_ms.is_some()

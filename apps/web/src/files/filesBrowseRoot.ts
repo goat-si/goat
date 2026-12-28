@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isAbsoluteWorkspacePath, stripWorkspaceDirectoryPrefix } from "./fileReadError";
+import { isAbsoluteWorkspacePath, stripWorkspaceDirectoryPrefix } from "@goat2/client/workspace-file-read";
 
 /** True when `path` is an absolute POSIX/Windows/UNC path or a `~`-prefixed home path. */
 export function isHostFilePath(path: string): boolean {

@@ -7,13 +7,14 @@ mod codex;
 mod devin;
 mod grok;
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentAccessBasis, CloudAgentCapabilities, CloudAgentControl, CloudAgentLifecycle,
-    CloudAgentProviderIdKnown, CloudAgentRepoAccess, CloudAgentRepoVisibility,
+    CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentRepoAccess, CloudAgentRepoVisibility,
     CloudAgentResourceSample, CloudAgentSpawnRequest,
 };
 use goat2_engine_api::ProviderTarget;
@@ -48,6 +49,7 @@ pub struct DriverCall<'a> {
     pub record: Option<SessionRecord>,
     accounts: &'a dyn CloudAccounts,
     secrets: Mutex<Vec<String>>,
+    models: Mutex<Vec<CloudAgentModel>>,
 }
 
 impl<'a> DriverCall<'a> {
@@ -68,6 +70,7 @@ impl<'a> DriverCall<'a> {
             record: None,
             accounts,
             secrets: Mutex::default(),
+            models: Mutex::default(),
         }
     }
 
@@ -85,6 +88,23 @@ impl<'a> DriverCall<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(value.to_owned());
+    }
+
+    /// Keeps the models the provider's cloud just named for this account, so the overview can offer them. A blank or repeated name is
+    /// left out: clients take the blank one for the provider's own default.
+    pub fn learn_models(&self, mut models: Vec<CloudAgentModel>) {
+        let mut ids = HashSet::new();
+        models.retain(|model| !model.id.trim().is_empty() && ids.insert(model.id.clone()));
+        for model in &mut models {
+            let mut levels = HashSet::new();
+            let new = |level: &String| !level.trim().is_empty() && levels.insert(level.clone());
+            model.efforts.retain(new);
+        }
+        *self.models.lock().unwrap_or_else(PoisonError::into_inner) = models;
+    }
+
+    pub(crate) fn learned_models(&self) -> Vec<CloudAgentModel> {
+        std::mem::take(&mut *self.models.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The program and arguments of the account's agent.
@@ -185,6 +205,15 @@ pub struct SessionUpdate {
     pub stream_position: Option<String>,
 }
 
+/// What this machine knows about the models of one account. Each list is empty when it is not known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownModels {
+    /// What the provider's cloud named when it was last asked about the account ([DriverCall::learn_models]).
+    pub cloud: Vec<CloudAgentModel>,
+    /// What the account's own program lists on this machine.
+    pub program: Vec<CloudAgentModel>,
+}
+
 /// One provider's cloud agents.
 #[async_trait]
 pub trait CloudAgentDriver: Send + Sync + 'static {
@@ -213,6 +242,16 @@ pub trait CloudAgentDriver: Send + Sync + 'static {
     /// What the provider offers this account, where that depends on how the account signs in.
     fn capabilities_of(&self, _target: &ProviderTarget) -> Option<CloudAgentCapabilities> {
         self.capabilities()
+    }
+
+    /// The models a start on this account can name. Empty: the ones of [Self::capabilities]. The target is there for a driver that
+    /// [asks for it](Self::asks_account).
+    fn models_of(
+        &self,
+        _target: Option<&ProviderTarget>,
+        known: KnownModels,
+    ) -> Vec<CloudAgentModel> {
+        known.cloud
     }
 
     /// What to do instead of a message or a stop that this account cannot send.

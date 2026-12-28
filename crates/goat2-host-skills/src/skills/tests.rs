@@ -1008,3 +1008,42 @@ fn a_link_to_a_goat_skill_is_limited_as_that_goat_skill() {
         assert!(only.contains("REPORT_BODY"), "{mention}: {only}");
     }
 }
+
+#[test]
+fn workspace_skill_wins_a_tight_turn_without_reordering_survivors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("work");
+    let skills = GlobalSkills::for_data_dir(tmp.path());
+    write_skill(skills.dir(), "small", "SMALL");
+    write_skill(skills.dir(), "large", &"g".repeat(MAX_SKILL));
+    write_skill(
+        &ws.join(".agents/skills"),
+        "project",
+        &"p".repeat(MAX_SKILL),
+    );
+    write_skill(skills.dir(), "last", "LAST");
+    let roots = discover_skill_roots(tmp.path(), Some(&ws), None, true);
+    let ctx = TurnSkillContext {
+        disabled_global_skills: &[],
+        disabled_built_in_skills: &[],
+        search_roots: &roots,
+        discovered_roots: &[],
+        workspace_boundary: Some(&ws),
+        skill_scope: None,
+    };
+    let text = skills.read_for_turn_with_roots(
+        &[
+            "goat:small".into(),
+            "goat:large".into(),
+            "project".into(),
+            "goat:last".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    let project = text.find("<goat_skill name=\"project\"").unwrap();
+    assert!(text.find("SMALL").unwrap() < project && project < text.find("LAST").unwrap());
+    assert!(!text.contains("<goat_skill name=\"goat:large\""));
+    assert!(text.contains("goat:large"));
+    assert!(text.encode_utf16().count() <= MAX_TOTAL);
+}

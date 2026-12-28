@@ -122,6 +122,7 @@ async fn setup_moved_by(others: &[(&str, &str)], moves: impl FnOnce(&Host)) -> T
             display_name: None,
             config: Default::default(),
             environment: Vec::new(),
+            create_only: false,
             machine: None,
         })
         .await

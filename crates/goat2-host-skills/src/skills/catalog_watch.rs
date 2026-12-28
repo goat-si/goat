@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use notify::event::Flag;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use super::catalog::{Kept, RootKey, real_inside};
+use super::catalog::{Kept, real_inside};
+use super::scan::RootKey;
 
 /// Quiet time after the last change before the roots are read again.
 const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -103,7 +104,7 @@ fn start(
 struct Place {
     key: RootKey,
     /// The root's real folder, and its name in its parent's real folder (another path when the root
-    /// is a link).
+    /// is a link). Below them, the folders that hold skills of their own.
     paths: Vec<PathBuf>,
     /// Where its skill folders really are, when that is elsewhere inside the root.
     folders: Vec<PathBuf>,
@@ -119,6 +120,10 @@ impl Place {
             if !paths.contains(&entry) {
                 paths.push(entry);
             }
+        }
+        if let Some(root) = key.real() {
+            let containers = kept.containers(key);
+            paths.extend(containers.iter().filter_map(|c| real_inside(c, &root)));
         }
         let folders = key.real().map_or_else(Vec::new, |root| {
             let folders = kept.folders(key);
@@ -310,9 +315,21 @@ fn follow(
     let keys = kept.keys();
     let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
     // Roots before skill folders, so the limit costs edits before it costs added skills.
-    for key in &keys {
-        wanted.extend(key.real().filter(|_| may_watch(key)));
-        wanted.extend(parent_of(key).filter(|_| may_watch(key)));
+    for key in keys.iter().filter(|key| may_watch(key)) {
+        let root = key.real();
+        let containers = kept.containers(key).into_iter();
+        let inside = containers.filter_map(|c| real_inside(&c, root.as_deref()?));
+        let found: Vec<PathBuf> = root
+            .clone()
+            .into_iter()
+            .chain(parent_of(key))
+            .chain(inside)
+            .collect();
+        for path in found {
+            if wanted.len() < MAX_WATCHED {
+                wanted.insert(path);
+            }
+        }
     }
     for key in keys.iter().filter(|key| may_watch(key)) {
         if let Some(root) = key.real() {

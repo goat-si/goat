@@ -175,6 +175,10 @@ impl Backend for Session {
         Ok(Some(subagent_detail(messages)))
     }
 
+    async fn stop_subagent(&self, item_id: &str) -> Result<(), EngineError> {
+        self.inner.stop_subagent(item_id).await
+    }
+
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await
     }

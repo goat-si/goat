@@ -175,12 +175,9 @@ mod tests {
             &root.join("second/pi"),
             "[ \"$npm_config_offline$MISE_AUTO_INSTALL\" = true0 ] && echo 1.2.3",
         );
-        // Grok installs an `agent` too, and that one is no Cursor that does not start.
         program(&root.join("home/.grok/bin/grok"), "echo grok 2.0.15");
-        for name in ["grok", "agent"] {
-            let link = root.join("alias").join(name);
-            std::os::unix::fs::symlink(root.join("home/.grok/bin/grok"), link).unwrap();
-        }
+        let link = root.join("alias/grok");
+        std::os::unix::fs::symlink(root.join("home/.grok/bin/grok"), link).unwrap();
         let path =
             std::env::join_paths(["first", "second", "alias"].map(|d| root.join(d))).unwrap();
         // Not this machine's own folders, whose CLIs would be started.
@@ -209,7 +206,6 @@ mod tests {
             ]
         );
         assert_eq!(of("pi"), [copy("second/pi", true, Some("1.2.3"))]);
-        assert!(of("cursor").is_empty(), "{:?}", of("cursor"));
         assert_eq!(of("grok"), [copy("alias/grok", true, Some("2.0.15"))]);
     }
 

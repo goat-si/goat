@@ -1,7 +1,7 @@
 //! Session injection: the host resolves a session's external MCP servers here, and every HTTP
 //! server with an OAuth record is handed to the engine as the gateway instead of the server.
 //!
-//! HTTP-capable engines (Codex, Claude, Cursor, OpenCode, Pi, ...) get
+//! HTTP-capable engines (Codex, Claude, OpenCode, Pi, ...) get
 //! `http://127.0.0.1:<port>/mcp/gateway/<name>` with a gateway bearer. Engines without HTTP MCP
 //! (the ACP family) get the same entry; their driver runs it through `goat2-acp-mcp-bridge`
 //! (`goat2_contracts::is_goat_mcp_gateway_url`). The upstream token never enters the session spec.

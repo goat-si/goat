@@ -90,7 +90,7 @@ pub(crate) fn put_away_message(rpc: &crate::protocol::RpcError) -> Option<&'stat
 }
 
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
-/// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
+/// (`schema/codex-0.180.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
 /// (`modelProviderNotConfigured`) fail closed and never trigger an automatic fork.
 pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> bool {
@@ -151,7 +151,7 @@ pub(crate) fn error_code(info: Option<&Value>) -> Option<String> {
     KNOWN_CODES.contains(&code).then(|| code.to_owned())
 }
 
-fn http_status(info: Option<&Value>) -> Option<u64> {
+pub(crate) fn http_status(info: Option<&Value>) -> Option<u64> {
     let Value::Object(tagged) = info? else {
         return None;
     };
@@ -268,7 +268,11 @@ pub(crate) fn text_reset_at(error: &TurnError, now_ms: i64, zone: &TimeZone) -> 
 /// The class of a failure Codex is still retrying (v1 codexRetryFailureClass, minus rate
 /// limits): a usage limit, a rate limit (a provider error), a refused entitlement, a connection
 /// (HTTP or response stream) or the provider.
-fn class(code: Option<&str>, info: Option<&Value>, message: &str) -> ProviderFailureClass {
+pub(crate) fn class(
+    code: Option<&str>,
+    info: Option<&Value>,
+    message: &str,
+) -> ProviderFailureClass {
     if code == Some("usageLimitExceeded") {
         return ProviderFailureClass::UsageLimit;
     }

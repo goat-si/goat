@@ -14,6 +14,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::antigravity_protocol::bound_text;
+use super::antigravity_workflow;
 use crate::{
     flavor::{SubagentBatch, SubagentUpdate},
     items::ToolState,
@@ -302,7 +303,7 @@ static BRAIN_URI_UUID: LazyLock<Regex> = LazyLock::new(|| {
         .expect("brain uri uuid pattern")
 });
 
-fn trimmed_nonempty(value: Option<&Value>) -> Option<String> {
+pub(super) fn trimmed_nonempty(value: Option<&Value>) -> Option<String> {
     value?
         .as_str()
         .map(str::trim)
@@ -377,7 +378,7 @@ fn conversation_id_from_value(value: &Value) -> Option<String> {
 /// `conversationId` (`agy_acp_server 1.5.20` `invoke_subagent` `rawOutput` object/string or
 /// `content` text blocks). Hyphenated UUIDs are normalized to ASCII lowercase so `by_child` /
 /// `pending_child` lookups match regardless of hex casing.
-fn child_session_id(tool: &ToolState) -> Option<String> {
+pub(super) fn child_session_id(tool: &ToolState) -> Option<String> {
     tool.raw_output
         .as_ref()
         .and_then(conversation_id_from_value)
@@ -426,7 +427,7 @@ pub fn subagent_tool_session(update: &Value) -> Option<String> {
 
 /// v1 `antigravitySwarmAddModel` (AntigravitySwarmProtocol.ts:245-255), plus explicit non-inherit
 /// `Model` passed to `invoke_subagent`.
-fn subagent_model(tool: &ToolState) -> Option<String> {
+pub(super) fn subagent_model(tool: &ToolState) -> Option<String> {
     output_field(tool, "model").or_else(|| {
         let input = tool.raw_input.as_ref()?;
         trimmed_nonempty(input.get("model")).or_else(|| {
@@ -436,7 +437,7 @@ fn subagent_model(tool: &ToolState) -> Option<String> {
 }
 
 /// v1 `antigravitySubagentOutput` (AntigravityProtocol.ts:733-736).
-fn subagent_output(tool: &ToolState) -> Option<String> {
+pub(super) fn subagent_output(tool: &ToolState) -> Option<String> {
     match &tool.raw_output {
         Some(Value::String(s)) if !s.trim().is_empty() => {
             Some(bound_text(s.trim(), TOOL_TEXT_LIMIT))
@@ -504,9 +505,22 @@ pub fn message_recipients(tool: &ToolState) -> Vec<String> {
     .collect()
 }
 
+/// What GOAT does with a native subagent: its permissions name its session ([Shared::on_permission]), its
+/// item carries that session, each change of it is reported, and it can be stopped alone.
+pub(super) fn declare_capabilities(caps: &mut goat2_contracts::ProviderCapabilities) {
+    caps.approvals.approvals_can_originate_from_subagents = true;
+    caps.subagents.supports_subagents = true;
+    caps.subagents.exposes_subagent_thread_ids = true;
+    caps.subagents.emits_subagent_lifecycle = true;
+    caps.subagents.can_close_subagents = true;
+}
+
 /// v1 `extractAntigravitySubagentUpdate` (AntigravityAdapterV2.ts:113-141): native subagent tools
 /// report no child session ids except `swarm` adds, so children stay read-only.
 pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
+    if antigravity_workflow::is_workflow_call(tool) {
+        return Some(antigravity_workflow::workflow_update(tool));
+    }
     if !is_subagent_tool_call(tool) {
         return None;
     }

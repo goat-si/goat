@@ -92,7 +92,6 @@ import type { ModelFavoriteChange } from "./ModelFavoriteChange.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
 import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
-import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
 import type { PreviewFrameCap } from "./PreviewFrameCap.ts";
@@ -105,6 +104,7 @@ import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { ProjectServerAction } from "./ProjectServerAction.ts";
 import type { ProviderAccountEdit } from "./ProviderAccountEdit.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
@@ -384,6 +384,26 @@ keepAwakeDisplay?: boolean,
  */
 artifactStorageLimitGiB?: number,
 /**
+ * Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerIdleMinutes?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxPerProject?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxGlobal?: number,
+/**
+ * Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMemoryCapMiB?: number,
+/**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */
@@ -404,12 +424,6 @@ lanConnections?: boolean,
  * only way to change it.
  */
 directMode?: DirectMode,
-/**
- * Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;
- * null is invalid. A person's setting: this frame from the local UI is the only way to change it, and
- * it takes effect at the host's next start.
- */
-penImpl?: PenImplChoice,
 /**
  * Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
  * and an address that is not canonical are invalid. A person's setting: this frame is the only way to
@@ -1109,6 +1123,11 @@ config?: ProviderConfigPatch,
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
 environment?: Array<ProviderEnvironmentPatch>,
+/**
+ * Only add a new instance: refused with `conflict` / `instance_exists` when the id is taken in any letter
+ * case, where the frame would otherwise change that instance. A host without this field changes it.
+ */
+createOnly?: boolean,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
@@ -1864,7 +1883,29 @@ machine?: MachineRef, } | { "type": "memory_effective_prompt", reqId: string, cl
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
-machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
+machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number,
+/**
+ * When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
+ */
+expiresAt?: string, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null,
+/**
+ * A new end (RFC 3339 with an offset); null removes the end.
+ */
+expiresAt?: string | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+ * that offer a grace period suggest one day (86400).
+ */
+gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string,
+/**
+ * At most 65536 bytes of UTF-8 (the schema below can only count characters).
+ */
+payloadOverride?: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+ * that offer a grace period suggest one day (86400).
+ */
+gracePeriodSeconds?: number, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
 /**
  * The `trustToken` of the `needs_trust` result whose key the person approved.
  */
@@ -1943,7 +1984,7 @@ maxBytes?: number, } | { "type": "cloud_agent", reqId: string, clientRequestId: 
  * The machine that holds the account, when it is another one. It answers with its own accounts and
  * credentials, which never leave it.
  */
-machine?: MachineRef, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+machine?: MachineRef, } | { "type": "project_server_list", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "project_server_logs", reqId: string, clientRequestId: string, serverId: string, } | { "type": "project_server_action", reqId: string, clientRequestId: string, serverId: string, action: ProjectServerAction, } | { "type": "project_server_set_keep_running", reqId: string, clientRequestId: string, serverId: string, keepRunning: boolean, } | { "type": "project_server_stop_all", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */

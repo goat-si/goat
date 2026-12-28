@@ -21,6 +21,7 @@ mod consume;
 mod control;
 #[cfg(test)]
 mod fake;
+mod goal;
 mod mcp;
 #[cfg(test)]
 #[path = "policy_tests.rs"]
@@ -63,9 +64,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{ProviderCapabilities, ProviderInstanceId, ProviderInteractionMode};
+use goat2_contracts::{
+    GoalControlAction, ProviderCapabilities, ProviderInstanceId, ProviderInteractionMode,
+};
 use goat2_engine_api::{
-    EngineError, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
+    EngineError, EngineGoalControlResult, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
     ResolvedExternalMcpServer, RunningProgram, SteerResult, SubagentDetail, TurnStartResult,
 };
 use serde_json::{Value, json};
@@ -475,6 +478,9 @@ impl Session {
         }
         inner.watch_exit(runtime.failure());
         tokio::spawn(inner.clone().consume(runtime));
+        if params.resume.is_some() {
+            inner.refresh_goal();
+        }
         Ok(Self { inner })
     }
 }
@@ -552,6 +558,15 @@ impl Backend for Session {
             }
         };
         Ok(Some(subagent_detail(messages, &texts.0, truncated)))
+    }
+    async fn stop_subagent(&self, item_id: &str) -> Result<(), EngineError> {
+        self.inner.stop_subagent(item_id).await
+    }
+    async fn goal_control(
+        &self,
+        action: GoalControlAction,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        self.inner.goal_control(action).await
     }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await

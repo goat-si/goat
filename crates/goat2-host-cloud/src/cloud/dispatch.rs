@@ -17,6 +17,7 @@ use goat2_contracts::{
     CloudAgentRepoResult, CloudAgentRepoVisibility, CloudAgentRequest, CloudAgentResult,
     CloudAgentSessionState, CloudAgentSpawnRequest, CommandError, ProviderInstanceId,
 };
+use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::account_start::AccountRefusal;
 use goat2_host_ports::api::{Reason, command_error};
 use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
@@ -24,7 +25,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use super::lifecycle::settle_run;
-use super::preflight::{Checked, PreflightCache, SlotKey};
+use super::preflight::{Checked, Mark, PreflightCache, SlotKey};
 use super::record::{MAX_TEXT, SessionRecord, apply, plain_id, time};
 use super::redact::Redactor;
 use super::repos::{self, Repository, Target};
@@ -32,7 +33,7 @@ use super::sessions::{SessionBook, SessionRow};
 use super::turns::Turns;
 use super::urls;
 use crate::drivers::{
-    self, CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo,
+    self, CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
 };
 
 /// The whole request, other accounts included. A call from another machine ends after 30 seconds, dial included.
@@ -49,6 +50,8 @@ struct Way {
     can: Option<CloudAgentCapabilities>,
     /// What to do in place of a step it cannot take.
     instead: Option<&'static str>,
+    /// Only for a driver that asks for it.
+    target: Option<ProviderTarget>,
 }
 
 type Answer<T> = Result<T, CommandError>;
@@ -320,6 +323,7 @@ impl CloudRuntimeDispatch {
                 way.lacks = driver.missing(&target);
                 way.can = driver.capabilities_of(&target).or(way.can);
                 way.instead = driver.instead(&target);
+                way.target = Some(target);
             }
             Err(_) => {
                 way.lacks = Some("cannot be used, because its program or folder is not set up.")
@@ -399,7 +403,19 @@ impl CloudRuntimeDispatch {
                 available: capabilities.is_some(),
                 accounts: accounts
                     .map(|row| {
-                        let way = Self::way(call, driver, &row.instance_id);
+                        let mut way = Self::way(call, driver, &row.instance_id);
+                        if let Some(can) = &mut way.can {
+                            let slot = Self::slot(call, driver, &row.instance_id);
+                            let generation = row.health.credential_generation;
+                            let known = KnownModels {
+                                cloud: self.preflight.models(&slot, generation),
+                                program: call.accounts.models(&row.instance_id),
+                            };
+                            let models = driver.models_of(way.target.as_ref(), known);
+                            if !models.is_empty() {
+                                can.models = models;
+                            }
+                        }
                         CloudAgentAccountAccess {
                             state: match (
                                 row.has_credential && way.lacks.is_none(),
@@ -432,6 +448,36 @@ impl CloudRuntimeDispatch {
         }
     }
 
+    /// The sign-in of an account now.
+    fn generation(call: &CloudCall<'_>, driver: &Driver, account: &str) -> Option<u64> {
+        let rows = call.accounts.accounts(&driver.credential_rule());
+        rows.into_iter()
+            .find(|row| row.instance_id == account)
+            .and_then(|row| row.health.credential_generation)
+    }
+
+    /// To be taken before the account's target, which holds its credential.
+    fn mark(&self, call: &CloudCall<'_>, driver: &Driver, account: &str) -> Mark {
+        let generation = Self::generation(call, driver, account);
+        self.preflight
+            .mark(&Self::slot(call, driver, account), generation)
+    }
+
+    /// Keeps the models the provider named during a call that began at mark. Another sign-in may have others.
+    fn learn(
+        &self,
+        call: &CloudCall<'_>,
+        driver: &Driver,
+        driver_call: &DriverCall<'_>,
+        mark: Mark,
+        redactor: &Redactor,
+    ) {
+        let models = redactor.value(&driver_call.learned_models());
+        let slot = Self::slot(call, driver, &driver_call.account_id);
+        self.preflight
+            .learn(&slot, mark, models.unwrap_or_default());
+    }
+
     /// What one account reaches, from the cache or its provider. Never fails: what is not known is unverified.
     async fn reach(
         &self,
@@ -442,18 +488,14 @@ impl CloudRuntimeDispatch {
         refresh: bool,
         deadline: Instant,
     ) -> Checked {
-        let rule = driver.credential_rule();
-        let generation = || {
-            let rows = call.accounts.accounts(&rule);
-            rows.into_iter()
-                .find(|row| row.instance_id == account)
-                .and_then(|row| row.health.credential_generation)
-        };
+        let generation = || Self::generation(call, driver, account);
         let probe = |asked: Vec<Repository>| async move {
             let wake = CloudWakePolicy::ReadOnlyCached;
+            let mark = self.mark(call, driver, account);
             let driver_call = Self::driver_call(call, driver, account, wake, deadline)?;
             let step = driver.probe_repos(&driver_call, &asked);
             let (result, redactor) = driven(&driver_call, call, step).await;
+            self.learn(call, driver, &driver_call, mark, &redactor);
             if let Err(error) = &result {
                 tracing::warn!(
                     provider = wire(driver.provider()),
@@ -631,6 +673,7 @@ impl CloudRuntimeDispatch {
         }
         let account = self.account(call, driver, input.provider_instance_id.as_ref())?;
         let wake = CloudWakePolicy::AllowWake;
+        let mark = self.mark(call, driver, &account);
         let mut driver_call = Self::driver_call(call, driver, &account, wake, deadline)
             .map_err(|error| driver_error(error, None))?;
         let book = self.book().await?;
@@ -680,6 +723,7 @@ impl CloudRuntimeDispatch {
         });
         let step = driver.spawn(&driver_call, input, &wanted);
         let (result, redactor) = driven(&driver_call, call, step).await;
+        self.learn(call, driver, &driver_call, mark, &redactor);
         let result = result.and_then(|update| {
             let named = update.session_id.as_deref().is_some_and(plain_id);
             // Without its id the session can never be read or stopped from here.

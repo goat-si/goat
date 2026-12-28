@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "Available",
   "providers.account.creditsUnlimited": "Unlimited",
   "providers.account.default": "Default",
+  "providers.account.delete": "Delete",
+  "providers.account.deleteAria": "Delete {account}",
   "providers.account.deleteNote": "Delete removes the account and the private folder GOAT made for it on this machine.",
   "providers.account.extraCredits": "Extra credits: {amount}",
   "providers.account.hereOnly": "Only here: {account}",

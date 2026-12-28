@@ -36,10 +36,12 @@ const RULE: CloudAccountRule = CloudAccountRule {
 const AGENT: &str = "antigravity-preview-09-2026";
 const REVISION: &str = "2026-05-20";
 const API: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
-/// The models the agent documents, its default first.
-const MODELS: [(&str, &str); 5] = [
+/// The models the agent documents, its default first. Its documentation says that thinking_level is answered with an error, so they
+/// have no effort levels.
+const MODELS: [(&str, &str); 6] = [
     ("gemini-4-hydrogen", "Gemini Hydrogen"),
     ("gemini-4-carbon", "Gemini Carbon"),
+    ("gemini-4-neon", "Gemini Neon"),
     ("gemini-3.8-flash", "Gemini 3.8 Flash"),
     ("gemini-3.6-flash", "Gemini 3.6 Flash"),
     ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),

@@ -252,7 +252,7 @@ pub(super) fn core_command(
 ) -> tokio::process::Command {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     // No console window for hc or systemd-run (Windows).
-    match placement {
+    let mut command = match placement {
         CorePlacement::Here => {
             let mut command = tokio::process::Command::new(program);
             command.no_console_window();
@@ -293,7 +293,11 @@ pub(super) fn core_command(
                 .args(["server", action]);
             command
         }
-    }
+    };
+    // The embedded VT does not implement VTE quirks. Per-terminal overrides
+    // arrive later in terminal.run, after the core inherits this environment.
+    command.env_remove("VTE_VERSION");
+    command
 }
 
 async fn run_core_command_in(

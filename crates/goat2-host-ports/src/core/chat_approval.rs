@@ -282,6 +282,7 @@ pub fn ineligible_reason(
         match token_classification(&token) {
             ExternalSendClassification::PermanentEmailDeletion
             | ExternalSendClassification::GmailDraftToSend
+            | ExternalSendClassification::CreditSpendConfirmation
             | ExternalSendClassification::HighRiskOneShot => {
                 return Some("this action needs a tap");
             }

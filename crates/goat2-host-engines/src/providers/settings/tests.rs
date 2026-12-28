@@ -171,6 +171,35 @@ fn acp_registry_settings_accept_local_presets_and_validate_fields() {
 }
 
 #[test]
+fn acp_registry_settings_carry_fallback_models_and_the_desktop_choice() {
+    let apply = |key: &str, value: &str| {
+        let patch = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
+        apply_config(
+            "acpRegistry",
+            false,
+            &BTreeMap::new(),
+            &ProviderConfigPatch(patch),
+        )
+    };
+    let mut config = apply(REFUSAL_FALLBACK_MODELS, " model-a , vendor/model-b,").unwrap();
+    assert_eq!(config[REFUSAL_FALLBACK_MODELS], "model-a,vendor/model-b");
+    assert!(apply(REFUSAL_FALLBACK_MODELS, "a,b,c,d,e,f").is_err());
+    assert!(apply(REFUSAL_FALLBACK_MODELS, "model a").is_err());
+    assert!(apply(COMPUTER_USE_ARBITRATION, "sometimes").is_err());
+    config.extend(apply(COMPUTER_USE_ARBITRATION, "deny").unwrap());
+
+    let settings = crate::engine::acp::registry_agent_settings_from_config(Some("devin"), &config);
+    assert_eq!(
+        settings.refusal_fallback_models,
+        ["model-a", "vendor/model-b"]
+    );
+    assert_eq!(
+        settings.computer_use_arbitration,
+        goat2_engine_acp::computer_use::ComputerUseArbitration::Deny
+    );
+}
+
+#[test]
 fn claude_auto_compact_window_validates_range_and_format() {
     let patch = |value: Option<&str>| {
         ProviderConfigPatch(BTreeMap::from([(
@@ -337,8 +366,81 @@ fn opencode_server_settings_validate_without_echoing_values() {
 
     assert!(is_secret_config_key("opencode", SERVER_PASSWORD));
     assert!(is_secret_config_key("antigravity", API_KEY));
+    assert!(is_secret_config_key("aside", ASIDE_API_TOKEN));
+    assert!(!is_secret_config_key("aside", ASIDE_API_URL));
     assert!(!is_secret_config_key("opencode", SERVER_URL));
     assert!(!is_secret_config_key("codex", SERVER_PASSWORD));
+
+    let aside_applied = apply_config(
+        "aside",
+        true,
+        &BTreeMap::new(),
+        &patch(&[
+            (ASIDE_API_TOKEN, Some("aside_tok_12345678")),
+            (ASIDE_API_URL, Some("https://api.aside.com")),
+            (ASIDE_ACCOUNT, Some("u0")),
+            (ASIDE_PROFILE, Some("work")),
+            (ASIDE_HOST, Some("local")),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        aside_applied.get(ASIDE_API_TOKEN).map(String::as_str),
+        Some("aside_tok_12345678")
+    );
+    assert_eq!(
+        aside_applied.get(ASIDE_API_URL).map(String::as_str),
+        Some("https://api.aside.com")
+    );
+    assert!(
+        apply_config(
+            "aside",
+            true,
+            &BTreeMap::new(),
+            &patch(&[(ASIDE_API_URL, Some("https://user:pass@api.aside.com"))]),
+        )
+        .is_err()
+    );
+
+    // planned_target keeps ASIDE_API_TOKEN out of LaunchSpec.env and passes it via server_password.
+    let instance = crate::providers::ProviderInstance {
+        instance_id: "aside".into(),
+        driver: "aside".into(),
+        display_name: None,
+        enabled: true,
+        auto_enabled: Some(true),
+        acp_agent_id: None,
+        own_data_home: false,
+        config: BTreeMap::from([
+            (ASIDE_API_URL.into(), "https://api.aside.com".into()),
+            (ASIDE_ACCOUNT.into(), "u0".into()),
+            (ASIDE_PROFILE.into(), "work".into()),
+            (ASIDE_HOST.into(), "local".into()),
+        ]),
+        secret_config: vec![ASIDE_API_TOKEN.into()],
+        environment: Vec::new(),
+        sign_in_environment: Vec::new(),
+    };
+    let secrets = BTreeMap::from([(
+        format!("{SECRET_CONFIG_PREFIX}{ASIDE_API_TOKEN}"),
+        "aside_tok_secret_123456".into(),
+    )]);
+    let target = crate::providers::launch::planned_target(
+        Path::new("/tmp/homes"),
+        &instance,
+        Some(&secrets),
+    )
+    .unwrap();
+    assert_eq!(
+        target.server_password.as_deref(),
+        Some("aside_tok_secret_123456")
+    );
+    assert_eq!(target.server_url.as_deref(), Some("https://api.aside.com"));
+    let env = &target.launch.as_ref().unwrap().env;
+    assert!(!env.contains_key("ASIDE_API_TOKEN"));
+    assert_eq!(env.get("ASIDE_ACCOUNT").map(String::as_str), Some("u0"));
+    assert_eq!(env.get("ASIDE_PROFILE").map(String::as_str), Some("work"));
+    assert_eq!(env.get("ASIDE_HOST").map(String::as_str), Some("local"));
 
     for valid_url in [
         "http://127.0.0.1:4096",

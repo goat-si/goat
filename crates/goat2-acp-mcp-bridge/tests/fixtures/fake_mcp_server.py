@@ -5,7 +5,8 @@ Appends "start <pid>" to $FAKE_MCP_DIR/starts on start and writes its pid to $FA
 With FAKE_MCP_GRANDCHILD=1 it also starts a long sleep child and writes that pid to $FAKE_MCP_DIR/grandchild.
 FAKE_MCP_SILENT=1 never answers initialize; FAKE_MCP_CAPS=alt answers with other capabilities.
 Tools: echo (answers at once), sleep {ms} (answers after ms, on a thread), crash (exits 3),
-ask (asks the client roots/list, answers with the reply).
+ask (asks the client roots/list, answers with the reply), args (answers with the arguments it got).
+FAKE_MCP_TOOLS=<JSON list> replaces the listed tools.
 """
 import json
 import os
@@ -47,6 +48,9 @@ if MANY:
         "description": "Does thing %d. " % n + "Many more words about it. " * 20,
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "d" * 200}}, "required": ["id"]},
     } for n in range(MANY)]}
+if os.environ.get("FAKE_MCP_TOOLS"):
+    TOOLS = {"tools": json.loads(os.environ["FAKE_MCP_TOOLS"])}
+    PAGE = PAGE if os.environ.get("FAKE_MCP_PAGE") else len(TOOLS["tools"])
 
 
 def tool_page(params):
@@ -70,6 +74,8 @@ def call(req):
         threading.Thread(target=later, daemon=True).start()
     elif name == "crash":
         os._exit(3)
+    elif name == "args":
+        write({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps(params.get("arguments"))}]}})
     elif name == "ask":
         pending[7] = req["id"]
         write({"jsonrpc": "2.0", "id": 7, "method": "roots/list", "params": {}})
