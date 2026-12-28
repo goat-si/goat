@@ -57,7 +57,33 @@ instead of the thread. Different threads often use the same short key, and would
 
 ## Verification Proofs
 
-@@PROOFS@@
+Run on macOS on `c01b342b32`, the last commit that changes code, unless a line says otherwise.
+
+| Check | Result |
+|---|---|
+| `cargo test --locked --no-fail-fast -p goat2-contracts -p goat2-host-ports -p goat2-host-mcp -p goat2-host-engines` | 2976 passed, 0 failed, 1 ignored |
+| `cargo test --locked -p goat2-host --test mcp_aside_thread_bridge` | 8 passed |
+| `goat2-host` tests `account_health`, `artifacts_mcp`, `board_mcp`, `plan_children`, `mcp_client_tokens`, `provider_accounts_mcp` and the bridge test | 66 passed |
+| `cargo test --no-fail-fast` of `goat2-host-core`, `goat2-host-mcp-dispatch`, `goat2-host-control-runtime`, `goat2-host-mcp-catalog`, `goat2-host-api` | 1820 passed, 2 failed, 4 ignored (below) |
+| `cargo clippy --locked --all-targets ... -D warnings` for the nine crates above and `goat2-host` | exit 0 |
+| `cargo fmt --all -- --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`, `pnpm check:ratchets` | exit 0, 0 findings, no ratchet over its ceiling |
+| `pnpm --filter @goat2/web typecheck`, `pnpm check:i18n`, `AsideDetailsFields.test.tsx` (10 tests), on `0fb1847348` | exit 0 |
+| `crates/goat2-host-core/src` net lines, `.dSYM` bundles | -1, 0 |
+
+Failures seen, and why they are not from this change:
+
+- `thread_groups::tests::force_stop_answers_when_the_engine_never_stops` fails now and then. Run alone five times it failed
+  once here and once on the base `5720c5a7152`.
+- `tui_tests::claude_tui_hands_off_a_private_instance_and_releases_it_on_exit` failed with `TMPDIR` under the home folder and
+  passes with the default one.
+- With the default macOS `TMPDIR` (`/var/folders`), 27 tests of these crates and 4 of `goat2-host` fail, because projects refuse a
+  workspace root under `/var`. They pass with `TMPDIR` in the scratch folder, which the two wider runs above used.
+- `stdio_pool::tests::timed_out_request_...` (an 80 ms limit) failed once on a loaded machine, then passed in the full run
+  and five times alone.
+
+NOT RUN: a real Aside turn against a packaged app. The tests use a fake Aside engine and real HTTP.
+NOT RUN: the full workspace suite, Linux and Windows.
+NOT RUN: the independent review of the finished code. The coordinator runs it on the pushed head.
 
 ## Open Gaps
 
