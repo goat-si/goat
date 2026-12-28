@@ -33,7 +33,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.inbox.HumanApprovalCardSection
+import si.goat.mobile.features.bots.chat.GoatBotApprovalCard
+import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
+import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 
 /**
  * Headless Compose + Robolectric render proofs for Settings -> Agent approvals and `human_approval/1` cards
@@ -142,21 +146,36 @@ class AgentApprovalsHeadlessRenderTest {
                     )
                 },
                 "human-approval-card" to {
+                    val fullEntry = GoatBotEntry.Approval(
+                        id = "req-human-1",
+                        createdAtMillis = fixedNow,
+                        request = GoatBotApprovalRequest(
+                            requestId = "req-human-1",
+                            kind = GoatBotApprovalKind.COMMAND,
+                            // Deliberately untrusted root text differing from actionSummary: must never appear as the bold card title.
+                            appName = "SPOOFED UNTRUSTED ROOT TITLE",
+                            detail = "SPOOFED UNTRUSTED ROOT DETAIL",
+                            reason = "SPOOFED UNTRUSTED ROOT REASON",
+                            options = listOf(
+                                GoatBotApprovalOption("accept", "Allow once", true),
+                                GoatBotApprovalOption("decline", "Decline", false),
+                            ),
+                            requiresBiometric = false,
+                            humanApproval = sampleHumanApprovalCard(),
+                        ),
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        ApprovalsSectionCard {
-                            Text(
-                                text = "Approval needed",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = GoatTheme.colors.warning,
-                            )
-                            HumanApprovalCardSection(sampleHumanApprovalCard())
-                        }
+                        GoatBotApprovalCard(
+                            entry = fullEntry,
+                            respondingApprovalId = null,
+                            closed = false,
+                            onRespond = {},
+                        )
                     }
                 },
             ),

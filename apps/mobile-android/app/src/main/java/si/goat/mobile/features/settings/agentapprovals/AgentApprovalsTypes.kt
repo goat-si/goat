@@ -122,6 +122,8 @@ data class StandingPermissionView(
     val canRevoke: Boolean = true,
     /** Key matching `SettingsConnectorGrant.key` for live host revocation. */
     val localGrantKey: String = grantId,
+    /** Host environment id that owns this displayed permission (prevents revoking another machine on failover). */
+    val environmentId: String? = null,
 )
 
 data class AgentApprovalsProjection(

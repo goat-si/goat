@@ -68,7 +68,7 @@ internal fun SettingsAgentApprovalsScreen(
     val botNames = remember(snapshot.goatBot) {
         SettingsGoatBotLogic.activeBots(snapshot.goatBot).associate { it.id to it.name }
     }
-    val standing = remember(snapshot.connectorGrants, connectorNames, botNames) {
+    val standing = remember(snapshot.connectorGrants, snapshot.connectorsEnvironmentId, connectorNames, botNames) {
         snapshot.connectorGrants.map { grant ->
             val app = connectorNames[grant.connectorId] ?: grant.connectorId
             val botName = grant.botId?.let { botNames[it] ?: it }
@@ -97,6 +97,7 @@ internal fun SettingsAgentApprovalsScreen(
                 },
                 canRevoke = true,
                 localGrantKey = grant.key,
+                environmentId = snapshot.connectorsEnvironmentId,
             )
         }
     }
@@ -115,7 +116,7 @@ internal fun SettingsAgentApprovalsScreen(
             ),
             scope = scope,
             onRevokeLease = onRevokeLease,
-            onRevokeStanding = { perm -> viewModel.revokeConnectorGrantResult(perm.localGrantKey) },
+            onRevokeStanding = { perm -> viewModel.revokeConnectorGrantResult(perm.localGrantKey, perm.environmentId) },
             onUndoReceipt = onUndoReceipt,
         )
     }

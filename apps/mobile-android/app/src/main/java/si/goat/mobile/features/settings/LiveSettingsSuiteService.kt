@@ -342,6 +342,15 @@ internal class LiveSettingsSuiteService(
         pendingWebSessionRevokeNotice = root.optBoolean("pendingRevokeAll", false) || (pendingIds != null && pendingIds.length() > 0)
     }
 
+    override suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> {
+        val target = environmentId?.takeIf { it.isNotBlank() }
+            ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        if (!runtime.isConnected(target) || isRelayedImpl(target) || targetEnvironmentId() != target) {
+            return M4CResult.Failure(M4CServiceError.Offline("The computer for this approval is offline or changed."))
+        }
+        return applyConnectorGrantRevokeImpl(target, grantKey)
+    }
+
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId().let { if (mutation.isAboutBotPageBots) botPageEnvironmentImpl(it) else it }
         val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }

@@ -80,6 +80,15 @@ object GoatBotApprovalOptions {
         presentation(request).fallbackOptions
 
     fun presentation(request: GoatBotApprovalRequest): GoatBotApprovalPresentation {
+        if (request.humanApproval != null) {
+            // Never place untrusted root appName/detail/reason into the bold title of a structured human_approval/1 card.
+            val options = if (singleCall.containsMatchIn("${request.detail} ${request.reason}")) singleOptions else defaultOptions
+            return GoatBotApprovalPresentation(
+                badge = "Approval needed",
+                title = request.kind.title,
+                fallbackOptions = options,
+            )
+        }
         val named = request.appName.trim().ifEmpty { synthesizedName(request.kind) }
         val combined = "$named ${request.detail} ${request.reason}"
         val cua = request.requestId.startsWith("cua_")

@@ -223,7 +223,17 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Loc
     let combined = "\(appName) \(approval.detail ?? "") \(approval.reason ?? "")"
 
     let base: (badge: String, title: String, symbol: String, fallback: [GoatBotApprovalOption])
-    if appName == "Sign in" {
+    if approval.humanApproval != nil {
+        // Structured human_approval/1 cards always use a fixed localized title, never untrusted root text.
+        base = (
+            BotL10n.chatApprovalNeeded(locale),
+            approval.requestKind.localizedTitle(locale: locale),
+            "exclamationmark.shield",
+            goatBotMatches(goatBotSingleCallTextPattern, combined)
+                ? GoatBotApprovalFallbackOptions.singleCall(locale)
+                : GoatBotApprovalFallbackOptions.standard(locale)
+        )
+    } else if appName == "Sign in" {
         base = (
             BotL10n.chatSignInRequired(locale), BotL10n.chatSignIn(locale),
             "person.crop.circle", GoatBotApprovalFallbackOptions.signIn(locale)

@@ -10,6 +10,10 @@ struct AgentApprovalsText {
         GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
+    private func ctxCopy(_ en: GoatL10nSourceText) -> String {
+        GoatL10n.sourceTextInContext("agentApprovals", en, locale: locale)
+    }
+
     var title: String { copy("Agent approvals", ko: "에이전트 승인") }
     var description: String {
         copy(
@@ -19,7 +23,7 @@ struct AgentApprovalsText {
     }
     var openInbox: String { copy("Open Inbox", ko: "대기함 열기") }
     var leasesTitle: String { copy("Approved for a limited time", ko: "일정 시간 동안 승인됨") }
-    var standingTitle: String { copy("Always allowed", ko: "항상 허용됨") }
+    var standingTitle: String { ctxCopy("Always allowed") }
     var standingDescription: String {
         copy(
             "These actions of connected apps run without asking you. They stay allowed until you revoke them.",
@@ -43,8 +47,8 @@ struct AgentApprovalsText {
             ko: "연결된 앱의 요청을 항상 허용하면 여기에 표시됩니다. 도구별 규칙은 커넥터에 있습니다."
         )
     }
-    var revoke: String { copy("Revoke", ko: "철회") }
-    var revoking: String { copy("Revoking…", ko: "철회 중…") }
+    var revoke: String { ctxCopy("Revoke") }
+    var revoking: String { ctxCopy("Revoking…") }
     var revokeFailed: String {
         copy(
             "This could not be revoked and may still be active. Try again.",
@@ -53,7 +57,7 @@ struct AgentApprovalsText {
     }
     var undo: String { copy("Undo", ko: "실행 취소") }
     var undoing: String { copy("Undoing…", ko: "실행 취소 중…") }
-    var details: String { copy("Details", ko: "자세히") }
+    var details: String { ctxCopy("Details") }
     var leaseID: String { copy("Approval ID", ko: "승인 ID") }
     var planHash: String { copy("Plan hash", ko: "계획 해시") }
     var unverified: String {

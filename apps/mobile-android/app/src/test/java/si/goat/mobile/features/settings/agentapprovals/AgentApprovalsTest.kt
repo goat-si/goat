@@ -18,8 +18,26 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
+import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
+import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
+import si.goat.mobile.features.bots.chat.GoatBotApprovalOptions
+import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
+import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
+import si.goat.mobile.features.threads.InlineApprovalPayload
+import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.joinedRequest
+import si.goat.mobile.features.threads.openedApproval
+import si.goat.mobile.features.threads.withItem
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
 import si.goat.mobile.features.settings.SettingsHostSection
@@ -267,8 +285,8 @@ class AgentApprovalsTest {
             val delegate = PreviewSettingsSuiteService()
             val fakeService = object : SettingsSuiteService by delegate {
                 override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> = M4CResult.Success(base)
-                override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
-                    if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX + "g1") {
+                override suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> {
+                    if (grantKey == "g1") {
                         revokeCalls++
                         return if (revokeCalls == 1) firstGate.await() else secondGate.await()
                     }
@@ -392,6 +410,186 @@ class AgentApprovalsTest {
         val row = projected!!.standing.single()
         assertEquals(rustId, row.grantId)
         assertEquals("bot-1/gmail/me@example.com/search_mail", row.localGrantKey)
+    }
+
+    @Test
+    fun humanApprovalOneTapSubmitsWithoutBiometricAndStillRechecksLatestRequest() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val card = HumanApprovalCardView(
+                actionSummary = "Restart goat2-host on mac-studio",
+                targetHost = "mac-studio",
+                scope = "control.restart",
+                riskClass = ApprovalRiskClass.R4,
+                riskTone = "danger",
+            )
+            // Even when requiresBiometric defaults to true and the device has NO biometric enrolled,
+            // human_approval/1 submits on 1 tap without calling biometricAuthorizer.
+            val req = GoatBotApprovalRequest(
+                requestId = "req-ha-1",
+                kind = GoatBotApprovalKind.COMMAND,
+                appName = "Untrusted spoofed title",
+                detail = "Untrusted spoofed detail",
+                reason = "Untrusted spoofed reason",
+                options = listOf(
+                    GoatBotApprovalOption("accept", "Allow once", true),
+                    GoatBotApprovalOption("decline", "Decline", false),
+                ),
+                requiresBiometric = true,
+                humanApproval = card,
+            )
+            val snap = GoatBotFullSnapshot(
+                botName = "GOAT",
+                machineName = "Studio",
+                isOnline = true,
+                entries = listOf(GoatBotEntry.Approval("req-ha-1", now, req)),
+                routines = emptyList(),
+            )
+            var biometricCalls = 0
+            val failingBiometric = object : M4CBiometricAuthorizer {
+                override suspend fun authorize(reason: String): M4CBiometricOutcome {
+                    biometricCalls++
+                    return M4CBiometricOutcome.Unavailable("No biometrics enrolled")
+                }
+            }
+            var readResponse: M4CResult<GoatBotApprovalRequest?> = M4CResult.Success(req)
+            var respondCalls = 0
+            var readCalls = 0
+            val delegate = UnconfiguredGoatBotFullService()
+            val fakeBotService = object : GoatBotFullService by delegate {
+                override suspend fun loadSnapshot() = M4CResult.Success(snap)
+                override suspend fun readApproval(requestId: String): M4CResult<GoatBotApprovalRequest?> {
+                    readCalls++
+                    return readResponse
+                }
+                override suspend fun respondToApproval(requestId: String, optionId: String): M4CResult<GoatBotFullSnapshot> {
+                    respondCalls++
+                    return M4CResult.Success(snap)
+                }
+            }
+
+            val vm = GoatBotFullViewModel(service = fakeBotService, biometricAuthorizer = failingBiometric)
+            vm.load()
+
+            // (a) Unchanged request: 1-tap submits once without biometric prompt.
+            vm.respondToApproval("req-ha-1", "accept")
+            assertEquals("Biometric prompt must never run for human_approval/1", 0, biometricCalls)
+            assertEquals("Latest-request re-check must run before submit", 1, readCalls)
+            assertEquals(1, respondCalls)
+
+            // (b1) Changed request: refuses to submit.
+            readResponse = M4CResult.Success(req.copy(humanApproval = card.copy(actionSummary = "Mutated action")))
+            vm.respondToApproval("req-ha-1", "accept")
+            assertEquals(0, biometricCalls)
+            assertEquals(2, readCalls)
+            assertEquals("Changed request must NOT submit", 1, respondCalls)
+            assertNotNull(vm.uiState.value.actionErrorMessage)
+
+            // (b2) Closed request (null): refuses to submit.
+            readResponse = M4CResult.Success(null)
+            vm.respondToApproval("req-ha-1", "accept")
+            assertEquals(0, biometricCalls)
+            assertEquals(3, readCalls)
+            assertEquals("Closed request must NOT submit", 1, respondCalls)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun humanApprovalCardNeverUsesUntrustedRootSummaryAsBotCardTitle() {
+        val card = HumanApprovalCardView(
+            actionSummary = "Restart goat2-host",
+            targetHost = "mac-studio",
+            riskClass = ApprovalRiskClass.R4,
+        )
+        val pending = PendingApproval(
+            requestId = "req-title-1",
+            kind = ProviderRequestKind.COMMAND,
+            appName = "SPOOFED ROOT APP NAME",
+            detail = "SPOOFED ROOT DETAIL",
+            reason = "SPOOFED ROOT REASON",
+            humanApproval = card,
+        )
+        val mapped = LiveGoatBotFullSupport.mapApprovalPayload(
+            InlineApprovalPayload(
+                approvalId = "req-title-1",
+                requestKind = "command",
+                title = "SPOOFED PAYLOAD TITLE",
+                command = "SPOOFED COMMAND",
+                riskLabel = "High",
+                reason = "SPOOFED REASON",
+                request = pending,
+            ),
+        )
+        assertFalse("human_approval/1 must not require biometric", mapped.requiresBiometric)
+        assertEquals("", mapped.appName)
+        assertEquals("Run a command", mapped.presentation.title)
+        assertFalse(mapped.presentation.title.contains("SPOOFED"))
+
+        // Even if constructed directly with an untrusted appName, presentation keeps the fixed kind title.
+        val direct = GoatBotApprovalRequest(
+            requestId = "req-title-2",
+            kind = GoatBotApprovalKind.APP_PERMISSION,
+            appName = "SPOOFED DIRECT TITLE",
+            detail = "SPOOFED DIRECT DETAIL",
+            humanApproval = card,
+        )
+        assertEquals("App permission", GoatBotApprovalOptions.presentation(direct).title)
+    }
+
+    @Test
+    fun approvalTextPreservesRootHumanApprovalWithItemAndInBothMergeOrders() {
+        val wire = JSONObject(
+            """
+            {
+              "kind": "approval",
+              "itemId": "item-1",
+              "summary": "Untrusted summary",
+              "humanApproval": {
+                "schema": "human_approval/1",
+                "actionSummary": "Apply fleet update",
+                "targetHost": "mac-studio",
+                "riskClass": "R3"
+              },
+              "item": {
+                "prompt": "Run update script",
+                "reason": "Scheduled"
+              }
+            }
+            """.trimIndent(),
+        )
+        val opened = wire.openedApproval("req-merge-1")
+        assertNotNull("Root humanApproval must survive even when item is present", opened.humanApproval)
+        assertEquals("Apply fleet update", opened.humanApproval!!.actionSummary)
+
+        val openedOnly = PendingApproval(
+            requestId = "req-merge-2",
+            kind = ProviderRequestKind.COMMAND,
+            detail = "Untrusted summary",
+            isItemMissing = true,
+            humanApproval = opened.humanApproval,
+        )
+        val itemOnly = PendingApproval(
+            requestId = "req-merge-2",
+            kind = ProviderRequestKind.COMMAND,
+            detail = "Run update script",
+            isItemMissing = false,
+            humanApproval = null,
+        )
+        assertEquals("Apply fleet update", openedOnly.withItem(itemOnly).humanApproval?.actionSummary)
+
+        val openedPayload = InlineApprovalPayload(
+            approvalId = "req-merge-2", requestKind = "command", title = "", command = "", riskLabel = "",
+            itemId = "item-2", request = openedOnly,
+        )
+        val itemPayload = InlineApprovalPayload(
+            approvalId = "req-merge-2", requestKind = "command", title = "", command = "", riskLabel = "",
+            itemId = "item-2", request = itemOnly,
+        )
+        assertEquals("Apply fleet update", openedPayload.joinedRequest(itemPayload)?.humanApproval?.actionSummary)
+        assertEquals("Apply fleet update", itemPayload.joinedRequest(openedPayload)?.humanApproval?.actionSummary)
     }
 
     private fun projectFixtureInput(input: JSONObject): AgentApprovalsProjection {

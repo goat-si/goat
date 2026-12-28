@@ -227,5 +227,33 @@ final class AgentApprovalsTests: XCTestCase {
             XCTAssertNotEqual(loc.unknownHint("Studio"), en.unknownHint("Studio"), "unknownHint in \(code)")
             XCTAssertNotEqual(loc.showAll(7), en.showAll(7), "showAll in \(code)")
         }
+        let ko = AgentApprovalsText(locale: Locale(identifier: "ko"))
+        XCTAssertEqual(ko.revoke, "철회")
+        XCTAssertEqual(ko.revoking, "철회 중…")
+        XCTAssertEqual(ko.standingTitle, "항상 허용됨")
+        XCTAssertEqual(ko.details, "자세히")
+    }
+
+    func testStructuredHumanApprovalNeverUsesUntrustedSummaryAsBotCardTitle() {
+        let card = HumanApprovalCardView(
+            actionSummary: "Restart goat2-host on mac-studio",
+            targetHost: "mac-studio",
+            scope: "control.restart",
+            riskClass: .r4,
+            riskTone: "danger"
+        )
+        let approval = GoatBotApproval(
+            requestID: "req-ha-ios-1",
+            threadTitle: "",
+            requestKind: .command,
+            appName: "SPOOFED UNTRUSTED APP NAME",
+            detail: "SPOOFED UNTRUSTED DETAIL",
+            reason: "SPOOFED UNTRUSTED REASON",
+            humanApproval: card
+        )
+        let presentation = goatBotApprovalPresentation(approval, locale: Locale(identifier: "en"))
+        XCTAssertEqual(presentation.title, GoatBotApprovalRequestKind.command.localizedTitle(locale: Locale(identifier: "en")))
+        XCTAssertFalse(presentation.title.contains("SPOOFED"))
+        XCTAssertFalse(approval.localizedHeading(locale: Locale(identifier: "en")).contains("SPOOFED"))
     }
 }

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">エージェントの承認</string>
+    <string name="agent_approvals_description">回答を待っているリクエストと、連携アプリで常に許可している操作です。</string>
+    <string name="agent_approvals_waiting">回答待ちのリクエスト: %1$d 件</string>
+    <string name="agent_approvals_open_inbox">受信トレイを開く</string>
+    <string name="agent_approvals_leases_title">期間限定で承認済み</string>
+    <string name="agent_approvals_standing_title">常に許可</string>
+    <string name="agent_approvals_standing_description">連携アプリのこれらの操作は確認なしで実行されます。取り消すまで許可されたままです。</string>
+    <string name="agent_approvals_remote_note">これらの操作はそのコンピューターで確認なしに実行されます。取り消すには、そのコンピューターで設定を開いてください。</string>
+    <string name="agent_approvals_receipts_title">最近の決定</string>
+    <string name="agent_approvals_loading">承認を読み込み中…</string>
+    <string name="agent_approvals_load_failed">承認を読み込めませんでした。</string>
+    <string name="agent_approvals_retry">再試行</string>
+    <string name="agent_approvals_empty_title">有効な承認はありません</string>
+    <string name="agent_approvals_empty_detail">連携アプリのリクエストを常に許可すると、ここに表示されます。ツールごとのルールは コネクタ にあります。</string>
+    <string name="agent_approvals_revoke">取り消す</string>
+    <string name="agent_approvals_revoking">取り消しています…</string>
+    <string name="agent_approvals_revoke_failed">取り消せませんでした。まだ有効な可能性があります。もう一度お試しください。</string>
+    <string name="agent_approvals_revoke_for">承認を取り消す: %1$s</string>
+    <string name="agent_approvals_undo">元に戻す</string>
+    <string name="agent_approvals_undoing">元に戻しています…</string>
+    <string name="agent_approvals_undo_for">%1$s で元に戻す</string>
+    <string name="agent_approvals_undo_failed">元に戻せませんでした。再試行する前に %1$s を確認してください。</string>
+    <string name="agent_approvals_details">詳細</string>
+    <string name="agent_approvals_lease_id">承認 ID</string>
+    <string name="agent_approvals_plan_hash">プランのハッシュ</string>
+    <string name="agent_approvals_unverified">エージェントが書いた内容です。未確認です</string>
+    <string name="agent_approvals_risk_r1">低リスク</string>
+    <string name="agent_approvals_risk_r2">中リスク</string>
+    <string name="agent_approvals_risk_r3">高リスク</string>
+    <string name="agent_approvals_risk_r4">重大なリスク</string>
+    <string name="agent_approvals_time_left">残り %1$s</string>
+    <string name="agent_approvals_only_bot">%1$s のみ</string>
+    <string name="agent_approvals_since">%1$s から許可</string>
+    <string name="agent_approvals_status_accepted">承諾済み</string>
+    <string name="agent_approvals_status_rejected">拒否</string>
+    <string name="agent_approvals_status_unknown">結果不明</string>
+    <string name="agent_approvals_status_undone">元に戻しました</string>
+    <string name="agent_approvals_unknown_hint">%1$s から結果の確認がありません。再試行する前に、そのコンピューターで確認してください。</string>
+    <string name="agent_approvals_show_all">%1$d 件すべて表示</string>
+    <string name="agent_approvals_target_label">送信先</string>
+    <string name="agent_approvals_scope_label">範囲</string>
+    <string name="agent_approvals_origin_label">オリジン</string>
+    <string name="agent_approvals_lease_duration_label">許可期間</string>
+</resources>

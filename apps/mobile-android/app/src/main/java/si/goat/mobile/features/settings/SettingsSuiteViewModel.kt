@@ -763,26 +763,21 @@ class SettingsSuiteViewModel(
     private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> ((SettingsSuiteUiState) -> SettingsSuiteUiState)) =
         launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
 
-    /**
-     * Revokes one standing connector grant or bot read-only allow and returns whether the host confirmed it.
-     * Used by Settings -> Agent approvals so each row tracks its own pending/failed state accurately.
-     */
-    suspend fun revokeConnectorGrantResult(grantKey: String): Boolean {
+    /** Revokes one standing grant or bot allow strictly on [environmentId]; refuses & refreshes if that machine went offline. */
+    suspend fun revokeConnectorGrantResult(grantKey: String, environmentId: String? = null): Boolean {
         state.update { it.copy(activeMutations = it.activeMutations + 1) }
         return try {
             writeMutex.withLock {
-                when (val result = service.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX + grantKey))) {
+                when (val result = service.revokeConnectorGrant(environmentId, grantKey)) {
                     is M4CResult.Success -> {
                         ++loadGeneration
-                        state.update { current ->
-                            current.copy(
-                                loadState = SettingsSuiteLoadState.Loaded(result.value),
-                                partial = null,
-                            ).withReconciledScope()
-                        }
+                        state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value), partial = null).withReconciledScope() }
                         true
                     }
-                    is M4CResult.Failure -> false
+                    is M4CResult.Failure -> {
+                        if (result.error is M4CServiceError.Offline) load(preserveStatus = true)
+                        false
+                    }
                 }
             }
         } finally {

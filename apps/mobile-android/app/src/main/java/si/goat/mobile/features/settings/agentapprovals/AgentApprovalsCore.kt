@@ -82,9 +82,16 @@ object AgentApprovalsCore {
             supportsLeaseRevoke = supportsLeaseRevoke,
             supportsReceiptUndo = supportsReceiptUndo,
         )
+        val envByGrantId = standing.associate { it.grantId to it.environmentId }
         val rustEnvelope = DirectAgentApprovalsUniFfi.projectApprovals(inputJson)
         if (rustEnvelope.isNotBlank()) {
-            decodeProjectionEnvelope(rustEnvelope)?.let { return it }
+            decodeProjectionEnvelope(rustEnvelope)?.let { projected ->
+                return projected.copy(
+                    standing = projected.standing.map { row ->
+                        row.copy(environmentId = envByGrantId[row.grantId])
+                    },
+                )
+            }
             // Fail closed when linked Rust projection returns an error: never expose unredacted prose.
             return projectLocal(
                 waitingCount = waitingCount,
