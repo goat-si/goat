@@ -28,6 +28,7 @@ use goat2_host_ports::scheduled_tasks::app_events::frame_app_events;
 use goat2_host_ports::scheduled_tasks::store::QueuedAppEvent;
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_store::{LaneAStore, ThreadStore};
+use goat2_host_testkit as _;
 use serde_json::json;
 
 /// Text that tries to close a frame, forge a note, name a skill, a command and a context link.
