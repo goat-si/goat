@@ -27,6 +27,7 @@ struct TurnSnapshot {
     transport: TransportMode,
     remote_host_id: Option<String>,
     recent_summary: Vec<String>,
+    profile_key: String,
 }
 
 /// Ends the turn when its task ends early, by a panic.
@@ -139,7 +140,6 @@ async fn run_prompt(
         let _ = ctx.state.clear_active_session(&entry.aside_session_id);
     }
 
-    let profile_key = ctx.config.profile_key();
     let mut snap = snapshot_session(ctx, session_id)
         .await
         .ok_or_else(|| AsideError::invalid_selection("Session was deleted"))?;
@@ -153,7 +153,6 @@ async fn run_prompt(
             &host_id,
             &mut snap,
             &prompt,
-            &profile_key,
             prompts,
             cancel_rx.clone(),
         )
@@ -165,12 +164,12 @@ async fn run_prompt(
                 snap.remote_host_id = None;
                 let _ = update_session_transport(ctx, session_id, TransportMode::CliFallback, None)
                     .await;
-                run_cli_turn(ctx, &mut snap, &prompt, &profile_key, prompts, cancel_rx).await
+                run_cli_turn(ctx, &mut snap, &prompt, prompts, cancel_rx).await
             }
             result => result,
         }
     } else {
-        run_cli_turn(ctx, &mut snap, &prompt, &profile_key, prompts, cancel_rx).await
+        run_cli_turn(ctx, &mut snap, &prompt, prompts, cancel_rx).await
     };
     let steers = prompts.take_said();
     let (assistant_text, stop_reason) = turn_result?;
@@ -210,6 +209,7 @@ async fn snapshot_session(ctx: &Arc<ServerContext>, session_id: &str) -> Option<
         transport: sess.transport,
         remote_host_id: sess.remote_host_id.clone(),
         recent_summary: sess.recent_summary.clone(),
+        profile_key: ctx.config.profile_key(),
     })
 }
 
@@ -230,14 +230,12 @@ async fn update_session_transport(
     ctx.persist_session(session_id).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_remote_turn(
     ctx: &Arc<ServerContext>,
     remote: &RemoteControlClient,
     host_id: &str,
     snap: &mut TurnSnapshot,
     prompt: &ExtractedPrompt,
-    profile_key: &str,
     prompts: &Arc<TurnPrompts>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
@@ -284,7 +282,7 @@ async fn run_remote_turn(
             transport: TransportMode::RemoteControl.as_str().to_owned(),
             remote_host_id: Some(host_id.to_owned()),
             pid: std::process::id(),
-            profile_key: profile_key.to_owned(),
+            profile_key: snap.profile_key.clone(),
             started_at_ms: now_epoch_ms(),
         })
         .map_err(|e| AsideError::internal(format!("failed writing active session journal: {e}")))?;
@@ -455,7 +453,6 @@ async fn run_cli_turn(
     ctx: &Arc<ServerContext>,
     snap: &mut TurnSnapshot,
     prompt: &ExtractedPrompt,
-    profile_key: &str,
     prompts: &Arc<TurnPrompts>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
@@ -496,7 +493,7 @@ async fn run_cli_turn(
                 transport: TransportMode::CliFallback.as_str().to_owned(),
                 remote_host_id: None,
                 pid: std::process::id(),
-                profile_key: profile_key.to_owned(),
+                profile_key: snap.profile_key.clone(),
                 started_at_ms: now_epoch_ms(),
             })
             .map_err(|e| {
@@ -507,7 +504,7 @@ async fn run_cli_turn(
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<CliStreamEvent>();
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
-    let profile_owned = profile_key.to_owned();
+    let profile_owned = snap.profile_key.clone();
     let created_with = resume_id.is_none().then(|| snap.selection.clone());
     let forward_created_with = created_with.clone();
     let (reached, reachable) = watch::channel(false);
