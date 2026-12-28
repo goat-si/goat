@@ -653,6 +653,17 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         })
     })
 }
+/// Whether app is a GOAT desktop app, the kind with windows a person works in. The driver, the helper,
+/// the host and Pen are excluded as well but have no such window.
+pub fn is_goat_window_app(app: &str) -> bool {
+    let lower = app.trim().to_lowercase();
+    let basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    (GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
+        && lower.starts_with("si.goat.")
+        && !lower.ends_with(".computer-use"))
+        || (GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
+            && (basename.starts_with("goat 2") || basename.starts_with("goat2-desktop")))
+}
 pub fn is_excluded_application(app: &str) -> bool {
     excluded(&ListedApp::default(), app, &HashSet::new(), false)
 }
