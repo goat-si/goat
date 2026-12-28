@@ -44,7 +44,7 @@ Independent Opus review of `f147c52cce`: no P0, two P1. Fixed: on Android a sear
 one was confirmed on the Simulator: a long press on GOAT opened the menu of another bot and offered Unpin. Fixed with a `Menu` per
 face in `eaac2768a0`. Round 2 on that commit: no P0 or P1. Its three P2 and three P3 are handled: an explicit menu style, taps checked
 on the Simulator, a wider source guard and corrected notes here. A tail review
-of `eaac2768a0..96936df4b9`, which includes the disabled swipe and its count, found no P0, P1 or P2 and four P3. Also fixed: faces cut off or jumping while they move on Android,
+of `eaac2768a0..96936df4b9`, which includes the disabled swipe and its count, found no P0, P1 or P2 and four P3. The same held for `bdc5822fc7`, with one P3 on this file. Also fixed: faces cut off or jumping while they move on Android,
 the switch matching a bot of another computer or missing before the Bots tab was opened on iPhone, and missing gesture tests.
 
 ## Verification Proofs
@@ -52,7 +52,9 @@ iPhone, `swift test` on macOS:
 - Whole suite without `Build26NewTaskListInboxTests`: 7,610 tests, 106 skipped, 1 failure
   (`testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer`, thread message sync, BASECHECK). One test of the left out class
   hangs on this Mac in a Contacts service call.
-- After the menu fix, the bot test classes: 118 tests, 2 skipped (opt-in pictures), 0 failures. The whole suite was not run again.
+- Final code (`bdc5822fc7`), the bot test classes: 119 tests, 2 skipped (opt-in pictures), 0 failures.
+- Final code, whole suite without the same class: 7,615 tests, 106 skipped, 2 failures. One is the BASECHECK above. The other,
+  `testThePageTalksWebRTCWithTheSystemWebView`, reached its 10 s limit under load and passed alone.
 - `BotPinActionsTests` (16): what each bot offers, the switch, on a rendered list the VoiceOver actions and the leading swipe,
   the unread line in English and Korean, that the faces use no `contextMenu`,
   that a full strip keeps the swipe and refuses a seventh pin, and that a search counts every pinned bot. These run on a Mac, where a face is a plain button: they do not cover the iPhone `Menu`.
