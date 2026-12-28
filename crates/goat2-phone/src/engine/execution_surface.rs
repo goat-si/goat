@@ -1,7 +1,7 @@
 //! Fail-closed `phone.openUrl` and `phone.clipboard` execution on [`CommandEngine`].
 
 use super::*;
-use crate::guards::validate_open_url;
+use crate::guards::{goat_link_apps, takes_goat_link, validate_open_url};
 use crate::protocol::{ClipboardAction, ClipboardCapabilityScope, MAX_CLIPBOARD_BYTES};
 
 impl CommandEngine {
@@ -185,6 +185,20 @@ impl CommandEngine {
                 );
             }
         };
+        // A GOAT link goes to a GOAT app that registers it, or nowhere.
+        if let Some(apps) = goat_link_apps(&validated.scheme) {
+            let given =
+                |app: &Option<String>| app.as_deref().is_some_and(|app| !app.trim().is_empty());
+            let fits =
+                |app: &Option<String>| app.as_deref().is_some_and(|app| takes_goat_link(apps, app));
+            if !fits(&resolved_handler) || (given(&target_bundle_id) && !fits(&target_bundle_id)) {
+                return refused(
+                    active_snapshot,
+                    "url_handler_blocked",
+                    json!({ "method": method, "code": "url_handler_blocked" }),
+                );
+            }
+        }
         if let Some(handler_bundle) = resolved_handler
             .as_deref()
             .map(str::trim)

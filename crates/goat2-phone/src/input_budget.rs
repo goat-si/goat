@@ -43,7 +43,7 @@ pub(crate) fn has_input_budget() -> bool {
 }
 
 /// Time left before the cell's deadline, or `None` when no budget is scoped.
-pub(crate) fn time_left() -> Option<Duration> {
+pub fn time_left() -> Option<Duration> {
     ACTIVE_INPUT_BUDGET
         .try_with(|budget| {
             budget

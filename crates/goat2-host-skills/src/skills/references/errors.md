@@ -111,12 +111,13 @@ If an element-resolution failure happens after the input already started, the br
   - `surface_metadata_invalid`: the driver could not check the whole screen, so GOAT shows none of it. GOAT already read again where that was safe. The message and `detail` name the cause: `system_layer_unread` (a system dialog such as `Open in "App"?` may be open or just closed: iOS does not always let the driver read it, so look with `device.screenshot` and ask the person to answer it), `accessibility_tree_timeout`, `accessibility_tree_truncated`, `foreground_bundle_missing`, `foreground_bundle_mismatch`, `window_transition`, `lock_state_unknown`, `surface_field_malformed`, `surface_attestation_conflict`, `security_finding_reported` or `attestation_missing`.
   - `not_editable`: the `phone.type` target takes no text (a chat bubble, label, image or button); nothing was sent. If a tap turns it into a field, tap it, observe, then type into the new field.
   - `field_not_ready`: GOAT tapped the field, but could not find it clear of the keyboard; no text was typed. Observe, then type into the field's new ref.
+  - `text_not_confirmed`: part of a long text was typed, but the field does not show it as typed, so GOAT stopped. The app may shorten, format or correct text, or the field lost the focus. Observe and compare. `phone.type` replaces what the field holds.
   - `paste_permission_prompt_detected`: the phone asks whether to allow a paste; the person answers it.
 - **Arguments and scrolling**:
   - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!), including a number out of range and `holdMs` on a ref.
   - `coord_space_uncalibrated`: `coordSpace: "screenshot"` needs a screenshot first; call `phone.observe({ screenshot: true })`.
   - `unsupported_key_chord`: `phone.pressKey(...)` modifier chord (e.g. `"cmd+a"`) requires a sidecar advertising `keyChords` (`v0.1.0-alpha.19+`).
-  - `blocked_url_scheme`, `invalid_url`, `url_handler_blocked`: `phone.openUrl` takes a valid `https://` or `http://` link whose handler is known and not protected.
+  - `blocked_url_scheme`, `invalid_url`, `url_handler_blocked`: `phone.openUrl` takes a valid `https://` or `http://` link, or a link of an installed GOAT app (`goat2://` and its variants), whose handler is known and not protected.
   - `clipboard_scope_denied`, `clipboard_unsupported`: the host keeps the phone's clipboard closed by default, or the driver has none; use `phone.type(target, text)`.
   - `scroll_ref_unsupported`: this driver cannot follow a ref while scrolling; pass `targetText`.
   - `scroll_keyboard_occludes_surface`: the keyboard covers the list; dismiss it, then scroll.

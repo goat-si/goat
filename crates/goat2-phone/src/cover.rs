@@ -463,7 +463,7 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
 /// Bounds rounding slack, in points.
 const EPS: f64 = 0.5;
 
-fn norm(role: &str) -> String {
+pub(crate) fn norm(role: &str) -> String {
     role.strip_prefix("AX")
         .unwrap_or(role)
         .chars()
@@ -479,11 +479,11 @@ fn encloses(outer: &BoundingBox, inner: &BoundingBox) -> bool {
         && inner.y + inner.height <= outer.y + outer.height + EPS
 }
 
-fn is_secure_role(role: &str) -> bool {
+pub(crate) fn is_secure_role(role: &str) -> bool {
     role.contains("secure") || role.contains("password")
 }
 
-fn is_editable_text_role(role: &str) -> bool {
+pub(crate) fn is_editable_text_role(role: &str) -> bool {
     matches!(
         role,
         "textfield" | "textarea" | "searchfield" | "edittext" | "textbox" | "combobox" | "textview"
