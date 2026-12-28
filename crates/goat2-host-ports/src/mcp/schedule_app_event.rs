@@ -2,10 +2,10 @@
 //! (split out to keep `schedule.rs` under the file-size ratchet).
 
 use super::{ScheduleCreateArgs, ScheduleTriggerInput, ScheduleTriggerKind, ScheduleUpdateArgs};
-use crate::scheduled_tasks::StoredSchedule;
 use crate::scheduled_tasks::app_events::{AppEventScheduleParts, validate_app_event_schedule};
 use crate::scheduled_tasks::expiry::parse_expires_at;
 use crate::scheduled_tasks::starts::{check_window, parse_starts_at};
+use crate::scheduled_tasks::{StoredSchedule, UpdateTaskRequest};
 
 impl ScheduleTriggerKind {
     /// Whether requests or messages from outside start the routine. Only the person sets these up.
@@ -61,6 +61,15 @@ impl ScheduleUpdateArgs {
         self.expires_at
             .as_ref()
             .map(|end| end.as_deref().and_then(|raw| parse_expires_at(raw).ok()))
+    }
+
+    /// The change this call makes to the start and the end, for the update request's other fields to join.
+    pub fn window_change(&self) -> UpdateTaskRequest {
+        UpdateTaskRequest {
+            starts_at_ms: self.starts_at_ms(),
+            expires_at_ms: self.expires_at_ms(),
+            ..Default::default()
+        }
     }
 }
 

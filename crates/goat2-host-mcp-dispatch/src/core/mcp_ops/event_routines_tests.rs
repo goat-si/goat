@@ -218,7 +218,7 @@ async fn an_agent_sets_reads_moves_and_removes_a_start() {
         .mcp()
         .schedule_create(&me, args("2099-01-19T00:00:00+09:00"))
         .await;
-    assert_eq!(outcome(&backwards), "invalid_request");
+    assert_eq!(outcome(&backwards), "invalid_params");
 
     let made = host
         .mcp()
@@ -240,7 +240,7 @@ async fn an_agent_sets_reads_moves_and_removes_a_start() {
     let id = made["scheduledTaskId"].as_str().unwrap();
     let too_late = json!({ "startsAt": "2099-02-01T00:00:00Z" });
     let refused = update(&host, &me, id, too_late).await;
-    assert_eq!(outcome(&refused), "invalid_request");
+    assert_eq!(outcome(&refused), "invalid_params");
     let removed = update(&host, &me, id, json!({ "startsAt": null })).await;
     let removed = serde_json::to_value(&removed).unwrap()["value"].clone();
     assert_eq!(window(&removed), (Value::Null, sent.1), "{removed}");
