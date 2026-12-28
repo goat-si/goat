@@ -186,14 +186,7 @@ pub(super) async fn process_managed_slack_frame(
         team_id: team_id.clone(),
         team_name: jstr(v, "teamName")
             .or_else(|| jstr(v, "team_name"))
-            .or_else(|| {
-                deps.slack_oauth
-                    .load(&cid)
-                    .ok()
-                    .flatten()
-                    .filter(|b| b.team_id == team_id && b.connection_id == cid)
-                    .and_then(|b| b.team_name)
-            }),
+            .or_else(|| deps.slack.cached_team_name(&cid, &team_id)),
         is_direct_message,
         channel_id: channel_id.clone(),
         channel_name: jstr(v, "channelName").or_else(|| jstr(v, "channel_name")),

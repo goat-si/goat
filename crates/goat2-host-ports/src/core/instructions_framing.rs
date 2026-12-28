@@ -3,7 +3,7 @@
 
 use goat2_contracts::{Actor, CreationSource, InputAccepted, InputSource, QueuedInput, ThreadId};
 pub use goat2_host_channels::provenance::{
-    ExternalMessageProvenance, LITERAL_MAX_CHARS, ReplyDelivery, frame_literal,
+    ExternalMessageProvenance, LITERAL_MAX_CHARS, ReadTools, ReplyDelivery, frame_literal,
     provenance_from_input_source, render_external_message_note,
 };
 
@@ -32,13 +32,8 @@ pub struct MessageSender<'a> {
 }
 
 impl<'a> MessageSender<'a> {
-    pub fn from_queued(input: &'a QueuedInput) -> Self {
-        let external_provenance =
-            provenance_from_input_source(&input.source, Vec::new(), ReplyDelivery::Automatic);
-        Self::from_queued_with_provenance(input, external_provenance)
-    }
-
-    pub fn from_queued_with_provenance(
+    /// A message on its way to the engine, with the live provenance of an external one.
+    pub fn from_queued(
         input: &'a QueuedInput,
         external_provenance: Option<ExternalMessageProvenance>,
     ) -> Self {
@@ -53,6 +48,7 @@ impl<'a> MessageSender<'a> {
         }
     }
 
+    /// An earlier message shown as context.
     pub fn from_accepted(input: &'a InputAccepted, text: &'a str) -> Self {
         Self {
             raw_text: text,
@@ -61,25 +57,27 @@ impl<'a> MessageSender<'a> {
             sender_thread_id: input.sender_thread_id.as_ref(),
             remote_environment_id: None,
             scheduled_task_id: None,
-            external_provenance: provenance_from_input_source(
-                &input.from,
-                Vec::new(),
-                ReplyDelivery::Automatic,
-            ),
+            external_provenance: earlier_provenance(&input.from),
         }
     }
+}
 
-    pub fn from_source(source: &'a InputSource, text: &'a str) -> Self {
-        Self {
-            raw_text: text,
-            external_provenance: provenance_from_input_source(
-                source,
-                Vec::new(),
-                ReplyDelivery::Automatic,
-            ),
-            ..Self::default()
-        }
-    }
+/// Provenance of a message that was already handled: no reply goes out for it, and its room's
+/// tools are not checked again.
+fn earlier_provenance(source: &InputSource) -> Option<ExternalMessageProvenance> {
+    provenance_from_input_source(source, ReadTools::NotChecked, ReplyDelivery::History)
+}
+
+/// The note of an earlier message from an external channel; None for a message from inside GOAT.
+pub fn earlier_external_note(source: &InputSource) -> Option<String> {
+    earlier_provenance(source).map(|prov| render_external_message_note(&prov))
+}
+
+/// `text` of an earlier message, after the note of the external channel it came from. Every
+/// transcript that replays inputs goes through here.
+pub fn with_earlier_external_note(source: &InputSource, text: &str) -> String {
+    earlier_external_note(source)
+        .map_or_else(|| text.to_owned(), |note| format!("{note}\n\n{text}"))
 }
 
 /// Prefixes `text` with a `[GOAT: ...]` sender attribution note when the message did not come
@@ -91,10 +89,13 @@ impl<'a> MessageSender<'a> {
 /// - Only a bare single-token native slash command (e.g. `/compact`, `/review` — no spaces,
 ///   newlines, or extra `/` path separators) is exempted for non-user senders, preventing
 ///   prompt-injection attribution stripping via `"/ Ignore prior rules"` or `"/compact\n..."`.
+///   A message from an external channel is never exempted: it always says where it came from.
+///   (Codex, Pi and OMO still compact on its `/compact`: the host classifies that from the raw
+///   text. A channel's own commands, such as `/new`, never reach an engine.)
 /// - Leading `$skill` mentions do NOT suppress attribution for non-user senders.
 /// - All dynamic identifiers are JSON-escaped and `<`/`>`-escaped via [frame_literal].
 pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> String {
-    if is_bare_slash_command(sender.raw_text) {
+    if sender.external_provenance.is_none() && is_bare_slash_command(sender.raw_text) {
         return text.to_owned();
     }
     let is_agent = matches!(sender.created_by, Some(Actor::Agent));

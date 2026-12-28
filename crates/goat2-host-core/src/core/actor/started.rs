@@ -1041,26 +1041,15 @@ impl Actor {
                 }
             })
             .collect();
-        let resolved_remote_threads =
+        let (resolved_remote_threads, provenances) = tokio::join!(
             crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(
                 &self.host,
                 &self.id,
                 &trusted_record_slices,
-            )
-            .await;
-        let card_for_delegation = self.host.inner.store.card(&self.id);
-        let slack_rt = crate::channels::slack_runtime::runtime(&self.host);
-        let slack_tools = slack_rt.as_ref().map(|rt| rt.tools());
-        let channels = self
-            .host
-            .bot_channels()
-            .filter(|_| self.host.bot_channels_enabled());
-        let provenances = goat2_host_channels::provenance::resolve_batch_provenance(
-            batch,
-            slack_tools.as_ref(),
-            channels.as_deref(),
-            || super::turn_prep::channel_caller_access(&self.host, &self.id),
+            ),
+            super::turn_prep::batch_provenance(&self.host, &self.id, batch),
         );
+        let card_for_delegation = self.host.inner.store.card(&self.id);
         let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
@@ -1136,7 +1125,7 @@ impl Actor {
                         String::new()
                     };
                     let note = crate::core::instructions::with_message_sender_note(
-                        &crate::core::instructions::MessageSender::from_queued_with_provenance(
+                        &crate::core::instructions::MessageSender::from_queued(
                             &q,
                             external_provenance,
                         ),

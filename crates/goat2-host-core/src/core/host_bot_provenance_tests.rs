@@ -37,7 +37,7 @@ async fn external_channel_turn_steer_and_session_rule_carry_shared_provenance() 
         attachments: Vec::new(),
         auth_header_value: None,
     };
-    let tid = sink.deliver_inbound(first, &|_| {}).await.unwrap();
+    let tid = sink.deliver_inbound(first.clone(), &|_| {}).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while engine.active_turn(&tid).is_none() {
             tokio::task::yield_now().await;
@@ -132,7 +132,84 @@ async fn external_channel_turn_steer_and_session_rule_carry_shared_provenance() 
             && steer_text.contains("also check logs"),
         "steered input missing Discord provenance: {steer_text}"
     );
+    // A bare slash command is no way around it, neither steered nor as a turn of its own.
+    let command = |id: &str, mode| crate::core::actor::NewInput {
+        from: InputSource::Discord {
+            connection_id: "disc-prod".into(),
+            guild_id: Some("G1".into()),
+            guild_name: None,
+            channel_id: "C1".into(),
+            channel_name: None,
+            thread_id: Some("TH1".into()),
+            user_id: "U2".into(),
+            user_name: None,
+            is_direct_message: Some(false),
+            message_id: id.into(),
+        },
+        mode: Some(mode),
+        ..crate::core::actor::NewInput::system("/review".into(), format!("discord:disc-prod:{id}"))
+    };
+    let attributed = |text: &str, id: &str| {
+        text.starts_with("[GOAT: external message ")
+            && text.contains(&format!("message: \"{id}\""))
+            && text.contains("reply: automatic")
+            && text.ends_with("\n\n/review")
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let steer = command("M3", goat2_contracts::InputMode::Steer);
+    assert!(host.send(&tid, crate::core::actor::Msg::Input(steer, tx)));
+    rx.await.unwrap().unwrap();
+    let seen = |batches: Vec<Vec<crate::engine::EngineInput>>, id: &str| {
+        batches
+            .into_iter()
+            .flatten()
+            .any(|input| attributed(&input.text, id))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while engine.steer_inputs(&tid).len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("slash steer never reached the engine");
+    assert!(
+        seen(engine.steer_inputs(&tid), "M3"),
+        "{:?}",
+        engine.steer_inputs(&tid)
+    );
     engine.finish_turn(&tid, "done");
     wait_idle_with_answer(&host, &tid).await;
+    // The same for a linked sender's first message, all the way from the channel.
+    let fresh = UnifiedInboundMessage {
+        conversation_key: "G1:C1:TH2".into(),
+        suggested_thread_id: "thr_discord_prov_slash".into(),
+        text: "/review".into(),
+        client_request_id: "discord:disc-prod:M4".into(),
+        ..first
+    };
+    let slash = sink.deliver_inbound(fresh, &|_| {}).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while engine.active_turn(&slash).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("slash turn never started");
+    assert!(
+        engine
+            .turn_inputs(&slash)
+            .into_iter()
+            .flatten()
+            .any(|input| {
+                input
+                    .text
+                    .contains("[GOAT: external message (not typed in this app) | platform: Discord")
+                    && input.text.contains("/review")
+            }),
+        "{:?}",
+        engine.turn_inputs(&slash)
+    );
+    engine.finish_turn(&slash, "done");
+    wait_idle_with_answer(&host, &slash).await;
     host.shutdown().await;
 }

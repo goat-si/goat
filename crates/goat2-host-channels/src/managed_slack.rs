@@ -56,6 +56,10 @@ pub(super) fn installation(
     {
         return None;
     }
+    // The grant is open anyway: keep the workspace name, so naming a message never reads it.
+    if let Some(name) = &bundle.team_name {
+        deps.slack.record_team_name(id, &bundle.team_id, name);
+    }
     Some((cfg, bundle))
 }
 
@@ -124,6 +128,26 @@ impl UnifiedBotChannelsManager {
             .filter(|w| self.slack().authorizes_tool_target(&w.cfg, target))
             .map(|w| SlackToolGate::new(true, &w.cfg.tool_opt_ins, w.cfg.has_user_token))
             .unwrap_or_default()
+    }
+
+    /// The read tools [Self::managed_slack_run] accepts for the conversation of `target`; None
+    /// when this host does not serve it as a managed workspace. `owner` is the caller's own part.
+    pub fn managed_slack_read_tools(
+        &self,
+        target: &Target,
+        owner: bool,
+    ) -> Option<Vec<&'static str>> {
+        let deps = &self.supervisor().deps;
+        let id = &target.connection_id;
+        let ActiveWorkspace { cfg, grant, .. } = active(deps, id)?;
+        if grant.team_id != target.team_id || !deps.slack.authorizes_tool_target(&cfg, target) {
+            return None;
+        }
+        let owner = owner
+            && deps
+                .slack
+                .is_owner_linked(id, &target.team_id, &target.user_id);
+        Some(tools::own_read_tools(target, &cfg.tool_opt_ins, owner))
     }
 
     pub async fn managed_slack_run(

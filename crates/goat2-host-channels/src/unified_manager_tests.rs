@@ -4614,8 +4614,40 @@ async fn channel_tools_route_managed_reads_and_writes_through_the_authenticated_
         })
         .unwrap();
     assert!(mgr.discord_tools().gate().connected && mgr.telegram_tools().gate().connected);
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr), None).unwrap();
+    let rule = crate::agent_rule::workspace_session_rule(None, Some(&mgr)).unwrap();
     assert!(rule.contains("discord.*") && rule.contains("telegram.*"));
+    // The provenance note names a read tool only for a room this connection serves.
+    let room = |guild_id, thread_id| {
+        let room = crate::discord::tools::RoomRef {
+            connection_id: "discord-123456789012345678",
+            guild_id,
+            channel_id: "234567890123456789",
+            thread_id,
+        };
+        mgr.discord_tools().read_tools(&room, true)
+    };
+    let own = Some("123456789012345678");
+    assert_eq!(room(own, None), ["discord.history", "discord.channel_info"]);
+    assert_eq!(
+        room(own, Some("345678901234567891")),
+        [
+            "discord.thread_read",
+            "discord.history",
+            "discord.channel_info"
+        ]
+    );
+    assert!(room(Some("999999999999999999"), None).is_empty());
+    assert!(room(None, None).is_empty(), "a managed bot reads no DM");
+    let chat = |id, history| {
+        mgr.telegram_tools()
+            .read_tools("telegram--42", id, None, history)
+    };
+    assert_eq!(
+        chat("-42", true),
+        ["telegram.history", "telegram.chat_info"]
+    );
+    assert_eq!(chat("-42", false), ["telegram.chat_info"]);
+    assert!(chat("-43", true).is_empty());
     let discord = mgr
         .discord_tools()
         .run(true, "discord.guild_info", json!({}))

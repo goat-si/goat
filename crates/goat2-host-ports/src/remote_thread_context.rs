@@ -58,6 +58,10 @@ pub fn format_remote_read_content(value: &Value, max_chars: usize) -> (Option<St
                         last_user_text = Some(text.to_owned());
                         let quote = input.quoted_message.as_deref();
                         let said = goat2_contracts::transcript_text(quote, text);
+                        let said = crate::core::instructions_framing::with_earlier_external_note(
+                            &input.from,
+                            &said,
+                        );
                         entries.push(format!("User: {said}"));
                     }
                 }

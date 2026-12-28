@@ -64,6 +64,16 @@ impl DiscordToolError {
         }
     }
 }
+/// The room a Discord message came from.
+#[derive(Debug, Clone, Copy)]
+pub struct RoomRef<'a> {
+    pub connection_id: &'a str,
+    /// None in a direct message.
+    pub guild_id: Option<&'a str>,
+    pub channel_id: &'a str,
+    pub thread_id: Option<&'a str>,
+}
+
 pub struct DiscordToolRuntime<'a> {
     manager: &'a DiscordChannelManager,
     api: Option<&'a DiscordRestClient>,
@@ -97,9 +107,25 @@ impl<'a> DiscordToolRuntime<'a> {
                 .is_ok_and(|cs| !cs.is_empty()),
         }
     }
-    pub fn has_connection(&self, connection_id: &str) -> bool {
-        self.connections(self.api.is_some())
-            .is_ok_and(|cs| cs.iter().any(|c| c.connection_id == connection_id))
+    /// The owner's read tools for `room` that pass every check made before Discord is asked:
+    /// arguments, connection, pinned server, channel scope, and a direct message this host knows.
+    pub fn read_tools(&self, room: &RoomRef<'_>, history: bool) -> Vec<&'static str> {
+        let reads = |path: &'static str, field: &str, id: &str| {
+            let args = json!({"connectionId": room.connection_id, field: id});
+            self.select(self.api.map(|a| a as &dyn DiscordToolApi), path, &args)
+                .is_ok_and(|s| s.serves(self.manager, room))
+                .then_some(path)
+        };
+        let mut tools = Vec::new();
+        if history {
+            tools.extend(
+                room.thread_id
+                    .and_then(|id| reads("discord.thread_read", "threadId", id)),
+            );
+            tools.extend(reads("discord.history", "channelId", room.channel_id));
+        }
+        tools.extend(reads("discord.channel_info", "channelId", room.channel_id));
+        tools
     }
     fn connections(&self, direct: bool) -> ToolResult<Vec<ChannelConnectionConfig>> {
         let all = self.manager.list_connections().map_err(|_| unavailable())?;
@@ -308,6 +334,21 @@ enum Target<'a> {
 }
 
 impl Session<'_> {
+    /// Whether `room` is in this connection's reach, as [Self::resolve] decides it from the
+    /// channel Discord describes.
+    fn serves(&self, manager: &DiscordChannelManager, room: &RoomRef<'_>) -> bool {
+        let c = &self.connection;
+        match room.guild_id {
+            None => !self.managed() && knows_dm(manager, c, room.channel_id).unwrap_or(false),
+            Some(guild) => {
+                c.external_scope_id
+                    .as_deref()
+                    .is_none_or(|pin| pin == guild)
+                    && reads::listed(c, room.channel_id, room.thread_id)
+            }
+        }
+    }
+
     async fn resolve<'a>(
         &self,
         manager: &DiscordChannelManager,
@@ -399,11 +440,7 @@ impl Session<'_> {
             if self.managed() || path == "discord.thread_create" || !ch["guild_id"].is_null() {
                 return Err(outside());
             }
-            let dm = manager
-                .store()
-                .get_conversation_by_key(&c.connection_id, &format!("dm:{channel}"))
-                .map_err(|_| failed())?;
-            if !dm.is_some_and(|d| d.guild_id.is_none() && d.channel_id == channel) {
+            if !knows_dm(manager, c, channel)? {
                 return Err(outside());
             }
         } else {
@@ -424,6 +461,19 @@ impl Session<'_> {
         }
         Ok(Target::Channel(channel, ch))
     }
+}
+
+/// Whether this host already holds the direct message `channel` on the connection.
+fn knows_dm(
+    manager: &DiscordChannelManager,
+    c: &ChannelConnectionConfig,
+    channel: &str,
+) -> ToolResult<bool> {
+    let dm = manager
+        .store()
+        .get_conversation_by_key(&c.connection_id, &format!("dm:{channel}"))
+        .map_err(|_| failed())?;
+    Ok(dm.is_some_and(|d| d.guild_id.is_none() && d.channel_id == channel))
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> ToolResult<&'a str> {

@@ -153,13 +153,7 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
 /// Returns `true` when `source` came from an external messaging channel (Slack, Discord, Telegram,
 /// or a sidecar slot).
 pub fn is_external_channel_source(source: &InputSource) -> bool {
-    matches!(
-        source,
-        InputSource::Slack { .. }
-            | InputSource::Discord { .. }
-            | InputSource::Telegram { .. }
-            | InputSource::Sidecar { .. }
-    )
+    goat2_host_channels::provenance::is_external_source(source)
 }
 
 /// Fail-closed check: returns `true` only when `input` was authored directly by a person in the

@@ -2,9 +2,12 @@
 //! from any of the owner's GOAT conversations, or describes the active external channel
 //! conversation using the shared [`crate::provenance::ExternalMessageProvenance`] model.
 
+use goat2_contracts::InputSource;
+
 use crate::provenance::{
-    ChannelCallerAccess, ReplyDelivery, render_active_channel_session_rule, resolve_provenance,
+    ReadTools, ReplyDelivery, live_provenance, render_active_channel_session_rule,
 };
+use crate::slack::SlackChannelManager;
 
 /// The rule for the connected platforms; None when neither is connected.
 pub fn workspace_rule(slack: bool, discord: bool) -> Option<String> {
@@ -19,40 +22,23 @@ pub fn workspace_rule(slack: bool, discord: bool) -> Option<String> {
     ))
 }
 
-/// The rule for a new session from the host's Slack tools, bot channels, and resolved external
-/// channel origin.
-///
-/// - When `source` is an external [`goat2_contracts::InputSource`] (Slack, Discord, Telegram,
-///   sidecar, or any future external platform), builds the session rule from the shared
-///   [`crate::provenance::ExternalMessageProvenance`] model.
-/// - When `source` is `None` (a local owner conversation), returns the owner workspace rule for
-///   currently connected platforms.
-pub fn session_rule(
-    slack: Option<crate::slack::tools::SlackToolRuntime<'_>>,
-    channels: Option<&crate::unified_manager::UnifiedBotChannelsManager>,
-    source: Option<&goat2_contracts::InputSource>,
+/// The rule for a new session of a thread that belongs to an external conversation, from the shared
+/// provenance model. None when `source` is not external.
+pub fn conversation_session_rule(
+    source: &InputSource,
+    slack: &[&SlackChannelManager],
+    read_tools: ReadTools,
+    reply_delivery: ReplyDelivery,
 ) -> Option<String> {
-    session_rule_with_access(slack, channels, source, ChannelCallerAccess::default())
+    live_provenance(source, slack, read_tools, reply_delivery)
+        .map(|prov| render_active_channel_session_rule(&prov))
 }
 
-/// Like [`session_rule`], with caller authorization flags for exact read-tool reporting.
-pub fn session_rule_with_access(
+/// The rule for a new session of an owner conversation: the platforms connected now.
+pub fn workspace_session_rule(
     slack: Option<crate::slack::tools::SlackToolRuntime<'_>>,
     channels: Option<&crate::unified_manager::UnifiedBotChannelsManager>,
-    source: Option<&goat2_contracts::InputSource>,
-    access: ChannelCallerAccess,
 ) -> Option<String> {
-    if let Some(src) = source
-        && let Some(prov) = resolve_provenance(
-            src,
-            slack.as_ref(),
-            channels,
-            access,
-            ReplyDelivery::Automatic,
-        )
-    {
-        return Some(render_active_channel_session_rule(&prov));
-    }
     let discord = channels.is_some_and(|m| m.discord_tools().gate().connected);
     let connected = slack.is_some_and(|s| s.gate().connected)
         || channels.is_some_and(|m| m.managed_slack_gate().connected);
@@ -74,8 +60,13 @@ pub fn session_rule_with_access(
 
 #[cfg(test)]
 mod tests {
-    use super::{session_rule, workspace_rule};
+    use super::{conversation_session_rule, workspace_rule};
+    use crate::provenance::{ReadTools, ReplyDelivery};
     use goat2_contracts::{InputSource, ReplyAddress};
+
+    fn rule_of(source: &InputSource, delivery: ReplyDelivery) -> String {
+        conversation_session_rule(source, &[], ReadTools::NotChecked, delivery).unwrap()
+    }
 
     #[test]
     fn slack_session_names_its_workspace_and_distinguishes_personal_connectors() {
@@ -97,7 +88,7 @@ mod tests {
                 reply_broadcast: false,
             },
         };
-        let rule = session_rule(None, None, Some(&source)).unwrap();
+        let rule = rule_of(&source, ReplyDelivery::Automatic);
         for needle in [
             "Studio",
             "T123DEMO",
@@ -128,7 +119,7 @@ mod tests {
             is_direct_message: Some(false),
             message_id: "M1".into(),
         };
-        let d_rule = session_rule(None, None, Some(&discord)).unwrap();
+        let d_rule = rule_of(&discord, ReplyDelivery::Automatic);
         for needle in [
             "platform: Discord",
             "disc-1",
@@ -152,7 +143,7 @@ mod tests {
             is_direct_message: Some(false),
             message_id: "55".into(),
         };
-        let t_rule = session_rule(None, None, Some(&telegram)).unwrap();
+        let t_rule = rule_of(&telegram, ReplyDelivery::Automatic);
         for needle in [
             "platform: Telegram",
             "tg-1",
@@ -175,7 +166,7 @@ mod tests {
             is_direct_message: None,
             event_key: "evt:1".into(),
         };
-        let s_rule = session_rule(None, None, Some(&sidecar)).unwrap();
+        let s_rule = rule_of(&sidecar, ReplyDelivery::Automatic);
         for needle in [
             "platform: Sidecar (platform unknown)",
             "WA Bridge",

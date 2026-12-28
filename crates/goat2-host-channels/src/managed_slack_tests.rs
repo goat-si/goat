@@ -238,7 +238,21 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
             reply_broadcast: false,
         },
     };
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr), Some(&source)).unwrap();
+    let rule = || {
+        crate::agent_rule::conversation_session_rule(
+            &source,
+            &[mgr.slack()],
+            crate::provenance::ReadTools::NotChecked,
+            crate::provenance::ReplyDelivery::Automatic,
+        )
+        .unwrap()
+    };
+    // Naming a message never opens the grant: until something else read it, the id stands alone.
+    assert!(!rule().contains("Studio Demo") && rule().contains(TEAM_A));
+    // The first step of every inbound frame reads the grant, and the name is remembered.
+    let deps = &mgr.supervisor().deps;
+    assert!(resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A, false).is_some());
+    let rule = rule();
     for needle in [
         "Studio Demo",
         A,

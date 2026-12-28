@@ -21,7 +21,7 @@ mod safety_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_support;
+pub(crate) mod tests_support;
 #[cfg(test)]
 mod tool_opt_ins_tests;
 pub mod tools;
@@ -504,6 +504,7 @@ const SLACK_NAME_CACHE_LIMIT: usize = 1024;
 
 #[derive(Default)]
 struct SlackNameCache {
+    teams: BTreeMap<(String, String), String>,
     channels: BTreeMap<(String, String), String>,
     users: BTreeMap<(String, String), String>,
 }
@@ -544,6 +545,26 @@ pub struct SlackChannelManager {
 }
 
 impl SlackChannelManager {
+    /// Remembers a workspace name that another read already loaded, for provenance notes.
+    pub fn record_team_name(&self, connection_id: &str, team_id: &str, name: &str) {
+        let mut cache = self.name_cache.lock().unwrap_or_else(|p| p.into_inner());
+        SlackNameCache::insert_bounded(
+            &mut cache.teams,
+            (connection_id.to_owned(), team_id.to_owned()),
+            name,
+        );
+    }
+
+    /// Returns a remembered Slack workspace name, if known (memory only).
+    pub fn cached_team_name(&self, connection_id: &str, team_id: &str) -> Option<String> {
+        self.name_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .teams
+            .get(&(connection_id.to_owned(), team_id.to_owned()))
+            .cloned()
+    }
+
     /// Opportunistically caches a Slack channel display name for non-blocking provenance lookup.
     pub fn record_channel_name(&self, connection_id: &str, channel_id: &str, name: &str) {
         let mut cache = self.name_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -701,12 +722,20 @@ impl SlackChannelManager {
         let leases = Arc::new(SlackLeaseCoordinator::new(lease_backend));
 
         let mut restored = BTreeMap::new();
+        let mut names = SlackNameCache::default();
         for record in config_store.load_all()? {
             let mut stored = StoredSlackConnection::from_persisted(record);
             let user_token = user_token_secret_name(&stored.connection_id);
             stored.has_user_token = secret_store
                 .get(&user_token)?
                 .is_some_and(|b| !b.is_empty());
+            if let (Some(team), Some(name)) = (&stored.team_id, &stored.team_name) {
+                SlackNameCache::insert_bounded(
+                    &mut names.teams,
+                    (stored.connection_id.clone(), team.clone()),
+                    name,
+                );
+            }
             restored.insert(stored.connection_id.clone(), stored);
         }
 
@@ -720,7 +749,7 @@ impl SlackChannelManager {
             token_verifier: None,
             connections: Mutex::new(restored),
             granted_scopes: Mutex::new(BTreeMap::new()),
-            name_cache: Mutex::new(SlackNameCache::default()),
+            name_cache: Mutex::new(names),
             last_maintenance_at_ms: AtomicU64::new(0),
             app_event_sink: crate::app_event_sink::AppEventSinkSlot::default(),
         })

@@ -303,6 +303,9 @@ impl SlackChannelManager {
             entry.bot_user_id = non_empty_trimmed(bot_user_id);
         }
         if let Some(identity) = verified_identity {
+            if let Some(name) = &identity.team_name {
+                self.record_team_name(&entry.connection_id, &identity.team_id, name);
+            }
             entry.team_id = Some(identity.team_id);
             if identity.team_name.is_some() {
                 entry.team_name = identity.team_name;
@@ -840,6 +843,9 @@ impl SlackChannelManager {
                     if let Some(conn) = map.get_mut(connection_id) {
                         if conn.team_id.is_some() {
                             conn.check_team(&identity.team_id)?;
+                        }
+                        if let Some(name) = &identity.team_name {
+                            self.record_team_name(connection_id, &identity.team_id, name);
                         }
                         conn.team_id = Some(identity.team_id);
                         if identity.team_name.is_some() {

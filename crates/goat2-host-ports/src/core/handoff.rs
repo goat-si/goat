@@ -608,8 +608,7 @@ fn format_user_input(source: &InputSource, text: &str) -> String {
         | InputSource::Discord { .. }
         | InputSource::Telegram { .. }
         | InputSource::Sidecar { .. } => {
-            let sender = super::instructions_framing::MessageSender::from_source(source, text);
-            super::instructions_framing::with_message_sender_note(&sender, text)
+            super::instructions_framing::with_earlier_external_note(source, text)
         }
     }
 }

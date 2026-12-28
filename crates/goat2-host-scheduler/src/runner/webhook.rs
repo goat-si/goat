@@ -3,6 +3,7 @@
 
 use super::*;
 
+use goat2_host_channels::provenance::{TriggerSource, trigger_note};
 use goat2_host_ports::scheduled_tasks::semantic_filter;
 use goat2_host_ports::scheduled_tasks::webhook_routing::StoredWebhookDeliveryMode;
 use goat2_host_ports::scheduled_tasks::webhook_template;
@@ -130,7 +131,7 @@ impl Runner {
             let (rendered, missing) = if post {
                 webhook_template::render_post(&task.prompt, delivery)
             } else {
-                webhook_template::render(&task.prompt, delivery, &nonce)
+                run_prompt(&task, delivery, &nonce, intake.signature_verified)
             };
             let log = goat2_host_ports::scheduled_tasks::WebhookRequestLog::from_pending(
                 delivery,
@@ -168,7 +169,7 @@ impl Runner {
         } else if post {
             webhook_template::render_post(&task.prompt, delivery)
         } else {
-            webhook_template::render(&task.prompt, delivery, &nonce)
+            run_prompt(&task, delivery, &nonce, intake.signature_verified)
         };
         if let Some(burst) = intake.burst
             && !post
@@ -612,6 +613,33 @@ impl Runner {
             }
         }
     }
+}
+
+/// The prompt a run of `task` gets for `delivery`: the rendered routine prompt, then the shared
+/// provenance note of the delivery. The service is named only when its signature was verified.
+fn run_prompt(
+    task: &TaskRecord,
+    delivery: &crate::gateway::store::PendingWebhook,
+    nonce: &str,
+    signature_verified: bool,
+) -> (String, Vec<String>) {
+    let (prompt, missing) = webhook_template::render(&task.prompt, delivery, nonce);
+    let verified_service = match &task.schedule {
+        StoredSchedule::Webhook {
+            signature: Some(signature),
+            ..
+        } if signature_verified => signature
+            .scheme
+            .as_deref()
+            .filter(|scheme| matches!(*scheme, "github" | "slack")),
+        _ => None,
+    };
+    let note = trigger_note(&TriggerSource::Webhook {
+        webhook_id: &delivery.webhook_id,
+        verified_service,
+        delivery_id: &delivery.delivery_id,
+    });
+    (format!("{prompt}\n\n{note}"), missing)
 }
 
 fn pending_record(

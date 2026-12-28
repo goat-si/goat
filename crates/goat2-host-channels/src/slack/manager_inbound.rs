@@ -259,11 +259,7 @@ impl SlackChannelManager {
         let team_name = event
             .team_name
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                self.tool_team(&event.connection_id)
-                    .filter(|t| t == &event.team_id)
-                    .and_then(|_| self.tool_team_name(&event.connection_id))
-            });
+            .or_else(|| self.cached_team_name(&event.connection_id, &event.team_id));
         let channel_name = event
             .channel_name
             .filter(|s| !s.trim().is_empty())

@@ -521,11 +521,8 @@ fn render_segment(
                 if let Some((source, text, quote)) = accepted.get(&delivered.input_id) {
                     delivered_user_texts.insert((delivered.run_id.clone(), text.clone()));
                     let said = goat2_contracts::transcript_text(*quote, text);
-                    let framed = super::super::instructions_framing::with_message_sender_note(
-                        &super::super::instructions_framing::MessageSender::from_source(
-                            source, &said,
-                        ),
-                        &said,
+                    let framed = super::super::instructions_framing::with_earlier_external_note(
+                        source, &said,
                     );
                     renderer.render_text("User", &framed, None)?;
                 }

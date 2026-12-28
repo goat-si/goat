@@ -205,10 +205,35 @@ impl<'a> TelegramToolRuntime<'a> {
         }
     }
 
-    pub fn has_connection(&self, connection_id: &str) -> bool {
-        self.connections()
-            .iter()
-            .any(|c| c.persisted.connection_id == connection_id)
+    /// The owner's read tools for a chat that pass the checks made before Telegram is asked
+    /// ([Self::prepare]): arguments, connection and chat scope.
+    pub fn read_tools(
+        &self,
+        connection_id: &str,
+        chat_id: &str,
+        topic: Option<&str>,
+        history: bool,
+    ) -> Vec<&'static str> {
+        let room = json!({"connectionId": connection_id, "chatId": chat_id});
+        let mut tools = Vec::new();
+        if history {
+            let mut args = room.clone();
+            let topic_ok = match topic.map(str::parse::<i64>) {
+                Some(Ok(topic)) => {
+                    args["messageThreadId"] = json!(topic);
+                    true
+                }
+                Some(Err(_)) => false,
+                None => true,
+            };
+            if topic_ok && self.prepare("telegram.history", &args).is_ok() {
+                tools.push("telegram.history");
+            }
+        }
+        if self.prepare("telegram.chat_info", &room).is_ok() {
+            tools.push("telegram.chat_info");
+        }
+        tools
     }
 
     fn prepare<'b>(&self, path: &'b str, args: &'b Value) -> ToolResult<Request<'b>> {

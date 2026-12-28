@@ -481,7 +481,10 @@ pub fn walk_capabilities(
                         | goat2_contracts::InputSource::Sidecar { .. } => {
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
-                        _ => {}
+                        goat2_contracts::InputSource::Slack { .. }
+                        | goat2_contracts::InputSource::User
+                        | goat2_contracts::InputSource::Child { .. }
+                        | goat2_contracts::InputSource::System => {}
                     }
                 }
             }

@@ -1,6 +1,9 @@
 //! Input classification, plan support and the live capability mask a turn is prepared with.
 
 use super::*;
+use goat2_host_channels::provenance::{self, ReplyDelivery};
+use goat2_host_channels::slack::SlackChannelManager;
+use goat2_host_ports::core::slack_origin::{self, ChannelOrigin};
 
 pub use goat2_host_ports::connectors::provenance::{
     agent_send_mode, is_person_composed_input as is_person_composed,
@@ -209,17 +212,106 @@ pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool 
         .await
 }
 
-pub(super) fn channel_caller_access(
-    host: &Host,
-    thread_id: &ThreadId,
-) -> goat2_host_channels::provenance::ChannelCallerAccess {
+/// The caller facts the channel tools' executors use, for the provenance notes.
+fn channel_caller_access(host: &Host, id: &ThreadId) -> provenance::ChannelCallerAccess {
     let mut notes = goat2_host_channels::slack::tools::SlackLineage::default();
     let (caps, external) =
-        crate::bot::capabilities::walk_capabilities(host, thread_id, false, Some(&mut notes));
-    let who = notes.caller(!external);
-    goat2_host_channels::provenance::ChannelCallerAccess::from_lineage(
-        who.owner,
-        who.lineage_connections.is_empty(),
-        caps,
-    )
+        crate::bot::capabilities::walk_capabilities(host, id, false, Some(&mut notes));
+    let slack = match slack_origin::resolve(host.store().as_ref(), id) {
+        slack_origin::SlackOrigin::Conversation(source) => {
+            goat2_host_channels::slack::tools::accepted_target(&source)
+        }
+        slack_origin::SlackOrigin::Local | slack_origin::SlackOrigin::Denied => None,
+    };
+    provenance::ChannelCallerAccess::of(&notes.caller(!external), slack.as_ref(), caps)
+}
+
+/// The tools that read the room of each of `sources`, checked off this task within a deadline.
+async fn check_read_tools(
+    host: &Host,
+    id: &ThreadId,
+    sources: Vec<InputSource>,
+) -> Vec<provenance::ReadTools> {
+    let (count, host, id) = (sources.len(), host.clone(), id.clone());
+    let checked = provenance::bounded_tool_check(move || {
+        let access = channel_caller_access(&host, &id);
+        let runtime = crate::channels::slack_runtime::runtime(&host);
+        let slack = runtime.as_ref().map(|rt| rt.tools());
+        let channels = host.bot_channels().filter(|_| host.bot_channels_enabled());
+        sources
+            .iter()
+            .map(|source| {
+                provenance::ReadTools::Checked(provenance::resolve_read_tools(
+                    source,
+                    slack.as_ref(),
+                    channels.as_deref(),
+                    access,
+                ))
+            })
+            .collect()
+    });
+    checked
+        .await
+        .unwrap_or_else(|| vec![provenance::ReadTools::NotChecked; count])
+}
+
+/// Runs `with` over the Slack managers whose remembered names a note may show.
+fn with_slack_managers<T>(host: &Host, with: impl FnOnce(&[&SlackChannelManager]) -> T) -> T {
+    let runtime = crate::channels::slack_runtime::runtime(host);
+    let channels = host.bot_channels();
+    let managers: Vec<&SlackChannelManager> = runtime
+        .iter()
+        .map(|rt| &**rt.manager())
+        .chain(channels.iter().map(|m| &**m.slack()))
+        .collect();
+    with(&managers)
+}
+
+/// Live provenance of each external input of a turn or steer, None for the others. An external
+/// input is only ever admitted by a channel bridge, which posts the answer back to its room.
+pub(super) async fn batch_provenance(
+    host: &Host,
+    id: &ThreadId,
+    batch: &[QueuedInput],
+) -> Vec<Option<provenance::ExternalMessageProvenance>> {
+    let external = |q: &&QueuedInput| provenance::is_external_source(&q.source);
+    let sources: Vec<InputSource> = batch
+        .iter()
+        .filter(external)
+        .map(|q| q.source.clone())
+        .collect();
+    if sources.is_empty() {
+        return vec![None; batch.len()];
+    }
+    let mut tools = check_read_tools(host, id, sources).await.into_iter();
+    with_slack_managers(host, |slack| {
+        batch
+            .iter()
+            .map(|q| {
+                external(&q).then(|| tools.next()).flatten().and_then(|t| {
+                    provenance::live_provenance(&q.source, slack, t, ReplyDelivery::Automatic)
+                })
+            })
+            .collect()
+    })
+}
+
+/// The channel rule of a new session: the external conversation the thread belongs to, or the
+/// connected platforms of an owner conversation.
+pub(super) async fn channel_session_rule(host: &Host, id: &ThreadId) -> Option<String> {
+    let origin = slack_origin::resolve_channel_origin(host.store().as_ref(), id);
+    let source = match &origin {
+        ChannelOrigin::Denied => return None,
+        ChannelOrigin::External { source, .. } => (**source).clone(),
+        ChannelOrigin::Local => {
+            let runtime = crate::channels::slack_runtime::runtime(host);
+            let channels = host.bot_channels().filter(|_| host.bot_channels_enabled());
+            return goat2_host_channels::agent_rule::workspace_session_rule(
+                runtime.as_ref().map(|rt| rt.tools()),
+                channels.as_deref(),
+            );
+        }
+    };
+    let tools = check_read_tools(host, id, vec![source]).await.pop()?;
+    with_slack_managers(host, |slack| origin.session_rule(slack, tools))
 }
