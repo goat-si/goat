@@ -634,14 +634,9 @@ function isOwnerFiringRefused(record: Record<string, unknown>): boolean {
   return outcome === "accepted" && firingAccepted === false;
 }
 
-/**
- * The host took this delivery. A URL-token routine has no signature to verify, so
- * signatureVerified: false alone is no failure then.
- */
-function wasTakenByHost(record: Record<string, unknown>): boolean {
-  const status = statusFromLabel(readNonEmptyString(record, ["outcome"]) ?? "");
-  return status !== null && status !== "failed";
-}
+// A URL-token routine has no signature to verify, so an unsigned delivery the host took is no failure.
+const takenByHost = (record: Record<string, unknown>): boolean =>
+  (statusFromLabel(readNonEmptyString(record, ["outcome"]) ?? "") ?? "failed") !== "failed";
 
 function readDeliveryStatus(
   record: Record<string, unknown>,
@@ -650,8 +645,7 @@ function readDeliveryStatus(
   const isOwner = source !== "external";
   const signatureVerified = readStrictBoolean(record, ["signatureVerified", "signature_verified"]);
   const verifiedFlag = readStrictBoolean(record, ["verified"]);
-  if (!isOwner && verifiedFlag === false) return "failed";
-  if (!isOwner && signatureVerified === false && !wasTakenByHost(record)) return "failed";
+  if (!isOwner && (verifiedFlag === false || (signatureVerified === false && !takenByHost(record)))) return "failed";
   if (isOwner && verifiedFlag === false) return "failed";
   if (isOwner && isOwnerFiringRefused(record)) return "failed";
 
@@ -685,8 +679,7 @@ function readDeliveryOk(
   const signatureVerified = readStrictBoolean(record, ["signatureVerified", "signature_verified"]);
   const verifiedFlag = readStrictBoolean(record, ["verified"]);
   if (status === "failed" || status === "filtered") return false;
-  if (!isOwner && verifiedFlag === false) return false;
-  if (!isOwner && signatureVerified === false && !wasTakenByHost(record)) return false;
+  if (!isOwner && (verifiedFlag === false || (signatureVerified === false && !takenByHost(record)))) return false;
   if (isOwner && (verifiedFlag === false || isOwnerFiringRefused(record))) return false;
   const explicit = readStrictBoolean(record, ["ok", "success", "accepted", "queued", "replayed"]);
   if (explicit !== null) return explicit;
