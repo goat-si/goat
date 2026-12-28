@@ -237,8 +237,32 @@ impl DeviceService {
         device_id: &str,
     ) -> Result<DeviceDetail, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
-        let (ready, device) = self.resolve_device(host_id, device_id).await?;
+        let (ready, device) = self
+            .resolve_simctl_or_adb_device("detail", host_id, device_id)
+            .await?;
         operations::read_detail(&ready.helpers, &device.host_id, device.platform, &device.id).await
+    }
+
+    /// [Self::resolve_device] for what runs as `xcrun simctl` or adb commands. A physical iPhone has
+    /// none, and a UDID handed to simctl fails with a misleading error or an empty answer. Refuse from
+    /// the known physical rows before starting the hub, and again after resolving.
+    async fn resolve_simctl_or_adb_device(
+        &self,
+        operation: &'static str,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<(LocalHostReady, DeviceSummary), DeviceError> {
+        let host = Self::ensure_local_host_id(host_id)?;
+        if self.is_known_physical_ios(host, device_id) {
+            return Err(DeviceError::action_unavailable(
+                operation,
+                DevicePlatform::Ios,
+                "unsupported",
+            ));
+        }
+        let (ready, device) = self.resolve_device(host_id, device_id).await?;
+        operations::refuse_physical_ios(operation, &device)?;
+        Ok((ready, device))
     }
 
     pub async fn run_action(
@@ -246,27 +270,9 @@ impl DeviceService {
         mut input: DeviceActionInput,
     ) -> Result<DeviceDetail, DeviceError> {
         let _hub_lease = self.acquire_hub_lease().await;
-        // Typed actions are `xcrun simctl` / adb commands; a physical iPhone has none, and a UDID
-        // handed to simctl fails with a misleading error. Refuse from the known physical rows
-        // before starting the hub, and again after resolving.
-        let host = Self::ensure_local_host_id(input.host_id())?;
-        if self.is_known_physical_ios(host, input.device_id()) {
-            return Err(DeviceError::action_unavailable(
-                "action",
-                DevicePlatform::Ios,
-                "unsupported",
-            ));
-        }
         let (ready, device) = self
-            .resolve_device(input.host_id(), input.device_id())
+            .resolve_simctl_or_adb_device("action", input.host_id(), input.device_id())
             .await?;
-        if device.physical && device.platform == DevicePlatform::Ios {
-            return Err(DeviceError::action_unavailable(
-                "action",
-                DevicePlatform::Ios,
-                "unsupported",
-            ));
-        }
         if input.device_id() != device.id {
             input.set_device_id(device.id.clone());
         }

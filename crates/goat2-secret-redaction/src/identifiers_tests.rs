@@ -216,7 +216,21 @@ fn json_fields_are_judged_by_their_name_also_as_numbers() {
 #[test]
 fn a_hostile_text_costs_no_more_than_its_length() {
     for unit in [
-        "1:", "::", "a:", "1.", "[[IP_", "…", "chat_id=", "C0", "-100", "0000:",
+        "1:",
+        "::",
+        "a:",
+        "1.",
+        "[[IP_",
+        "…",
+        "chat_id=",
+        "C0",
+        "-100",
+        "0000:",
+        "commit ",
+        "commit a483e7129b0c ",
+        "t.me/c/12345/",
+        "version 1.2.3.4 ",
+        "a-",
     ] {
         let text = unit.repeat(200_000 / unit.len());
         let _ = scrub_fresh(&text);
@@ -246,4 +260,341 @@ fn a_name_that_a_field_called_an_id_is_replaced_everywhere() {
         "[PERSON_1] failed, malice did not"
     );
     assert_eq!(ids.scrub("a general failure"), "a general failure");
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn commit_ids_and_versions_stay() {
+    for text in [
+        format!("commit {COMMIT} broke"),
+        format!("GIT_SHA={COMMIT}, commit_hash: \"{COMMIT}\""),
+        format!("git checkout {COMMIT}"),
+        format!("https://github.com/o/r/commit/{COMMIT}"),
+        "git show a483e7129b0c, headSha=a483e7129b0c".to_owned(),
+        "version 1.2.3.4, osVersion: \"12.0.0.1\", app_version=1.2.3.4".to_owned(),
+        "goat 0.1.1-nightly.20261228.2+a483e7129b0c".to_owned(),
+    ] {
+        assert_eq!(scrub(&text), text);
+    }
+    // One commit is one thing, also where a line of a log does not say that it is one.
+    let log =
+        format!("{COMMIT} fix(phone), a483e7129b0c fix(web), commit {COMMIT}, commit a483e7129b0c");
+    let mut names = Pseudonyms::new();
+    names.learn(&log);
+    assert_eq!(names.scrub(&log), log);
+    // The words next to it do not protect an id of a phone or an address.
+    assert_eq!(
+        scrub(&format!("commit failed on device {UDID_OLD}")),
+        "commit failed on device [DEVICE_1]"
+    );
+    assert_eq!(
+        scrub("version check at 10.0.0.5"),
+        "version check at [IP_1]"
+    );
+    // Four numbers that more likely are an address stay one behind the word version.
+    for text in [
+        "server 10.0.0.5",
+        "version 10.0.0.5",
+        "version 73.162.42.17",
+    ] {
+        let word = text.split(' ').next().unwrap();
+        assert_eq!(scrub(text), format!("{word} [IP_1]"));
+    }
+    assert_eq!(scrub("version 1.2.3.4:8080"), "version [IP_1]:8080");
+    // A value that something names as a phone or a network card is not a commit anywhere else.
+    let mut names = Pseudonyms::new();
+    let text =
+        format!("commit {UDID_OLD}, git show 001122334455, udid={UDID_OLD}, ether 001122334455");
+    names.learn(&text);
+    assert_eq!(
+        names.scrub(&text),
+        "commit [DEVICE_1], git show [MAC_1], udid=[DEVICE_1], ether [MAC_1]"
+    );
+}
+
+#[test]
+fn compact_mac_addresses_are_replaced_after_the_name_of_an_interface() {
+    for (text, want) in [
+        ("ether 001122334455 up", "ether [MAC_1] up"),
+        ("mac address 001122334455", "mac address [MAC_1]"),
+        ("MAC: 001122334455", "MAC: [MAC_1]"),
+        ("wifiAddress=001122334455", "wifiAddress=[MAC_1]"),
+        ("bssid A483E7129B0C", "bssid [MAC_1]"),
+    ] {
+        assert_eq!(scrub(text), want);
+    }
+    for text in [
+        "hmac 001122334455",
+        "size 001122334455",
+        "ether 000000000000",
+    ] {
+        assert_eq!(scrub(text), text);
+    }
+}
+
+#[test]
+fn chat_ids_in_links_are_replaced() {
+    for (text, want) in [
+        (
+            "https://discord.com/channels/123456789012345678/987654321098765432 failed",
+            "https://discord.com/channels/[CHAT_1]/[CHAT_2] failed",
+        ),
+        (
+            "GET /api/v10/channels/123456789012345678/messages",
+            "GET /api/v10/channels/[CHAT_1]/messages",
+        ),
+        ("/guilds/123456789012345678", "/guilds/[CHAT_1]"),
+        ("https://t.me/c/1234567890/55", "https://t.me/c/[CHAT_1]/55"),
+        ("discord/123456789012345678", "discord/[CHAT_1]"),
+    ] {
+        assert_eq!(scrub(text), want);
+    }
+    for text in ["/runs/123456789012345678", "/channels/nightly/5"] {
+        assert_eq!(scrub(text), text);
+    }
+}
+
+#[test]
+fn lists_and_longer_field_names_hold_ids_too() {
+    let value = json!({
+        "deviceIds": ["001E", "R5CT10ABCDE"],
+        "channelIds": ["98765", "eng-private"],
+        "targetDeviceId": "00AF",
+        "wifiMac": "001122334455",
+        "telegramChat": 123_456_789,
+        "commit": COMMIT,
+        "shortCommit": "a483e7129b0c",
+        "version": "1.2.3.4",
+        "osVersion": "1.2.3.4-beta.1",
+        "releaseChannel": "nightly",
+        "counts": [123_456_789, 5],
+    });
+    let mut names = Pseudonyms::new();
+    names.learn_json(&value);
+    let out = names.scrub_json(value.clone());
+    let text = out.to_string();
+    for gone in [
+        "001E",
+        "R5CT10ABCDE",
+        "98765\"",
+        "eng-private",
+        "00AF",
+        "001122334455",
+    ] {
+        assert!(!text.contains(gone), "{gone} is left in {text}");
+    }
+    assert_eq!(out["telegramChat"], "[CHAT_3]");
+    for kept in [
+        "commit",
+        "shortCommit",
+        "version",
+        "osVersion",
+        "releaseChannel",
+        "counts",
+    ] {
+        assert_eq!(out[kept], value[kept], "{kept}");
+    }
+}
+
+#[test]
+fn a_build_field_is_kept_only_when_all_of_it_is_a_commit_or_version() {
+    for (name, text) in [
+        ("commit", COMMIT),
+        ("gitSha", "a483e7129"),
+        ("serverVersion", "0.1.1-nightly.20261228.2+a483e7129b0c"),
+        ("version", "v1.2.3.4"),
+    ] {
+        assert!(is_build_field(name, text), "{name}={text}");
+    }
+    for (name, text) in [
+        ("host", "1.2.3.4"),
+        ("udid", COMMIT),
+        ("commit", "0123456789abcdef0123456789abcdef"),
+        ("version", "1.2.3.4 at 10.0.0.5"),
+        ("version", "1.2.3-00008140-001A2B3C4D5E001E"),
+        ("version", "1.2.3-0123456789abcdef0123456789abcdef"),
+        ("version", "1.2.3.4:8080"),
+        ("api_key_version", COMMIT),
+    ] {
+        assert!(!is_build_field(name, text), "{name}={text}");
+    }
+}
+
+#[test]
+fn the_secret_pass_of_an_export_keeps_commits_and_leaves_phones_to_the_markers() {
+    let mut names = Pseudonyms::new();
+    for (text, want) in [
+        (
+            format!("commit {COMMIT} broke"),
+            format!("commit {COMMIT} broke"),
+        ),
+        (
+            format!("udid {UDID_OLD} lost"),
+            "udid [DEVICE_1] lost".to_owned(),
+        ),
+    ] {
+        let clean = names.redact_diagnostic(&text);
+        assert_eq!(names.scrub(&clean), want);
+    }
+    // Everything else with this shape can be a key.
+    for text in [
+        format!("bare {COMMIT}"),
+        format!("token={COMMIT}"),
+        format!("key: {COMMIT}"),
+        format!("git token {COMMIT}"),
+        format!("token sha={COMMIT}"),
+        format!("password sha {COMMIT}"),
+        format!("sha1 {COMMIT}"),
+        format!("Bearer {COMMIT}"),
+        format!("commit {COMMIT}{COMMIT}"),
+        format!("commit {COMMIT}, api_key=abcdefgh{COMMIT}"),
+    ] {
+        let clean = Pseudonyms::new().redact_diagnostic(&text);
+        let last = clean.rfind(crate::replacement());
+        assert!(last.is_some(), "{text:?} gave {clean:?}");
+        let left = clean.matches(COMMIT).count();
+        assert_eq!(
+            left,
+            usize::from(text.starts_with(&format!("commit {COMMIT},"))),
+            "{clean}"
+        );
+    }
+    assert_eq!(
+        Pseudonyms::new().redact_diagnostic("key: abcdefgh12345, all fine"),
+        crate::redact_diagnostic("key: abcdefgh12345, all fine")
+    );
+    let live = "89abcdef0123456789abcdef0123456789abcdef";
+    let held = crate::register_live_secret(live);
+    let clean = Pseudonyms::new().redact_diagnostic(&format!("commit {live}"));
+    assert!(!clean.contains(live), "{clean}");
+    drop(held);
+}
+
+#[test]
+fn numbers_of_an_earlier_pass_are_not_given_out_again() {
+    let mut names = Pseudonyms::new();
+    names.reserve("[IP_1] and [IP_7], [DEVICE_2], [REDACTED]");
+    assert_eq!(
+        names.scrub("10.1.2.3, [IP_1], udid=001E, chat_id=98765"),
+        "[IP_8], [IP_1], udid=[DEVICE_3], chat_id=[CHAT_1]"
+    );
+}
+
+#[test]
+fn a_word_after_a_sign_of_several_bytes_is_read_whole() {
+    for (text, want) in [
+        ("…wlan a483e7129b0c", "…wlan [MAC_1]"),
+        ("기기mac a483e7129b0c", "기기mac [MAC_1]"),
+        ("…commit a483e7129b0c", "…commit a483e7129b0c"),
+        ("“version 1.2.3.4”", "“version 1.2.3.4”"),
+        (
+            "…phone 7f48c86f-2ed9-4006-9172-0d77f2046f44",
+            "…phone [DEVICE_1]",
+        ),
+    ] {
+        assert_eq!(scrub(text), want);
+    }
+}
+
+#[test]
+fn words_that_only_end_like_a_name_say_nothing() {
+    assert_eq!(scrub("conversion 8.8.8.8"), "conversion [IP_1]");
+    assert_eq!(scrub("inversion=9.9.9.9"), "inversion=[IP_1]");
+    assert_eq!(
+        scrub("logs/telegram/20261228/a"),
+        "logs/telegram/20261228/a"
+    );
+    assert_eq!(scrub("telegram/123456789"), "telegram/[CHAT_1]");
+}
+
+#[test]
+fn a_phone_named_in_a_sentence_is_never_a_commit() {
+    for text in [
+        format!("udid {UDID_OLD}, commit {UDID_OLD}"),
+        format!("commit {UDID_OLD}, then iPhone {UDID_OLD}"),
+    ] {
+        let mut names = Pseudonyms::new();
+        names.learn(&text);
+        let clean = names.redact_diagnostic(&text);
+        let out = names.scrub(&clean);
+        assert_eq!(out.matches("[DEVICE_1]").count(), 2, "{out}");
+    }
+}
+
+#[test]
+fn a_mac_address_with_dots_and_only_digits_is_replaced_after_its_name() {
+    assert_eq!(scrub("mac 0011.2233.4455 left"), "mac [MAC_1] left");
+    assert_eq!(
+        scrub("mac 0011.2233.4455, ether 001122334455"),
+        "mac [MAC_1], ether [MAC_1]"
+    );
+    assert_eq!(scrub("mac 0011.2233.4455.6677"), "mac 0011.2233.4455.6677");
+}
+
+#[test]
+fn a_word_of_another_sentence_or_line_does_not_make_a_key_a_commit() {
+    for text in [
+        format!("the last commit.\n{COMMIT}"),
+        format!("no commit, {COMMIT}"),
+        format!("commit\n{COMMIT}"),
+        format!("git show\n{COMMIT}"),
+        format!("commit: ; {COMMIT}"),
+    ] {
+        let clean = Pseudonyms::new().redact_diagnostic(&text);
+        assert!(!clean.contains(COMMIT), "{clean}");
+    }
+    for text in [
+        format!("commit: **{COMMIT}**"),
+        format!("commit ({COMMIT})"),
+        format!("\\\"commit\\\":\\\"{COMMIT}\\\""),
+    ] {
+        assert_eq!(Pseudonyms::new().redact_diagnostic(&text), text);
+        assert_eq!(scrub(&text), text);
+    }
+    assert_eq!(scrub("new version, 1.2.3.4"), "new version, [IP_1]");
+}
+
+#[test]
+fn a_known_phone_is_never_a_commit_in_capitals_or_in_part() {
+    let full = |text: &str| {
+        let mut names = Pseudonyms::new();
+        names.learn(text);
+        let clean = names.redact_diagnostic(text);
+        names.scrub(&clean)
+    };
+    assert_eq!(
+        full(&format!(
+            "udid {}, commit {UDID_OLD}",
+            UDID_OLD.to_uppercase()
+        )),
+        "udid [DEVICE_1], commit [DEVICE_1]"
+    );
+    assert_eq!(
+        full("udid=00008140-001A2B3C4D5E001E, commit 00008140001a"),
+        "udid=[DEVICE_1], commit [DEVICE_1]"
+    );
+    let mut names = Pseudonyms::new();
+    let value = json!({ "commit": "00008140001a", "udid": UDID_NEW });
+    names.learn_json(&value);
+    assert_eq!(names.scrub_json(value)["commit"], "[DEVICE_1]");
+    // The short form of a commit is no short form of a phone.
+    let log = format!("{COMMIT} fix(phone), commit {}", &COMMIT[..12]);
+    let mut names = Pseudonyms::new();
+    names.learn(&log);
+    assert!(
+        names
+            .scrub(&log)
+            .ends_with(&format!("commit {}", &COMMIT[..12]))
+    );
+}
+
+#[test]
+fn a_mac_address_with_dots_is_replaced_after_a_network_card() {
+    assert_eq!(scrub("eth0: 0011.2233.4455"), "eth0: [MAC_1]");
+    assert_eq!(scrub("wlan0 0011.2233.4455 up"), "wlan0 [MAC_1] up");
+    // Without a name these are numbers, and a counter of a card is no address.
+    for text in ["sizes 1234.5678.9012", "eth0: 123456789012 bytes"] {
+        assert_eq!(scrub(text), text);
+    }
 }

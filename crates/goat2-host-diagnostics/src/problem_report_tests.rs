@@ -248,21 +248,52 @@ fn device_network_chat_and_person_ids_never_reach_any_file_of_a_report() {
 }
 
 #[test]
-fn a_support_share_with_an_id_that_was_not_replaced_is_refused() {
-    for left in [
-        "lost 10.1.2.3",
-        "userId: alice",
-        "simulator 7f48c86f-2ed9-4006-9172-0d77f2046f44",
-        "no route to dead:beef::cafe",
+fn a_support_share_replaces_an_id_that_the_report_left() {
+    for (left, id, want) in [
+        ("lost 10.1.2.3", "10.1.2.3", "lost [IP_"),
+        ("userId: bob", "bob", "userId: [PERSON_"),
+        (
+            "simulator 7f48c86f-2ed9-4006-9172-0d77f2046f44",
+            "7f48c86f-2ed9-4006-9172-0d77f2046f44",
+            "simulator [DEVICE_",
+        ),
+        (
+            "no route to dead:beef::cafe",
+            "dead:beef::cafe",
+            "no route to [IP_",
+        ),
     ] {
+        // The check at the end stays strict: a text that nobody cleaned does not pass it.
+        assert!(!crate::support_share::verify_no_residual_leaks(
+            left,
+            &[],
+            &str::to_owned
+        ));
         let mut bundle = report_with_private_ids();
+        let before = serde_json::to_string(&bundle).unwrap();
         bundle.thread_outline.as_mut().unwrap().recent_stop_reasons = vec![left.into()];
-        let refused = crate::support_share::build_support_share(bundle, None, &[], str::to_owned);
-        assert_eq!(
-            refused.err(),
-            Some(crate::support_share::SupportShareError::RedactionVerificationFailed),
-            "{left}"
+        bundle.diagnostics.as_mut().unwrap()["late"] = json!([left]);
+        let (share, zip) =
+            crate::support_share::build_support_share(bundle, None, &[], str::to_owned).unwrap();
+        let reason = &share
+            .report
+            .thread_outline
+            .as_ref()
+            .unwrap()
+            .recent_stop_reasons[0];
+        let marker = &reason[want.rfind('[').unwrap()..];
+        assert!(reason.starts_with(want), "{reason}");
+        assert!(
+            !before.contains(marker),
+            "{marker} already names something else"
         );
+        assert_eq!(
+            share.report.diagnostics.as_ref().unwrap()["late"][0],
+            reason.as_str()
+        );
+        for (name, text) in zip_entries(&zip) {
+            assert!(!text.contains(id), "{id} is left in {name}");
+        }
     }
 }
 
@@ -396,5 +427,146 @@ fn the_client_and_the_host_clean_a_typed_text_the_same_way() {
             once,
             "a second pass"
         );
+    }
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const OLD_PHONE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+/// The texts of every form a report leaves in: both archives and the answer of the preview.
+fn every_text(bundle: &ProblemReportBundle) -> Vec<(String, String)> {
+    let mut texts =
+        zip_entries(&crate::problem_report_zip::build_problem_report_zip(bundle).unwrap());
+    texts.push(("report".into(), serde_json::to_string(bundle).unwrap()));
+    let (share, zip) =
+        crate::support_share::build_support_share(bundle.clone(), None, &[], str::to_owned)
+            .unwrap();
+    texts.extend(zip_entries(&zip));
+    texts.push(("preview".into(), serde_json::to_string(&share).unwrap()));
+    texts
+}
+
+fn report_of(summary: String, diagnostics: serde_json::Value) -> ProblemReportBundle {
+    let mut input = ProblemReportInput {
+        request: ProblemReportRequest {
+            category: ProblemReportCategory::Broken,
+            summary,
+            thread_id: None,
+            include_diagnostics: true,
+            include_thread_outline: true,
+            include_redacted_transcript: true,
+        },
+        diagnostics: Some(diagnostics),
+        thread_outline: None,
+        transcript_turns: Vec::new(),
+        private_literals: PrivateLiterals::default(),
+    };
+    input
+        .private_literals
+        .identifiers
+        .push("private-build".into());
+    build_problem_report(input)
+}
+
+#[test]
+fn a_report_keeps_commits_and_versions() {
+    let bundle = report_of(
+        format!("commit {COMMIT} broke version 1.2.3.4"),
+        json!({
+            "serverVersion": "0.1.1-nightly.20261228.2",
+            "version": "1.2.3.4",
+            "gitCommit": COMMIT,
+            "shortCommit": "a483e7129b0c",
+        }),
+    );
+    assert_eq!(
+        bundle.summary,
+        format!("commit {COMMIT} broke version 1.2.3.4")
+    );
+    let diagnostics = bundle.diagnostics.as_ref().unwrap();
+    assert_eq!(diagnostics["serverVersion"], "0.1.1-nightly.20261228.2");
+    assert_eq!(diagnostics["version"], "1.2.3.4");
+    assert_eq!(diagnostics["gitCommit"], COMMIT);
+    assert_eq!(diagnostics["shortCommit"], "a483e7129b0c");
+    for (name, text) in every_text(&bundle) {
+        if matches!(
+            name.as_str(),
+            "README.md" | "report.json" | "report" | "preview"
+        ) {
+            assert!(text.contains(COMMIT), "{name}: {text}");
+            assert!(text.contains("version 1.2.3.4"), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_report_names_an_old_iphone_and_a_list_of_ids_by_markers() {
+    let bundle = report_of(
+        format!(
+            "udid {OLD_PHONE} left https://discord.com/channels/123456789012345678/987654321098765432"
+        ),
+        json!({
+            "recentLogs": [{ "level": "warn", "message": format!("iPhone {OLD_PHONE}, ether 001122334455, [fe80::1]:8080") }],
+            "deviceIds": ["00AF", OLD_PHONE],
+            "channelIds": ["98765"],
+            "wifiMac": "001122334455",
+        }),
+    );
+    let diagnostics = bundle.diagnostics.as_ref().unwrap();
+    let phone = diagnostics["deviceIds"][1].as_str().unwrap();
+    assert!(phone.starts_with("[DEVICE_"), "{phone}");
+    assert!(
+        bundle.summary.starts_with(&format!("udid {phone} left")),
+        "{}",
+        bundle.summary
+    );
+    assert_eq!(
+        diagnostics["recentLogs"][0]["message"],
+        format!("iPhone {phone}, ether [MAC_1], [IP_1]:8080")
+    );
+    assert_eq!(diagnostics["wifiMac"], "[MAC_1]");
+    for (name, text) in every_text(&bundle) {
+        for id in [
+            OLD_PHONE,
+            "001122334455",
+            "fe80::1",
+            "98765\"",
+            "00AF",
+            "123456789012345678",
+            "987654321098765432",
+        ] {
+            assert!(!text.contains(id), "{id} is left in {name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_value_that_can_be_a_key_or_an_address_is_not_kept_as_a_commit_or_version() {
+    let live = "89abcdef0123456789abcdef0123456789abcde0";
+    let held = goat2_secret_redaction::register_live_secret(live);
+    let bundle = report_of(
+        format!("bare {COMMIT}, token={COMMIT}, version 10.0.0.5, version 73.162.42.17"),
+        json!({
+            "commit": live,
+            "version": "10.0.0.1",
+            "osVersion": "73.162.42.17",
+            "revision": "private-build",
+            "gitSha": OLD_PHONE,
+            "udid": OLD_PHONE,
+        }),
+    );
+    drop(held);
+    for (name, text) in every_text(&bundle) {
+        for id in [
+            COMMIT,
+            live,
+            OLD_PHONE,
+            "10.0.0.5",
+            "10.0.0.1",
+            "73.162.42.17",
+            "private-build",
+        ] {
+            assert!(!text.contains(id), "{id} is left in {name}: {text}");
+        }
     }
 }
