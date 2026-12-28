@@ -183,10 +183,7 @@ public final class WatchConnectivitySessionDriver: WatchSessionDriving {
         _ = mailbox.acknowledge(replyID: replyID, accepted: accepted, status: status)
     }
 
-    isolated deinit {
-        invalidate()
-    }
-
+    /// Without a call to this, the mailbox answers the Watch when it goes away with this driver.
     public func invalidate() {
         mailbox.invalidate()
     }

@@ -115,6 +115,7 @@ struct FilesContentResults: View {
         } else if model.matches.isEmpty {
             message(FilesL10n.text("No matches", ko: "일치하는 내용 없음", locale), FilesL10n.text("Try a different search.", ko: "다른 검색어를 입력해 보세요.", locale))
         } else {
+            let matches = model.matches
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if model.truncated {
@@ -127,8 +128,8 @@ struct FilesContentResults: View {
                         .padding(.vertical, 8)
                     }
                     // Two matches can share a path, line and column, so the place in the list is the identity.
-                    ForEach(Array(model.matches.enumerated()), id: \.offset) { index, match in
-                        if index == 0 || model.matches[index - 1].path != match.path { header(match.path) }
+                    ForEach(Array(matches.enumerated()), id: \.offset) { index, match in
+                        if matches.startsGroup(at: index, by: { $0.path }) { header(match.path) }
                         row(match)
                     }
                 }
