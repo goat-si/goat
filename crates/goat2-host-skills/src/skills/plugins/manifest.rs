@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::super::MAX_SCAN;
 use super::super::safe_fs::{
-    Unusable, is_plain_component, plain_relative, read_confined_config, real_within,
+    Unusable, is_absent, is_plain_component, plain_relative, read_confined_config, real_within,
 };
 
 /// Where the plugins of the harnesses keep their manifest. The first one there is the plugin's.
@@ -83,7 +83,7 @@ fn plain_json(text: &str) -> String {
 /// The manifest of the plugin at dir, None when it has none.
 pub(super) fn read(dir: &Path) -> Result<Option<Value>, Unusable> {
     let mut files = MANIFESTS.iter().map(|file| dir.join(file));
-    match files.find(|file| file.symlink_metadata().is_ok()) {
+    match files.find(|file| !is_absent(file)) {
         Some(file) => read_confined_config(&file, dir, parse_json),
         None => Ok(None),
     }

@@ -109,11 +109,8 @@ fn roots_of(dir: &Path, name: Option<&str>, owner: Owner) -> Vec<DiscoveredSkill
         return Vec::new();
     };
     let manifest = manifest.as_ref();
-    if manifest
-        .and_then(|m| m.get("disabled"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    let disabled = manifest.and_then(|m| m.get("disabled"));
+    if disabled.is_some_and(|off| *off != Value::Bool(false)) {
         return Vec::new();
     }
     let name = name

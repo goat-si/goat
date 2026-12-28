@@ -5,6 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use super::skill_approval::fs_ops::is_link_like;
+
 /// Largest manifest or settings file read. A larger one counts as absent: the part before a cut
 /// could say something else than the whole.
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
@@ -42,8 +44,8 @@ fn open_regular(path: &Path) -> io::Result<File> {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
-    let kind = file.metadata()?.file_type();
-    if kind.is_symlink() || !kind.is_file() {
+    let meta = file.metadata()?;
+    if is_link_like(&meta) || !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",
@@ -101,7 +103,8 @@ pub(crate) fn read_confined_config<T>(
         .ok_or(Unusable)
 }
 
-fn is_absent(path: &Path) -> bool {
+/// Whether the system says there is nothing at path. A folder it may not look into is no such answer.
+pub(crate) fn is_absent(path: &Path) -> bool {
     let missing = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
     matches!(path.symlink_metadata(), Err(e) if missing.contains(&e.kind()))
 }

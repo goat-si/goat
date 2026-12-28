@@ -348,6 +348,7 @@ fn claude_plugin_discovery_scopes_local_resolves_relative_against_cwd_and_picks_
     assert_eq!(roots_b[0].path, v2_install.join("skills"));
 }
 
+use super::super::discover_skill_roots;
 use super::super::harness_tests::Machine;
 
 fn plugin_names(m: &Machine, driver: &str) -> Vec<String> {
@@ -526,4 +527,95 @@ fn an_install_for_a_project_counts_in_its_worktrees_and_not_in_a_folder_that_cla
     assert_eq!(names("tree"), ["loop"]);
     assert!(names("forged").is_empty());
     assert!(names("ws").is_empty());
+}
+
+#[test]
+fn a_plugin_name_two_plugins_share_lists_only_what_it_loads() {
+    let m = Machine::new();
+    for base in ["ws/.agents/plugins/p", "home/.gemini/config/plugins/p"] {
+        m.write(&format!("{base}/plugin.json"), "{}");
+        m.skill(&format!("{base}/skills/foo"));
+    }
+    m.skill("home/.gemini/config/plugins/p/skills/bar");
+    let listed = m.list("antigravity");
+    let names: Vec<_> = listed.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["foo", "bar"],
+        "the second foo has no name of its own"
+    );
+    for skill in listed {
+        for name in std::iter::once(&skill.name).chain(skill.aliases.iter().flatten()) {
+            let turn = m.turn("antigravity", &format!("${name}"), &[]);
+            let path = format!("path=\"{}\"", skill.path);
+            assert!(turn.contains(&path), "{name} is not {path}: {turn}");
+        }
+    }
+}
+
+#[test]
+fn a_switch_of_the_wrong_type_switches_nothing_on() {
+    let m = Machine::new();
+    m.skill("home/.grok/plugins/g/skills/grok-one");
+    m.skill("home/.copilot/installed-plugins/c/skills/copilot-one");
+    m.write(
+        "home/.gemini/config/plugins/a/plugin.json",
+        r#"{"disabled": "true"}"#,
+    );
+    m.skill("home/.gemini/config/plugins/a/skills/gemini-one");
+    m.skill("home/.kimi-code/plugins/k/skills/kimi-one");
+    m.write(
+        "home/.kimi-code/plugins/installed.json",
+        r#"{"plugins": [{"id": "k", "root": "k", "enabled": "false"}]}"#,
+    );
+    for config in ["disabled = \"g\"", "enabled = \"other\"", "disabled = [1]"] {
+        m.write("home/.grok/config.toml", &format!("[plugins]\n{config}\n"));
+        assert!(
+            plugin_names(&m, "grok").iter().all(|n| n != "g:grok-one"),
+            "{config}"
+        );
+    }
+    for settings in [
+        r#"{"enabledPlugins": {"c": "false"}}"#,
+        r#"{"enabledPlugins": ["c"]}"#,
+    ] {
+        m.write("home/.copilot/settings.json", settings);
+        assert!(plugin_names(&m, "codex").is_empty(), "{settings}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_cannot_be_reached_switches_its_plugin_off() {
+    use std::os::unix::fs::symlink;
+    let m = Machine::new();
+    let plugin = "home/.copilot/installed-plugins/market/p";
+    m.skill(&format!("{plugin}/skills/one"));
+    assert_eq!(plugin_names(&m, "codex"), ["p:one"]);
+    // The system cannot say what is behind a link to itself, nor in a folder it may not enter.
+    let folder = m.path(&format!("{plugin}/.claude-plugin"));
+    symlink(&folder, &folder).unwrap();
+    assert!(plugin_names(&m, "codex").is_empty());
+}
+
+#[test]
+fn no_plugin_opens_the_home_folder_or_one_above_it() {
+    let m = Machine::new();
+    // A skill in the home folder itself, and the home folder in a plugin.
+    m.skill("home/stray");
+    m.write(
+        "plugin.json",
+        r#"{"name": "wide", "skills": ["./home", "."]}"#,
+    );
+    let installed = serde_json::json!({ "plugins": { "wide@mp": [
+        { "installPath": m.path(""), "scope": "user" },
+    ]}});
+    m.write(
+        "home/.claude/plugins/installed_plugins.json",
+        &installed.to_string(),
+    );
+    let home = m.path("home");
+    let roots = discover_skill_roots(&m.path("data"), None, Some(&home), true);
+    assert!(roots.is_empty(), "{roots:?}");
+    assert!(m.names("claude").is_empty());
 }

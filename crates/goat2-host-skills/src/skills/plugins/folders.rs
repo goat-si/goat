@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::harness::Places;
-use super::super::safe_fs::{is_plain_component, plain_relative, read_user_config, real_within};
+use super::super::safe_fs::{
+    Unusable, is_plain_component, plain_relative, read_user_config, real_within,
+};
 use super::super::{DiscoveredSkillRoot, MAX_SCAN, read_entries_lenient};
 use super::manifest::{self, parse_json, plugin_name};
 use super::{Owner, roots_of};
@@ -54,24 +56,29 @@ pub(super) struct GrokSwitches {
 
 impl GrokSwitches {
     pub(super) fn read(places: &Places) -> Self {
+        Self::parse(places).unwrap_or(Self {
+            enabled: Some(Vec::new()),
+            disabled: Vec::new(),
+        })
+    }
+
+    fn parse(places: &Places) -> Result<Self, Unusable> {
         let config = read_user_config(&places.grok().join("config.toml"), |raw| {
             toml::from_str::<toml::Value>(raw).ok()
-        });
-        let Ok(config) = config else {
-            return Self {
-                enabled: Some(Vec::new()),
-                disabled: Vec::new(),
-            };
-        };
+        })?;
         let plugins = config.as_ref().and_then(|c| c.get("plugins"));
-        let list = |key: &str| -> Option<Vec<String>> {
-            let list = plugins?.get(key)?.as_array()?.iter();
-            Some(list.filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        let list = |key: &str| {
+            let Some(list) = plugins.and_then(|p| p.get(key)) else {
+                return Ok(None);
+            };
+            let names = list.as_array().ok_or(Unusable)?.iter();
+            let names = names.map(|name| name.as_str().map(str::to_owned));
+            names.collect::<Option<Vec<_>>>().map(Some).ok_or(Unusable)
         };
-        Self {
-            enabled: list("enabled"),
-            disabled: list("disabled").unwrap_or_default(),
-        }
+        Ok(Self {
+            enabled: list("enabled")?,
+            disabled: list("disabled")?.unwrap_or_default(),
+        })
     }
 
     fn is_on(&self, dir: &Path) -> bool {
@@ -111,17 +118,23 @@ pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
         return Vec::new();
     };
     let settings = settings.unwrap_or_default();
-    let switches: BTreeMap<&str, bool> = settings
-        .get("enabledPlugins")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, on)| Some((key.split('@').next()?, on.as_bool()?)))
-        .collect();
+    let switches: BTreeMap<&str, &Value> = match settings.get("enabledPlugins") {
+        None => BTreeMap::new(),
+        Some(Value::Object(switches)) => switches
+            .iter()
+            .filter_map(|(key, on)| Some((key.split('@').next()?, on)))
+            .collect(),
+        Some(_) => return Vec::new(),
+    };
+    let is_on = |name: &str| {
+        switches
+            .get(name)
+            .is_none_or(|on| **on == Value::Bool(true))
+    };
     let mut roots = Vec::new();
     for dir in plugins_in(&copilot.join("installed-plugins"), true) {
         let name = plugin_name(&dir, manifest::read(&dir).ok().flatten().as_ref());
-        if name.is_some_and(|name| switches.get(name.as_str()) != Some(&false)) {
+        if name.is_some_and(|name| is_on(&name)) {
             roots.extend(roots_of(&dir, None, Owner::home("copilot")));
         }
     }
@@ -145,7 +158,7 @@ pub(super) fn kimi(places: &Places) -> Vec<DiscoveredSkillRoot> {
     };
     let mut roots = Vec::new();
     for (key, entry) in entries.into_iter().take(MAX_SCAN) {
-        if entry.get("enabled").and_then(Value::as_bool) == Some(false) {
+        if (entry.get("enabled")).is_some_and(|on| *on != Value::Bool(true)) {
             continue;
         }
         let text = |names: &[&str]| names.iter().find_map(|name| entry.get(name)?.as_str());

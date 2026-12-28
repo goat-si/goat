@@ -51,6 +51,17 @@ const FOLDERS: &[Folder] = &[
 ];
 const COMMON: usize = 5;
 
+/// The home folder that is asked about and the one of this process, as named and as they really are.
+pub(super) fn homes(home: Option<&Path>) -> Vec<PathBuf> {
+    [home.map(Path::to_path_buf), default_home_dir()]
+        .into_iter()
+        .flatten()
+        .flat_map(|home| [fs::canonicalize(&home).ok(), Some(home)])
+        .flatten()
+        .map(|home| goat2_engine_api::verbatim::plain_path(&home).into_owned())
+        .collect()
+}
+
 /// The workspace, then its parents up to the folder with .git, at most [MAX_PARENTS] above. Only the
 /// workspace when no repository is found on the way, and nothing at or above the home folder. The
 /// caller has checked the workspace itself (effective_workspace_cwd).
@@ -64,13 +75,7 @@ pub(crate) fn levels(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         return only;
     }
     let real = goat2_engine_api::verbatim::plain_path(&real).into_owned();
-    let homes: Vec<PathBuf> = [home.map(Path::to_path_buf), default_home_dir()]
-        .into_iter()
-        .flatten()
-        .flat_map(|home| [fs::canonicalize(&home).ok(), Some(home)])
-        .flatten()
-        .map(|home| goat2_engine_api::verbatim::plain_path(&home).into_owned())
-        .collect();
+    let homes = homes(home);
     let mut found = only.clone();
     for parent in real.ancestors().skip(1).take(MAX_PARENTS) {
         if homes.iter().any(|home| home.starts_with(parent)) {
@@ -119,7 +124,7 @@ pub(super) fn roots(levels: &[PathBuf], active: Option<ActiveHarness>) -> Vec<Di
 pub(super) fn registered_by_person(gemini: &Path, home: &Path) -> Vec<DiscoveredSkillRoot> {
     let config = gemini.join("config");
     let listed = read_user_config(&config.join("skills.json"), parse_json);
-    let mut roots = registered(listed, |raw| {
+    registered(listed, |raw| {
         if let Some(rest) = raw.strip_prefix("~/") {
             return Some(home.join(plain_relative(rest)?));
         }
@@ -131,10 +136,7 @@ pub(super) fn registered_by_person(gemini: &Path, home: &Path) -> Vec<Discovered
             return (!climbs && !raw.chars().any(char::is_control)).then_some(path);
         }
         Some(config.join(plain_relative(raw)?))
-    });
-    // Sessions may read a root, so the whole home folder is never one, whatever lies in it.
-    roots.retain(|root| real_within(home, &root.path).is_none());
-    roots
+    })
 }
 
 /// The entries of an Antigravity skills.json: a folder of skills or one skill, with the names to keep

@@ -196,6 +196,7 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
         roots.push(shared);
         roots.extend(after.into_iter().flat_map(|(_, id)| of(id)));
     }
+    let homes = workspace::homes(home_dir);
     let mut seen = HashSet::new();
     roots
         .into_iter()
@@ -206,6 +207,14 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
             }
             // Sessions are handed these folders as they are, so one that leads out of its boundary
             // may not be among them.
+            let Ok(real) = fs::canonicalize(&r.path) else {
+                return false;
+            };
+            // Nor may the home folder or one above it, whatever skill a manifest names there.
+            let real = goat2_engine_api::verbatim::plain_path(&real);
+            if homes.iter().any(|home| home.starts_with(&real)) {
+                return false;
+            }
             let inside = |boundary| real_within(&r.path, boundary).is_some();
             r.confinement_root.as_deref().is_none_or(inside)
         })

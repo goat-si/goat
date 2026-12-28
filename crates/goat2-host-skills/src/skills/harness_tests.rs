@@ -62,7 +62,7 @@ impl Machine {
         self.list(driver).into_iter().map(|s| s.name).collect()
     }
 
-    fn turn(&self, driver: &str, text: &str, disabled: &[String]) -> String {
+    pub(super) fn turn(&self, driver: &str, text: &str, disabled: &[String]) -> String {
         self.scoped_turn(driver, text, disabled, None)
     }
 

@@ -40,19 +40,25 @@ pub fn list_for_provider(
 
 /// Each entry's `$` token, in send-path order: the first entry with a name owns it. A later one
 /// from a plugin is offered as `$<plugin>:<slug>` (which the send path resolves to that plugin);
-/// any other later one is left out, since `$name` would reach the earlier skill.
+/// any other later one is left out, since `$name` would reach the earlier skill. So is a second one of
+/// that name from a plugin called the same: both names would reach the first.
 fn provider_skills(entries: Vec<GlobalSkillEntry>) -> Vec<ServerProviderSkill> {
     let mut taken = HashSet::new();
+    let mut of_plugin = HashSet::new();
     let mut out = Vec::new();
     for entry in entries {
         if entry.source == Some(SkillSource::Builtin) {
             continue;
         }
         let slug = entry.slug.clone().unwrap_or_else(|| entry.name.clone());
+        let qualified = entry.plugin_name.as_ref().map(|p| format!("{p}:{slug}"));
+        let is_first = qualified
+            .as_ref()
+            .is_none_or(|name| of_plugin.insert(name.to_lowercase()));
         let name = if !taken.contains(&slug.to_lowercase()) {
             slug
-        } else if let Some(plugin) = &entry.plugin_name {
-            format!("{plugin}:{slug}")
+        } else if let Some(qualified) = qualified.filter(|_| is_first) {
+            qualified
         } else {
             continue;
         };
