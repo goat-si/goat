@@ -80,6 +80,8 @@ internal fun BotsRosterContent(
 
 internal fun LazyListScope.botsRosterItems(
     sections: RosterSections,
+    /** Every bot's place in the tab. A search shows other [sections]. */
+    places: RosterSections = sections,
     computer: String,
     nowMs: Long,
     showAll: Boolean,
@@ -101,8 +103,7 @@ internal fun LazyListScope.botsRosterItems(
         item(key = "pinned-strip", contentType = "pinned-strip") {
             PinnedBotsStrip(
                 sections, computer, nowMs, enabled, reduceMotion, canOpenEntry, onOpen, onUnpin,
-                // A face that flips needs the room above it.
-                itemSemantics.fillMaxWidth().padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 12.dp),
+                itemSemantics.fillMaxWidth(),
                 imageClient, environmentId,
             )
         }
@@ -123,11 +124,12 @@ internal fun LazyListScope.botsRosterItems(
             val unread = stringResource(R.string.bot_home_task_unread)
             val displaySubtitle = if (bot.unread && !status.needsYou && !status.working) "$unread · ${status.subtitle}" else status.subtitle
             val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, displaySubtitle)
+            val offer = botPinOffer(bot, places)
             BotPinMenu(
-                offer = botPinOffer(bot, pinned = false, sections = sections),
+                offer = offer,
                 enabled = enabled,
                 onOpen = { onOpen(bot) }.takeIf { canOpenEntry(bot) },
-                onPinChange = { onPin(bot) },
+                onPinChange = { if (offer?.pins == true) onPin(bot) else onUnpin(bot) },
                 modifier = itemSemantics.then(movesInList(reduceMotion)),
             ) { tap ->
                 BotRosterRow(

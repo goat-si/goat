@@ -80,15 +80,17 @@ internal fun PinnedBotsStrip(
     LaunchedEffect(Unit) { settled = true }
     val perRow = if (rosterTextScale() >= TWO_PER_ROW_TEXT_SCALE) 2 else 3
     val rows = pinnedBotRows(sections.pinned, perRow).map { it.size }
-    PinnedBotsLayout(rows, modifier.animateContentSize(if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow))) {
+    // The animated size cuts off what is outside it, so the room a face needs to flip is inside.
+    val size = modifier.animateContentSize(if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow))
+    PinnedBotsLayout(rows, size.padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 12.dp)) {
         sections.pinned.forEach { bot ->
             key(bot.id) {
                 BotPinMenu(
-                    offer = botPinOffer(bot, pinned = true, sections = sections),
+                    offer = botPinOffer(bot, sections),
                     enabled = enabled,
                     onOpen = { onOpen(bot) }.takeIf { canOpenEntry(bot) },
                     onPinChange = { onUnpin(bot) },
-                    modifier = Modifier.arrives(animated = settled && !reduceMotion).slidesToPlace(animated = !reduceMotion)
+                    modifier = Modifier.slidesToPlace(animated = !reduceMotion).arrives(animated = settled && !reduceMotion)
                         .widthIn(min = 96.dp, max = if (onlyBot) 280.dp else if (perRow == 2) 168.dp else 140.dp),
                 ) { tap -> PinnedBotFace(bot, computer, nowMs, onlyBot, tap, imageClient, environmentId) }
             }

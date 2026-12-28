@@ -1,0 +1,62 @@
+# Bot pins on the phone without visible buttons
+
+## Goal
+Pinning a bot is easy to find and never in the way. The Bots tab on iPhone and Android shows faces, names and
+messages only. Pin and Unpin live in the long-press menu, a swipe on iPhone, the bot's own page and the screen
+reader's actions.
+
+## Baseline & Audit Evidence
+Baseline `404f735b81` (2026-12-29).
+
+- Observed (owner screenshot): an Unpin pill under every pinned bot except GOAT, and an arrow plus a pin icon on every row.
+- Read in code: pins are saved per computer on each phone (`goat.bots-pinned.v1`, `BotPinStore.swift`,
+  `BotPinnedStore.kt`). They do not sync between devices. The rules (main bot fixed, six at most) are in
+  `crates/goat2-client-core/src/domains/bot_session/roster_layout.rs` and did not change.
+- Read in code: a long press on iPhone opened a Hide bot dialog. Android has no Hide action.
+- Read in code: thread rows have no arrow on either platform. Android's shared swipe row moves to the left only.
+
+## Decisions
+- Remove the pills, pin icons and row arrows on both platforms (owner). Settings and Library keep arrows, which lead to pages.
+- iPhone: system context menu with Pin or Unpin, and Hide. Hide no longer asks first: Hidden bots brings the bot back.
+- iPhone: swipe right to pin. The tab became a `List`, because `swipeActions` outside a List needs iOS 27 and the app
+  supports iOS 18.
+- Android: no swipe. A swipe to the right starts at the system Back edge, and rows of this app swipe to the left only.
+- At six pins iPhone leaves Pin out of the menu, as Apple asks for context menus. Android shows it disabled with the
+  reason, because its menu would otherwise be empty and the long press would do nothing.
+- Both: a Pin to top switch on the bot's page (Home sheet), not shown for the main or a hidden bot. The list and the switch
+  use one model, so they cannot disagree.
+- Both: the unread line keeps its room, so a new message moves no name. Four pinned bots make two rows of two on iPhone too,
+  as on Android.
+- Moving is animated unless Reduce Motion is on or the animator scale is 0. There is no question before pinning.
+- Also fixed on the way: the word Unread in Android rows was always English, and iPhone used the wrong computer's pins after the
+  active computer changed while another one was picked.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/mobile-bot-home-pin-ux` | MOBILE-BOT-HOME-PIN-UX | iPhone and Android Bots tab, bot Home sheet | not pushed (2026-12-29) |
+
+## Review
+Independent Opus review of `f147c52cce`: no P0, two P1. Fixed: on Android a search said no bot could be pinned. Open until the
+iPhone run: whether each face in one List row opens its own menu. Also fixed: faces cut off or jumping while they move on Android,
+the switch matching a bot of another computer or missing before the Bots tab was opened on iPhone, and missing gesture tests.
+
+## Verification Proofs
+iPhone, `swift test` on macOS:
+- Whole suite without `Build26NewTaskListInboxTests`: 7,610 tests, 106 skipped, 1 failure
+  (`testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer`, thread message sync, BASECHECK). One test of the left out class
+  hangs on this Mac in a Contacts service call.
+- `BotPinActionsTests` (13): what each bot offers, the switch, and on a rendered list the VoiceOver actions and the leading swipe.
+
+Android, Robolectric:
+- `BotPinRenderTest` (8): menu pins and unpins, GOAT offers nothing, TalkBack action, full strip, names in line, no animation.
+- `BotPinTouchTest` (2): a held finger is felt once, opens the menu and not the bot. A tap opens the bot.
+- `BotsTabStateTest` (18, one for pins during a search), and `testPreviewDebugComposeUnitTest` (one process per class): pass.
+- Native ratchets, surface parity and client parity pairs: pass.
+
+## Open Gaps
+- Pins do not sync between devices. That needs a host contract and is not part of this work.
+- NOT RUN: iPhone Simulator. Several faces with a menu each in one List row, the swipe, VoiceOver's action list and the pictures
+  before and after wait for the shared device.
+- NOT RUN: Android emulator. A popup menu is not drawn in headless renders, so the open menu has a picture of its contents only.
+- NOT RUN: `pnpm check:ratchets` (no `node_modules` in this worktree). No TypeScript changed.

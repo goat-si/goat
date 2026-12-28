@@ -85,6 +85,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     LaunchedEffect(workspace.hosts, roster.environmentId, state.fleetState.selectedMachineId, paneVisible) { if (paneVisible) state.syncConnectApps(workspace) }
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
+    val places = state.places(computer, roster.entries)
     val sections = state.sections(computer, roster.entries)
     var lastCounts by remember(computer) { mutableStateOf(Triple(3, 0, false)) }
     SideEffect {
@@ -134,6 +135,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                 }
                 botsRosterItems(
                     sections = sections,
+                    places = places,
                     computer = roster.computerLabel ?: computerFallback,
                     nowMs = nowMs,
                     showAll = state.showAll,

@@ -26,6 +26,13 @@ extension BotsViewModel {
         return BotsRosterScope.filtered(bots, selectedMachineID: workspace.fleetUI.selectedEnvironmentId)
     }
 
+    /// The Bots tab may not have been shown yet, for example after a notification opened a chat.
+    func prepareForPinSwitch(in workspace: WorkspaceViewModel) {
+        computerID = Self.shownComputerID(in: workspace)
+        guard workspace.snapshot?.bots.isEmpty != false, let machines = workspace.snapshot?.machines, !machines.isEmpty else { return }
+        Task { await preloadOfflineBotsIfNeeded(for: machines) }
+    }
+
     /// Nil for a bot whose place cannot change: the main bot, a hidden one, or one the tab does not list.
     func pinSwitch(for bot: GoatBotFullBot, in workspace: WorkspaceViewModel) -> BotPinSwitch? {
         let bots = listedBots(in: workspace)
@@ -51,7 +58,7 @@ extension BotsViewModel {
             entry.kind == .member && projection.botsByID[entry.id].map { HostScopedThreadID.rawThreadID(from: $0.id) == id } == true
         }
         // A Hub can answer for a bot from another computer than the one that lists it.
-        return named.first { projection.botsByID[$0.id]?.machineID == machineID } ?? (named.count == 1 ? named.first : nil)
+        return named.first { projection.botsByID[$0.id]?.machineID == machineID } ?? (bot.isHubHosted && named.count == 1 ? named.first : nil)
     }
 }
 

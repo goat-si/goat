@@ -27,8 +27,10 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.bots.tab.BotPinOffer
 import si.goat.mobile.features.bots.tab.BotsAlert
 import si.goat.mobile.features.bots.tab.BotsTabState
+import si.goat.mobile.features.bots.tab.botPinOffer
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -66,6 +68,18 @@ class BotsTabStateTest {
         assertEquals(model.label, client.observeThread("preview-session-${bot.id}").value?.modelLabel)
         assertNull(state.sheetError)
         assertNull(state.newBotOn)
+    }
+
+    @Test fun aSearchOffersThePinEveryBotReallyHas() = runTest {
+        val client = PreviewGoatCoreClient()
+        val entries = (0..4).map { BotRosterEntry("b$it", "Bot $it", isMain = it == 0) }
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
+        state.query = "bot"
+        val shown = state.sections("mac", entries).unpinned
+        val offers = shown.associate { it.id to botPinOffer(it, state.places("mac", entries)) }
+        assertEquals("GOAT, two pinned by default, two not", mapOf(
+            "b0" to null, "b1" to BotPinOffer(pins = false), "b2" to BotPinOffer(pins = false), "b3" to BotPinOffer(pins = true), "b4" to BotPinOffer(pins = true),
+        ), offers)
     }
 
     @Test fun theSwitchOnABotsPageChangesThePinsOfTheList() = runTest {

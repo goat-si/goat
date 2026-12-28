@@ -244,7 +244,7 @@ public struct GoatBotRouteScreen: View {
             openHome: { [weak workspace, weak state] in
                 dismissKeyboard()
                 // The Bots tab may not have been shown yet, for example after a notification opened the chat.
-                if let workspace { workspace.botsTabModel.computerID = BotsViewModel.shownComputerID(in: workspace) }
+                if let workspace { workspace.botsTabModel.prepareForPinSwitch(in: workspace) }
                 state?.isHomePresented = true
             },
             openChannels: { [weak workspace, weak state] in

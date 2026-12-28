@@ -34,11 +34,14 @@ import si.goat.mobile.features.bots.RosterSections
 /** What a long press and TalkBack offer for one bot of the list. The core decides who can be pinned. */
 internal data class BotPinOffer(val pins: Boolean, /** How many bots are pinned when there is no room for this one. */ val fullAt: Int? = null)
 
-/** Null for the main bot, which always stays on top. */
-internal fun botPinOffer(bot: BotRosterEntry, pinned: Boolean, sections: RosterSections): BotPinOffer? = when {
+/**
+ * Null for the main bot, which always stays on top. [places] is the whole tab, also during a search: what a search shows does not say
+ * which bots are pinned or whether there is room.
+ */
+internal fun botPinOffer(bot: BotRosterEntry, places: RosterSections): BotPinOffer? = when {
     bot.isMain || bot.hidden -> null
-    pinned -> BotPinOffer(pins = false)
-    else -> BotPinOffer(pins = true, fullAt = if (sections.canPinMore) null else sections.pinned.size)
+    places.pinned.any { it.id == bot.id } -> BotPinOffer(pins = false)
+    else -> BotPinOffer(pins = true, fullAt = if (places.canPinMore) null else places.pinned.size)
 }
 
 /** The pin switch on a bot's own page. The long press of the list cannot be seen, this can. */

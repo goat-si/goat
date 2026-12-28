@@ -106,9 +106,14 @@ final class BotPinActionsTests: XCTestCase {
         let bots = roster(5)
         let workspace = await workspace(bots, defaults: defaults())
         let elsewhere = GoatBotFullBot(
-            id: "b4", name: "Bot 4", machineName: "Hub", machineID: "hub", isConnected: true, chats: [], chatTabsSupported: false, isMain: false
+            id: "b4", name: "Bot 4", machineName: "Hub", machineID: "hub", isConnected: true, chats: [], chatTabsSupported: false, isMain: false,
+            isHubHosted: true
         )
         XCTAssertNotNil(workspace.botsTabModel.pinSwitch(for: elsewhere, in: workspace))
+        let stranger = GoatBotFullBot(
+            id: "b4", name: "Bot 4", machineName: "Other", machineID: "other", isConnected: true, chats: [], chatTabsSupported: false, isMain: false
+        )
+        XCTAssertNil(workspace.botsTabModel.pinSwitch(for: stranger, in: workspace), "Two computers can use the same id")
     }
 
     func testTheMainBotAndAHiddenBotHaveNoSwitch() async {
@@ -145,6 +150,33 @@ final class BotPinActionsTests: XCTestCase {
 
     func testAnUnreadMessageMovesNoFaceOrName() {
         XCTAssertEqual(face(1), face(0))
+    }
+
+    private func tab(_ bots: [BotRosterItem]) async -> (WorkspaceViewModel, Build25Screen) {
+        let workspace = await workspace(bots, defaults: defaults())
+        return (workspace, Build25Screen(AnyView(BotsTabView(workspace: workspace)), size: CGSize(width: 390, height: 1200)).settled())
+    }
+
+    func testVoiceOverPinsAndHidesFromFacesAndRows() async {
+        let bots = roster(5)
+        let (workspace, screen) = await tab(bots)
+        defer { screen.close() }
+        XCTAssertEqual(screen.customActions("Open GOAT"), [], "GOAT always stays on top")
+        XCTAssertEqual(screen.customActions("Open Bot 0").sorted(), ["Hide bot", "Unpin"])
+        XCTAssertEqual(screen.customActions("Open Bot 4").sorted(), ["Hide bot", "Pin"])
+        XCTAssertTrue(screen.runCustomAction("Pin", on: "Open Bot 4"))
+        XCTAssertTrue(workspace.botsTabModel.sections(for: bots).pinned.contains { $0.id == "b4" })
+        XCTAssertTrue(screen.runCustomAction("Unpin", on: "Open Bot 0"))
+        XCTAssertFalse(workspace.botsTabModel.sections(for: bots).pinned.contains { $0.id == "b0" })
+        XCTAssertTrue(screen.runCustomAction("Hide bot", on: "Open Bot 2"))
+        XCTAssertTrue(workspace.botsTabModel.sections(for: bots).hidden.contains { $0.id == "b2" })
+    }
+
+    func testASwipeFromTheLeadingEdgePinsRowsOnly() async {
+        let (_, screen) = await tab(roster(5))
+        defer { screen.close() }
+        // The faces, the heading, then the three bots of the list.
+        XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin"], ["Pin"], ["Pin"]])
     }
 
     func testTheListShowsNoPinButtons() async {

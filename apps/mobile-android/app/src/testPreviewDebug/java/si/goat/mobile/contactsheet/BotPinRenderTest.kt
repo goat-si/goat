@@ -126,7 +126,7 @@ class BotPinRenderTest {
     }
 
     @Test fun theMainBotOffersNothing() = screen(5, listOf(1)) {
-        assertNull(botPinOffer(all[0], pinned = true, sections = sections))
+        assertNull(botPinOffer(all[0], sections))
         assertFalse(ui.hasLongClick("GOAT"))
         assertEquals(emptyList<String>(), ui.customActions("GOAT"))
         ui.clickContaining("GOAT")
