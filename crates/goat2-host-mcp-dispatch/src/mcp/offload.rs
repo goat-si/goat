@@ -11,6 +11,7 @@
 //! target's answer to the start is lost, the source stays archived: this host asks again by itself for
 //! a while, also after a restart, and the person can ask again or keep the thread here.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -283,7 +284,7 @@ async fn check(
             "This thread cannot move: it has messages waiting to be sent.",
         ));
     }
-    if host.may_hold_workspace_data(&card.id) {
+    if host.keeps_workspace_data(&card.id) {
         return Err(refused(format!("This thread cannot move: {HOLDS_DATA}.")));
     }
     let devices = host.devices().sessions_for_thread(card.id.as_str()).await;
@@ -604,7 +605,7 @@ async fn run(
         saved.save(record)?;
     }
     // Its text is the first message there, and that machine would not know what it holds.
-    if host.may_hold_workspace_data(&record.thread_id) {
+    if host.keeps_workspace_data(&record.thread_id) {
         return Err(if asked_before {
             unconfirmed(&name)
         } else {

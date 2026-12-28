@@ -67,7 +67,12 @@ impl AppEngine for CuaAppEngine {
         // Measure action duration starting after the pre-audit write completes, and separate any
         // cold driver resolve/startup latency recorded inside `driver()`.
         let action_started = std::time::Instant::now();
-        let result = self.call_inner(ctx.clone(), method, args.clone()).await;
+        let result = match self.call_inner(ctx.clone(), method, args.clone()).await {
+            Ok(reply) => Ok(reply),
+            Err(error) => Err(self
+                .explain_self_ui_refusal(&ctx, method, &args, error)
+                .await),
+        };
         let resolve_ms = self
             .inner
             .try_lock()

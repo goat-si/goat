@@ -182,6 +182,10 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let isDefault: Bool
     /// RN `ModelOption.subtitle` (sub-provider route disambiguation, `ThreadSettingsModelStage.tsx:195-199`).
     public let subtitle: String?
+    /// Raw wire `model.subProvider` preserved even when `subtitle` carries an unavailability note.
+    public let subProvider: String?
+    /// Connected upstream model sources advertised by a multi-source runtime (e.g., Aside).
+    public let providerSources: [ComposerProviderModelSource]
     /// RN `ModelOption.isLegacy` (`ThreadSettingsModelStage.tsx:191`, hidden unless "Show legacy models" or searching).
     public let isLegacy: Bool
     /// RN `ModelOption.isHidden` (`ThreadSettingsModelStage.tsx:192`, hidden unless "Manage hidden models").
@@ -225,6 +229,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         showsInteractionModeToggle: Bool = false,
         isDefault: Bool = false,
         subtitle: String? = nil,
+        subProvider: String? = nil,
+        providerSources: [ComposerProviderModelSource] = [],
         isLegacy: Bool = false,
         isHidden: Bool = false,
         canHide: Bool = true,
@@ -243,6 +249,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.showsInteractionModeToggle = showsInteractionModeToggle
         self.isDefault = isDefault
         self.subtitle = subtitle
+        self.subProvider = subProvider
+        self.providerSources = providerSources
         self.isLegacy = isLegacy
         self.isHidden = isHidden
         self.canHide = canHide

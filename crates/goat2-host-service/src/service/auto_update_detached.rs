@@ -24,18 +24,20 @@ pub(crate) enum UpdaterPlacement {
 /// a service whose main process is not this host). Otherwise, or when that cannot be read, the
 /// update is refused.
 ///
-/// On Windows a host that runs as a scheduled task (`windows_task`) is inside the task's Job Object,
+/// On Windows a host that runs as a scheduled task (`windows_job`) is inside the task's Job Object,
 /// which refuses breakaway: the updater runs as a one-shot task of its own (the counterpart of the
-/// transient unit). Any other host starts it directly in its own process group
+/// transient unit). So does a host in any other job a process cannot leave (a server that itself runs as a
+/// one-shot task, or explorer.exe's job on some PCs, #5892), once Task Scheduler is proven to start one
+/// ([super::super::windows_detached::needs_own_task]). Any other host starts it directly in its own process group
 /// ([super::super::windows_detached::spawn_detached]).
 pub(crate) fn updater_placement(
     linux: bool,
-    windows_task: bool,
+    windows_job: bool,
     user_manager: bool,
     systemd_run: bool,
     containment: impl FnOnce() -> Containment,
 ) -> UpdaterPlacement {
-    if windows_task {
+    if windows_job {
         return UpdaterPlacement::TransientTask;
     }
     if !linux {
@@ -53,10 +55,11 @@ pub(crate) fn updater_placement(
 /// [updater_placement] for this process, with the user manager answering on `bus_env`.
 pub(super) fn placement_here(
     bus_env: Option<&super::super::systemd::ManagerEnv>,
-) -> UpdaterPlacement {
-    updater_placement(
+) -> Result<UpdaterPlacement, String> {
+    let own_task = super::super::windows_detached::needs_own_task(in_windows_service_task())?;
+    Ok(updater_placement(
         cfg!(target_os = "linux"),
-        in_windows_service_task(),
+        own_task,
         bus_env.is_some(),
         which("systemd-run").is_some(),
         || {
@@ -69,7 +72,7 @@ pub(super) fn placement_here(
                 unit_main_pid(unit, user.then_some(bus_env).flatten())
             })
         },
-    )
+    ))
 }
 
 /// The `MainPID` of systemd unit `unit` (a user unit through `user_env`, else the system manager);
@@ -335,7 +338,9 @@ pub fn start_detached_server_update_with(
     let err = out.try_clone().map_err(|e| e.to_string())?;
     // `systemd-run --user` needs a running user manager that answers on its session bus.
     let bus_env = user_bus_env();
-    let placement = placement_here(bus_env.as_ref());
+    let placement = placement_here(bus_env.as_ref()).map_err(|why| {
+        format!("cannot start the server update: it could end with the server it restarts ({why})")
+    })?;
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start the server update outside this service: no reachable systemd user manager or systemd-run, and an updater left in the service would be killed by the restart it triggers".into());
     }
@@ -463,7 +468,7 @@ fn start_server_update_task(
     mut claim: UpdaterClaim,
 ) -> Result<UpdaterWatch, String> {
     use super::super::windows_detached as detached;
-    const PREFIX: &str = "goat2-auto-update";
+    const PREFIX: &str = detached::UPDATER_TASK;
     let name = detached::transient_task_name(PREFIX, std::process::id(), unix_ms_now().into());
     let task = detached::start_transient_task(
         &super::super::task::ProcessRunner,

@@ -72,6 +72,7 @@ const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "cuaStrictInputGuards",
     "finalConfirm",
     "vaultFenceEnabled",
+    "enforceWorkspaceTransferInFullAccess",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "memoryEnabled",

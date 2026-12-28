@@ -300,6 +300,7 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["displayName"] = json!("Work");
                 full["examples"][0]["args"]["paused"] = json!(true);
                 full["examples"][0]["args"]["accountOrder"] = json!(["codex"]);
+                full["examples"][0]["args"]["shareActiveThreadMcp"] = json!(true);
                 fields::<api::ProviderUpdateArgs>(&full);
             }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),

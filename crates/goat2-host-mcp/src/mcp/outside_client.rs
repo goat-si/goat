@@ -342,6 +342,12 @@ pub(crate) fn check_outside_client_policy(
         ));
     }
 
+    if path == "provider.update" && args.is_some_and(|args| args["shareActiveThreadMcp"] == true) {
+        return Err(outside_client_capability_denied(
+            "An outside MCP client cannot let itself act as a GOAT thread. A person turns this on in Settings > Providers > Aside.",
+        ));
+    }
+
     if !client.has_scope(required_scope) {
         return Err(outside_client_capability_denied(format!(
             "This MCP client token does not have the required '{required_scope}' scope for {path}."

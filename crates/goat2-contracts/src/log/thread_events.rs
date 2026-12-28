@@ -149,7 +149,7 @@ pub struct ThreadCreated {
 }
 
 /// google_workspace.data: Google Workspace data of these connectors is about to enter the thread.
-/// Written before the data arrives. The thread's set only grows; nothing removes from it.
+/// Written before the data arrives. The thread's set grows with it; only `cleared` removes from it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GoogleWorkspaceData {
@@ -159,6 +159,17 @@ pub struct GoogleWorkspaceData {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub history_checked: bool,
+    /// The chats this data came with. Empty when the chat's own tool brought it, and on lines written
+    /// before this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ThreadId>>")]
+    pub from_thread_ids: Vec<ThreadId>,
+    /// Connectors a person took out of the set after GOAT looked through the history again and found
+    /// none of their data. Written by the owner's own command only, never by an agent. The lines that
+    /// added them stay in the log. A build older than this field ignores it and keeps the mark.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub cleared: Vec<String>,
 }
 
 pub(super) fn present_request_hash<'de, D: serde::Deserializer<'de>>(

@@ -9,6 +9,7 @@
 use goat2_contracts::{
     ArtifactId, ArtifactOrigin, ArtifactSearchIn, ArtifactSort, ArtifactView, ThreadId,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_store::artifacts::{
     ArtifactContent, ArtifactEdit, ArtifactStore, CreateArtifact, DeleteArtifact, LibraryFilter,
     LibraryQuery, ListArtifacts, RequestKey, UpdateArtifact,
@@ -111,12 +112,21 @@ async fn admit_words(
     if !host.may_hold_workspace_data(&caller.thread_id) {
         return Ok(());
     }
-    let (store, id) = (store.clone(), id.clone());
-    let owner = blocking(move || store.get(&id).map_err(store_refusal))
+    let (store, artifact) = (store.clone(), id.clone());
+    let owner = blocking(move || store.get(&artifact).map_err(store_refusal))
         .await?
-        .thread_id
-        .ok_or(TransferRefusal::Unavailable)?;
-    Ok(host.admit_into_thread(&owner, [&caller.thread_id])?)
+        .thread_id;
+    match owner {
+        Some(owner) => Ok(host.admit_from_senders(&owner, [&caller.thread_id])?),
+        None if host.checks_workspace_transfer(&caller.thread_id) => {
+            Err(TransferRefusal::Unavailable.into())
+        }
+        // Without a chat the artifact carries the mark itself.
+        None => {
+            host.mark_artifact(id, &caller.thread_id);
+            Ok(())
+        }
+    }
 }
 
 fn out_of_reach() -> SurfaceResult {

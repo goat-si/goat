@@ -1171,4 +1171,5 @@
     <string name="b23_pair_server_unreachable">No se pudo contactar con el equipo para emparejar. Comprueba que el teléfono tenga conexión y que GOAT Desktop esté activo, e inténtalo de nuevo.</string>
     <string name="b23_pair_connection_dropped">La conexión se cortó antes de que el equipo respondiera. Si cambiaste de red, vuelve a escanear o pegar.</string>
     <string name="b23_state_open">Pendiente</string>
+    <string name="b23_prov_aside_uses_cli_or_token">Usa tu inicio de sesión de Aside CLI (aside login) o un token de API de Remote Control en los ajustes de escritorio.</string>
 </resources>

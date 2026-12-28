@@ -1,6 +1,7 @@
 //! The [WsHost] implementation the WebSocket router and MCP host call.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 mod pool_status;
 
@@ -81,11 +82,21 @@ impl WsHost for Host {
     fn google_ai_transfer_enforced(&self) -> bool {
         self.enforces_google_ai_transfer()
     }
+    fn google_workspace_marks(&self) -> Vec<goat2_contracts::GoogleWorkspaceMark> {
+        self.workspace_marks()
+    }
+    fn review_google_workspace_mark(
+        &self,
+        request: &goat2_contracts::GoogleWorkspaceMarkReviewRequest,
+    ) -> Result<goat2_contracts::GoogleWorkspaceMarkReview, goat2_host_ports::api::WorkspaceMarkError>
+    {
+        self.review_workspace_mark(request)
+    }
     fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
         self.google_ai_transfer_all()
     }
-    fn may_hold_workspace_data(&self, thread: &ThreadId) -> bool {
-        Host::may_hold_workspace_data(self, thread)
+    fn keeps_chat_text_here(&self, thread: &ThreadId) -> bool {
+        self.keeps_workspace_data(thread)
     }
     fn set_google_ai_transfer_consent(
         &self,

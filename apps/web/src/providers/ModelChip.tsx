@@ -9,6 +9,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
+import { setRefusedSwitch, workspaceRefusalOfError } from "../workspace-transfer/workspaceRefusal.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
@@ -62,7 +63,7 @@ export function useModelChangePending(threadId: string | null | undefined): bool
 function useQueuedModelChange(
   queueKey: string | null,
   current: Selection | undefined,
-  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string } }>) | null,
+  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string; readonly details?: unknown } }>) | null,
 ) {
   // The pick and its error belong to one queue. Another queueKey starts a new epoch during render, so the new queue shows
   // neither, and an answer that arrives for an earlier epoch (even after switching back to the same key) is dropped.
@@ -75,11 +76,15 @@ function useQueuedModelChange(
   const latest = useRef(0);
   const change = queueKey === null || send === null ? null : (selection: Selection) => {
     setQueued((s) => (s.epoch === epoch ? { ...s, pending: selection, error: null } : s));
+    setRefusedSwitch(queueKey, null);
     const mine = ++latest.current;
     const settle = (patch: { readonly pending?: Selection; readonly error: string | null } | { readonly pending: null; readonly error: string }) =>
       setQueued((s) => (s.epoch === epoch && mine === latest.current ? { ...s, ...patch } : s));
     const next = (inflight.get(queueKey) ?? Promise.resolve(true)).then(async (tookSoFar) => {
       const r = await send(selection);
+      // The chat offers the way out next to the composer; the chip only has room for the reason.
+      const refusal = r.ok ? null : workspaceRefusalOfError(r.error);
+      if (mine === latest.current) setRefusedSwitch(queueKey, refusal === null ? null : { refusal, again: () => change?.(selection) });
       if (!r.ok) settle({ pending: null, error: r.error?.message ?? webT("modelChip.error.changeFailed") });
       else settle(r.applied ? { pending: r.applied, error: null } : { error: null });
       return tookSoFar && r.ok;

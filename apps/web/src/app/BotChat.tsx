@@ -69,6 +69,7 @@ import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage 
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
+import { WorkspaceRefusal } from "../workspace-transfer/WorkspaceRefusal.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useMachineProviders, type MachineProviders } from "../providers/machineProviders.ts";
@@ -841,6 +842,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
+        {bot.threadId && bot.card ? <WorkspaceRefusal threadId={bot.threadId} machine={bot.card.machine} instanceId={bot.card.engine.modelSelection.instanceId} openRequests={thread.openRequests} /> : null}
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" data-composer-lane="" style={{ display: "flex", alignItems: "center", gap: 8, paddingBlock: 8 }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>

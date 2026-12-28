@@ -623,3 +623,22 @@ fn antigravity_use_system_login_validates_and_rejects_added_instances() {
         apply_config("antigravity", false, &BTreeMap::new(), &patch(Some("true"))).unwrap_err();
     assert!(added_err.contains(USE_SYSTEM_LOGIN), "{added_err}");
 }
+
+#[test]
+fn only_an_aside_account_shares_its_active_thread_and_only_when_it_says_true() {
+    let patch = |value: &str| {
+        ProviderConfigPatch(BTreeMap::from([(
+            ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
+            Some(value.to_owned()),
+        )]))
+    };
+    let none = BTreeMap::new();
+    assert!(!shares_active_thread_mcp("aside", &none), "off by default");
+    let on = apply_config("aside", true, &none, &patch("TRUE")).unwrap();
+    assert!(shares_active_thread_mcp("aside", &on));
+    let off = apply_config("aside", true, &on, &patch("false")).unwrap();
+    assert!(!shares_active_thread_mcp("aside", &off));
+    assert!(apply_config("aside", true, &none, &patch("yes")).is_err());
+    assert!(apply_config("codex", true, &none, &patch("true")).is_err());
+    assert!(!shares_active_thread_mcp("codex", &on));
+}

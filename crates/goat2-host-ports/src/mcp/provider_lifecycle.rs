@@ -454,8 +454,9 @@ pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Va
 }
 
 pub use super::provider_lifecycle_gate::{
-    ParsedGateTarget, ProviderGateSpec, gate_policy_spec, parse_gate_target, pre_key_gate_target,
-    workflow_run_gate_target, workflow_run_gate_target_with,
+    ParsedGateTarget, ProviderGateSpec, aside_thread_mcp_gate_target, gate_policy_spec,
+    parse_gate_target, pre_key_gate_target, workflow_run_gate_target,
+    workflow_run_gate_target_with,
 };
 
 #[cfg(test)]
@@ -586,6 +587,17 @@ mod tests {
             .expect("script");
         assert!(script.contains("openTab(\"https://accounts.google.com/o/oauth2/auth?a=1&b=2\")"));
         assert!(script.contains("handOff(tab,"));
+    }
+
+    #[test]
+    fn letting_aside_act_as_the_thread_is_approved_by_itself_in_every_mode() {
+        let target = aside_thread_mcp_gate_target("aside");
+        let on = gate_policy_spec("provider.update", Some(&target), "settings.write").unwrap();
+        assert!(!on.full_access_bypass && !on.allow_session);
+        assert!(on.detail.contains("'aside'"), "{}", on.detail);
+        let other = gate_policy_spec("provider.update", None, "settings.write").unwrap();
+        assert_ne!(on.scope, other.scope);
+        assert!(other.full_access_bypass, "other changes stay as they were");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! a second clone behind the real pack handoff receiver. Only the connection and the target's own
 //! thread start are stand-ins.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -612,6 +613,12 @@ async fn a_restart_never_starts_a_thread_the_person_took_back() {
     assert!(!archived(&source) && !saved.pack().exists());
 }
 
+fn turn_the_check_on(source: &Source) {
+    (source.host.settings_store())
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .unwrap();
+}
+
 /// The other machine would start a chat that nobody marked.
 #[tokio::test]
 async fn a_chat_with_google_workspace_data_stays_here() {
@@ -621,6 +628,9 @@ async fn a_chat_with_google_workspace_data_stays_here() {
         .host
         .note_workspace_data(&source.thread, &gmail)
         .unwrap();
+    // It may leave in full access, until a person turns the check on.
+    assert!(!source.host.keeps_workspace_data(&source.thread));
+    turn_the_check_on(&source);
     let asked = WsHost::command(&source.host, ask(&source, "req-1", "here", None)).await;
     let refused = asked.unwrap_err().message;
     assert!(refused.contains("Google Workspace"), "{refused}");
@@ -723,6 +733,7 @@ async fn data_found_after_a_lost_start_leaves_the_move_unconfirmed() {
         .host
         .note_workspace_data(&source.thread, &["gmail".to_owned()].into())
         .unwrap();
+    turn_the_check_on(&source);
     let ended = run(&source.host, &saved, &mut record, &target).await;
     assert!(matches!(ended, Err(Stopped::Unknown(_))));
     assert!(target.starts.lock().unwrap().is_empty());

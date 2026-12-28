@@ -174,6 +174,8 @@ pub fn validate_phone_http_route(method: &str, path: &str) -> ContractValidation
                 "consent" | "paid-gemini-key",
             ],
         )
+        | ("GET", ["api", "connectors", "google-workspace-marks"])
+        | ("POST", ["api", "connectors", "google-workspace-marks", "review"])
         | (
             "POST",
             [

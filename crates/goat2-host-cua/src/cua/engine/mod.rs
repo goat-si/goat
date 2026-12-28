@@ -147,6 +147,7 @@ mod reliability;
 mod reliability_rpc;
 mod remote_proxy_guard;
 mod secret_fill;
+mod self_ui;
 mod session;
 mod settings_overlay;
 mod settle;
@@ -874,6 +875,8 @@ pub struct CuaAppEngine {
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
     /// Shared synchronous takeover lease table for paired-person desktop live-view control.
     live_control_state: Arc<super::live_control::DesktopLiveControlState>,
+    /// Leases on GOAT's own window, off by default. They refine a refusal and never lift one.
+    self_ui_leases: Arc<super::self_ui_lease::SelfUiLeaseBoundary>,
     /// Bitmask of `--compact` / `--read-only` MCP mode flags (`McpSessionFlags`).
     mcp_flags: std::sync::atomic::AtomicU8,
     /// Injectable macOS Stage Manager / `<1280pt` display layout probe.

@@ -26,6 +26,7 @@
   "enableAgentBrowserAccess": "person",
   "enableAgentThemeWrites": "person",
   "enableComputerScreenCapture": "person",
+  "enforceWorkspaceTransferInFullAccess": "person",
   "excludeApiKeysFromAutoSwitch": "person",
   "finalConfirm": "person",
   "followChangeRequestTemplates": "agent",

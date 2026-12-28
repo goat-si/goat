@@ -71,6 +71,20 @@ fn a_thread_without_any_time_places_its_project_last() {
 }
 
 #[test]
+fn a_letter_with_many_accents_sorts_after_the_same_letter_with_fewer() {
+    // The first accent leaves the 32 bits of its letter at the fifth one.
+    let stacked: Vec<NameKey> = (0..40)
+        .map(|more| NameKey::new(&format!("a\u{30f}{}", "\u{301}".repeat(more))))
+        .collect();
+    assert!(stacked.is_sorted());
+    assert!(stacked[0] < stacked[4]);
+    assert!(NameKey::new(&"\u{36f}".repeat(40)) < NameKey::new("a"));
+    let name = format!("a{}", "\u{36f}".repeat(40));
+    let projects = [project(None, &name, "/w/a")];
+    assert_eq!(listed(&projects, &[]).len(), 1);
+}
+
+#[test]
 fn paths_of_any_length_and_letters_are_read() {
     let odd = [
         "",

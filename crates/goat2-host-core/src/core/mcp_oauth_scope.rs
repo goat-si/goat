@@ -1,5 +1,6 @@
 //! Host-side MCP OAuth gateway scope and session resolution (W4-5).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::{Arc, Weak};
 
 use goat2_contracts::{ApprovalOrigin, BotConnectorBindings, ThreadCard, ThreadId};

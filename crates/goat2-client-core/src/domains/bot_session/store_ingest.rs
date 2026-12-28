@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::domains::bot_session::approvals::{
-    apply_approval_log_line, decode_approval_card, parse_approvals_from_page_json,
+    apply_approval_log_line, decode_approval_card, in_seq_order, parse_approvals_from_page_json,
 };
 use crate::domains::bot_session::message_delivery::MessageDeliveryTracker;
 use crate::domains::bot_session::projections::{
@@ -349,27 +349,18 @@ impl BotSessionStore {
                 {
                     let tid = normalize_raw_thread_id(raw_tid);
                     let can_operate = self.hosts.get(env_id).is_some_and(|h| h.can_operate);
-                    let mut indexed: Vec<(usize, Option<i64>, &Map<String, Value>)> = lines
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, v)| {
-                            let line_obj = v.as_object()?;
-                            Some((i, line_obj.get("seq").and_then(Value::as_i64), line_obj))
-                        })
-                        .collect();
-                    indexed.sort_by(|a, b| match (a.1, b.1) {
-                        (Some(sa), Some(sb)) if sa != sb => sa.cmp(&sb),
-                        _ => a.0.cmp(&b.0),
+                    let lines = in_seq_order(lines.iter().filter_map(Value::as_object), |line| {
+                        line.get("seq").and_then(Value::as_i64)
                     });
                     let list = self
                         .approvals_by_env_thread
                         .entry((env_id.to_owned(), tid.clone()))
                         .or_default();
-                    for (_, _, line_obj) in &indexed {
+                    for line_obj in &lines {
                         apply_approval_log_line(list, &tid, line_obj, can_operate);
                     }
                     let deliveries = self.deliveries(env_id, raw_tid);
-                    for (_, _, line_obj) in indexed {
+                    for line_obj in lines {
                         deliveries.apply_line(line_obj)?;
                     }
                     true

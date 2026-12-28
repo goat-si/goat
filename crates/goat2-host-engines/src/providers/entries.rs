@@ -348,7 +348,7 @@ impl Providers {
                 Some(format!("{:x}", Sha256::digest(inventory)))
             };
             let plan_mode = plan_mode_support(
-                &instance.driver,
+                &instance.instance_id,
                 factory.as_ref(),
                 &probe,
                 host.plan_mode_enabled(),
@@ -406,6 +406,7 @@ impl Providers {
                                     | settings::GROK_PRIVATE_INFERENCE
                                     | settings::GROK_OCX_PASSTHROUGH
                                     | settings::USE_SYSTEM_LOGIN
+                                    | settings::ASIDE_SHARE_ACTIVE_THREAD_MCP
                             ) || (k.as_str() != settings::USE_SYSTEM_LOGIN
                                 && v.trim().eq_ignore_ascii_case("true"))
                         })
@@ -460,6 +461,10 @@ impl Providers {
                     }
                 },
                 auto_compact_window: settings::auto_compact_window_of(
+                    &instance.driver,
+                    &instance.config,
+                ),
+                share_active_thread_mcp: settings::shares_active_thread_mcp(
                     &instance.driver,
                     &instance.config,
                 ),

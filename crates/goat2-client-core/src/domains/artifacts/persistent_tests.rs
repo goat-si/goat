@@ -264,6 +264,37 @@ fn stored_details_and_texts_stay_inside_the_limits() {
 }
 
 #[test]
+fn a_damaged_index_with_impossible_sizes_lets_those_texts_go() {
+    let disk = Disk::default();
+    let mut store = open(&disk);
+    for n in 0..4 {
+        store
+            .apply_detail_snapshot(ENV, detail(n, 1), NOW)
+            .expect("detail");
+    }
+    let row = |n: usize| format!("text:{}:artv_1:sha", id(n));
+    for n in 0..3 {
+        disk.seed(&row(n), &json!({ "value": "old", "savedAtMs": NOW }));
+    }
+    let keys: Vec<String> = (0..3)
+        .map(|n| format!("artifacts:v1:{ENV}:{}", row(n)))
+        .collect();
+    disk.seed(
+        "text-index",
+        &json!({ "keys": keys, "sizes": [usize::MAX, usize::MAX, 10] }),
+    );
+    let mut store = open(&disk);
+    store
+        .put_text(ENV, &id(3), "artv_1", "sha", "new".to_owned(), NOW)
+        .expect("text");
+    let mut store = open(&disk);
+    let kept: Vec<usize> = (0..4)
+        .filter(|&n| text(&mut store, n, NOW).1.is_some())
+        .collect();
+    assert_eq!(kept, [2, 3]);
+}
+
+#[test]
 fn a_partial_list_or_one_event_keeps_what_was_stored() {
     let disk = Disk::default();
     filled(&disk);
