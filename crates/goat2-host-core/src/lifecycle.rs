@@ -1,7 +1,8 @@
 //! What the app needs to quit well (PRD /lifecycle "앱을 끌 때"): how much work this host runs, and
 //! the two answers to "N threads running on this Mac will stop": keep the host running in the
 //! background (detach: it no longer exits when the app's stdin closes and becomes `owner:
-//! service` in `host.json`, so no app stops it again), or stop it. Every route needs the UI token.
+//! service` in `host.json`, with `ownerId` kept: only the app that started it may still replace it, with an explicit
+//! stop), or stop it. Every route needs the UI token.
 //! `goat2-host stop` uses the stop route with the token from `host.json`.
 //!
 //! The host decides between detach and the app's stop: one state (owned, detached, stopping) under

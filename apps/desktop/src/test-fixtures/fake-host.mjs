@@ -44,7 +44,9 @@
 //                           dataDir in host.json and /health, and appends its start to
 //                           <dir>/server-owner.log (FAKE_HOST_OWNER_LOG=skip leaves the log alone)
 //   FAKE_HOST_HEALTH_DATA_DIR  dataDir /health reports instead of the real one
-//   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit
+//   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit; with
+//                             x-goat-explicit-stop: 1 a detached host accepts it too, for this instance only
+//   FAKE_HOST_NO_EXPLICIT_STOP=1  ignores that header, as goat2-host before nightly.20261224.4
 //   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
 //                             app's proof saw none)
 //   POST /lifecycle/stop      as goat2-host: accepted in every state; FAKE_HOST_STOP_LOG appends a line per request
@@ -201,13 +203,15 @@ const server = createServer((req, res) => {
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-idle") {
-      if (process.env.FAKE_HOST_STOP_IDLE_LOG) appendFileSync(process.env.FAKE_HOST_STOP_IDLE_LOG, "stop\n");
+      const explicit = req.headers["x-goat-explicit-stop"] === "1" && process.env.FAKE_HOST_NO_EXPLICIT_STOP !== "1";
+      if (process.env.FAKE_HOST_STOP_IDLE_LOG) appendFileSync(process.env.FAKE_HOST_STOP_IDLE_LOG, explicit ? "explicit stop\n" : "stop\n");
       // As goat2-host: decided under one state, refused when detached or busy.
       const refuse = (body) => {
         res.writeHead(409, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
       };
-      if (record.owner === "service") return void refuse({ refused: "detached" });
+      if (explicit && req.headers["x-goat-host-instance"] !== record.instance) return void refuse({ refused: "other_instance" });
+      if (record.owner === "service" && !explicit) return void refuse({ refused: "detached" });
       if (stopping) return void refuse({ refused: "stopping" });
       const busy = busyNow();
       if (process.env.FAKE_HOST_STOP_IDLE_BUSY) return void refuse({ refused: "busy", busyThreads: Number(process.env.FAKE_HOST_STOP_IDLE_BUSY) });

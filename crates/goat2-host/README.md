@@ -91,7 +91,8 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
   version}` so a client checks it reached that server.
 - Quit (PRD /lifecycle "앱을 끌 때"): `GET /lifecycle` (UI token) answers `{busyThreads, detached}`;
   `POST /lifecycle/detach` keeps the host running without the app (stdin EOF ignored, `host.json`
-  owner becomes `service`, so the next app attaches and never stops it); `POST /lifecycle/stop`
+  owner becomes `service` and `ownerId` stays, so the next app attaches, and only the app that started
+  it may replace it, with the explicit idle stop below); `POST /lifecycle/stop`
   shuts it down. `POST /lifecycle/stop-if-owned` is the app ending the host it started: refused (409) once
   detached, while detach is refused once stopping (one lock decides). `goat2-host stop` verifies the
   recorded server and sends the stop on the same connection, then waits for its process to exit.
