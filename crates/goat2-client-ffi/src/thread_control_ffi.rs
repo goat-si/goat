@@ -7,6 +7,7 @@
 //!
 //! 100% additive, sync-only, panic-contained, zero `.unwrap()`/`.expect()` in production paths.
 
+mod provider_sources;
 mod tool_visibility;
 mod turn_compaction;
 mod turn_state;
@@ -14,6 +15,7 @@ mod turn_state;
 #[cfg(test)]
 mod tests;
 
+pub use provider_sources::*;
 pub use tool_visibility::*;
 pub use turn_compaction::*;
 pub use turn_state::*;

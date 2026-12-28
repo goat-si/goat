@@ -340,7 +340,10 @@ def iter_requests():
                                 }}],
                             }},
                         }}
-                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        try:
+                            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass  # The host stopped waiting for a slow list. It asks again.
                     elif method == "call":
                         ACTIVE_CONN[0] = conn
                         try:

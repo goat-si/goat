@@ -178,10 +178,15 @@ impl Goat2PhoneAdapter {
             return true;
         }
         let probe = self.sidecar.probe_foreground_with_identity(device_id);
-        let Ok(Ok((_, raw, _))) = tokio::time::timeout(FOREGROUND_REFRESH_TIMEOUT, probe).await
-        else {
-            return true;
+        let raw = match tokio::time::timeout(FOREGROUND_REFRESH_TIMEOUT, probe).await {
+            Ok(Ok((_, raw, _))) => raw,
+            Ok(Err(err)) if super::lock_gate::error_names_lock(&err) => {
+                self.note_error_lock(device_id, &err);
+                return false;
+            }
+            _ => return true,
         };
+        self.note_lock_evidence(device_id, &raw);
         let evidence = LiveEvidence::from_payload(&raw);
         let denied = self
             .remember_denied_bundle(device_id, "phone.observe", &evidence.bundles)

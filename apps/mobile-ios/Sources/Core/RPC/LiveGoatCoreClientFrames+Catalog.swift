@@ -330,6 +330,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let accountLabel = ProviderAccountIdentity.accountLabel(entry: provider)
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let rawModels = ((provider["probe"] as? [String: Any])?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []
+            let providerSources = ComposerProviderSourceResolver.parse((provider["probe"] as? [String: Any])?["providerSources"])
             let supportedModes = Self.parseRuntimeModes(provider["capabilityManifest"] as? [String: Any])
 
             for rawModel in rawModels {
@@ -350,6 +351,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     supportsReasoningEffort: supportsReasoning, optionDescriptors: descriptors,
                     supportedRuntimeModes: supportedModes, showsInteractionModeToggle: showsToggle, isDefault: isDefault,
                     subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
+                    subProvider: Self.nonEmpty(rawModel["subProvider"]),
+                    providerSources: providerSources,
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
                     canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
                     providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel

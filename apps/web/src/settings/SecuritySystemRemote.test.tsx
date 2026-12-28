@@ -169,7 +169,25 @@ describe("Settings > Security & System on another machine", () => {
     expect(os.querySelector("[data-os-permissions-remote]")?.textContent).toContain("Mac B");
   });
 
-  it.each([["secrets", true], ["os-permissions", true], ["developer", false], ["about", false]] as const)(
+  it("reads Mac B's always-allowed actions from Mac B and leaves revoking to it", async () => {
+    const grant = { grantId: "g1", accountId: "me", connectorId: "gmail", action: "send_email", recipientOrTarget: "team", createdAtMs: 1 };
+    const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ connectors: [], standingGrants: [grant] })));
+    vi.stubGlobal("fetch", fetched);
+    try {
+      const { client, transport } = makeHost(true);
+      const container = await mount(client, transport, "agent-approvals");
+      await vi.waitFor(async () => {
+        await act(async () => { await flush(); });
+        expect(container.querySelector('[data-approval-standing="g1"]')).not.toBeNull();
+      });
+      expect(fetched.mock.calls.every(([url]) => !url.includes("/api/connectors/") || url.includes("?machine=" + MAC_B.nodeId))).toBe(true);
+      expect(container.querySelector("[data-approval-revoke]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([["secrets", true], ["agent-approvals", true], ["os-permissions", true], ["developer", false], ["about", false]] as const)(
     "%s offers the machine picker only when the tab follows the machine",
     async (tab, offered) => {
       const { client, transport } = makeHost(true);

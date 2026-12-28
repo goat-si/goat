@@ -39,7 +39,8 @@ impl NameKey {
                 // One place per letter, so an accent on an earlier letter counts first.
                 self.accents.resize(self.letters.len(), 0);
                 if let Some(last) = self.accents.last_mut() {
-                    *last = *last * 0x80 + accent;
+                    // Four accents always fit. More can reach the largest number and then count as the same.
+                    *last = last.saturating_mul(0x80).saturating_add(accent);
                 }
                 continue;
             }

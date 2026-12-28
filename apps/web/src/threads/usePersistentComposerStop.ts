@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { V1ComposerRunStopBannerInput as ComposerRunStopBannerInput } from "../surfaces.ts";
 import "../i18n/groups/threadView.ts";
 import { webT } from "../i18n/index.ts";
@@ -8,6 +9,82 @@ import { webT } from "../i18n/index.ts";
 // - apps/web/src/components/chat/ComposerPrimaryActions.tsx:134-188 ("Stopping…" disabled guard against double-click)
 // - packages/client-runtime/src/state/threadExecution.ts:703-752 (presentRunStop)
 const STOP_UNRESPONSIVE_MS = 10_000;
+
+export type RunStopProviderDriver =
+  | string
+  | { readonly acpRegistry: { readonly agentId: string } };
+
+function normalizeRunStopDriver(driver: RunStopProviderDriver | null | undefined): string | null {
+  if (typeof driver === "string") return driver;
+  if (driver && typeof driver === "object" && "acpRegistry" in driver) {
+    return "acpRegistry";
+  }
+  return null;
+}
+
+export interface RunStopCapabilityInput {
+  readonly driver?: RunStopProviderDriver | null | undefined;
+  readonly isCloudTask?: boolean | undefined;
+  readonly sessionOwnsProcess?: boolean | null | undefined;
+  readonly providerEntry?: Pick<ServerProviderEntry, "driver" | "capabilities"> | null | undefined;
+}
+
+/**
+ * Capability-driven Force stop availability matching Mobile's
+ * `crates/goat2-client-core/src/thread_control/turn_state.rs::force_stop_supported`
+ * and `@goat2/client`'s `presentRunStop`.
+ * Cloud tasks are stopped only by their vendor; OpenCode may run on an external
+ * server GOAT did not start, so it requires `ownsProcess === true`.
+ */
+export function resolveRunStopCapabilities(input: RunStopCapabilityInput): {
+  readonly cloud: boolean;
+  readonly forceStopSupported: boolean;
+} {
+  const driver = normalizeRunStopDriver(input.driver ?? input.providerEntry?.driver ?? null);
+  const cloud =
+    input.isCloudTask === true ||
+    input.providerEntry?.capabilities?.sessions?.executionLocation === "cloud" ||
+    driver === "devinCloud" ||
+    driver === "claudeCloud";
+  const ownsProcess =
+    input.sessionOwnsProcess ?? input.providerEntry?.capabilities?.sessions?.ownsProcess ?? null;
+  const isOpenCode = driver === "opencode" || driver === "opencode2";
+  return {
+    cloud,
+    forceStopSupported: !cloud && (!isOpenCode || ownsProcess === true),
+  };
+}
+
+export function deriveHostRunStop(input: {
+  readonly card: Pick<ThreadCard, "runStop" | "engineRef"> | null | undefined;
+  readonly activeRunId: string | null;
+  readonly running: boolean;
+  readonly fenced: boolean;
+  readonly providerDriver?: RunStopProviderDriver | null | undefined;
+  readonly providerEntry?: Pick<ServerProviderEntry, "driver" | "capabilities"> | null | undefined;
+  readonly isCloudTask?: boolean | undefined;
+  readonly sessionOwnsProcess?: boolean | null | undefined;
+}): ComposerRunStopBannerInput | null {
+  const stop = input.card?.runStop;
+  if (input.fenced || !stop) return null;
+  const activeMatch = input.running && input.activeRunId !== null && stop.runId === input.activeRunId;
+  const backgroundUnresponsive = stop.background && stop.unresponsiveAt !== undefined;
+  if (!activeMatch && !backgroundUnresponsive) return null;
+  const caps = resolveRunStopCapabilities({
+    driver: input.providerDriver ?? input.card?.engineRef?.driver ?? null,
+    providerEntry: input.providerEntry,
+    isCloudTask: input.isCloudTask,
+    sessionOwnsProcess: input.sessionOwnsProcess,
+  });
+  return {
+    state: stop.unresponsiveAt !== undefined ? "unresponsive" : "stopping",
+    runId: stop.runId,
+    requestedAt: stop.requestedAt,
+    background: stop.background,
+    cloud: caps.cloud,
+    forceStopSupported: caps.forceStopSupported,
+  };
+}
 
 export interface PendingComposerStop {
   readonly token: number;
@@ -68,6 +145,10 @@ export function usePersistentComposerStop(input: {
   readonly activeRunId: string | null;
   readonly running: boolean;
   readonly fenced: boolean;
+  readonly providerDriver?: RunStopProviderDriver | null | undefined;
+  readonly providerEntry?: Pick<ServerProviderEntry, "driver" | "capabilities"> | null | undefined;
+  readonly isCloudTask?: boolean | undefined;
+  readonly sessionOwnsProcess?: boolean | null | undefined;
   readonly onStop: () => Promise<{ readonly ok: boolean }>;
 }): {
   readonly runStop: ComposerRunStopBannerInput | null;
@@ -99,14 +180,20 @@ export function usePersistentComposerStop(input: {
   const requestedMs = activeRecord ? Date.parse(activeRecord.requestedAt) : Number.NaN;
   const elapsedMs = Number.isFinite(requestedMs) ? Date.now() - requestedMs : 0;
   const timedOut = activeRecord !== null && Number.isFinite(requestedMs) && elapsedMs >= STOP_UNRESPONSIVE_MS;
+  const stopCapabilities = resolveRunStopCapabilities({
+    driver: input.providerDriver,
+    providerEntry: input.providerEntry,
+    isCloudTask: input.isCloudTask,
+    sessionOwnsProcess: input.sessionOwnsProcess,
+  });
   const runStop: ComposerRunStopBannerInput | null = activeRecord
     ? {
         state: timedOut ? "unresponsive" : "stopping",
         runId: activeRecord.runId,
         requestedAt: activeRecord.requestedAt,
         background: false,
-        cloud: false,
-        forceStopSupported: false,
+        cloud: stopCapabilities.cloud,
+        forceStopSupported: stopCapabilities.forceStopSupported,
       }
     : null;
 

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
 import { PRESERVED_EXTRA_CA_CERTS_ENV, resolvePreservedLinuxExtraCaCerts } from "../../apps/desktop/src/app/linuxSandboxProbe.ts";
-import { buildLinuxDesktopEntry, buildLinuxDesktopWrapper } from "./package-platform-release.ts";
+import { buildLinuxDesktopEntry, buildLinuxDesktopWrapper, packagePlatformRelease } from "./package-platform-release.ts";
+import { releaseTarInputs, seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
 
 it("preserves the sandbox when available and warns once when both mechanisms are unavailable", { skip: process.platform !== "linux" }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "goat2 launcher "));
@@ -110,3 +113,38 @@ it("names missing loader libraries before attempting to launch Electron", { skip
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const { channel, version, iconDir } of [
+  { channel: "nightly", version: "0.2.0-nightly.20261203.1", iconDir: "assets/goat2/nightly" },
+  { channel: "stable", version: "0.2.0", iconDir: "assets/goat2" },
+] as const) {
+  it(channel + ": the Linux launcher and the app window use the icon of the channel", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-linux-icon-"));
+    // Not this machine's architecture: the packager would run the stand-in goat2-host.
+    const arch = process.arch === "x64" ? "arm64" : "x64";
+    try {
+      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "linux", arch);
+      const icons = new Map<string, Buffer>();
+      await packagePlatformRelease({
+        platform: "linux", arch, channel, version, sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", binDir, outputDir: join(work, "out"),
+        publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir, buildVersion: TEST_BUILD_VERSION,
+      }, async (program, args) => {
+        if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) {
+          icons.set("window", await readFile(join(args[1] ?? "", "icon.png")));
+          packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
+        } else if (program === "gzip") return { exitCode: 0, stdout: "--rsyncable", stderr: "" };
+        else if (program === "tar" && args[0] === "-cf") {
+          const { parent, stem } = releaseTarInputs(args);
+          const launcher = join(parent, stem, "icon.png");
+          if (existsSync(launcher)) icons.set("launcher", await readFile(launcher));
+          await writeFile(args[1] ?? "", "fake-tar");
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      });
+      const expected = await readFile(new URL("../../" + iconDir + "/goat2-512.png", import.meta.url));
+      for (const place of ["window", "launcher"]) assert.ok(icons.get(place)?.equals(expected), place + " icon");
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+}

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.ffi.RustWorkflowRun
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.threads.detail.CrossThreadCall
 
@@ -75,6 +76,8 @@ data class SubagentCallPayload(
     val isProviderNative: Boolean = false,
     val remoteHost: String? = null,
     val workflow: String? = null,
+    /** Set when this agent is a workflow run. */
+    val workflowRun: RustWorkflowRun? = null,
 )
 
 data class DiffPayload(
@@ -177,6 +180,8 @@ data class ComposerModelOption(
     val canHide: Boolean = true,
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
+    val subProvider: String? = null,
+    val providerSources: List<ComposerProviderModelSource> = emptyList(),
     val defaultEffort: String? = null,
     val details: ComposerModelDetails = ComposerModelDetails(),
     /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */

@@ -73,6 +73,7 @@ import si.goat.mobile.features.pairing.flow.openAddEnvironment
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.navigation.LocalThreadBesideList
+import si.goat.mobile.navigation.PagesOnScreen
 import si.goat.mobile.navigation.WorkspaceTab
 
 private const val HOME_KEY = "goat-split-home"
@@ -206,6 +207,7 @@ private fun DetailColumn(
     // A sheet or modal on top takes the gesture; the detail page moves only when it is the top entry.
     val backProgress = if (projection.overlays.isEmpty()) router.popProgress else 0f
     val below = projection.detail.dropLast(1).lastOrNull()
+    val shown = remember { PagesOnScreen() }
     val parentLifecycle = LocalLifecycleOwner.current
     val splitHomeOccluded = hasOpaqueOverlay || (top != null && !(backProgress > 0f && below == null))
     val homeDetailLifecycleOwner = rememberClampedSplitLifecycleOwner(parentLifecycle, occluded = splitHomeOccluded)
@@ -220,8 +222,8 @@ private fun DetailColumn(
                 }
             }
         }
-        // While the back gesture runs, the page it returns to shows under the moving one.
-        if (top != null && backProgress > 0f && below != null) EntryContent(below, navigator, router, holder, fill = true)
+        // While the back gesture runs, the page it returns to shows under the moving one, unless it is still leaving after the last push.
+        if (top != null && backProgress > 0f && below != null && below.key !in shown) EntryContent(below, navigator, router, holder, fill = true)
         AnimatedContent(
             targetState = top,
             modifier = Modifier.fillMaxSize(),
@@ -230,6 +232,7 @@ private fun DetailColumn(
             label = "goat-split-detail",
         ) { entry ->
             if (entry != null) {
+                shown.Track(entry.key)
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         if (entry.key == top?.key && backProgress > 0f) {

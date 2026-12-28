@@ -198,7 +198,9 @@ internal fun ThreadFeedList(
             onRefresh = refresh?.onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE) ThreadFeedEmptyState(hidesRows)
+            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE && rememberLiveWork(extras.controller?.liveWork).isEmpty) {
+                ThreadFeedEmptyState(hidesRows)
+            }
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -208,6 +210,8 @@ internal fun ThreadFeedList(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                // Otherwise the newest row carries it.
+                if (keyedReversed.isEmpty()) item(key = "live-work", contentType = "live-work") { ThreadLiveWorkSection(visibleRows, extras.controller) }
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
                     val isNewest = key == keyedReversed.first().first
@@ -237,7 +241,9 @@ internal fun ThreadFeedList(
                         onCopy = copy,
                         onRead = onReadCallback,
                         messageMenu = messageMenu,
-                    ) } }
+                    ) }
+                        if (isNewest) ThreadLiveWorkSection(visibleRows, extras.controller)
+                    }
                 }
                 if (extras.inherited?.isIncomplete == true) {
                     item(key = "inherited-incomplete", contentType = "inherited-incomplete") { ThreadInheritedIncompleteRow() }
@@ -340,6 +346,7 @@ private fun ThreadFeedRowView(
                 SessionClearedDividerRow(entryId = item.id)
                 return
             }
+            FeedRowFactsStore.of(item.id)?.wake?.let { return ThreadWakeDividerRow(it) }
             val uriHandler = rememberMessageLinkHandler()
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
@@ -709,10 +716,9 @@ private fun ThreadFeedRowView(
             }
         }
         is ThreadFeedRow.Subagents -> {
-            ThreadSubagentGroup(
-                subagents = row.subagents,
-                statusSummary = subagentStatusSummary(row.statusCounts),
-                expanded = row.expanded,
+            ThreadSubagentsRow(
+                row = row,
+                controller = extras.controller,
                 onToggle = {
                     onToggle()
                     actions.onToggleWorkGroup(row.key)

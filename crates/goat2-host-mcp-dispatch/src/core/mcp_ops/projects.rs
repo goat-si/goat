@@ -445,6 +445,11 @@ impl McpSurface {
                 false,
             ));
         };
+        if let Some(turn) = &grant.aside_turn
+            && let Some(refusal) = self.aside_turn_refusal(grant, turn, &run_id)
+        {
+            return Err(refusal);
+        }
         Ok(Caller {
             thread_id: grant.thread_id.clone(),
             run_id,

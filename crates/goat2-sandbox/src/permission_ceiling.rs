@@ -302,6 +302,10 @@ pub(crate) fn canonicalize_existing_dir(path: &Path) -> Result<PathBuf, ExecAppr
             "working directory {path:?} must be absolute"
         )));
     }
+    // Before the path is followed: a share signs in to its server at the first look.
+    #[cfg(windows)]
+    crate::windows_paths::validate_windows_file_link_target("cwd", &path.to_string_lossy())
+        .map_err(|err| ExecApprovalError::InvalidInput(err.to_string()))?;
     let canonical = std::fs::canonicalize(path).map_err(|err| {
         ExecApprovalError::InvalidInput(format!("cannot canonicalize cwd {path:?}: {err}"))
     })?;

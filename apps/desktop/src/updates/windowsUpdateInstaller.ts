@@ -22,6 +22,10 @@ export { WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS, WINDOWS_INSTALL_HELPER_SCRIP
 export interface WindowsInstallDeps {
   /** Starts the detached helper; resolves with its pid once the child process exists. */
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
+  /**
+   * Starts the helper outside every job GOAT runs in. Used once, when Windows would end the first helper with GOAT.
+   */
+  readonly spawnOutsideJob?: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started. */
   readonly killProcess?: (pid: number) => void;
   /** Whether a folder beside the install is missing, the installer's own, or one it refuses (default: the disk). */
@@ -98,8 +102,8 @@ const IDENTITY_BY_BUNDLE_ID: Readonly<Record<string, WindowsInstallIdentity>> = 
   "si.goat.goat2": { appName: "GOAT 2", exeName: "GOAT 2.exe", regKey: "GOAT2" },
 };
 
-function fail(detail: string): never {
-  throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });
+function fail(reason: string): never {
+  throw new UpdateDiagnostic("updateWindowsNotStarted", { reason });
 }
 
 export type WindowsUpdateFolderState = "missing" | "owned" | "foreign";
@@ -382,6 +386,8 @@ export function parseWindowsHelperJobReport(content: string): { readonly pid: nu
 }
 
 const RUN_THE_INSTALLER = "; quit GOAT and run the new installer from the release page instead";
+/** What the helper's own log explains, with the way that needs no helper. */
+const HELPER_DID_NOT_START = "the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")";
 
 /**
  * Whether the helper outlives GOAT where Windows left it (#5892): null when it may go on, else why not.
@@ -399,13 +405,13 @@ const RUN_THE_INSTALLER = "; quit GOAT and run the new installer from the releas
 export function windowsHelperJobVerdict(facts: WindowsHelperJobFacts): string | null {
   if (facts.kind === "none") return null;
   if (facts.kind === "unreadable") {
-    return "Windows did not let the update helper read the job it runs in, so GOAT cannot tell whether it would end with GOAT" + RUN_THE_INSTALLER;
+    return "Windows did not let the update helper read the job it runs in, so GOAT cannot tell whether it would end with GOAT";
   }
   if (!facts.holdsApp) {
-    return "Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT" + RUN_THE_INSTALLER;
+    return "Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT";
   }
   if ((facts.limitFlags & WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE) !== 0) {
-    return "GOAT runs in a Windows job that ends every process in it when the job closes, so the update helper could end with GOAT" + RUN_THE_INSTALLER;
+    return "GOAT runs in a Windows job that ends every process in it when the job closes, so the update helper could end with GOAT";
   }
   return null;
 }
@@ -478,6 +484,50 @@ export async function startWindowsUpdateInstall(
   const lockPath = join(request.updatesDir, WINDOWS_HELPER_LOCK_FILENAME);
   const resultPath = join(request.updatesDir, WINDOWS_HELPER_RESULT_FILENAME);
   if (await (deps.isHelperLockHeld ?? isWindowsHelperLockHeld)(lockPath)) fail(ANOTHER_UPDATE_RUNS);
+  const files = { currentExe, identity, logPath, lockPath, resultPath };
+  const first = await armWindowsHelper(request, files, deps.spawnDetached, deps.killProcess);
+  if (first.kind === "started") return first.started;
+  // GOAT was started in a job that ends its processes when it closes (by a launcher, a terminal or another program's
+  // agent): the update could never install, however often it was tried. Windows starts a second helper outside that job.
+  let outside = "";
+  if (deps.spawnOutsideJob !== undefined) {
+    const second = await armWindowsHelper(request, files, deps.spawnOutsideJob, deps.killProcess).catch((error: unknown) => {
+      if (error instanceof HelperNotStarted) return { kind: "refused", reason: error.reason } as const;
+      throw error;
+    });
+    if (second.kind === "started") return second.started;
+    outside = "; starting it outside that job failed too: " + second.reason;
+  }
+  return fail(first.reason + outside + RUN_THE_INSTALLER);
+}
+
+/** A helper that never got to work, with the bare reason: a message about both starts says the advice once. */
+class HelperNotStarted extends UpdateDiagnostic {
+  readonly reason: string;
+  constructor(reason: string) {
+    super("updateWindowsNotStarted", { reason: reason + RUN_THE_INSTALLER });
+    this.reason = reason;
+  }
+}
+
+interface WindowsHelperFiles {
+  readonly currentExe: string;
+  readonly identity: WindowsInstallIdentity;
+  readonly logPath: string;
+  readonly lockPath: string;
+  readonly resultPath: string;
+}
+
+/**
+ * One helper: starts it with spawn, reads its job report and lets it go on. "refused" when Windows would end it with
+ * GOAT; that helper is ended and took no lock. Throws when it cannot start or finds another update running.
+ */
+async function armWindowsHelper(
+  request: WindowsInstallRequest,
+  { currentExe, identity, logPath, lockPath, resultPath }: WindowsHelperFiles,
+  spawn: WindowsInstallDeps["spawnDetached"],
+  killProcess: WindowsInstallDeps["killProcess"],
+): Promise<{ readonly kind: "started"; readonly started: WindowsInstallStarted } | { readonly kind: "refused"; readonly reason: string }> {
   // One script per start (#4764): a second start never rewrites the file an earlier helper is about to read.
   const id = randomBytes(6).toString("hex");
   const scriptPath = join(request.updatesDir, "install-helper-" + id + ".ps1");
@@ -506,16 +556,15 @@ export async function startWindowsUpdateInstall(
   });
   let helperPid: number | undefined;
   try {
-    helperPid = await deps.spawnDetached(resolveWindowsPowerShell(request.env), args, request.env);
+    helperPid = await spawn(resolveWindowsPowerShell(request.env), args, request.env);
   } catch (error) {
     await rm(scriptPath, { force: true }).catch(() => undefined);
-    if (error instanceof UpdateDiagnostic) throw error;
-    fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
+    throw error instanceof HelperNotStarted ? error : new HelperNotStarted(error instanceof Error ? error.message : String(error));
   }
   const endHelper = (pid: number | undefined): void => {
     if (pid === undefined) return;
     try {
-      deps.killProcess?.(pid);
+      killProcess?.(pid);
     } catch {
       // Already gone.
     }
@@ -526,7 +575,7 @@ export async function startWindowsUpdateInstall(
     const report = await waitForHelper(readyPath, helperPid, Date.now() + timeoutMs, "job");
     if (report.kind !== "job") {
       endHelper(helperPid);
-      fail("the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")");
+      throw new HelperNotStarted(HELPER_DID_NOT_START);
     }
     // #5892: the helper waits, holding nothing, until GOAT lets it go on; refused, it is ended (it also gives up by
     // itself), the install lock was never taken and GOAT stays open.
@@ -534,21 +583,21 @@ export async function startWindowsUpdateInstall(
     if (refused !== null) {
       endHelper(helperPid ?? report.pid);
       // The helper's own report goes with the reason, so a refusal on a real machine says which job refused it.
-      fail("could not start the update helper: " + refused + " (" + report.raw + ")");
+      return { kind: "refused", reason: refused + " (" + report.raw + ")" };
     }
     await writeFile(goPath, "go " + String(report.pid), "utf8");
     const answer = await waitForHelper(readyPath, report.pid, Date.now() + timeoutMs, "ready");
     if (answer.kind === "busy") fail(ANOTHER_UPDATE_RUNS);
     if (answer.kind !== "ready") {
       endHelper(helperPid ?? report.pid);
-      fail("the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")");
+      throw new HelperNotStarted(HELPER_DID_NOT_START);
     }
   } finally {
     await rm(readyPath, { force: true }).catch(() => undefined);
     await rm(goPath, { force: true }).catch(() => undefined);
     await rm(scriptPath, { force: true }).catch(() => undefined);
   }
-  return { logPath, helperPid, cancelPath: readyPath + ".cancel" };
+  return { kind: "started", started: { logPath, helperPid, cancelPath: readyPath + ".cancel" } };
 }
 
 /**
@@ -714,12 +763,58 @@ export function startIndependentWindowsHelper(
   env: NodeJS.ProcessEnv,
   spawnProcess: typeof nodeSpawn = nodeSpawn,
 ): Promise<number> {
+  return runWindowsLauncher(WINDOWS_HELPER_LAUNCHER_SCRIPT, { GOAT_UPDATE_SPAWNER: WINDOWS_HELPER_SPAWNER_SOURCE }, file, args, env, spawnProcess);
+}
+
+/**
+ * The launcher for a helper Windows would end with GOAT: Win32_Process.Create, so the process service starts it and no
+ * job of GOAT's holds it. It gets this environment, less the launcher's own variables, and a hidden window. No data and
+ * no double quote in the source, as in WINDOWS_HELPER_LAUNCHER_SCRIPT.
+ */
+export const WINDOWS_HELPER_OUTSIDE_JOB_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$program=$env:GOAT_UPDATE_PROGRAM",
+  "$arguments=$env:GOAT_UPDATE_ARGUMENTS",
+  "Remove-Item Env:GOAT_UPDATE_PROGRAM,Env:GOAT_UPDATE_ARGUMENTS",
+  "try {",
+  "  $variables=[string[]]@(Get-ChildItem Env: | ForEach-Object { $_.Name+'='+$_.Value })",
+  "  $startup=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0;EnvironmentVariables=$variables}",
+  "  $command=[char]34+$program+[char]34+' '+$arguments",
+  "  $made=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$command;CurrentDirectory=[IO.Path]::GetTempPath();ProcessStartupInformation=$startup}",
+  "  if ($made.ReturnValue -ne 0) { throw ('Windows did not start it (Win32_Process.Create returned '+$made.ReturnValue+')') }",
+  "  [Console]::WriteLine('pid '+$made.ProcessId)",
+  "} catch {",
+  "  $e=$_.Exception",
+  "  if ($null -ne $e.InnerException) { $e=$e.InnerException }",
+  "  [Console]::WriteLine('error '+(($e.Message -split '[\\r\\n]')[0]))",
+  "  exit 1",
+  "}",
+].join("\n");
+
+/** [startIndependentWindowsHelper] outside every job GOAT runs in. */
+export function startWindowsHelperOutsideJob(
+  file: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  spawnProcess: typeof nodeSpawn = nodeSpawn,
+): Promise<number> {
+  return runWindowsLauncher(WINDOWS_HELPER_OUTSIDE_JOB_SCRIPT, {}, file, args, env, spawnProcess);
+}
+
+function runWindowsLauncher(
+  script: string,
+  extraEnv: NodeJS.ProcessEnv,
+  file: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  spawnProcess: typeof nodeSpawn,
+): Promise<number> {
   return new Promise((resolvePid, reject) => {
-    const launcher = spawnProcess(resolveWindowsPowerShell(env), ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_HELPER_LAUNCHER_SCRIPT], {
+    const launcher = spawnProcess(resolveWindowsPowerShell(env), ["-NoProfile", "-NonInteractive", "-Command", script], {
       windowsHide: true,
       timeout: 60_000,
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...env, GOAT_UPDATE_PROGRAM: file, GOAT_UPDATE_ARGUMENTS: quoteWindowsArguments(args), GOAT_UPDATE_SPAWNER: WINDOWS_HELPER_SPAWNER_SOURCE },
+      env: { ...env, GOAT_UPDATE_PROGRAM: file, GOAT_UPDATE_ARGUMENTS: quoteWindowsArguments(args), ...extraEnv },
     });
     const outputChunks: string[] = [];
     let settled = false;
@@ -728,7 +823,7 @@ export function startIndependentWindowsHelper(
       settled = true;
       const parsed = parseWindowsLauncherLine(line);
       if ("pid" in parsed) resolvePid(parsed.pid);
-      else reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "could not start the update helper: " + parsed.error }));
+      else reject(new HelperNotStarted("could not start the update helper: " + parsed.error));
     };
     launcher.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       outputChunks.push(chunk);
@@ -751,7 +846,7 @@ export function startIndependentWindowsHelper(
       }
       if (settled) return;
       settled = true;
-      reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "the Windows launcher exited without reporting an update helper PID" }));
+      reject(new HelperNotStarted("the Windows launcher exited without reporting an update helper PID"));
     });
   });
 }

@@ -349,6 +349,15 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_project_cloud_agents_json",
     "func_project_cloud_preflight_json",
 )
+// Workflow runs and the running work of a thread (workflows_ffi).
+val workflowRequiredUniFfiExports = listOf(
+    "func_workflow_item_view_json",
+    "constructor_liveworkhandle_new",
+    "method_liveworkhandle_subscribed",
+    "method_liveworkhandle_apply_frame_json",
+    "method_liveworkhandle_items",
+    "method_liveworkhandle_hidden_count",
+)
 // Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
 val threadGroupsRequiredUniFfiExports = listOf(
     "func_group_summary_parts",
@@ -401,7 +410,11 @@ val quotedReplyRequiredUniFfiExports = listOf(
 // The artifact cards of a bot chat (reply_artifacts_ffi).
 val replyArtifactsRequiredUniFfiExports = listOf("func_place_reply_artifacts")
 // Which side chat "Open side chat" goes back to (side_chats_ffi).
-val sideChatsRequiredUniFfiExports = listOf("func_resume_side_chat")
+val sideChatsRequiredUniFfiExports = listOf(
+    "func_is_empty_side_chat_page",
+    "func_resume_side_chat",
+    "func_side_chat_page_json",
+)
 // The approval link and web origin checks (approval_qr ffi).
 val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 // The two zones of the skill menus and the recent picks (skill_types ffi). composer_rank_slash_menu takes the same skills.
@@ -414,7 +427,8 @@ val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiEx
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
-    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + sideChatsRequiredUniFfiExports
+    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + sideChatsRequiredUniFfiExports +
+    workflowRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

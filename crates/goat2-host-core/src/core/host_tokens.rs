@@ -10,44 +10,10 @@ impl Host {
         process_generation: u64,
         screen_capable: bool,
     ) -> String {
-        let (provider_instance_id, driver_kind, code_mode_setting) = self
-            .inner
-            .store
-            .card(id)
-            .map(|card| {
-                let instance_id = card.engine.provider_instance_id.as_str();
-                let inst = self.inner.providers.instance(instance_id);
-                let driver = inst.as_ref().map(|i| i.driver.clone()).or_else(|| {
-                    matches!(
-                        instance_id,
-                        "codex"
-                            | "claudeAgent"
-                            | "opencode"
-                            | "opencode2"
-                            | "pi"
-                            | "omo"
-                            | "mhc"
-                            | "muse"
-                            | "antigravity"
-                            | "acpRegistry"
-                            | "grok"
-                            | "fx"
-                            | "aside"
-                    )
-                    .then(|| instance_id.to_owned())
-                });
-                let code_mode = inst
-                    .as_ref()
-                    .map(|i| crate::providers::settings::code_mode_of(&i.config))
-                    .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
-                (Some(instance_id.to_owned()), driver, code_mode)
-            })
-            .unwrap_or((None, None, goat2_contracts::ProviderCodeMode::Auto));
-        let model_id = self
-            .inner
-            .store
-            .card(id)
-            .map(|card| card.engine.model_selection.model);
+        let engine = self.inner.store.card(id).map(|card| card.engine);
+        let (provider_instance_id, driver_kind, code_mode_setting) =
+            self.inner.providers.grant_facts(engine.as_ref());
+        let model_id = engine.map(|engine| engine.model_selection.model);
         // What MCP tools/list shows this process (GOAT 1 toolListing.ts:42-49: agents GOAT runs get
         // the listing the settings name). Fixed for the process, like its Code Mode exposure; a
         // changed setting reaches the next process.
@@ -67,6 +33,7 @@ impl Host {
                 code_mode_setting,
                 agent_tool_listing,
                 client: None,
+                aside_turn: None,
             },
         );
         token

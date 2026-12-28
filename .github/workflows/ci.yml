@@ -365,9 +365,10 @@ jobs:
         # goat2-host-terminal only; goat2-engine-codex and goat2-host-secrets surfaced one run each after it).
         run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked --keep-going -- -D warnings
 
-  # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling; green
-  # once #4476 lands (native probe on 62d0c3e69f99, two identical runs). Integration test binaries are left out: many
-  # start Unix fixtures (sh scripts, chmod +x fakes). Left out until their Windows failures are fixed (same probe):
+  # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling, and for
+  # goat2-host-ports, whose MCP key store is private by its Windows ACL (mcp::keys::windows_tests runs in no other CI job).
+  # scripts/ci-windows-tests.test.ts guards this job. Integration test binaries are left out: many start Unix fixtures (sh
+  # scripts, chmod +x fakes). Left out until their Windows failures are fixed (native probe on 62d0c3e69f99):
   # goat2-engine-sdk (29 lib tests use Unix programs such as /bin/cat), goat2-host-core (7), goat2-host-engines (8),
   # goat2-host-speech (4), goat2-host-device (3), goat2-host-worktree (1), goat2-host-assets (8), goat2-host-cli (1),
   # goat2-host-ws (two tests hang), goat2-host-forge (its deadline test waits 600 s on Windows).
@@ -388,6 +389,7 @@ jobs:
         goat2-engine-acp
         goat2-engine-claude
         goat2-engine-codex
+        goat2-host-ports
     steps:
       # Defender scanning every build file roughly doubles a cold Windows build.
       - name: Exclude build paths from Windows Defender
@@ -886,6 +888,12 @@ jobs:
       - name: Test the workflow pin checker
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs
+
+      # The Windows unit tests run only in dispatched runs, so a crate that drops out of their list would go unnoticed. Runs
+      # the job's script with a stand-in cargo (bash and Node built-ins only, under a second).
+      - name: Test the Windows unit test job
+        shell: bash
+        run: node --test scripts/ci-windows-tests.test.ts
 
       # Guards the 10 GB GitHub Actions cache budget against eviction of release caches, and tests the PR cache cleanup and
       # the Windows release cache refresh rules (Node built-ins, bash and jq only).

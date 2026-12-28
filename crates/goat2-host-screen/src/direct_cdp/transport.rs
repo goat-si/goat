@@ -153,6 +153,18 @@ pub(crate) struct CdpEvent {
     pub(crate) params: Value,
 }
 
+impl CdpEvent {
+    /// Page-made text in a console or exception event is cut here, before the event waits anywhere.
+    pub(crate) fn new(session_id: Option<String>, method: String, mut params: Value) -> Self {
+        super::event_caps::cap_console_event(&method, &mut params);
+        Self {
+            session_id,
+            method,
+            params,
+        }
+    }
+}
+
 impl std::fmt::Debug for CdpEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Event params carry page URLs and content: only the method is printed.
@@ -259,15 +271,10 @@ impl Wiring {
         let Some(method) = map.get("method").and_then(Value::as_str).map(str::to_owned) else {
             return false;
         };
-        let event = CdpEvent {
-            session_id: map
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            method,
-            params: map.remove("params").unwrap_or_else(|| json!({})),
-        };
-        let _ = self.events.send(event);
+        let session_id = map.get("sessionId").and_then(Value::as_str);
+        let session_id = session_id.map(str::to_owned);
+        let params = map.remove("params").unwrap_or_else(|| json!({}));
+        let _ = self.events.send(CdpEvent::new(session_id, method, params));
         true
     }
 

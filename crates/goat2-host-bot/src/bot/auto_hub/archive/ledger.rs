@@ -10,6 +10,8 @@ use goat2_host_ports::bot::watchdog::{Notice, Outgoing, WatchdogAlert, notice_bo
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rows {
+    /// A bot's lane limit of earlier versions. They require the field and send it, so it stays in
+    /// the transfer format: always written empty, and dropped when read ([merge]).
     lanes: BTreeMap<BotId, u32>,
     entries: Vec<WorkEntry>,
     stops: Vec<StopRecord>,
@@ -67,12 +69,7 @@ fn scoped(book: &WorkLedger, ids: &BTreeSet<BotId>, threads: &BTreeSet<ThreadId>
         .cloned()
         .collect();
     Rows {
-        lanes: book
-            .max_lanes
-            .iter()
-            .filter(|(id, _)| ids.contains(*id))
-            .map(|(id, n)| (id.clone(), *n))
-            .collect(),
+        lanes: BTreeMap::new(),
         stops: book
             .stops
             .iter()
@@ -261,11 +258,7 @@ fn merge(book: &mut WorkLedger, mut rows: Rows, map: &Mapping) -> ResultOf<()> {
     for s in &mut rows.stops {
         s.bot_id = map.bots[&s.bot_id].clone();
     }
-    rows.lanes = rows
-        .lanes
-        .into_iter()
-        .map(|(id, n)| (map.bots[&id].clone(), n))
-        .collect();
+    rows.lanes.clear();
     rows.fanout = rows
         .fanout
         .into_iter()
@@ -291,7 +284,6 @@ fn merge(book: &mut WorkLedger, mut rows: Rows, map: &Mapping) -> ResultOf<()> {
     }
     if !previous.entries.is_empty()
         || !previous.stops.is_empty()
-        || !previous.lanes.is_empty()
         || !previous.fanout.is_empty()
         || !previous.outbox.is_empty()
         || rows
@@ -305,7 +297,6 @@ fn merge(book: &mut WorkLedger, mut rows: Rows, map: &Mapping) -> ResultOf<()> {
     let mut merged: WorkLedger = serde_json::from_value(encoded).map_err(|_| "invalid ledger")?;
     merged.entries.extend(rows.entries);
     merged.stops.extend(rows.stops);
-    merged.max_lanes.extend(rows.lanes);
     merged.fanout.extend(rows.fanout);
     merged.outbox.extend(rows.outbox);
     for (target, add) in [
@@ -329,7 +320,6 @@ pub(super) fn install(host: &Host, rows: &Rows, map: &Mapping) -> ResultOf<()> {
         && rows.outbox.is_empty()
         && rows.stops.is_empty()
         && rows.fanout.is_empty()
-        && rows.lanes.is_empty()
         && rows.sent.is_empty()
         && rows.ended_runs.is_empty()
         && rows.remote_settled.is_empty()
@@ -363,7 +353,6 @@ mod tests {
             threads: BTreeMap::from([(source.clone(), dest)]),
         };
         let mut a = WorkLedger::default();
-        a.set_max_lanes(&old, 1);
         let request = |bot: &BotId, name: &str| WorkRequest {
             bot_id: bot.clone(),
             work_key: name.into(),
@@ -377,6 +366,11 @@ mod tests {
         for name in ["running", "first", "second"] {
             a.request(request(&old, name), 111);
         }
+        // A sender of an earlier version keeps work queued and names its lane limit.
+        for e in &mut a.entries[1..] {
+            e.state = WorkState::Queued;
+            e.started_at_ms = None;
+        }
         let child = ThreadId::new("on-worker");
         assert!(a.remote_started(
             &old,
@@ -388,7 +382,17 @@ mod tests {
         let mut b = WorkLedger::default();
         b.request(request(&BotId::new("local"), "local"), 100);
         let local = b.entries[0].clone();
-        let rows = scoped(&a, &BTreeSet::from([old]), &BTreeSet::from([source]));
+        let mut rows = scoped(
+            &a,
+            &BTreeSet::from([old.clone()]),
+            &BTreeSet::from([source]),
+        );
+        // The field stays in the format: receivers of an earlier version require it.
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap()["lanes"],
+            serde_json::json!({})
+        );
+        rows.lanes.insert(old, 1);
         validate(&rows, &map).unwrap();
         merge(&mut b, rows.clone(), &map).unwrap();
         let before = b.clone();
@@ -396,8 +400,9 @@ mod tests {
         assert_eq!(b, before);
         assert_eq!(b.entries[0], local);
         assert_eq!(
-            b.queued(&new)
+            b.entries
                 .iter()
+                .filter(|e| e.bot_id == new && e.state == WorkState::Queued)
                 .map(|w| w.work_key.as_str())
                 .collect::<Vec<_>>(),
             ["first", "second"]
@@ -409,5 +414,15 @@ mod tests {
             ["report-correlation"]
         );
         assert!(b.entries.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+        // Until the bot is registered here its queued work is left alone, so a repeated install
+        // still matches; then it starts.
+        let release = |b: &mut WorkLedger, live: bool| {
+            goat2_host_ports::bot::watchdog::release_queued(b, 130, |id| live && id == &new)
+        };
+        assert!(!release(&mut b, false));
+        assert_eq!(b, before);
+        assert!(release(&mut b, true));
+        assert_eq!(b.running(&new), 3);
+        assert_eq!(b.outbox.len(), 2);
     }
 }

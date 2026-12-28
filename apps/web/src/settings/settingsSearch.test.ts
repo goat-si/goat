@@ -115,6 +115,7 @@ describe("settingsSearch", () => {
     }
     expect(openedTab("cert-trust")).toBe("secrets");
     expect(resolveSettingsRoute("/settings/security-system", {}, "#os-permissions")).toMatchObject({ tab: "os-permissions" });
+    expect(resolveSettingsRoute("/settings/security-system", {}, "#agent-approvals")).toMatchObject({ tab: "agent-approvals" });
   });
 
   it("gates open-at-login search entry to supported desktop platforms", () => {

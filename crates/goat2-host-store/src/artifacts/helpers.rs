@@ -140,36 +140,15 @@ pub(super) fn update_payload(req: &UpdateArtifact) -> String {
 
 /// Takes the exclusive store lock, polling for up to `wait` while another holder lets go.
 pub(super) fn lock_store(file: &File, wait: std::time::Duration) -> Result<(), ArtifactStoreError> {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(LOCK_POLL);
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(err(Code::Locked, "another process owns the artifact store"));
-            }
-            Err(std::fs::TryLockError::Error(_)) => {
-                return Err(err(Code::IoError, "could not lock the artifact store"));
-            }
-        }
+    match crate::safe_files::lock_within(file, wait) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(err(Code::Locked, "another process owns the artifact store")),
+        Err(_) => Err(err(Code::IoError, "could not lock the artifact store")),
     }
 }
 
 pub(super) fn open_lock_file(path: &Path) -> Result<File, ArtifactStoreError> {
-    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
-        return Err(err(Code::IoError, "artifact store lock is not a file"));
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options
-        .open(path)
+    crate::safe_files::open_lock_file(path)
         .map_err(io_err("could not open the artifact store lock"))
 }
 

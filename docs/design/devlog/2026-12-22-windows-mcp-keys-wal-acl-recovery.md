@@ -92,12 +92,16 @@ NOT RUN: `cargo xwin clippy`. cargo-xwin is not installed here.
 
 1. Run `lane=windows` again on the corrected tests. It covers `goat2-engine-api` only: `goat2-host-ports` is not
    in `WINDOWS_TEST_CRATES`, so its elevated run is by hand.
+   Update 2026-12-28: the corrected `goat2-engine-api` test passes in the hosted full run 52300888436, and `goat2-host-ports` joins the
+   job in [2026-12-28-windows-ci-host-ports](./2026-12-28-windows-ci-host-ports.md).
 2. A side file owned by Administrators is still refused and recorded. An older elevated build that was killed
    leaves one, and so does this build when it is killed before the first tables exist or when another
    program held the file at that moment. This is the likely cause of #7004 (inferred). Accepting that owner
    for a leftover file is a separate security decision.
+   Update 2026-12-28: #7257 made that decision and accepts such a file when its entries name this user alone.
 3. A machine that already has `mcp-keys.refused` still needs the reset described in the refusal, and logs no
    new detail until then.
 4. A side file that is being deleted can answer "access denied", which is still recorded as a refusal.
 5. `the_hosts_own_folder_is_reused_and_its_side_files_secured` writes its journal as the process's default
    owner, so it should fail in an elevated process (it would before this change too).
+   Update 2026-12-28: it should pass since #7257 (inferred from the code). The first elevated run will show it.

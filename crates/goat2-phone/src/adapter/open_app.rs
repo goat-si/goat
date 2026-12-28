@@ -11,6 +11,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::live_evidence::LiveEvidence;
 use super::*;
 
 /// Bound of the foreground read that settles an uncertain `openApp`.
@@ -94,13 +95,13 @@ impl Goat2PhoneAdapter {
         target: &CommandTarget,
     ) -> Option<(String, Option<bool>, UdsPeerIdentity)> {
         if self.sidecar_capabilities().await.probe_foreground
-            && let Ok((probe, _, peer)) = self
+            && let Ok((probe, raw, peer)) = self
                 .sidecar
                 .probe_foreground_with_identity(&target.device_id)
                 .await
             && let Some(fg) = nonempty(probe.foreground_bundle)
         {
-            return Some((fg, probe.locked, peer));
+            return Some((fg, LiveEvidence::from_payload(&raw).locked, peer));
         }
         let (receipt, peer) = self
             .sidecar
@@ -110,7 +111,7 @@ impl Goat2PhoneAdapter {
         if receipt.verdict != CommandVerdict::Confirmed {
             return None;
         }
-        let guard = parse_cached_observation(&receipt);
-        nonempty(guard.foreground_bundle).map(|fg| (fg, guard.locked, peer))
+        let locked = LiveEvidence::from_payload(&receipt.detail).locked;
+        nonempty(parse_cached_observation(&receipt).foreground_bundle).map(|fg| (fg, locked, peer))
     }
 }

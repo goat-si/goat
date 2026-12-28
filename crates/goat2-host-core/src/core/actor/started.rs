@@ -543,6 +543,8 @@ impl Actor {
                     match (outcome.resumed_turn_id, run_id, permit) {
                         (Some(turn_id), Some(run_id), Some(permit)) => {
                             permit.turn_accepted();
+                            let mcp = &self.host.inner.mcp;
+                            let aside_turn = mcp.begin_aside_turn(&self.id, &run_id, &driver);
                             events.push(LogEvent::RunStarted(RunStarted {
                                 run_id: run_id.clone(),
                                 input_ids: Vec::new(),
@@ -563,7 +565,7 @@ impl Actor {
                                 self.forget_settled_turn();
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
-                                self.phase = Phase::Running(ActiveRun {
+                                self.phase = Phase::Running(Box::new(ActiveRun {
                                     started_ms: goat2_engine_api::now_ms(),
                                     persistent: false,
                                     pause_requested: false,
@@ -585,7 +587,8 @@ impl Actor {
                                     usage_limited: false,
                                     retry_recovery: Box::default(),
                                     held_reply: None,
-                                });
+                                    aside_turn,
+                                }));
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
                                 self.phase = Phase::Idle;

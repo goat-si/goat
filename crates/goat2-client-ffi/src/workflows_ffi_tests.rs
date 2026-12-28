@@ -32,6 +32,12 @@ fn a_live_work_frame_becomes_records_the_apps_can_draw() {
         (5, 2, 1)
     );
     assert!(run.auto_open && run.is_active && !run.can_resume);
+    let failed = &run.visible_agents[0];
+    assert_eq!(
+        (failed.agent_id.as_deref(), failed.error.as_deref()),
+        (Some("agent-3"), Some("exit 1"))
+    );
+    assert!(run.more_agents.is_empty(), "the snapshot lists three");
 
     let stop = run.stop_target.expect("stop");
     assert_eq!(Some(&stop), items[0].stop_target.as_ref());
