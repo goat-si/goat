@@ -175,6 +175,10 @@ internal class ZeroIdleHost(
         val node = if (env == MINI) REMOTE else if (page.has("nodeId")) page.getString("nodeId") else null
         val members = live(node).filter { LiveGoatCoreClientCardMetadata.groupKeyOf(it) == key }
             .sortedWith(compareByDescending<JSONObject> { it.getString("updatedAt") }.thenBy { it.getString("id") })
+        if (members.isEmpty() && page.isNull("before")) {
+            computer.emit(JSONObject().put("type", "error").put("subId", subId).put("code", "bad_frame").put("message", "there is no such group"), env)
+            return
+        }
         val from = if (page.isNull("before")) 0 else page.getInt("before")
         val end = minOf(members.size, from + page.getInt("limit"))
         val cards = members.subList(from, end).map { own(it, env) }

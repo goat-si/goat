@@ -209,13 +209,22 @@ async fn a_group_is_paged_whole_and_its_cards_stay_fresh() {
     let got = until_type(&mut ws, "card_changed").await;
     assert_eq!(card_ids(&got), std::slice::from_ref(&seen[3]));
 
-    for bad in [
-        json!({"kind":"group","groupKey":"thread:nobody","before":null}),
-        json!({"kind":"group","groupKey":"thread:o07","before":"garbage"}),
+    // the phones know a thread without any threads under it by this message (side_chats.rs in goat2-client-core)
+    for (bad, message) in [
+        (
+            json!({"kind":"group","groupKey":"thread:nobody","before":null}),
+            "there is no such group",
+        ),
+        (
+            json!({"kind":"group","groupKey":"thread:o07","before":"garbage"}),
+            "invalid group cursor",
+        ),
     ] {
         write(&mut ws, group_read("bad", bad)).await;
         let got = until_type(&mut ws, "error").await;
-        assert_eq!(got.last().unwrap().0["code"], "bad_frame");
+        let error = &got.last().unwrap().0;
+        assert_eq!(error["code"], "bad_frame");
+        assert_eq!(error["message"], message);
     }
 }
 

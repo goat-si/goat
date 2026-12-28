@@ -70,10 +70,8 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             return makeRemoteTarget(transportEnv: peer.transportEnvironmentID, logicalEnv: peer.nodeID, remoteNode: peer.nodeID, rawID: rawThreadID, nameCandidate: peer.label)
         }
         // A new thread whose card is still on the way goes the way of the other threads of its machine.
-        if !isPaired, let sibling = frames.threadList.allLifecycleRecords().values
-            .filter({ $0.remoteMachineNodeID == envID && connectedSet.contains($0.transportEnvironmentID) })
-            .min(by: { $0.transportEnvironmentID < $1.transportEnvironmentID }) {
-            return makeRemoteTarget(transportEnv: sibling.transportEnvironmentID, logicalEnv: envID, remoteNode: envID, rawID: rawThreadID, nameCandidate: sibling.remoteMachineName)
+        if !isPaired, let transport = frames.threadList.transports(ofRemoteNode: envID).filter(connectedSet.contains).min() {
+            return makeRemoteTarget(transportEnv: transport, logicalEnv: envID, remoteNode: envID, rawID: rawThreadID, nameCandidate: nil)
         }
 
         return ReadPageTarget(

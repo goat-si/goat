@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
 
 /** Wire binding for `ClientFrame::SendChatApproval` (`crates/goat2-contracts/src/card.rs:281-287`). */
 data class ChatApprovalBinding(
@@ -24,8 +25,8 @@ interface ThreadExtendedActionsClient {
     suspend fun createSideChat(threadId: String, prompt: String? = null): Pair<CoreActionResult, String?> =
         CoreActionResult.Unavailable("Side chat is not supported.") to null
 
-    /** Null for a client that keeps no side chat in mind. */
-    val lastSideChats: LastSideChats? get() = null
+    /** The open side chat of a main thread to go back to, null when it has none. Fails when that cannot be found out now. */
+    suspend fun resumableSideChat(threadId: String): CoreValueResult<String?> = CoreValueResult.Success(null)
 
     suspend fun rewindThreadBranch(
         threadId: String,

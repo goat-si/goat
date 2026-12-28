@@ -31,14 +31,45 @@ final class SideChatResumeTests: XCTestCase {
         return card
     }
 
-    private func connect(answering ids: [String]) async throws -> Host {
-        let host = try await Host.connect(capabilities: Host.newHost)
+    private func connect(answering ids: [String] = [], capabilities: [String] = Host.newHost) async throws -> Host {
+        let host = try await Host.connect(capabilities: capabilities)
         let answers = Answers(ids)
         host.fake.rpcResponder = { method, _ in
             guard method == "create_side_chat" else { return (true, "{}", nil) }
             return (true, #"{"threadId":"\#(answers.next())","title":"Side"}"#, nil)
         }
         return host
+    }
+
+    private func reads(_ host: Host) -> Int {
+        host.frames("subscribe_cards").count { ($0["subId"] as? String)?.hasPrefix(sheetPageSubId(unique: "")) == true }
+    }
+
+    /// Runs the call while the host answers each read of the thread's group with the next page.
+    private func reading<T: Sendable>(
+        _ host: Host, _ parent: String, pages: [[[String: Any]]], node: String? = nil, _ call: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
+        let before = reads(host)
+        let result = Task { try await call() }
+        for (index, cards) in pages.enumerated() {
+            let request = try await host.sheetRequest(after: before + index)
+            let page = try XCTUnwrap(request["projectPage"] as? [String: Any])
+            XCTAssertEqual(page["groupKey"] as? String, "thread:" + parent)
+            XCTAssertEqual(page["nodeId"] as? String, node)
+            XCTAssertEqual(page["before"] as? String, index == 0 ? nil : "c\(index)")
+            let isLast = index == pages.count - 1
+            try await host.answer(request, cards: cards, before: isLast ? nil : "c\(index + 1)", remaining: isLast ? 0 : 1)
+        }
+        return try await result.value
+    }
+
+    /// Runs the call while the host refuses the read of the thread's group.
+    private func refused<T: Sendable>(_ host: Host, _ message: String, _ call: @escaping @MainActor () async throws -> T) async throws -> T {
+        let before = reads(host)
+        let result = Task { try await call() }
+        let request = try await host.sheetRequest(after: before)
+        await host.emit(["type": "error", "subId": try XCTUnwrap(request["subId"]), "code": "bad_frame", "message": message])
+        return try await result.value
     }
 
     private func starts(_ host: Host) -> Int { host.fake.recordedRPCs.filter { $0.method == "create_side_chat" }.count }
@@ -66,17 +97,109 @@ final class SideChatResumeTests: XCTestCase {
         let main = ref("main-a"), navigator = navigator(at: main)
         await host.emit(["type": "cards_changed", "cards": [Host.card("main-a")]])
 
-        let first = try await open(host, navigator, from: main)
+        let first = try await refused(host, "there is no such group") { try await self.open(host, navigator, from: main) }
+        XCTAssertEqual(first, ref("s1"))
         try back(host, navigator, from: first, to: "main-a")
         XCTAssertEqual(navigator.path.last, .thread(.existing(main)))
-        let beforeItsCard = try await open(host, navigator, from: main)
-        XCTAssertEqual(beforeItsCard, first, "its card is still on the way")
 
         await host.emit(["type": "cards_changed", "cards": [sideChat("s1", of: "main-a", created: "2026-12-28T09:00:00Z", answer: "Yes")]])
-        try back(host, navigator, from: first, to: "main-a")
         let again = try await open(host, navigator, from: main)
         XCTAssertEqual(again, first)
         XCTAssertEqual(starts(host), 1)
+        XCTAssertEqual(reads(host), 1, "a side chat whose card is here needs no question")
+    }
+
+    func testAfterARestartTheConversationComesBackAndNotAnEmptySideChat() async throws {
+        let host = try await connect()
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-b")]])
+        let found = try await reading(host, "main-b", pages: [
+            [Host.card("child", launcher: "main-b"), sideChat("empty", of: "main-b", created: "2026-12-28T09:30:00Z")],
+            [sideChat("talk", of: "main-b", created: "2026-12-28T09:00:00Z", answer: "Yes")],
+        ]) { try await host.client.openSideChat(threadID: Host.scoped("main-b")) }
+        XCTAssertEqual(found.id, Host.scoped("talk"))
+        let shown = host.client.frames.liveThreads().map(\.id)
+        XCTAssertTrue(shown.contains(Host.scoped("talk")), "its header needs the card")
+        XCTAssertFalse(shown.contains(Host.scoped("child")))
+        XCTAssertEqual(starts(host), 0)
+    }
+
+    func testAfterAReconnectTheHostSaysWhetherTheSideChatIsStillOpen() async throws {
+        let host = try await connect(answering: ["fresh"])
+        let id = Host.scoped("main-f"), talk = sideChat("talk", of: "main-f", created: "2026-12-28T09:00:00Z", answer: "Yes")
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-f")]])
+        let first = try await reading(host, "main-f", pages: [[talk]]) { try await host.client.openSideChat(threadID: id) }
+        await host.goAway()
+        let next = await host.connectAgain()
+        await next.sayHello(Host.newHost)
+        // What the first answer leaves out goes from the phone.
+        await next.emit(["type": "card_removed", "threadId": "talk"])
+        let again = try await reading(next, "main-f", pages: [[talk]]) { try await host.client.openSideChat(threadID: id) }
+        XCTAssertEqual(again.id, first.id)
+        XCTAssertEqual(starts(host), 0)
+
+        await next.emit(["type": "card_removed", "threadId": "talk"])
+        let afterItWasArchived = try await refused(next, "there is no such group") { try await host.client.openSideChat(threadID: id) }
+        XCTAssertEqual(afterItWasArchived.id, Host.scoped("fresh"))
+    }
+
+    func testWithoutAnAnswerNothingIsStarted() async throws {
+        let host = try await connect()
+        let id = Host.scoped("main-g")
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-g")]])
+        func assertItFails(_ note: String, _ call: () async throws -> ThreadSummary) async {
+            do { _ = try await call(); XCTFail(note) } catch {}
+        }
+        await assertItFails("refused") { try await self.refused(host, "studio is offline or unreachable") { try await host.client.openSideChat(threadID: id) } }
+        await host.goAway()
+        await assertItFails("away") { try await host.client.openSideChat(threadID: id) }
+        let next = await host.connectAgain()
+        await assertItFails("no hello yet") { try await next.client.openSideChat(threadID: id) }
+        XCTAssertEqual(starts(host), 0)
+    }
+
+    func testAnArchivedSideChatIsNotReopened() async throws {
+        let host = try await connect(answering: ["fresh"])
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-c")]])
+        let opened = try await reading(host, "main-c", pages: [
+            [sideChat("old", of: "main-c", created: "2026-12-28T09:00:00Z", answer: "Yes", archived: true)],
+        ]) { try await host.client.openSideChat(threadID: Host.scoped("main-c")) }
+        XCTAssertEqual(opened.id, Host.scoped("fresh"))
+        XCTAssertEqual(starts(host), 1)
+    }
+
+    func testASideChatOnAnotherMachineComesBackThere() async throws {
+        let host = try await connect(answering: ["r1"])
+        let main = ref("main-d", on: "node-other"), navigator = navigator(at: main)
+        await host.emit(["type": "cards_changed", "cards": [
+            Host.card("main-d", node: "node-other"), sideChat("here", of: "main-d", created: "2026-12-28T09:30:00Z", answer: "Not this one"),
+        ]])
+        let opened = try await reading(host, "main-d", pages: [
+            [sideChat("talk", of: "main-d", created: "2026-12-28T09:00:00Z", answer: "Yes", node: "node-other")],
+        ], node: "node-other") { try await self.open(host, navigator, from: main) }
+        let target = try host.client.resolveReadPageTarget(threadID: opened.threadId, machineID: opened.environmentId)
+        XCTAssertEqual(target.wireThreadID, "talk")
+        XCTAssertEqual(target.remoteMachineNodeID, "node-other")
+        XCTAssertEqual(starts(host), 0)
+
+        let started = try await host.client.startSideChat(threadID: main.threadId, prompt: "Which file?")
+        let own = try host.client.resolveReadPageTarget(threadID: started.id, machineID: nil)
+        XCTAssertEqual(own.remoteMachineNodeID, "node-other", "the machine of the main thread owns it")
+    }
+
+    func testTheCardsOfAnOlderHostAreEnough() async throws {
+        let host = try await connect(answering: ["asked"], capabilities: ["launch_pages/1"])
+        let id = Host.scoped("main-e")
+        await host.emit(["type": "cards_changed", "cards": [
+            Host.card("main-e"), sideChat("talk", of: "main-e", created: "2026-12-28T09:00:00Z", answer: "Yes"),
+        ]])
+        await host.emit(["type": "cards_caught_up", "cursor": ["epoch": "e", "cardSeq": 5]])
+        let resumed = try await host.client.openSideChat(threadID: id)
+        XCTAssertEqual(resumed.id, Host.scoped("talk"))
+        let asked = try await host.client.startSideChat(threadID: id, prompt: "Which file?")
+        XCTAssertEqual(asked.id, Host.scoped("asked"))
+        let last = try await host.client.openSideChat(threadID: id)
+        XCTAssertEqual(last.id, asked.id, "the one opened last")
+        XCTAssertEqual(reads(host), 0)
     }
 
     func testTheRuleFollowsTheCoreVectors() throws {
@@ -99,63 +222,6 @@ final class SideChatResumeTests: XCTestCase {
                 test["resumes"] as? String, test["name"] as? String ?? ""
             )
         }
-    }
-
-    func testABareSideCommandResumesAndAQuestionStartsANewOne() async throws {
-        let host = try await connect(answering: ["asked"])
-        await host.emit(["type": "cards_changed", "cards": [
-            Host.card("main-e"), sideChat("talk", of: "main-e", created: "2026-12-28T09:00:00Z", answer: "Yes"),
-        ]])
-        let resumed = try await host.client.openSideChat(threadID: Host.scoped("main-e"))
-        XCTAssertEqual(resumed.id, Host.scoped("talk"))
-        let asked = try await host.client.startSideChat(threadID: Host.scoped("main-e"), prompt: "Which file?")
-        XCTAssertEqual(asked.id, Host.scoped("asked"))
-        XCTAssertEqual(host.client.resumableSideChat(threadID: Host.scoped("main-e"))?.id, asked.id, "the one opened last")
-    }
-
-    func testAfterARestartTheConversationComesBackAndNotAnEmptySideChat() async throws {
-        let host = try await connect(answering: ["new"])
-        let main = ref("main-b"), navigator = navigator(at: main)
-        await host.emit(["type": "cards_changed", "cards": [
-            Host.card("main-b"), sideChat("talk", of: "main-b", created: "2026-12-28T09:00:00Z", answer: "Yes"),
-            sideChat("empty", of: "main-b", created: "2026-12-28T09:30:00Z"), sideChat("other", of: "main-x", created: "2026-12-28T09:40:00Z", answer: "No"),
-        ]])
-        let opened = try await open(host, navigator, from: main)
-        XCTAssertEqual(opened, ref("talk"))
-        XCTAssertEqual(starts(host), 0)
-    }
-
-    func testAnArchivedSideChatIsNotReopened() async throws {
-        let host = try await connect(answering: ["fresh"])
-        let main = ref("main-c"), navigator = navigator(at: main)
-        await host.emit(["type": "cards_changed", "cards": [
-            Host.card("main-c"), sideChat("old", of: "main-c", created: "2026-12-28T09:00:00Z", answer: "Yes", archived: true),
-        ]])
-        let opened = try await open(host, navigator, from: main)
-        XCTAssertEqual(HostScopedThreadID.rawThreadID(from: opened.threadId), "fresh")
-        XCTAssertEqual(starts(host), 1)
-    }
-
-    func testASideChatOnAnotherMachineOpensAndComesBackThere() async throws {
-        let host = try await connect(answering: ["r1", "r2"])
-        let main = ref("main-d", on: "node-other"), navigator = navigator(at: main)
-        await host.emit(["type": "cards_changed", "cards": [Host.card("main-d", node: "node-other")]])
-
-        let first = try await open(host, navigator, from: main)
-        let target = try host.client.resolveReadPageTarget(threadID: first.threadId, machineID: first.environmentId)
-        XCTAssertEqual(target.remoteMachineNodeID, "node-other", "the machine of the main thread owns it")
-        XCTAssertEqual(target.wireThreadID, "r1")
-
-        await host.emit(["type": "cards_changed", "cards": [
-            sideChat("r1", of: "main-d", created: "2026-12-28T09:00:00Z", answer: "Yes", node: "node-other"),
-            sideChat("here", of: "main-d", created: "2026-12-28T09:30:00Z", answer: "Not this one"),
-        ]])
-        try back(host, navigator, from: first, to: "main-d")
-        let again = try await open(host, navigator, from: main)
-        let reopened = try host.client.resolveReadPageTarget(threadID: again.threadId, machineID: again.environmentId)
-        XCTAssertEqual(reopened.wireThreadID, "r1")
-        XCTAssertEqual(reopened.remoteMachineNodeID, "node-other")
-        XCTAssertEqual(starts(host), 1)
     }
 }
 

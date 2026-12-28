@@ -1,5 +1,12 @@
 //! Which side chat of a main thread "Open side chat" goes back to. Both phone apps ask this, so leaving a side chat and
 //! coming back never starts a new one while an old one is open.
+//!
+//! A host with `zero_idle_bootstrap/1` leaves idle side chats out of its first answer. There the client reads the thread's
+//! group ([`side_chat_page_request`]) before it decides. A card that is only missing on the phone proves nothing.
+
+use serde_json::{Value, json};
+
+use super::thread_groups::{FILL_PAGE_SIZE, GroupPageFilter, group_page_request};
 
 /// A side chat card as a client holds it. Machines are compared as given, so the caller passes one name per machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +27,26 @@ pub struct SideChatCard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastSideChat {
     pub id: String,
-    /// Its card was here before. Without one now, the side chat is archived or deleted. A new one has no card yet.
+    /// Its card would be among the given ones if it were still open. False only for a new one whose card is on the way.
     pub had_card: bool,
+}
+
+/// Whether a refused [`side_chat_page_request`] says that nothing is under the thread. The host has no code for it.
+pub fn is_empty_side_chat_page(error_message: &str) -> bool {
+    error_message.trim() == "there is no such group"
+}
+
+/// `projectPage` for one page of the threads under a main thread. The side chats are among them. `node_id` only names a
+/// linked machine.
+pub fn side_chat_page_request(
+    parent_id: &str,
+    node_id: Option<&str>,
+    before: Option<&str>,
+) -> Value {
+    let key = format!("thread:{}", parent_id.trim());
+    let mut page = group_page_request(&key, node_id, GroupPageFilter::All, before);
+    page["limit"] = json!(FILL_PAGE_SIZE);
+    page
 }
 
 /// The side chat to go back to: the one opened last, else the newest with a conversation, else the newest. None when the

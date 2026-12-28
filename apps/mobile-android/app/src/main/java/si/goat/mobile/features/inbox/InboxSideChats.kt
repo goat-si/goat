@@ -2,10 +2,11 @@ package si.goat.mobile.features.inbox
 
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.asActionResult
 import si.goat.mobile.features.threads.detail.ThreadComposerTriggerCoordinator
-import si.goat.mobile.features.threads.resumableSideChat
 
 /** "/side ..." or "/btw ..." typed as the answer to [question] (RN `sideChatAnswer`, answer-side-chat.ts:35-56). */
 internal data class InboxSideChatCommand(val question: InboxQuestion, val prompt: String?)
@@ -40,7 +41,10 @@ internal class InboxSideChats private constructor(
 
     suspend fun open(item: InboxQueueItem, prompt: String?): InboxSideChatResult {
         val key = core.threadKey(item.environmentId.orEmpty(), item.threadId)
-        val existing = actions.resumableSideChat(key)
+        val existing = when (val found = actions.resumableSideChat(key)) {
+            is CoreValueResult.Failure -> return found.asActionResult().let { InboxSideChatResult.Refused(refusal(it).orEmpty(), reasonOf(it)) }
+            is CoreValueResult.Success -> found.value
+        }
         if (existing != null) {
             val sent = if (prompt == null) CoreActionResult.Accepted else core.sendMessage(existing, prompt)
             return refusal(sent)?.let { InboxSideChatResult.Refused(it, reasonOf(sent)) } ?: InboxSideChatResult.Opened(existing)

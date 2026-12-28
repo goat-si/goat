@@ -67,13 +67,22 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
         case .group: frames.fleetPages.supportsZeroIdle(for: source.environmentID)
         case .children: frames.fleetPages.supportsLaunchPages(for: source.environmentID)
         }
-        guard isOffered, let socketID = lock.withLock({ socketIDByEnv[source.environmentID] }), !socketID.isEmpty else {
-            throw GoatCoreError.environmentOffline(environmentID: source.environmentID)
+        guard isOffered else { throw GoatCoreError.environmentOffline(environmentID: source.environmentID) }
+        return try await readSheetPage(
+            environmentID: source.environmentID, includesRemote: source.includesRemote, projectPage: Self.projectPage(for: source, cursor: cursor)
+        )
+    }
+
+    /// Asks for one page that does not enter the thread list. `onCard` gets every card as it came.
+    func readSheetPage(
+        environmentID: String, includesRemote: Bool, projectPage: [String: Any], onCard: (@Sendable ([String: Any]) -> Void)? = nil
+    ) async throws -> LaunchedGroupPage {
+        guard let socketID = lock.withLock({ socketIDByEnv[environmentID] }), !socketID.isEmpty else {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
         }
         let subID = sheetPageSubId(unique: UUID().uuidString.lowercased())
         let frame = LiveGoatCoreClientProjections.encodeJSON([
-            "type": "subscribe_cards", "subId": subID, "after": NSNull(), "includeRemote": source.includesRemote,
-            "projectPage": Self.projectPage(for: source, cursor: cursor),
+            "type": "subscribe_cards", "subId": subID, "after": NSNull(), "includeRemote": includesRemote, "projectPage": projectPage,
         ])
         let store = frames.groupsAndJobs
         let timeout = Task {
@@ -82,13 +91,16 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
         }
         defer {
             timeout.cancel()
-            sendFleetPageOneShotUnsubscribe(environmentID: source.environmentID, socketID: socketID, subID: subID)
+            sendFleetPageOneShotUnsubscribe(environmentID: environmentID, socketID: socketID, subID: subID)
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 store.waitForPage(
-                    subID: subID, environmentID: source.environmentID,
-                    parse: { [weak self] in self?.launchedThread($0, environmentID: source.environmentID) },
+                    subID: subID, environmentID: environmentID,
+                    parse: { [weak self] card in
+                        onCard?(card)
+                        return self?.launchedThread(card, environmentID: environmentID)
+                    },
                     finish: { continuation.resume(with: $0) }
                 )
                 if Task.isCancelled { return store.failPage(subID: subID, CancellationError()) }

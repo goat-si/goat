@@ -10,11 +10,17 @@ data class RustSideChatCard(
     val createdMs: Long?,
 )
 
-/** The side chat opened last on this phone, and whether its card was here before. */
+/** The side chat opened last on this phone. [hadCard] is false only for a new one whose card is on the way. */
 data class RustLastSideChat(val id: String, val hadCard: Boolean)
 
 /** Kotlin side of side_chats_ffi.rs: DirectSideChatsUniFfi in src/uniffiDirect (the Rust library) and src/uniffiStub (a JVM without it). */
 interface SideChatsFfi {
     /** The id of the side chat to go back to. Null when the app has to start one. */
     fun resume(parentId: String, machine: String, cards: List<RustSideChatCard>, last: RustLastSideChat?): String?
+
+    /** `projectPage` for one page of the threads under a main thread, with its side chats. */
+    fun pageJson(parentId: String, nodeId: String?, before: String?): String
+
+    /** Whether a refused page says that nothing is under the thread. */
+    fun isEmptyPage(errorMessage: String): Boolean
 }

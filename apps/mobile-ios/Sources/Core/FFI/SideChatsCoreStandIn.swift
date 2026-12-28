@@ -33,4 +33,14 @@ func resumeSideChat(parentId: String, machine: String, cards: [FfiSideChatCard],
     func rank(_ card: FfiSideChatCard) -> (Int, Int64, String) { (card.hasConversation ? 1 : 0, card.createdMs ?? .min, card.id) }
     return own.filter { !$0.isArchived }.max { rank($0) < rank($1) }?.id
 }
+
+func sideChatPageJson(parentId: String, nodeId: String?, before: String?) -> String {
+    var page: [String: Any] = ["kind": "group", "groupKey": "thread:" + parentId, "filter": "all", "limit": 100, "before": before ?? NSNull()]
+    if let nodeId { page["nodeId"] = nodeId }
+    return LiveGoatCoreClientProjections.encodeJSON(page)
+}
+
+func isEmptySideChatPage(errorMessage: String) -> Bool {
+    errorMessage.trimmingCharacters(in: .whitespacesAndNewlines) == "there is no such group"
+}
 #endif

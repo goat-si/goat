@@ -104,6 +104,9 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func isCatchingUp(_ environmentID: String) -> Bool { lock.withLock { catchUpByEnv[environmentID]?.finished == false } }
 
+    /// The hosts that sent threads of this linked machine.
+    func transports(ofRemoteNode nodeID: String) -> [String] { lock.withLock { remoteNodeTransportCounts[nodeID].map { Array($0.keys) } ?? [] } }
+
     private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
         guard let node = rec.remoteMachineNodeID else { return }
         var counts = remoteNodeTransportCounts[node] ?? [:]

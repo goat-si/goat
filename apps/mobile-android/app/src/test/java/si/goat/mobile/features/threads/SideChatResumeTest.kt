@@ -2,11 +2,10 @@ package si.goat.mobile.features.threads
 
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,15 +15,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.FakeNativeClientBridge
-import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.Beta26Computer.Companion.ENV
+import si.goat.mobile.Beta26Computer.Companion.REMOTE
+import si.goat.mobile.ZeroIdleHost
 import si.goat.mobile.core.ffi.DirectSideChatsUniFfi
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustLastSideChat
 import si.goat.mobile.core.ffi.RustSideChatCard
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.detail.openSideChatAndNavigate
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
@@ -37,85 +33,152 @@ class SideChatResumeTest {
     @After
     fun reset() = ThreadHostAccessStore.clearForTesting()
 
-    private class Phone(private val scope: TestScope, vararg answers: String) {
-        private val ids = ArrayDeque(answers.toList())
-        val bridge = FakeNativeClientBridge().apply {
-            rpcResponder = { rpc -> true to if (rpc.method == "create_side_chat") JSONObject().put("threadId", ids.removeFirst()).toString() else "{}" }
-        }
-        val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, ioDispatcher = UnconfinedTestDispatcher(scope.testScheduler))
-        val starts get() = bridge.sentRpcs.filter { it.method == "create_side_chat" }
+    /** The computer leaves idle side chats out of its first answer, as current ones do. [sendsWholeList]: an older one. */
+    private class Phone(private val scope: TestScope, sendsWholeList: Boolean = false) {
+        val host = ZeroIdleHost(scope, sendsWholeList = sendsWholeList)
+        private var created = 0
+        var said: String? = null
+        val starts get() = host.computer.sent("create_side_chat")
+        val shown get() = host.computer.client.workspace.value.threads.map { it.id }
 
-        init {
-            bridge.emitChange(NativeClientChange(kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = SOCKET, attachmentEpoch = 1L, connected = true))
+        init { host.computer.answers["create_side_chat"] = { JSONObject().put("threadId", "new-${++created}").toString() } }
+
+        fun side(id: String, of: String = "main", minute: Int, answer: String = "", node: String? = null) = host.thread(id, node = node, minute = minute) {
+            put("sideChatOf", of).put("createdAt", "2026-12-28T09:%02d:00Z".format(minute)).put("latestAnswerExcerpt", answer)
         }
 
-        fun cards(vararg cards: JSONObject) {
-            bridge.emitInboundFrame(ENV, SOCKET, JSONObject().put("type", "cards_changed").put("subId", "cards").put("cards", JSONArray(cards.toList())).toString())
-            scope.advanceUntilIdle()
+        private suspend fun <T> answered(call: suspend () -> T): T {
+            val result = scope.async(UnconfinedTestDispatcher(scope.testScheduler)) { call() }
+            var rounds = 0
+            while (!result.isCompleted && rounds++ < 20) {
+                host.computer.pump()
+                host.serve()
+            }
+            return result.await()
         }
 
         /** Taps Open side chat on [thread] and returns the thread that opens. */
-        suspend fun open(thread: String): String? {
+        suspend fun open(thread: String = "$ENV::main"): String? {
             var opened: String? = null
-            assertEquals(CoreActionResult.Accepted, openSideChatAndNavigate(client, thread, prompt = null, onOpenThread = { opened = it }))
+            answered { openSideChatAndNavigate(host.computer.client, thread, prompt = null, onOpenThread = { opened = it }, onFeedback = { said = it }) }
             return opened
         }
+
+        suspend fun ask(question: String) = answered { host.computer.client.openSideChat("$ENV::main", question) }.second
     }
-
-    private fun card(id: String, node: String? = null) = JSONObject().put("id", id).put("kind", "user").put("title", id).put("status", "idle")
-        .put("appliedSeq", 5).put("createdAt", "2026-12-28T08:00:00Z").put("updatedAt", "2026-12-28T08:00:00Z")
-        .apply { if (node != null) put("machine", JSONObject().put("nodeId", node).put("name", node)) }
-
-    private fun side(id: String, of: String, minute: Int, answer: String = "", archived: Boolean = false, node: String? = null) = card(id, node)
-        .put("sideChatOf", of).put("createdAt", "2026-12-28T09:%02d:00Z".format(minute)).put("latestAnswerExcerpt", answer)
-        .apply { if (archived) put("archivedAt", "2026-12-28T10:00:00Z") }
 
     @Test
     fun goingToTheMainThreadAndBackKeepsTheSideChat() = runTest {
-        val phone = Phone(this, "s1", "s2", "s3")
-        phone.cards(card("main"))
-        assertEquals("$ENV::s1", phone.open("$ENV::main"))
-        assertEquals("its card is still on the way", "$ENV::s1", phone.open("$ENV::main"))
-        phone.cards(side("s1", of = "main", minute = 1, answer = "Yes"))
-        assertEquals("$ENV::s1", phone.open("$ENV::main"))
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.host.answer()
+        assertEquals("$ENV::new-1", phone.open())
+        phone.side("new-1", minute = 1)
+        assertEquals("its card has not come", "$ENV::new-1", phone.open())
+        phone.host.change("new-1") { put("latestAnswerExcerpt", "Yes") }
+        assertEquals("$ENV::new-1", phone.open())
         assertEquals(1, phone.starts.size)
     }
 
     @Test
     fun afterARestartTheConversationComesBackAndNotAnEmptySideChat() = runTest {
-        val phone = Phone(this, "new")
-        phone.cards(
-            card("main"), side("talk", of = "main", minute = 1, answer = "Yes"), side("empty", of = "main", minute = 2),
-            side("other", of = "elsewhere", minute = 3, answer = "No"),
-        )
-        assertEquals("$ENV::talk", phone.open("$ENV::main"))
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.side("empty", minute = 2)
+        phone.side("other", of = "elsewhere", minute = 3, answer = "No")
+        phone.host.answer()
+        assertTrue("the first answer has no idle side chat", "$ENV::talk" !in phone.shown)
+        assertEquals("$ENV::talk", phone.open())
+        assertTrue("its header needs the card", "$ENV::talk" in phone.shown)
         assertEquals(0, phone.starts.size)
     }
 
     @Test
-    fun anArchivedSideChatIsNotReopened() = runTest {
-        val phone = Phone(this, "fresh")
-        phone.cards(card("main"), side("old", of = "main", minute = 1, answer = "Yes", archived = true))
-        assertEquals("$ENV::fresh", phone.open("$ENV::main"))
+    fun afterAReconnectTheSideChatIsStillThere() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        phone.host.disconnect()
+        phone.host.reconnect()
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        assertEquals(0, phone.starts.size)
     }
 
     @Test
-    fun aSideChatArchivedHereIsNotReopened() = runTest {
-        val phone = Phone(this, "s1", "s2")
-        phone.cards(card("main"))
-        val first = phone.open("$ENV::main")
-        phone.client.setThreadArchived(requireNotNull(first), archived = true)
-        assertEquals("$ENV::s2", phone.open("$ENV::main"))
+    fun aSideChatBehindManyOtherThreadsIsFound() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 0, answer = "Yes")
+        repeat(120) { phone.host.thread("child-$it", minute = it + 1) { put("launchedBy", JSONObject().put("kind", "launch").put("threadId", "main")) } }
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        assertEquals(0, phone.starts.size)
+    }
+
+    @Test
+    fun aSideChatArchivedElsewhereWhileThePhoneWasAwayIsNotReopened() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        phone.host.disconnect()
+        phone.host.cards.getValue(null).getValue("talk").put("archivedAt", "2026-12-28T10:00:00Z")
+        phone.host.reconnect()
+        phone.host.answer()
+        assertEquals("$ENV::new-1", phone.open())
     }
 
     @Test
     fun aSideChatOnAnotherMachineComesBackThere() = runTest {
-        val phone = Phone(this, "r1", "r2")
-        phone.cards(card("main", node = "node-other"), side("here", of = "main", minute = 9, answer = "Not this one"))
-        assertEquals("node-other::r1", phone.open("node-other::main"))
-        assertEquals("node-other", JSONObject(phone.starts.single().paramsJson).getJSONObject("machine").getString("nodeId"))
-        phone.cards(side("r1", of = "main", minute = 1, answer = "Yes", node = "node-other"))
-        assertEquals("node-other::r1", phone.open("node-other::main"))
+        val phone = Phone(this)
+        phone.host.thread("main", node = REMOTE) { put("status", "running") }
+        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
+        phone.side("here", minute = 9, answer = "Not this one")
+        phone.host.answer()
+        assertEquals("$REMOTE::talk", phone.open("$REMOTE::main"))
+        assertEquals(REMOTE, phone.host.asked.last { it.getString("groupKey") == "thread:main" }.getString("nodeId"))
+        assertEquals(0, phone.starts.size)
+    }
+
+    @Test
+    fun withoutAnAnswerNothingIsStarted() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        phone.host.refused += "thread:main"
+        assertEquals(null, phone.open())
+        assertEquals("Not now.", phone.said)
+        phone.host.disconnect()
+        assertEquals(null, phone.open())
+        assertEquals(0, phone.starts.size)
+    }
+
+    @Test
+    fun anOlderComputerIsWaitedForAndItsCardsAreEnough() = runTest {
+        val phone = Phone(this, sendsWholeList = true)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::talk", phone.open())
+        assertEquals(emptyList<JSONObject>(), phone.host.asked)
+        assertEquals(0, phone.starts.size)
+    }
+
+    @Test
+    fun aQuestionStartsANewSideChatAndThatOneComesBack() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::new-1", phone.ask("Which file?"))
+        phone.side("new-1", minute = 2)
+        assertEquals("$ENV::new-1", phone.open())
         assertEquals(1, phone.starts.size)
     }
 
@@ -124,18 +187,6 @@ class SideChatResumeTest {
 
         val vectors: File = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "crates/goat2-client-core/tests/fixtures/side-chats.json") }.first { it.isFile }
-
-        const val ENV = "env-side"
-        const val SOCKET = "sock-side"
-    }
-
-    @Test
-    fun aQuestionStartsANewSideChatAndThatOneComesBack() = runTest {
-        val phone = Phone(this, "asked")
-        phone.cards(card("main"), side("talk", of = "main", minute = 1, answer = "Yes"))
-        assertEquals("$ENV::asked", phone.client.openSideChat("$ENV::main", "Which file?").second)
-        assertEquals("$ENV::asked", phone.open("$ENV::main"))
-        assertEquals(1, phone.starts.size)
     }
 
     @Test

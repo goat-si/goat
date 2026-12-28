@@ -21,9 +21,9 @@ extension LiveGoatCoreClient {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
         // The side chat lives beside its main thread, on the machine that owns both.
-        let ownerID = target.logicalEnvironmentID
         let rawThreadID = target.wireThreadID
-        let parentID = HostScopedThreadID.format(environmentID: ownerID, threadID: rawThreadID)
+        let parentID = target.cacheScopedID
+        let ownerID = HostScopedThreadID.environmentID(from: parentID) ?? target.logicalEnvironmentID
         var payload: [String: Any] = ["threadId": target.wireThreadID]
         if let machine = target.remoteMachineWire { payload["machine"] = machine }
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,7 +44,7 @@ extension LiveGoatCoreClient {
             ?? UUID().uuidString
         let scopedID = HostScopedThreadID.format(environmentID: ownerID, threadID: childRawID)
         if let existing = frames.liveThreads().first(where: { $0.id == scopedID }) {
-            lastSideChats.opened(existing, of: parentID, hadCard: true)
+            lastSideChats.opened(existing, of: parentID)
             return existing
         }
         let machineName = target.remoteMachineName ?? lock.withLock { pairedMachines[envID]?.displayName } ?? frames.hostLabel(for: envID) ?? envID
@@ -71,7 +71,7 @@ extension LiveGoatCoreClient {
             updatedAt: Date(),
             sideChatOfThreadID: rawThreadID
         )
-        lastSideChats.opened(started, of: parentID, hadCard: false)
+        lastSideChats.opened(started, of: parentID)
         return started
     }
 

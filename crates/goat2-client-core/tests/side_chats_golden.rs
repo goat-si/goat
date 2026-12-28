@@ -1,6 +1,8 @@
 //! Shared vectors: the Swift and Kotlin stand-ins of `resume_side_chat` run the same file.
 
-use goat2_client_core::domains::side_chats::{LastSideChat, SideChatCard, resume_side_chat};
+use goat2_client_core::domains::side_chats::{
+    LastSideChat, SideChatCard, is_empty_side_chat_page, resume_side_chat, side_chat_page_request,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -37,6 +39,20 @@ struct Card {
     #[serde(default)]
     conversation: bool,
     created_ms: Option<i64>,
+}
+
+#[test]
+fn the_group_of_the_main_thread_is_read_in_the_largest_pages() {
+    assert_eq!(
+        side_chat_page_request("main", Some("studio"), Some("c1")),
+        serde_json::json!({"kind": "group", "groupKey": "thread:main", "filter": "all", "limit": 100, "before": "c1", "nodeId": "studio"})
+    );
+    assert_eq!(
+        side_chat_page_request("main", None, None),
+        serde_json::json!({"kind": "group", "groupKey": "thread:main", "filter": "all", "limit": 100, "before": null})
+    );
+    assert!(is_empty_side_chat_page("there is no such group"));
+    assert!(!is_empty_side_chat_page("studio is offline or unreachable"));
 }
 
 #[test]

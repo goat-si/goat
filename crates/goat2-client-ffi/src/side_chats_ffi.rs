@@ -16,7 +16,7 @@ pub struct FfiSideChatCard {
     pub created_ms: Option<i64>,
 }
 
-/// The side chat opened last on this device, and whether its card was here before.
+/// The side chat opened last on this device. `had_card` is false only for a new one whose card is on the way.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiLastSideChat {
     pub id: String,
@@ -50,4 +50,20 @@ pub fn resume_side_chat(
         core::resume_side_chat(&parent_id, &machine, &cards, last.as_ref())
     }))
     .unwrap_or(None)
+}
+
+/// `projectPage` for one page of the threads under a main thread, with its side chats.
+#[uniffi::export]
+pub fn side_chat_page_json(
+    parent_id: String,
+    node_id: Option<String>,
+    before: Option<String>,
+) -> String {
+    core::side_chat_page_request(&parent_id, node_id.as_deref(), before.as_deref()).to_string()
+}
+
+/// Whether a refused side chat page says that nothing is under the thread.
+#[uniffi::export]
+pub fn is_empty_side_chat_page(error_message: String) -> bool {
+    core::is_empty_side_chat_page(&error_message)
 }
