@@ -82,8 +82,13 @@ impl CuaAppEngine {
             .or_else(|| text(["bundle_id", "bundleId"]));
         let named_goat = match bundle {
             Some(bundle) => is_goat_window_app(bundle),
-            // Without a bundle id the window is what was refused, unless a name chose the app.
-            None => args.get("name").is_none_or(Value::is_null),
+            // Without a bundle id the name chose the app, and without a name the window did.
+            None => match args.get("name") {
+                None | Some(Value::Null) => true,
+                Some(name) => name
+                    .as_str()
+                    .is_some_and(|name| name.trim().to_lowercase().starts_with("goat 2")),
+            },
         };
         let window_id = match hint {
             Some(hint) => hint.window_id.parse().ok(),

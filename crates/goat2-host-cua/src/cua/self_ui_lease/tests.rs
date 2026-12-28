@@ -374,6 +374,10 @@ fn a_zone_is_recognised_however_its_id_is_spelled() {
         ("FullAccessSwitch", SelfUiZone::PermissionEscalation),
         ("full_access", SelfUiZone::PermissionEscalation),
         ("needsYou", SelfUiZone::ApprovalsAndLeases),
+        ("OTPInput", SelfUiZone::AuthAndCredentials),
+        ("MFASetup", SelfUiZone::AuthAndCredentials),
+        ("SASVerify", SelfUiZone::TrustRootsAndPairing),
+        ("dialogMCP", SelfUiZone::CodeExecutionAndTerminals),
         ("sheetOtp", SelfUiZone::AuthAndCredentials),
         ("devicePairJoin", SelfUiZone::TrustRootsAndPairing),
     ] {
@@ -465,6 +469,16 @@ fn calls_that_reach_past_the_window_are_in_a_zone_whatever_it_shows() {
             os,
         ),
         (AppMethod::Click, json!({"delivery_mode": "foreground"}), os),
+        (AppMethod::Click, json!({"action": "show_menu"}), os),
+        (AppMethod::Click, json!({"action": "AXShowMenu"}), os),
+        (AppMethod::Click, json!({"action": "showMenu"}), os),
+        (AppMethod::Click, json!({"action": "open"}), os),
+        (AppMethod::Click, json!({"action": ["press"]}), os),
+        (
+            AppMethod::Click,
+            json!({"x": 1, "y": 1, "button": "right"}),
+            os,
+        ),
         (
             AppMethod::TypeText,
             json!({"text": "a", "foreground": true}),
@@ -479,6 +493,11 @@ fn calls_that_reach_past_the_window_are_in_a_zone_whatever_it_shows() {
     }
     for (method, args) in [
         (AppMethod::PressKey, json!({"key": "Enter"})),
+        (AppMethod::Click, json!({"action": "press"})),
+        (
+            AppMethod::Click,
+            json!({"action": "AXPress", "button": "left"}),
+        ),
         (
             AppMethod::PressKey,
             json!({"key": "tab", "modifiers": ["shift"]}),
@@ -847,5 +866,162 @@ fn every_judged_call_is_reported_once_without_what_the_window_shows() {
             !written.contains("bank-of-example") && !written.contains("private-title"),
             "{written}"
         );
+    }
+}
+
+/// Every settings path of the app (apps/web SETTINGS_*_PATH and the channel links): its zone, or None for a
+/// page an offer may name. A page with neither stays refused until someone clears it.
+#[test]
+fn every_settings_page_is_in_a_zone_cleared_or_refused() {
+    use SelfUiZone::*;
+    for (page, zone) in [
+        ("about", DestructiveAndAudit),
+        ("account", AuthAndCredentials),
+        ("apps/authorizations", AuthAndCredentials),
+        ("archived", DestructiveAndAudit),
+        ("bots-channels", SecretsAndVault),
+        ("channels", SecretsAndVault),
+        ("channels/slack", SecretsAndVault),
+        ("computer-use", PermissionEscalation),
+        ("connectors", SecretsAndVault),
+        ("decision-inbox", ApprovalsAndLeases),
+        ("developer", CodeExecutionAndTerminals),
+        ("devices", TrustRootsAndPairing),
+        ("discord", SecretsAndVault),
+        ("fleet", TrustRootsAndPairing),
+        ("goat-bot", SecretsAndVault),
+        ("integrations", CodeExecutionAndTerminals),
+        ("keybindings", OsEscapeAndShortcuts),
+        ("machines", TrustRootsAndPairing),
+        ("memory-storage", DestructiveAndAudit),
+        ("permissions", PermissionEscalation),
+        ("providers", SecretsAndVault),
+        ("secrets", SecretsAndVault),
+        ("security-system", PermissionEscalation),
+        ("shortcuts", OsEscapeAndShortcuts),
+        ("skills-mcp", CodeExecutionAndTerminals),
+        ("slack", SecretsAndVault),
+        ("storage", DestructiveAndAudit),
+        ("telegram", SecretsAndVault),
+        ("vault", SecretsAndVault),
+    ] {
+        assert_eq!(
+            classify(&format!("/settings/{page}")),
+            SurfaceId::Hard(zone),
+            "{page}"
+        );
+    }
+    for page in ["appearance", "general", "notifications"] {
+        let id = format!("settings/{page}");
+        assert_eq!(classify(&format!("/{id}")), SurfaceId::Plain(id));
+    }
+    // Voice holds an API key field, memory is a tab of the storage page.
+    for page in [
+        "",
+        "/",
+        "/browser",
+        "/control",
+        "/memory",
+        "/projects-git",
+        "/routines",
+        "/snap-shot",
+        "/voice",
+        "/new-page",
+    ] {
+        assert_eq!(
+            classify(&format!("/settings{page}")),
+            SurfaceId::Unreadable,
+            "{page}"
+        );
+    }
+    for (id, zone) in [
+        ("sso", AuthAndCredentials),
+        ("totp-input", AuthAndCredentials),
+        ("auth", AuthAndCredentials),
+        ("2FA", AuthAndCredentials),
+        ("authtoken-field", SecretsAndVault),
+        ("passcode", SecretsAndVault),
+        ("passphrase", SecretsAndVault),
+        ("private-key", SecretsAndVault),
+        ("hotkeys", OsEscapeAndShortcuts),
+        ("file-chooser", OsEscapeAndShortcuts),
+    ] {
+        assert_eq!(classify(id), SurfaceId::Hard(zone), "{id}");
+    }
+}
+
+#[test]
+fn an_answer_to_a_dropped_offer_does_not_fit_a_new_one_with_the_same_terms() {
+    let setup = Setup::on();
+    let dropped = setup.offer(&[ROUTE], &[FRAME]).unwrap();
+    setup.boundary.revoke_all();
+    let again = setup.offer(&[ROUTE], &[FRAME]).unwrap();
+    assert_ne!(dropped.hash(), again.hash());
+    assert_eq!(
+        setup.boundary.grant("offer-1", &dropped.hash(), at(1)),
+        Err(SelfUiGrantError::HashMismatch)
+    );
+}
+
+#[test]
+fn a_waiting_offer_ends_by_whichever_clock_gets_there_first() {
+    let clocks = |wall: i64, steady: i64| SelfUiNow {
+        wall_ms: at(wall).wall_ms,
+        steady: at(steady).steady,
+    };
+    for (now, waits) in [
+        (at(599_999), true),
+        (clocks(600_000, 1), false),
+        (clocks(1, 600_000), false),
+    ] {
+        let setup = Setup::on();
+        let offer = setup.offer(&[ROUTE], &[FRAME]).unwrap();
+        let lease = setup.boundary.grant("offer-1", &offer.hash(), now);
+        assert_eq!(lease.is_ok(), waits, "{lease:?}");
+    }
+}
+
+/// A stop that lands while an offer is being made leaves no offer behind.
+#[test]
+fn an_offer_made_during_a_revocation_is_dropped() {
+    type Event = fn(&Arc<SelfUiLeaseBoundary>);
+    struct DuringRead(
+        Arc<FakeWindows>,
+        std::sync::OnceLock<(std::sync::Weak<SelfUiLeaseBoundary>, Event)>,
+    );
+    impl SelfUiSurfaceSource for DuringRead {
+        fn read(&self, window_id: u64) -> SelfUiReading {
+            if let Some((boundary, event)) = self.1.get() {
+                event(&boundary.upgrade().unwrap());
+            }
+            self.0.read(window_id)
+        }
+    }
+    let events: [Event; 3] = [
+        |b| b.revoke_all(),
+        |b| b.revoke_thread(&thread()),
+        |b| {
+            b.turn_off();
+            b.turn_on(FakeWindows::isolated("offer-1"));
+        },
+    ];
+    for event in events {
+        let source = Arc::new(DuringRead(
+            FakeWindows::isolated("offer-1"),
+            Default::default(),
+        ));
+        let boundary = Arc::new(SelfUiLeaseBoundary::default());
+        boundary.turn_on(source.clone());
+        assert!(source.1.set((Arc::downgrade(&boundary), event)).is_ok());
+        let offer = boundary.prepare_offer(
+            "offer-1",
+            &thread(),
+            WINDOW,
+            &[ROUTE],
+            &[],
+            Duration::from_secs(60),
+            at(0),
+        );
+        assert_eq!(offer, Err(SelfUiGrantError::Revoked));
     }
 }

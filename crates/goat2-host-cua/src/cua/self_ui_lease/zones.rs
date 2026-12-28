@@ -1,8 +1,9 @@
 //! The nine zones of GOAT's own window that no lease ever opens, and how a route, a mounted frame or a
 //! call is recognised as one.
 //!
-//! The pattern table is the second check: a lease names exact routes and frames, so an id the table does
-//! not know is still refused unless a person accepted it by name.
+//! The pattern table is not the only check. A lease names exact routes and frames, so an id the table
+//! does not know is still refused unless a person accepted it by name, and a settings page can only be
+//! offered once it was read and cleared here ([CLEARED_SETTINGS]).
 
 use std::fmt;
 
@@ -109,13 +110,28 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("tokens", Word, SecretsAndVault),
     ("bottoken", Part, SecretsAndVault),
     ("accesstoken", Part, SecretsAndVault),
+    ("authtoken", Part, SecretsAndVault),
+    ("passcode", Part, SecretsAndVault),
+    ("passphrase", Part, SecretsAndVault),
+    ("privatekey", Part, SecretsAndVault),
     ("reveal", Word, SecretsAndVault),
     ("dotenv", Part, SecretsAndVault),
     ("environmentvariable", Part, SecretsAndVault),
     ("providers", Word, SecretsAndVault),
     ("connectors", Word, SecretsAndVault),
     ("channels", Word, SecretsAndVault),
+    // A bot's page holds its messenger tokens and signing secrets.
+    ("goatbot", Part, SecretsAndVault),
+    ("slack", Word, SecretsAndVault),
+    ("discord", Word, SecretsAndVault),
+    ("telegram", Word, SecretsAndVault),
     ("oauth", Part, AuthAndCredentials),
+    ("auth", Word, AuthAndCredentials),
+    ("authorization", Part, AuthAndCredentials),
+    ("sso", Word, AuthAndCredentials),
+    ("totp", Part, AuthAndCredentials),
+    ("signout", Part, AuthAndCredentials),
+    ("logout", Part, AuthAndCredentials),
     ("signin", Part, AuthAndCredentials),
     ("login", Part, AuthAndCredentials),
     ("otp", Word, AuthAndCredentials),
@@ -126,6 +142,7 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("recovery", Part, AuthAndCredentials),
     ("twofactor", Part, AuthAndCredentials),
     ("mfa", Word, AuthAndCredentials),
+    ("2fa", Word, AuthAndCredentials),
     ("credential", Part, AuthAndCredentials),
     ("devicecode", Part, AuthAndCredentials),
     ("websession", Part, AuthAndCredentials),
@@ -164,6 +181,8 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("script", Word, CodeExecutionAndTerminals),
     ("scripts", Word, CodeExecutionAndTerminals),
     ("mcp", Word, CodeExecutionAndTerminals),
+    // The old name of the skills and MCP page.
+    ("integrations", Word, CodeExecutionAndTerminals),
     ("skillsmcp", Part, CodeExecutionAndTerminals),
     ("mcpserver", Part, CodeExecutionAndTerminals),
     ("mcpexec", Part, CodeExecutionAndTerminals),
@@ -210,13 +229,19 @@ const PATTERNS: &[(&str, Find, SelfUiZone)] = &[
     ("pasteboard", Part, OsEscapeAndShortcuts),
     ("filepicker", Part, OsEscapeAndShortcuts),
     ("filedialog", Part, OsEscapeAndShortcuts),
+    ("filechooser", Part, OsEscapeAndShortcuts),
     ("openpanel", Part, OsEscapeAndShortcuts),
     ("savepanel", Part, OsEscapeAndShortcuts),
     ("openexternal", Part, OsEscapeAndShortcuts),
     ("contextmenu", Part, OsEscapeAndShortcuts),
     ("shortcut", Part, OsEscapeAndShortcuts),
     ("keybinding", Part, OsEscapeAndShortcuts),
+    ("hotkey", Part, OsEscapeAndShortcuts),
 ];
+
+/// The settings pages an offer may name. Any other page under settings refuses until someone has read it
+/// and added it: a page's name does not say that it holds a key field, as the voice page does.
+const CLEARED_SETTINGS: &[&str] = &["appearance", "general", "notifications"];
 
 /// What a route or frame id turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +249,7 @@ pub(super) enum SurfaceId {
     Hard(SelfUiZone),
     /// The id in its one comparable form.
     Plain(String),
-    /// Empty, too long, still encoded, or with characters no GOAT id has.
+    /// Empty, too long, still encoded, with characters no GOAT id has, or a settings page not cleared.
     Unreadable,
 }
 
@@ -252,12 +277,21 @@ pub(super) fn classify(raw: &str) -> SurfaceId {
         && plain
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b':'))
-        && !plain.split('/').any(|part| matches!(part, "" | "." | ".."));
+        && !plain.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && !is_uncleared_settings(&plain);
     if readable {
         SurfaceId::Plain(plain)
     } else {
         SurfaceId::Unreadable
     }
+}
+
+fn is_uncleared_settings(plain: &str) -> bool {
+    let mut parts = plain.split('/');
+    parts.next() == Some("settings")
+        && !parts
+            .next()
+            .is_some_and(|page| CLEARED_SETTINGS.contains(&page))
 }
 
 /// Undoes one layer of percent-encoding; a malformed escape stays, and makes the id unreadable.
@@ -294,15 +328,21 @@ fn zone_of(text: &str) -> Option<SelfUiZone> {
         .map(|(_, _, zone)| *zone)
 }
 
-/// The lowercase words of an id: split at anything but letters and digits, and at camel case.
+/// The lowercase words of an id: split at anything but letters and digits, at camel case, and between a
+/// run of capitals and the word after it (OTPInput is otp and input).
 fn words(text: &str) -> Vec<String> {
     let mut words = vec![String::new()];
-    let mut after_lower = false;
-    for c in text.chars() {
-        if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && after_lower) {
+    let mut before = ' ';
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let starts_word = c.is_ascii_uppercase()
+            && (before.is_ascii_lowercase()
+                || (before.is_ascii_uppercase()
+                    && rest.peek().is_some_and(char::is_ascii_lowercase)));
+        if !c.is_ascii_alphanumeric() || starts_word {
             words.push(String::new());
         }
-        after_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        before = c;
         if c.is_ascii_alphanumeric()
             && let Some(word) = words.last_mut()
         {
@@ -369,7 +409,21 @@ pub(super) fn call_zone(method: AppMethod, args: &Value) -> Option<SelfUiZone> {
         | AppMethod::WaitFor => {}
     }
     let foreground = args.as_object().is_some_and(requests_foreground_delivery);
-    (foreground || holds_modifier(args)).then_some(OsEscapeAndShortcuts)
+    (foreground || holds_modifier(args) || !is_plain_press(args)).then_some(OsEscapeAndShortcuts)
+}
+
+/// Whether a call presses its target the ordinary way. A named action can open a native menu
+/// (show_menu, AXShowMenu) or a file, so every name but press is out, and every button but the left one.
+fn is_plain_press(args: &Value) -> bool {
+    let only = |key: &str, allowed: &[&str]| match args.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(given)) => {
+            let given = given.replace(['_', '-'], "").to_ascii_lowercase();
+            allowed.contains(&given.as_str())
+        }
+        Some(_) => false,
+    };
+    only("action", &["press", "axpress"]) && only("button", &["left"])
 }
 
 fn presses_window_key(args: &Value) -> bool {

@@ -190,3 +190,70 @@ async fn binding_goats_own_window_refuses_in_every_zone_and_is_audited() {
     assert_eq!(bind(goat).await.code(), "app_excluded");
     assert_eq!(events.0.lock().unwrap().len(), 9, "none of these was judged");
 }
+
+/// Which app a refused bind named, by each way an agent can name one.
+#[tokio::test]
+async fn a_refused_bind_is_goats_only_when_goat_was_named() {
+    let mut engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
+    let _kept = leased_goat_window(&mut engine).await;
+    let refused = |effect| {
+        AppError::new("app_excluded", "GOAT never controls this app.", effect)
+    };
+    let mut c = ctx(None, None);
+    c.deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    _kept.0.show("settings/vault", &[FRAME]);
+    for (args, judged) in [
+        (json!({"window_id": 7}), true),
+        (json!({"windowId": 7, "bundleId": "si.goat.goat2.nightly"}), true),
+        (json!({"windowId": 7, "name": "GOAT 2 (Dev)"}), true),
+        (json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe."}), true),
+        (json!({"windowId": 7, "bundleId": r"C:\Apps\GOAT 2.exe::$DATA"}), true),
+        (json!({"windowId": 7, "bundleId": "/opt/goat/goat2-desktop"}), true),
+        (json!({"windowId": 7, "bundleId": "/opt/goat/goat2-host"}), false),
+        (json!({"windowId": 7, "bundleId": "com.trycua.driver"}), false),
+        (json!({"windowId": 7, "name": "System Settings"}), false),
+        (json!({"bundleId": "si.goat.goat2"}), false),
+    ] {
+        let error = engine
+            .explain_self_ui_refusal(&c, AppMethod::BindApp, &args, refused(Effect::NotSent))
+            .await;
+        let expected = if judged { "self_ui_hard_excluded" } else { "app_excluded" };
+        assert_eq!(error.code(), expected, "{args}");
+    }
+    // A call that may have done something keeps its own error and its own effect.
+    for effect in [Effect::Unknown, Effect::Started] {
+        let error = engine
+            .explain_self_ui_refusal(&c, AppMethod::BindApp, &json!({"window_id": 7}), refused(effect))
+            .await;
+        assert_eq!((error.code(), error.effect()), ("app_excluded", effect));
+    }
+    let other = AppError::new("app_denied", "Denied.", Effect::NotSent);
+    let error = engine
+        .explain_self_ui_refusal(&c, AppMethod::BindApp, &json!({"window_id": 7}), other)
+        .await;
+    assert_eq!(error.code(), "app_denied");
+}
+
+/// The desk lost track of revoked approvals, so everything a person allowed ends, leases included.
+#[tokio::test]
+async fn a_desk_that_revokes_everything_ends_the_lease() {
+    struct RevokesAll(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl ApprovalDesk for RevokesAll {
+        async fn ask(&self, _: &ThreadId, _: &RunId, _: &str) -> Result<(), ()> {
+            Err(())
+        }
+        async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
+            None
+        }
+        fn take_revoke_all(&self) -> bool {
+            self.0.swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+    let desk = Arc::new(RevokesAll(false.into()));
+    let mut engine = CuaAppEngine::new(None, None, desk.clone());
+    let _kept = leased_goat_window(&mut engine).await;
+    assert_eq!(refused_click(&engine).await, ("app_excluded", None));
+    desk.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(refused_click(&engine).await, lease_refused("lease_revoked"));
+}

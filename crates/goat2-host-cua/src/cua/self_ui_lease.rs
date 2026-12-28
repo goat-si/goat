@@ -102,6 +102,8 @@ pub enum SelfUiGrantError {
     HardExcluded(#[from] SelfUiHardExcluded),
     #[error("this offer id is already in use")]
     OfferInUse,
+    #[error("leases were revoked while the offer was made")]
+    Revoked,
     #[error("no such offer is waiting")]
     NoOffer,
     #[error("the accepted hash is not this offer's")]
@@ -160,6 +162,8 @@ pub struct SelfUiLeaseOffer {
     pub routes: BTreeSet<String>,
     pub frames: BTreeSet<String>,
     pub lasts: Duration,
+    /// Random, so that an answer to one offer never fits a later one with the same terms.
+    nonce: String,
 }
 
 impl SelfUiLeaseOffer {
@@ -171,6 +175,7 @@ impl SelfUiLeaseOffer {
             hasher.update(bytes);
         };
         field(b"goat2.self_ui_lease.offer.v1");
+        field(self.nonce.as_bytes());
         field(self.offer_id.as_bytes());
         field(self.thread.as_str().as_bytes());
         field(&self.window.pid.to_be_bytes());
@@ -210,11 +215,20 @@ pub struct SelfUiNow {
     pub steady: Instant,
 }
 
+impl SelfUiNow {
+    /// Whether lasts has passed since start by either clock. The steady one can stand still while the
+    /// computer sleeps and the wall clock can be set back, which counts as over.
+    fn is_past(self, start: SelfUiNow, lasts: Duration) -> bool {
+        let wall =
+            u64::try_from(self.wall_ms.saturating_sub(start.wall_ms)).map(Duration::from_millis);
+        wall.map_or(true, |wall| wall >= lasts)
+            || self.steady.saturating_duration_since(start.steady) >= lasts
+    }
+}
+
 impl SelfUiLease {
     fn is_over(&self, now: SelfUiNow) -> bool {
-        now.wall_ms >= self.expires_at_ms
-            || now.wall_ms < self.granted.wall_ms
-            || now.steady.saturating_duration_since(self.granted.steady) >= self.offer.lasts
+        now.wall_ms >= self.expires_at_ms || now.is_past(self.granted, self.offer.lasts)
     }
 
     fn is_live(&self, now: SelfUiNow) -> bool {
@@ -280,6 +294,18 @@ struct State {
     source: Option<Arc<dyn SelfUiSurfaceSource>>,
     offers: Vec<(SelfUiLeaseOffer, SelfUiNow)>,
     leases: Vec<SelfUiLease>,
+    /// Goes up with every revocation and switch, so an offer that was being made meanwhile is dropped.
+    revocations: u64,
+}
+
+impl State {
+    fn restart(&mut self, source: Option<Arc<dyn SelfUiSurfaceSource>>) {
+        *self = State {
+            source,
+            revocations: self.revocations.wrapping_add(1),
+            ..State::default()
+        };
+    }
 }
 
 /// Every offer and lease of this host. Off until [SelfUiLeaseBoundary::turn_on].
@@ -308,15 +334,12 @@ impl SelfUiLeaseBoundary {
 
     /// Turns leases on with the host's knowledge of its windows. Offers and leases never carry over.
     pub fn turn_on(&self, source: Arc<dyn SelfUiSurfaceSource>) {
-        *self.state() = State {
-            source: Some(source),
-            ..State::default()
-        };
+        self.state().restart(Some(source));
     }
 
     /// Turns leases off and forgets every offer and lease.
     pub fn turn_off(&self) {
-        *self.state() = State::default();
+        self.state().restart(None);
     }
 
     pub fn is_on(&self) -> bool {
@@ -350,6 +373,7 @@ impl SelfUiLeaseBoundary {
         lasts: Duration,
         now: SelfUiNow,
     ) -> Result<SelfUiLeaseOffer, SelfUiGrantError> {
+        let revocations = self.state().revocations;
         let surface = self.surface(window_id)?;
         made_for(&surface, offer_id)?;
         if lasts < Duration::from_secs(1) || lasts > MAX_SELF_UI_LEASE {
@@ -366,14 +390,18 @@ impl SelfUiLeaseBoundary {
             routes,
             frames: scope(frames)?,
             lasts,
+            nonce: uuid::Uuid::new_v4().simple().to_string(),
         };
         let mut state = self.state();
         if state.source.is_none() {
             return Err(SelfUiGrantError::Off);
         }
-        state.offers.retain(|(_, made)| {
-            now.steady.saturating_duration_since(made.steady) < MAX_SELF_UI_LEASE
-        });
+        if state.revocations != revocations {
+            return Err(SelfUiGrantError::Revoked);
+        }
+        state
+            .offers
+            .retain(|(_, made)| !now.is_past(*made, MAX_SELF_UI_LEASE));
         if state.offers.iter().any(|(o, _)| o.offer_id == offer_id)
             || state.leases.iter().any(|l| l.offer.offer_id == offer_id)
         {
@@ -410,9 +438,7 @@ impl SelfUiLeaseBoundary {
         let mut state = self.state();
         let waiting = state.offers.len();
         state.offers.retain(|(o, _)| o != &offer);
-        if state.offers.len() == waiting
-            || now.steady.saturating_duration_since(made.steady) >= MAX_SELF_UI_LEASE
-        {
+        if state.offers.len() == waiting || now.is_past(made, MAX_SELF_UI_LEASE) {
             return Err(SelfUiGrantError::NoOffer);
         }
         let surface = surface?;
@@ -466,6 +492,7 @@ impl SelfUiLeaseBoundary {
     /// Ends the thread's leases and drops its waiting offers.
     pub fn revoke_thread(&self, thread: &ThreadId) {
         let mut state = self.state();
+        state.revocations = state.revocations.wrapping_add(1);
         state.offers.retain(|(offer, _)| &offer.thread != thread);
         for lease in &mut state.leases {
             lease.revoked |= &lease.offer.thread == thread;
@@ -475,6 +502,7 @@ impl SelfUiLeaseBoundary {
     /// Ends every lease and drops every waiting offer.
     pub fn revoke_all(&self) {
         let mut state = self.state();
+        state.revocations = state.revocations.wrapping_add(1);
         state.offers.clear();
         for lease in &mut state.leases {
             lease.revoked = true;
