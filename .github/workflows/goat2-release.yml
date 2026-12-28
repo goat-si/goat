@@ -732,6 +732,63 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # The document viewer's engines and fonts, which the app downloads when a person first opens such a document. The app is built
+  # with their SHA-256 hashes, so publish puts them out before the app. This job has no secrets and publishes nothing.
+  office_packs:
+    name: Office viewer packs
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      generated: ${{ steps.lock.outputs.found }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Look for the pack lock
+        id: lock
+        run: |
+          if [ -f apps/web/office-packs.lock.json ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::This commit has no office pack lock: its app carries the document viewer itself"
+          fi
+
+      - name: Setup pnpm
+        if: steps.lock.outputs.found == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        if: steps.lock.outputs.found == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Write the packs
+        if: steps.lock.outputs.found == 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          node scripts/release/office-packs.ts assets "$RUNNER_TEMP/office-packs"
+
+      - name: Upload the packs
+        if: steps.lock.outputs.found == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-packs
+          path: ${{ runner.temp }}/office-packs
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
   desktop_mac:
     name: Desktop macOS arm64
     needs: [prepare, third_party_notices]
@@ -2549,10 +2606,11 @@ jobs:
 
   publish:
     name: Publish to goat-si/goat2-releases
-    needs: [prepare, assemble]
+    needs: [prepare, assemble, office_packs]
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
       needs.assemble.result == 'success' &&
+      needs.office_packs.result == 'success' &&
       needs.prepare.outputs.dry_run == 'false' &&
       vars.GOAT2_RELEASES_PUBLISH == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.publish == true)
@@ -2696,6 +2754,24 @@ jobs:
             preflight_args+=(--stage rc)
           fi
           node "${preflight_args[@]}"
+
+      - name: Download the Office viewer packs
+        if: needs.office_packs.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: office-packs
+          path: office-packs
+
+      # Before the app: an app whose packs are missing cannot open the documents they are for.
+      - name: Publish the Office viewer packs
+        if: needs.office_packs.outputs.generated == 'true'
+        shell: bash
+        env:
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+        run: |
+          set -euo pipefail
+          node trusted-policy/scripts/release/publish-office-packs.ts --repo goat-si/goat2-releases \
+            --lock apps/web/office-packs.lock.json --dir office-packs
 
       - name: Recheck live Stable holds immediately before publication
         if: needs.prepare.outputs.channel == 'stable'

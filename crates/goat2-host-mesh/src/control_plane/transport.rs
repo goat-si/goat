@@ -49,9 +49,13 @@ pub struct SnapshotChange {
 }
 
 /// Minimum interval between outbound Pen probes for a peer marked `online == false` in the live
-/// Pen snapshot. Matches `LEARNER_WAIT` / `VOTER_WAIT` (15 s) so offline peers are not hammered
+/// Pen snapshot. As long as `LEARNER_WAIT` / `VOTER_WAIT` (15 s) so offline peers are not hammered
 /// while cold starts, direct-only LANs, `add_learner`, and unannounced returning learners still
 /// recover within the control-plane budget.
+///
+/// A dial refused inside the interval is a [`LocalRefusal`] and starts no wait in the gate. Were it
+/// counted as a failed dial, the gate would wait up to 15 s again, and the next probe could come
+/// almost two waits after the last one. A probe that does reach Pen and fails still starts that wait.
 pub(crate) const OFFLINE_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Result of resolving a Raft dial target against [`PeerDirectory`].
@@ -64,6 +68,21 @@ pub enum DialTarget {
     OfflineFastFail { pen_node_id: String },
     /// Route is ready to dial over Pen.
     Ready(ServiceTarget),
+}
+
+impl DialTarget {
+    /// The service to dial, or why this machine does not dial now. Neither reason says anything
+    /// about the peer, so neither makes the gate wait longer (see [`OFFLINE_PROBE_INTERVAL`]).
+    pub(super) fn ready(self, target: NodeId, addr: &str) -> io::Result<ServiceTarget> {
+        let why = match self {
+            Self::Ready(service_target) => return Ok(service_target),
+            Self::NoRoute => format!("no active Pen peer route for raft node {target} ({addr})"),
+            Self::OfflineFastFail { pen_node_id } => format!(
+                "Pen snapshot marks peer {pen_node_id} offline for raft node {target} ({addr})"
+            ),
+        };
+        Err(LocalRefusal::error(io::ErrorKind::NotConnected, why))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -581,30 +600,12 @@ impl RaftDialer for PenRaftDialer {
     fn dial(&self, target: NodeId, addr: &str) -> RaftDialFuture {
         let resolved = self
             .peers
-            .resolve_dial_target(target, addr, Some(&self.bindings));
+            .resolve_dial_target(target, addr, Some(&self.bindings))
+            .ready(target, addr);
         let pen_node = self.pen_node.clone();
         let pen_binary = self.pen_binary.clone();
-        let addr = addr.to_owned();
         Box::pin(async move {
-            let service_target = match resolved {
-                DialTarget::Ready(service_target) => service_target,
-                DialTarget::NoRoute => {
-                    return Err(LocalRefusal::error(
-                        io::ErrorKind::NotConnected,
-                        format!("no active Pen peer route for raft node {target} ({addr})"),
-                    ));
-                }
-                DialTarget::OfflineFastFail { pen_node_id } => {
-                    // Return a non-LocalRefusal error so `Gate::dial` records the failure and
-                    // paces subsequent openraft calls up to 15 s without touching Pen.
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        format!(
-                            "Pen snapshot marks peer {pen_node_id} offline for raft node {target} ({addr})"
-                        ),
-                    ));
-                }
-            };
+            let service_target = resolved?;
             let stream = crate::pen_dial::open_pen_service(
                 &pen_node,
                 &pen_binary,
