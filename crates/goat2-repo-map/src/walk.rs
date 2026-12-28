@@ -180,9 +180,6 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
-        if out.len() >= MAX_SCAN_FILES {
-            return (out, true);
-        }
         let mtime_ns = meta
             .modified()
             .ok()
@@ -206,7 +203,15 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
             identity,
         });
     }
-    (out, false)
+    let cut = fair_cut(&mut out, MAX_SCAN_FILES);
+    (out, cut)
+}
+
+/// Cuts `files` (in name order) to `cap`.
+fn fair_cut(files: &mut Vec<Candidate>, cap: usize) -> bool {
+    let cut = files.len() > cap;
+    files.truncate(cap);
+    cut
 }
 
 /// Bytes the map does not read: binary (a NUL in the first 8 KiB) or minified (a line over 4,000 bytes).
@@ -253,6 +258,45 @@ mod tests {
         assert!(generated_name("api.pb.go"));
         assert!(generated_name("schema_generated.rs"));
         assert!(!generated_name("main.go"));
+    }
+
+    #[test]
+    fn the_file_cap_takes_turns_between_folders_code_first() {
+        let cut = |cap: usize| {
+            let mut files: Vec<Candidate> = [
+                "a/1.rs",
+                "a/2.rs",
+                "a/3.rs",
+                "a/README.md",
+                "a/tests/t.rs",
+                "b/1.rs",
+                "c/1.test.ts",
+                "c/1.ts",
+            ]
+            .map(|rel| Candidate {
+                abs: rel.into(),
+                rel: rel.into(),
+                lang: Lang::of(Path::new(rel)).unwrap(),
+                stamp: Stamp {
+                    mtime_ns: 0,
+                    size: 0,
+                },
+                identity: None,
+            })
+            .to_vec();
+            let truncated = fair_cut(&mut files, cap);
+            let rels: Vec<String> = files.into_iter().map(|c| c.rel).collect();
+            (truncated, rels.join(" "))
+        };
+        assert_eq!(cut(4), (true, "a/1.rs b/1.rs c/1.ts a/2.rs".into()));
+        assert_eq!(
+            cut(7),
+            (
+                true,
+                "a/1.rs b/1.rs c/1.ts a/2.rs a/3.rs a/tests/t.rs c/1.test.ts".into()
+            )
+        );
+        assert!(!cut(8).0, "nothing to cut");
     }
 
     #[test]

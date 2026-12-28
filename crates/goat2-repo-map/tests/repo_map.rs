@@ -639,6 +639,85 @@ fn exclude_unranked_drops_files_outside_the_reference_graph() {
     assert!(ranked.map.contains("src/core.rs:"));
 }
 
+/// A Rust `Option` or `NotFound` is std's, never the Kotlin declaration of the same name.
+#[test]
+fn names_never_link_across_language_families() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "src/registry.rs", "pub struct SessionRegistry;\n");
+    for i in 0..12 {
+        write(
+            dir.path(),
+            &format!("src/worker_{i}.rs"),
+            &format!(
+                "pub fn worker_{i}(kind: std::io::ErrorKind) -> Option<SessionRegistry> {{\n    match kind {{\n        std::io::ErrorKind::NotFound => None,\n        _ => Some(SessionRegistry),\n    }}\n}}\n"
+            ),
+        );
+    }
+    write(dir.path(), "zz/Results.kt", "class Option\n\nobject NotFound\n");
+    // TypeScript and JavaScript are one family.
+    write(
+        dir.path(),
+        "web/format.ts",
+        "export function formatSessionTitle(): void {}\n",
+    );
+    write(dir.path(), "web/main.js", "formatSessionTitle();\n");
+    let mut req = request(dir.path());
+    req.exclude_unranked = true;
+    let map = mapper().map(&req, &allow()).unwrap();
+    let order = file_order(&map.map);
+    assert_eq!(order[0], "src/registry.rs", "{}", map.map);
+    assert!(!order.contains(&"zz/Results.kt"), "{}", map.map);
+    assert!(order.contains(&"web/format.ts"), "{}", map.map);
+}
+
+#[test]
+fn a_member_links_only_from_files_that_name_its_container() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "src/shape.rs",
+        "pub struct Shape;\nimpl Shape {\n    pub fn from_str(_: &str) -> u8 {\n        0\n    }\n}\n",
+    );
+    // Someone else's `from_str`: this file never names `Shape`.
+    write(
+        dir.path(),
+        "src/stranger.rs",
+        "pub fn parse_stranger() -> u8 {\n    serde_json::from_str(\"1\")\n}\n",
+    );
+    write(
+        dir.path(),
+        "src/user.rs",
+        "pub fn use_shape() -> u8 {\n    Shape::from_str(\"x\")\n}\n",
+    );
+    let mut req = request(dir.path());
+    req.exclude_unranked = true;
+    let map = mapper().map(&req, &allow()).unwrap();
+    let order = file_order(&map.map);
+    assert!(order.contains(&"src/shape.rs"), "{}", map.map);
+    assert!(order.contains(&"src/user.rs"), "{}", map.map);
+    assert!(!order.contains(&"src/stranger.rs"), "{}", map.map);
+}
+
+#[test]
+fn a_name_with_several_definers_splits_its_weight() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write(
+            dir.path(),
+            &format!("src/a_shared_{i}.rs"),
+            "pub fn shared_helper_name() {}\n",
+        );
+    }
+    write(dir.path(), "src/z_only.rs", "pub fn unique_helper_name() {}\n");
+    write(
+        dir.path(),
+        "src/user.rs",
+        "pub fn caller() {\n    shared_helper_name();\n    unique_helper_name();\n}\n",
+    );
+    let map = mapper().map(&request(dir.path()), &allow()).unwrap();
+    assert_eq!(file_order(&map.map)[0], "src/z_only.rs", "{}", map.map);
+}
+
 fn big_repo(root: &Path, files: usize, fns: usize) {
     for f in 0..files {
         let mut src = format!("pub struct Widget{f} {{\n    pub id: u64,\n}}\n\n");
