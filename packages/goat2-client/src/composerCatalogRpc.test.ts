@@ -73,6 +73,16 @@ describe("parseComposerSkillCatalog", () => {
     expect(catalog?.skills.map((s) => s.harnessId)).toEqual(["grok", "pi"]);
   });
 
+  it("keeps skills apart when a colon falls in the harness id of one and the name of the other", () => {
+    const catalog = parseComposerSkillCatalog({
+      skills: [
+        { name: "b:lint", source: "agents", path: "/1", harnessId: "a" },
+        { name: "lint", source: "agents", path: "/2", harnessId: "a:b" },
+      ],
+    });
+    expect(catalog?.skills.map((s) => s.name)).toEqual(["b:lint", "lint"]);
+  });
+
   it("records the other harness when one physical skill is listed twice", () => {
     const catalog = parseComposerSkillCatalog({
       skills: [

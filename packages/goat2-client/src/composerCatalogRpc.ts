@@ -320,7 +320,7 @@ export function parseComposerSkillCatalog(value: unknown, cwd?: string | null): 
     const parsed = parseSkillEntry(item);
     if (!parsed) continue;
     const rpKey = parsed.realpath?.trim() || "";
-    const sourceNameKey = `${parsed.source}:${parsed.harnessId?.toLowerCase() ?? ""}:${parsed.name.trim().toLowerCase()}`;
+    const sourceNameKey = JSON.stringify([parsed.source, parsed.harnessId?.toLowerCase(), parsed.name.trim().toLowerCase()]);
     const existing =
       (rpKey ? indexByRealpath.get(rpKey) : undefined) ?? indexBySourceName.get(sourceNameKey);
     if (existing === undefined) {

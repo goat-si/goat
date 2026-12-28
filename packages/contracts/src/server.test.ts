@@ -170,6 +170,30 @@ describe("provider workspace snapshot models", () => {
   });
 });
 
+describe("provider skill harness metadata", () => {
+  it("survives decoding in the machine list and in workspace snapshots, and stays optional", () => {
+    const legacy = { name: "lint", path: "/skills/lint", enabled: true };
+    const skill = {
+      ...legacy,
+      source: "agents",
+      harnessId: "grok",
+      alsoIn: ["codex", "builtin"],
+      alsoInHarnesses: ["codex", "pi"],
+      pluginName: "quality-tools",
+      aliases: ["quality-tools:lint"],
+    };
+    const provider = decodeServerProvider({
+      ...baseProviderSnapshot,
+      skills: [skill, legacy],
+      workspaceSnapshots: [
+        { cwd: "/repo", checkedAt: baseProviderSnapshot.checkedAt, slashCommands: [], skills: [skill] },
+      ],
+    });
+    expect(provider.skills).toEqual([skill, legacy]);
+    expect(provider.workspaceSnapshots?.[0]?.skills).toEqual([skill]);
+  });
+});
+
 describe("provider model text generation flag", () => {
   const model = { slug: "demo/demo-model", name: "Demo", isCustom: false, capabilities: null };
 
