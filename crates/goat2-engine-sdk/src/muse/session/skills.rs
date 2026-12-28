@@ -80,6 +80,7 @@ impl Inner {
                 &mut skill.description,
                 &mut skill.display_name,
                 &mut skill.plugin_name,
+                &mut skill.scope,
             ] {
                 *text = text.take().map(|text| self.relay.scrub_text(&text));
             }

@@ -398,7 +398,7 @@ impl EngineSession for MuseSession {
         action: GoalControlAction,
         _run_id: Option<RunId>,
     ) -> Result<EngineGoalControlResult, EngineError> {
-        self.inner.goal_control(action).await
+        self.inner.goal_control(action, None).await
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

@@ -122,24 +122,21 @@ fn is_remote(error: &MspError, expected: &str) -> bool {
     matches!(error, MspError::Remote { kind, .. } if kind == expected)
 }
 
-/// A command that starts no work: its run ends with the answer. No action reads the goal. A stop ends the
-/// wait, as a change that Muse already has cannot be taken back.
+/// A command that starts no work: its run ends with the answer. No action reads the goal. A stop ends a
+/// read. A change Muse already has is awaited, so that no later command can overtake it.
 async fn control(
     inner: &Arc<Inner>,
     settings: &TurnSettings,
     action: Option<GoalControlAction>,
 ) -> TurnStartResult {
     let cancel = start_cancel(inner);
-    let answer = async {
-        match action {
-            Some(action) => inner.goal_control(action).await.map(drop),
-            None => inner.read_goal().await.map(drop),
-        }
-    };
-    let done = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return declined(STOPPED_EARLY),
-        done = answer => done,
+    let done = match action {
+        Some(action) => inner.goal_control(action, Some(cancel)).await.map(drop),
+        None => tokio::select! {
+            biased;
+            () = cancel.cancelled() => return declined(STOPPED_EARLY),
+            goal = inner.read_goal() => goal.map(drop),
+        },
     };
     if let Err(error) = done {
         return declined(&match error {
@@ -150,12 +147,19 @@ async fn control(
             other => other.to_string(),
         });
     }
-    if inner.lock().closed {
-        return declined("Muse host is closed");
-    }
+    let stopped = {
+        let state = inner.lock();
+        if state.closed {
+            return declined("Muse host is closed");
+        }
+        state.start_stopped
+    };
     let id = mint_command_id();
-    inner.turn_started(settings.run_id.clone(), &id);
-    inner.finish_idle(&id, "done");
+    // A stopped turn is not announced.
+    if !stopped {
+        inner.turn_started(settings.run_id.clone(), &id);
+    }
+    inner.finish_idle(&id, if stopped { "interrupted" } else { "done" });
     TurnStartResult::Accepted { turn_id: id }
 }
 

@@ -69,8 +69,7 @@ pub(super) async fn discover(
 ) -> Option<Vec<ServerProviderSkill>> {
     let trusted = trusted_folder.is_some();
     let hidden = Hidden::of(launch);
-    // The host's own folder can be an untrusted project too, so without a trusted one Muse runs in none.
-    let folder = trusted_folder.unwrap_or_else(std::env::temp_dir);
+    let folder = trusted_folder.unwrap_or_else(neutral_folder);
     let mut launch = launch.clone().with_cwd(Some(folder));
     // The person's launch arguments may name it too: only the host's policy decides here.
     launch
@@ -98,11 +97,18 @@ pub(super) async fn discover(
     None
 }
 
-/// What the probe never shows: the launch's secrets, and the folders of an instance with a home of its own.
-struct Hidden {
-    secrets: Vec<String>,
-    homes: Vec<String>,
+/// A folder no project is in. The host's own and the temporary one can both be inside an untrusted project.
+fn neutral_folder() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+    } else {
+        PathBuf::from("/")
+    }
 }
+
+/// What the probe never shows, besides anything that looks like a credential: the launch's secrets, and the
+/// folders of an instance with a home of its own.
+struct Hidden(Vec<String>);
 
 impl Hidden {
     fn of(launch: &MuseLaunch) -> Self {
@@ -111,37 +117,36 @@ impl Hidden {
                 .iter()
                 .any(|name| key.eq_ignore_ascii_case(name))
         };
-        let mut homes = Vec::new();
+        let mut hidden = super::session::environment_secrets(launch);
         for (_, home) in launch.env.iter().filter(|(key, _)| is_home(key)) {
             let real = std::fs::canonicalize(home).ok();
-            homes.extend(real.map(|real| real.to_string_lossy().into_owned()));
-            homes.push(home.clone());
+            hidden.extend(real.map(|real| real.to_string_lossy().into_owned()));
+            hidden.push(home.clone());
         }
-        homes.retain(|home| home.trim().len() > 1);
-        Self {
-            secrets: super::session::environment_secrets(launch),
-            homes,
-        }
+        hidden.retain(|value| value.trim().len() > 1);
+        Self(hidden)
     }
 
-    fn values(&self) -> impl Iterator<Item = &String> {
-        self.secrets.iter().chain(&self.homes)
+    fn redact(&self, text: &str) -> String {
+        let marker = goat2_secret_redaction::replacement();
+        let text = goat2_secret_redaction::redact_exact_needles(text, &self.0, marker);
+        goat2_secret_redaction::redact_text(&text)
     }
 
     fn keep_out_of(&self, mut skills: Vec<ServerProviderSkill>) -> Vec<ServerProviderSkill> {
-        let shows = |text: &str| self.values().any(|value| text.contains(value.as_str()));
+        let shows = |text: &str| self.0.iter().any(|value| text.contains(value.as_str()));
+        // A name is what the person calls, so one that holds a secret cannot be shown in part.
         skills.retain(|skill| !shows(&skill.name));
         for skill in &mut skills {
             if shows(&skill.path) {
                 skill.path = unnamed_path(&skill.name);
             }
-            for text in [&mut skill.description, &mut skill.display_name]
-                .into_iter()
-                .flatten()
-            {
-                for value in self.values() {
-                    *text = text.replace(value.as_str(), "[redacted]");
-                }
+            for text in [
+                &mut skill.description,
+                &mut skill.display_name,
+                &mut skill.scope,
+            ] {
+                *text = text.take().map(|text| self.redact(&text));
             }
         }
         skills

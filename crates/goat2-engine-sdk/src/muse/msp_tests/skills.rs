@@ -123,8 +123,12 @@ async fn a_folders_skills_follow_the_hosts_trust_in_it() {
         assert!(names(&skills).contains(&"mine"));
         let [(args, cwd)] = runs(&fixture).try_into().unwrap();
         assert_eq!(args.iter().any(|arg| arg == "--trust-workspace"), trusted);
-        // Not in the host's own folder either: that can be an untrusted one.
-        let neutral = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        // Not in the host's own folder or the temporary one either: both can be in an untrusted project.
+        let neutral = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        } else {
+            PathBuf::from("/")
+        };
         assert_eq!(cwd, if trusted { folder } else { neutral });
     }
 }
@@ -281,6 +285,8 @@ async fn the_probe_shows_no_secret_and_no_private_home() {
     scenario["skills"]["skills"] = json!([
         { "id": "a", "name": "a", "scope": "user", "description": format!("uses {SECRET} in {home}"),
           "path": format!("{home}/muse/skills/a/SKILL.md") },
+        { "id": "b", "name": "calls Bearer abcdefghijklmnop0123456789", "scope": "user",
+          "description": "sends Authorization: Bearer abcdefghijklmnop0123456789" },
         { "id": SECRET, "scope": "user" },
     ]);
     let fixture = Fixture::new(scenario);
@@ -289,8 +295,9 @@ async fn the_probe_shows_no_secret_and_no_private_home() {
     env.insert("XDG_CONFIG_HOME".into(), home.into());
     let probe = MuseFactory::new().probe_instance(&target).await.unwrap();
     let skills = probe.skills.unwrap();
-    assert_eq!(names(&skills), ["a"]);
+    assert_eq!(names(&skills), ["a", "b"]);
     assert_eq!(skills[0].path, "muse:skill:a");
     let shown = format!("{skills:?}");
+    assert!(!shown.contains("abcdefghijklmnop"), "{shown}");
     assert!(!shown.contains(SECRET) && !shown.contains(home), "{shown}");
 }

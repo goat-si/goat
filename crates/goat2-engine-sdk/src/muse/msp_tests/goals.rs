@@ -378,33 +378,38 @@ async fn a_goal_taken_over_by_running_work_is_stopped_once() {
     handle.session.shutdown().await;
 }
 
+/// Muse has the change by then. A run reported as stopped before it lands would let the next command overtake it.
 #[tokio::test]
-async fn a_stop_while_muse_answers_a_goal_command_ends_the_run_as_stopped() {
+async fn a_stop_while_muse_answers_a_goal_command_waits_for_the_answer() {
     let settings = settings(RuntimeMode::FullAccess);
-    for (text, method) in [("/goal pause", "goal/pause"), ("/goal ship it", "goal/set")] {
+    for (text, method) in [
+        ("/goal pause", "goal/pause"),
+        ("/goal clear", "goal/clear"),
+        ("/goal ship it", "goal/set"),
+    ] {
         let fixture = Fixture::new(json!({
             "delayMs": { method: 1500 },
-            "after": { "goal/pause": [[changed(goal("paused"))]] },
+            "after": {
+                "goal/pause": [[changed(goal("paused"))]], "goal/clear": [[changed(Value::Null)]],
+                "goal/set": [[changed(goal("active"))]],
+            },
             "results": { "goal/set": { "status": "accepted" } },
         }));
         let mut handle = fixture.start(RuntimeMode::FullAccess).await;
         let stop = async {
             sent(&fixture, method).await;
             handle.session.interrupt("").await.unwrap();
+            // The change is still Muse's to answer, so nothing else may start.
+            assert!(handle.session.has_pending_background_work(), "{text}");
         };
         let (started, ()) = tokio::join!(handle.session.start_turn(input(text), &settings), stop);
-        match started {
-            TurnStartResult::Declined { reason } => {
-                assert_eq!(reason, "Muse turn was stopped before it started", "{text}");
-            }
-            TurnStartResult::Accepted { turn_id } => {
-                let events = until(&mut handle, finished).await;
-                let outcome = TurnOutcome::Interrupted;
-                let expected = EngineEvent::TurnFinished { turn_id, outcome };
-                assert_eq!(events.last(), Some(&expected), "{text}");
-            }
-            other => panic!("{text}: {other:?}"),
-        }
+        let TurnStartResult::Accepted { turn_id } = started else {
+            panic!("{text}: {started:?}")
+        };
+        let events = until(&mut handle, finished).await;
+        let outcome = TurnOutcome::Interrupted;
+        let expected = EngineEvent::TurnFinished { turn_id, outcome };
+        assert_eq!(events.last(), Some(&expected), "{text}");
         assert!(!handle.session.has_pending_background_work(), "{text}");
         handle.session.shutdown().await;
     }

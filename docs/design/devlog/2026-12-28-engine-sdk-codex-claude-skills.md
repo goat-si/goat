@@ -28,10 +28,12 @@ Adapter crates only: `goat2-engine-sdk`, `goat2-engine-codex` and `goat2-engine-
   Outside a repository there is no walk: a parent can belong to somebody else. A linked folder has the parents of the real
   one, where Claude runs. An untrusted project also loses its
   settings files and the plugins installed for it.
-- **Muse** runs in the temporary folder instead of an untrusted one for this, without `--trust-workspace`, and rows of a project or of a
+- **Muse** runs in a system folder no project is in instead of an untrusted one for this, without `--trust-workspace`, and rows of a project or of a
   scope this build does not know are left out. A list that cannot be read says nothing: the host keeps what it shows.
   A session with several folders shows project skills only when all of them are trusted, since a row does not name its folder.
 - **`/goal` on Muse** goes out as `goal/set`, `goal/resume`, `goal/pause` or `goal/clear`, so the command it advertises works.
+- **A stop during a goal command** waits for the answer to a change that Muse already has. Otherwise the next command could
+  overtake it.
 - **Codex**: "never pick this skill by itself" becomes `userInvocationOnly`. `userInvocable: false` would hide it from the
   person. Plugin names come from local marketplaces only, within 3 seconds, and else from the plugin id.
 
@@ -53,6 +55,10 @@ Linux x64.
   the fix: the folder Muse runs in, trust in every folder of a session, secrets and private homes in Muse's list, settings of an
   untrusted repository root, a taken-over wake turn stopped twice, a stop during a goal command, a Pi answer without a list, and
   the parents of a linked folder.
+- Round 2 on `3faed4b739`: 0 P0, 3 P1, each again with a test that failed first: the temporary folder can itself be in an untrusted
+  project, credentials in a skill's text that no variable holds, and a stopped goal change that could land after the next command.
+  The fixes of round 2 were not reviewed again (two rounds at most).
+- The 18 Muse skill and goal tests passed 50 runs in a row with four busy loops on four cores.
 - NOT RUN: a real Muse, Pi, OmO, MHC or Claude Code, macOS, Windows, CI.
 
 ## Open Gaps

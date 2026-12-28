@@ -12,7 +12,9 @@ use tokio::sync::watch;
 
 use super::notify::string;
 use super::state::State;
+use super::turns::STOPPED_EARLY;
 use super::{COMMAND_TIMEOUT, Inner};
+use crate::jsonl::WriteCancel;
 use crate::muse::wire::MspError;
 
 /// How long an admitted change may take to be reported before the goal is read.
@@ -96,9 +98,11 @@ impl Inner {
         known.ok_or_else(failed)
     }
 
+    /// `cancel` gives the change up while it is not written. After that Muse has it, and its answer is awaited.
     pub(super) async fn goal_control(
         self: &Arc<Self>,
         action: GoalControlAction,
+        cancel: Option<Arc<WriteCancel>>,
     ) -> Result<EngineGoalControlResult, EngineError> {
         let (mut changes, before) = {
             let state = self.lock();
@@ -122,8 +126,12 @@ impl Inner {
             GoalControlAction::Resume => "goal/resume",
             GoalControlAction::Clear => "goal/clear",
         };
-        let admitted = match self.command(method, Map::new(), None, None).await {
+        let answer = self.command_until(method, Map::new(), None, None, cancel);
+        let admitted = match answer.await {
             Ok(_) => true,
+            Err(MspError::Cancelled) => {
+                return Err(EngineError::NotAllowed(STOPPED_EARLY.into()));
+            }
             // Not in the state this action starts from: it may be done already.
             Err(MspError::Remote { kind, .. }) if kind == "commandRejected" => false,
             Err(MspError::Remote { kind, .. }) if kind == "methodNotFound" => {
