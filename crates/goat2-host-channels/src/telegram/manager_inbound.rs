@@ -475,11 +475,12 @@ impl TelegramChannelManager {
         let linked_row = self
             .store
             .lookup_linked_user(&event.connection_id, user_id)?;
-        let (goat_account_id, linked, effective_runtime_mode) =
+        let (goat_account_id, linked, linked_display_name, effective_runtime_mode) =
             match (stored.persisted.auth_mode, linked_row) {
                 (_, Some(link)) => (
                     Some(link.account_id),
                     true,
+                    link.display_name,
                     cap_runtime_mode(&requested_mode, &link.runtime_mode_ceiling),
                 ),
                 (ChannelAuthMode::Linked, None) => {
@@ -490,6 +491,7 @@ impl TelegramChannelManager {
                 (ChannelAuthMode::Workspace, None) => (
                     None,
                     false,
+                    None,
                     cap_runtime_mode(
                         &requested_mode,
                         &stored.persisted.unlinked_runtime_mode_ceiling,
@@ -585,11 +587,32 @@ impl TelegramChannelManager {
         } else {
             TELEGRAM_UNLINKED_THREAD_PREFIX
         };
+        let resolved_chat_title = event
+            .chat_title
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if stored.persisted.chat_id.as_deref() == Some(chat_id) {
+                    stored
+                        .persisted
+                        .chat_title
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                } else {
+                    None
+                }
+            });
+        let resolved_user_name = event
+            .user_display_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| linked_display_name.filter(|s| !s.trim().is_empty()));
         let input_source = InputSource::Telegram {
             connection_id: event.connection_id.clone(),
             chat_id: chat_id.to_owned(),
+            chat_title: resolved_chat_title,
             message_thread_id: normalized_thread_id.map(|t| t.to_string()),
             user_id: user_id.to_owned(),
+            user_name: resolved_user_name,
+            is_direct_message: Some(event.is_direct_message),
             message_id: event.message_id,
         };
         let dedup_keys = TelegramDedupKeys {

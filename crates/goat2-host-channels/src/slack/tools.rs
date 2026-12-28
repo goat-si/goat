@@ -619,6 +619,7 @@ impl<'a> SlackToolRuntime<'a> {
                 fenced: caller.fenced.as_ref(),
             };
             let out = run(self.slot, &call, path, args.clone()).await?;
+            self.manager.record_names_from_tool_output(id, &out);
             if chosen.len() == 1 {
                 return Ok(out);
             }
@@ -709,6 +710,7 @@ pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> 
         message_ts,
         thread_ts,
         reply_address,
+        ..
     } = source
     else {
         return None;

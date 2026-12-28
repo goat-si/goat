@@ -819,18 +819,16 @@ impl Actor {
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
-                        channel_tools: goat2_host_channels::agent_rule::session_rule(
+                        channel_tools: goat2_host_ports::core::slack_origin::channel_session_rule(
+                            host.store().as_ref(),
+                            &spec.thread_id,
                             crate::channels::slack_runtime::runtime(&host)
                                 .as_ref()
                                 .map(|rt| rt.tools()),
                             host.bot_channels()
                                 .as_deref()
                                 .filter(|_| host.bot_channels_enabled()),
-                            goat2_host_ports::core::slack_origin::resolve(
-                                host.store().as_ref(),
-                                &spec.thread_id,
-                            )
-                            .source(),
+                            super::turn_prep::channel_caller_access(&host, &spec.thread_id),
                         ),
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),

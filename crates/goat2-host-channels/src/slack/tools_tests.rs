@@ -1061,8 +1061,12 @@ async fn channel_command_has_no_message_root_or_implicit_history() {
     let source = goat2_contracts::InputSource::Slack {
         connection_id: t.connection_id.clone(),
         team_id: t.team_id.clone(),
+        team_name: None,
         channel_id: t.channel_id.clone(),
+        channel_name: None,
         user_id: t.user_id.clone(),
+        user_name: None,
+        is_direct_message: Some(false),
         message_ts: "12345.67890.trigger".into(),
         thread_ts: None,
         reply_address: goat2_contracts::ReplyAddress {

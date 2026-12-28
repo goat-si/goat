@@ -241,10 +241,13 @@ pub struct SlackInboundEvent {
     pub event_id: Option<String>,
     pub client_msg_id: Option<String>,
     pub team_id: String,
+    pub team_name: Option<String>,
     pub channel_id: String,
+    pub channel_name: Option<String>,
     /// Explicit DM flag derived from Slack's `surface === "dm"` / `channel_type === "im"`.
     pub is_direct_message: bool,
     pub user_id: String,
+    pub user_name: Option<String>,
     /// Slack `bot_id` of the message author, when a bot or app posted it.
     pub bot_id: Option<String>,
     /// Slack `app_id` of the message author, when an app posted it.
@@ -497,6 +500,34 @@ pub struct SlackMaintenanceReport {
 
 /// Coordinates Slack connections, write-only secrets, control leases, 24h multi-key dedup, durable
 /// outbox replies, and `linked`-default identity authorization.
+const SLACK_NAME_CACHE_LIMIT: usize = 1024;
+
+#[derive(Default)]
+struct SlackNameCache {
+    channels: BTreeMap<(String, String), String>,
+    users: BTreeMap<(String, String), String>,
+}
+
+impl SlackNameCache {
+    fn insert_bounded(
+        map: &mut BTreeMap<(String, String), String>,
+        key: (String, String),
+        val: &str,
+    ) {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !map.contains_key(&key)
+            && map.len() >= SLACK_NAME_CACHE_LIMIT
+            && let Some(first) = map.keys().next().cloned()
+        {
+            map.remove(&first);
+        }
+        map.insert(key, trimmed.to_owned());
+    }
+}
+
 pub struct SlackChannelManager {
     secret_store: Arc<dyn SecretStore>,
     leases: Arc<SlackLeaseCoordinator>,
@@ -507,11 +538,96 @@ pub struct SlackChannelManager {
     token_verifier: Option<Arc<dyn SlackTokenVerifier>>,
     connections: Mutex<BTreeMap<String, StoredSlackConnection>>,
     granted_scopes: Mutex<BTreeMap<String, Vec<String>>>,
+    name_cache: Mutex<SlackNameCache>,
     last_maintenance_at_ms: AtomicU64,
     app_event_sink: crate::app_event_sink::AppEventSinkSlot,
 }
 
 impl SlackChannelManager {
+    /// Opportunistically caches a Slack channel display name for non-blocking provenance lookup.
+    pub fn record_channel_name(&self, connection_id: &str, channel_id: &str, name: &str) {
+        let mut cache = self.name_cache.lock().unwrap_or_else(|p| p.into_inner());
+        SlackNameCache::insert_bounded(
+            &mut cache.channels,
+            (connection_id.to_owned(), channel_id.to_owned()),
+            name,
+        );
+    }
+
+    /// Opportunistically caches a Slack user display name for non-blocking provenance lookup.
+    pub fn record_user_name(&self, connection_id: &str, user_id: &str, name: &str) {
+        let mut cache = self.name_cache.lock().unwrap_or_else(|p| p.into_inner());
+        SlackNameCache::insert_bounded(
+            &mut cache.users,
+            (connection_id.to_owned(), user_id.to_owned()),
+            name,
+        );
+    }
+
+    /// Returns a previously cached Slack channel name, if known (never performs network I/O).
+    pub fn cached_channel_name(&self, connection_id: &str, channel_id: &str) -> Option<String> {
+        self.name_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .channels
+            .get(&(connection_id.to_owned(), channel_id.to_owned()))
+            .cloned()
+    }
+
+    /// Returns a previously cached Slack user display name, if known (never performs network I/O).
+    pub fn cached_user_name(&self, connection_id: &str, user_id: &str) -> Option<String> {
+        self.name_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .users
+            .get(&(connection_id.to_owned(), user_id.to_owned()))
+            .cloned()
+    }
+
+    /// Opportunistically extracts channel and user display names from a Slack tool response.
+    pub fn record_names_from_tool_output(&self, connection_id: &str, output: &serde_json::Value) {
+        let parsed = output
+            .get("untrustedData")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|framed| {
+                let first_nl = framed.find('\n')?;
+                let last_nl = framed.rfind('\n')?;
+                if last_nl <= first_nl {
+                    return None;
+                }
+                serde_json::from_str::<serde_json::Value>(&framed[first_nl + 1..last_nl]).ok()
+            });
+        let root = parsed.as_ref().unwrap_or(output);
+        if let Some(channels) = root.get("channels").and_then(serde_json::Value::as_array) {
+            for ch in channels {
+                if let (Some(id), Some(name)) = (
+                    ch.get("id").and_then(serde_json::Value::as_str),
+                    ch.get("name").and_then(serde_json::Value::as_str),
+                ) {
+                    self.record_channel_name(connection_id, id, name);
+                }
+            }
+        }
+        for key in ["members", "users"] {
+            if let Some(users) = root.get(key).and_then(serde_json::Value::as_array) {
+                for u in users {
+                    let Some(id) = u.get("id").and_then(serde_json::Value::as_str) else {
+                        continue;
+                    };
+                    let name = u
+                        .get("displayName")
+                        .or_else(|| u.get("realName"))
+                        .or_else(|| u.get("name"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(name) = name {
+                        self.record_user_name(connection_id, id, name);
+                    }
+                }
+            }
+        }
+    }
     /// Records scopes observed on a Web API response for this connection.
     pub fn record_granted_scopes(&self, connection_id: &str, scopes: Vec<String>) {
         self.granted_scopes
@@ -556,6 +672,7 @@ impl SlackChannelManager {
             token_verifier: None,
             connections: Mutex::new(BTreeMap::new()),
             granted_scopes: Mutex::new(BTreeMap::new()),
+            name_cache: Mutex::new(SlackNameCache::default()),
             last_maintenance_at_ms: AtomicU64::new(0),
             app_event_sink: crate::app_event_sink::AppEventSinkSlot::default(),
         }
@@ -603,6 +720,7 @@ impl SlackChannelManager {
             token_verifier: None,
             connections: Mutex::new(restored),
             granted_scopes: Mutex::new(BTreeMap::new()),
+            name_cache: Mutex::new(SlackNameCache::default()),
             last_maintenance_at_ms: AtomicU64::new(0),
             app_event_sink: crate::app_event_sink::AppEventSinkSlot::default(),
         })

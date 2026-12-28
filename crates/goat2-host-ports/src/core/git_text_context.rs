@@ -158,14 +158,10 @@ pub fn thread_context_from_store(
             }
             LogEvent::InputAccepted(input) if !matches!(input.from, InputSource::System) => {
                 if let Some((seq, run)) = delivered.remove(&input.input_id) {
-                    let text = edits.remove(&input.input_id).unwrap_or(input.text);
-                    let sender = MessageSender {
-                        raw_text: &text,
-                        created_by: input.created_by.as_ref(),
-                        creation_source: input.creation_source.as_ref(),
-                        sender_thread_id: input.sender_thread_id.as_ref(),
-                        ..Default::default()
-                    };
+                    let text = edits
+                        .remove(&input.input_id)
+                        .unwrap_or_else(|| input.text.clone());
+                    let sender = MessageSender::from_accepted(&input, &text);
                     let text = redact(&with_message_sender_note(&sender, &text));
                     text_bytes = text_bytes.saturating_add(text.len());
                     found.push((

@@ -522,8 +522,11 @@ async fn outside_senders_still_ask_in_full_access() {
             InputSource::Telegram {
                 connection_id: "c".into(),
                 chat_id: "1".into(),
+                chat_title: None,
                 message_thread_id: None,
                 user_id: "u".into(),
+                user_name: None,
+                is_direct_message: None,
                 message_id: "m".into(),
             },
             None,

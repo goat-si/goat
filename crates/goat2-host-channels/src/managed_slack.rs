@@ -225,7 +225,9 @@ impl UnifiedBotChannelsManager {
             user_token.clone(),
             target.cloned().map(|t| (t, owner)),
         );
-        tools::run(&io, &call, path, args).await
+        let out = tools::run(&io, &call, path, args).await?;
+        deps.slack.record_names_from_tool_output(id, &out);
+        Ok(out)
     }
 }
 

@@ -709,6 +709,22 @@ impl SidecarBridge {
             .ok_or_else(|| UnifiedChannelError::NotFound(format!("No sidecar slot {slot_id}")))
     }
 
+    pub fn slot_display_name(&self, slot_id: &str) -> Option<String> {
+        if let Some(slot) = self.registry.get(slot_id) {
+            let name = slot.summary().display_name;
+            if !name.trim().is_empty() {
+                return Some(name);
+            }
+        }
+        manifest::validate_slot_id(slot_id).ok()?;
+        self.manifests
+            .load(slot_id)
+            .ok()
+            .flatten()
+            .map(|m| m.display_name)
+            .filter(|name| !name.trim().is_empty())
+    }
+
     pub fn list_slots(&self) -> BotChannelResult {
         BotChannelResult::SidecarSlots {
             slots: self.manifests.list().iter().map(|m| self.view(m)).collect(),

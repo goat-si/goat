@@ -33,7 +33,11 @@ pub enum SidecarEventKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundMessage {
     pub sender_id: String,
+    pub sender_name: Option<String>,
+    pub platform_name: Option<String>,
     pub conversation_id: Option<String>,
+    pub room_name: Option<String>,
+    pub is_direct_message: Option<bool>,
     pub text: String,
     /// `(name, mime type)` of attachments the event listed; never downloaded.
     pub attachments: Vec<(String, String)>,
@@ -165,13 +169,31 @@ pub fn classify(envelope: &SidecarEventEnvelope) -> Result<SidecarEventKind, &'s
                 }
                 Some(_) => return Err("malformed conversationId"),
             };
+            let opt_label = |keys: &[&str]| -> Option<String> {
+                keys.iter().find_map(|key| {
+                    payload
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| goat2_contracts::text::clamp_chars(s, 128))
+                })
+            };
+            let sender_name = opt_label(&["senderName", "userName", "username"]);
+            let platform_name = opt_label(&["platform", "platformName"]);
+            let room_name = opt_label(&["roomName", "conversationName", "channelName"]);
+            let is_direct_message = payload.get("isDirectMessage").and_then(Value::as_bool);
             let attachments = parse_attachments(payload.get("attachments"));
             if text.trim().is_empty() && attachments.is_empty() {
                 return Err("empty message");
             }
             Ok(SidecarEventKind::Message(InboundMessage {
                 sender_id,
+                sender_name,
+                platform_name,
                 conversation_id,
+                room_name,
+                is_direct_message,
                 text,
                 attachments,
             }))

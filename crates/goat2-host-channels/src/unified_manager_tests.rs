@@ -27,37 +27,19 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 fn channel_body(msg: &UnifiedInboundMessage) -> &str {
-    if msg.platform == ChannelPlatform::Slack {
-        return &msg.text;
-    }
-    let (body, frame) = msg
-        .text
-        .rsplit_once("\n\n<<<GOAT_UNTRUSTED_CHANNEL_IDENTITY\n")
-        .unwrap();
-    let json = frame
-        .strip_suffix("\nGOAT_UNTRUSTED_CHANNEL_IDENTITY>>>")
-        .unwrap();
-    let id: Value = serde_json::from_str(json).unwrap();
-    assert_eq!(id["connectionId"], msg.connection_id);
-    assert_eq!(id["platform"], msg.platform_key());
+    assert!(!msg.text.contains("GOAT_UNTRUSTED_CHANNEL_IDENTITY"));
     match &msg.input_source {
-        goat2_contracts::InputSource::Discord {
-            guild_id,
-            channel_id,
-            ..
-        } => {
-            assert_eq!(id["guildId"], json!(guild_id));
-            assert_eq!(id["channelId"], *channel_id);
-            assert!(id.get("guildName").is_some());
+        goat2_contracts::InputSource::Slack { connection_id, .. }
+        | goat2_contracts::InputSource::Discord { connection_id, .. }
+        | goat2_contracts::InputSource::Telegram { connection_id, .. } => {
+            assert_eq!(connection_id, &msg.connection_id);
         }
-        goat2_contracts::InputSource::Telegram { chat_id, .. } => {
-            assert_eq!(id["chatId"], *chat_id);
-            assert!(id.get("chatTitle").is_some());
-            assert!(id.get("botHandle").is_some());
+        goat2_contracts::InputSource::Sidecar { slot_id, .. } => {
+            assert_eq!(slot_id, &msg.connection_id);
         }
-        _ => panic!("expected a Discord or Telegram source"),
+        _ => panic!("expected an external channel source"),
     }
-    body
+    &msg.text
 }
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);

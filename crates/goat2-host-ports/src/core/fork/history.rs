@@ -486,19 +486,27 @@ fn render_segment(
     segment_id: &ThreadId,
     selected: &[&LogLine],
 ) -> ForkResult<()> {
-    type Accepted<'a> = (String, Option<&'a goat2_contracts::QuotedMessage>);
+    type Accepted<'a> = (
+        goat2_contracts::InputSource,
+        String,
+        Option<&'a goat2_contracts::QuotedMessage>,
+    );
     let mut accepted: HashMap<goat2_contracts::InputId, Accepted<'_>> = HashMap::new();
     for line in selected {
         match &line.event {
             LogEvent::InputAccepted(input) => {
-                let said = (input.text.clone(), input.quoted_message.as_deref());
+                let said = (
+                    input.from.clone(),
+                    input.text.clone(),
+                    input.quoted_message.as_deref(),
+                );
                 accepted.insert(input.input_id.clone(), said);
             }
             LogEvent::InputChanged(change) => {
                 if let Some(text) = &change.text
                     && let Some(accepted) = accepted.get_mut(&change.input_id)
                 {
-                    accepted.0 = text.clone();
+                    accepted.1 = text.clone();
                 }
             }
             _ => {}
@@ -510,10 +518,16 @@ fn render_segment(
             LogEvent::InputDelivered(delivered)
                 if delivered.outcome == goat2_contracts::DeliveryOutcome::Accepted =>
             {
-                if let Some((text, quote)) = accepted.get(&delivered.input_id) {
+                if let Some((source, text, quote)) = accepted.get(&delivered.input_id) {
                     delivered_user_texts.insert((delivered.run_id.clone(), text.clone()));
                     let said = goat2_contracts::transcript_text(*quote, text);
-                    renderer.render_text("User", &said, None)?;
+                    let framed = super::super::instructions_framing::with_message_sender_note(
+                        &super::super::instructions_framing::MessageSender::from_source(
+                            source, &said,
+                        ),
+                        &said,
+                    );
+                    renderer.render_text("User", &framed, None)?;
                 }
             }
             LogEvent::ItemCompleted(completed) => {

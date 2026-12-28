@@ -205,6 +205,12 @@ impl<'a> TelegramToolRuntime<'a> {
         }
     }
 
+    pub fn has_connection(&self, connection_id: &str) -> bool {
+        self.connections()
+            .iter()
+            .any(|c| c.persisted.connection_id == connection_id)
+    }
+
     fn prepare<'b>(&self, path: &'b str, args: &'b Value) -> ToolResult<Request<'b>> {
         let op = validate(path, args)?;
         let mut choices = self.connections();

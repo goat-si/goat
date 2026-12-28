@@ -13,6 +13,7 @@ pub mod discord_passive;
 pub mod email_trigger;
 mod fenced_upload;
 mod live_progress;
+pub mod provenance;
 pub mod sidecar;
 pub mod sidecar_bridge;
 pub mod slack;

@@ -223,8 +223,12 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
     let source = InputSource::Slack {
         connection_id: A.into(),
         team_id: TEAM_A.into(),
+        team_name: None,
         channel_id: "C000ALPHA".into(),
+        channel_name: None,
         user_id: "U000ALICE".into(),
+        user_name: None,
+        is_direct_message: Some(false),
         message_ts: "1.000001".into(),
         thread_ts: None,
         reply_address: ReplyAddress {

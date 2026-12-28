@@ -97,6 +97,10 @@ impl<'a> DiscordToolRuntime<'a> {
                 .is_ok_and(|cs| !cs.is_empty()),
         }
     }
+    pub fn has_connection(&self, connection_id: &str) -> bool {
+        self.connections(self.api.is_some())
+            .is_ok_and(|cs| cs.iter().any(|c| c.connection_id == connection_id))
+    }
     fn connections(&self, direct: bool) -> ToolResult<Vec<ChannelConnectionConfig>> {
         let all = self.manager.list_connections().map_err(|_| unavailable())?;
         Ok(all

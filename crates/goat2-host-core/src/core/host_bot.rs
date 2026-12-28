@@ -481,9 +481,13 @@ mod bot_channel_sink_tests {
             input_source: InputSource::Discord {
                 connection_id: "disc-1".into(),
                 guild_id: Some("G1".into()),
+                guild_name: None,
                 channel_id: "C1".into(),
+                channel_name: None,
                 thread_id: None,
                 user_id: "U1".into(),
+                user_name: None,
+                is_direct_message: Some(false),
                 message_id: "M1".into(),
             },
             sender_id: "U1".into(),
@@ -553,9 +557,13 @@ mod bot_channel_sink_tests {
             input_source: InputSource::Discord {
                 connection_id: "conn-1".into(),
                 guild_id: None,
+                guild_name: None,
                 channel_id: "C1".into(),
+                channel_name: None,
                 thread_id: None,
                 user_id: "U1".into(),
+                user_name: None,
+                is_direct_message: Some(true),
                 message_id: tid.into(),
             },
             sender_id: "U1".into(),
@@ -584,8 +592,13 @@ mod bot_channel_sink_tests {
         );
         msg.input_source = InputSource::Sidecar {
             slot_id: "relay-x".into(),
+            slot_name: None,
+            platform_name: None,
             sender_id: "sender-x".into(),
+            sender_name: None,
             conversation_id: Some("conversation-x".into()),
+            room_name: None,
+            is_direct_message: None,
             event_key: "event-x".into(),
         };
         msg.sender_id = "sender-x".into();
@@ -608,8 +621,13 @@ mod bot_channel_sink_tests {
             accepted.from,
             InputSource::Sidecar {
                 slot_id: "relay-x".into(),
+                slot_name: None,
+                platform_name: None,
                 sender_id: "sender-x".into(),
+                sender_name: None,
                 conversation_id: Some("conversation-x".into()),
+                room_name: None,
+                is_direct_message: None,
                 event_key: "event-x".into(),
             }
         );
@@ -904,5 +922,9 @@ mod bot_channel_sink_tests {
             "reset sweep: {swept:?}"
         );
         host.shutdown().await;
+    }
+
+    mod provenance_tests {
+        include!("host_bot_provenance_tests.rs");
     }
 }

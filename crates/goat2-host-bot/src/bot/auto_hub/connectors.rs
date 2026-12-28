@@ -686,8 +686,11 @@ mod tests {
             from: InputSource::Telegram {
                 connection_id: "account".into(),
                 chat_id: "one".into(),
+                chat_title: None,
                 message_thread_id: None,
                 user_id: "sender".into(),
+                user_name: None,
+                is_direct_message: None,
                 message_id: "7".into(),
             },
             key: "telegram:account:7".into(),

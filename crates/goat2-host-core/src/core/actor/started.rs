@@ -1049,17 +1049,36 @@ impl Actor {
             )
             .await;
         let card_for_delegation = self.host.inner.store.card(&self.id);
+        let slack_rt = crate::channels::slack_runtime::runtime(&self.host);
+        let slack_tools = slack_rt.as_ref().map(|rt| rt.tools());
+        let channels = self
+            .host
+            .bot_channels()
+            .filter(|_| self.host.bot_channels_enabled());
+        let provenances = goat2_host_channels::provenance::resolve_batch_provenance(
+            batch,
+            slack_tools.as_ref(),
+            channels.as_deref(),
+            || super::turn_prep::channel_caller_access(&self.host, &self.id),
+        );
         let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| {
+            .zip(provenances)
+            .map(|(((q, eng), resolved), prov)| {
                 let delegated_local_history = card_for_delegation.as_ref().is_some_and(|c| {
                     crate::bot::capabilities::is_local_owner_delegated_worker_message(
                         &self.host, c, q,
                     )
                 });
-                (q.clone(), eng.clone(), resolved, delegated_local_history)
+                (
+                    q.clone(),
+                    eng.clone(),
+                    resolved,
+                    delegated_local_history,
+                    prov,
+                )
             })
             .collect();
         let (store, thread) = (self.host.inner.store.clone(), self.id.clone());
@@ -1094,7 +1113,7 @@ impl Actor {
             pairs
                 .into_iter()
                 .zip(quotes)
-                .map(|((q, mut eng, resolved_threads, delegated_local_history), quote)| {
+                .map(|((q, mut eng, resolved_threads, delegated_local_history, external_provenance), quote)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -1117,7 +1136,10 @@ impl Actor {
                         String::new()
                     };
                     let note = crate::core::instructions::with_message_sender_note(
-                        &crate::core::instructions::MessageSender::from_queued(&q),
+                        &crate::core::instructions::MessageSender::from_queued_with_provenance(
+                            &q,
+                            external_provenance,
+                        ),
                         "",
                     );
                     let mut added = String::new();
