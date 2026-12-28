@@ -33,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.toSize
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 
 /** Puts selected words into the composer as a quote. Null where nothing can be quoted, and then the toolbar does not offer it. */
 internal val LocalMessageQuote = compositionLocalOf<((String) -> Unit)?> { null }
@@ -81,7 +82,7 @@ private class MessageKeepsItsPlace : BringIntoViewResponder {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageSelectionContainer(modifier: Modifier = Modifier, canQuote: Boolean = true, content: @Composable () -> Unit) {
-    val systemClipboard = LocalClipboardManager.current
+    val systemClipboard = rememberBoundedClipboard()
     val systemToolbar = LocalTextToolbar.current
     val view = LocalView.current
     val focus = LocalFocusManager.current

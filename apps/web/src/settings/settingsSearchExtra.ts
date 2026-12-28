@@ -340,6 +340,16 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["about", "licenses", "open source", "notices", "credits", "dependencies"],
   }),
   defineExtraEntry({
+    id: "agent-approvals",
+    titleKey: "settings.agentApprovals.title",
+    descriptionKey: "settings.agentApprovals.description",
+    sectionKey: "settings.section.securitySystem",
+    path: SETTINGS_SECURITY_SYSTEM_PATH,
+    pageLabelKey: "settings.section.securitySystem",
+    targetId: "agent-approvals",
+    keywords: ["approval", "approvals", "always allow", "standing grants", "revoke", "undo", "permission", "승인", "항상 허용", "철회"],
+  }),
+  defineExtraEntry({
     id: "remote-live-access",
     titleKey: "settings.computerUse.liveAccess.title",
     descriptionKey: "settings.computerUse.liveAccess.legend",

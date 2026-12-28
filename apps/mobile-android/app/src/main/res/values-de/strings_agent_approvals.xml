@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">Agent-Freigaben</string>
+    <string name="agent_approvals_description">Anfragen, die auf dich warten, und Aktionen verbundener Apps, die du immer erlaubst.</string>
+    <string name="agent_approvals_waiting">Anfragen, die auf dich warten: %1$d</string>
+    <string name="agent_approvals_open_inbox">Posteingang öffnen</string>
+    <string name="agent_approvals_leases_title">Für begrenzte Zeit freigegeben</string>
+    <string name="agent_approvals_standing_title">Immer erlaubt</string>
+    <string name="agent_approvals_standing_description">Diese Aktionen verbundener Apps laufen ohne Rückfrage. Sie bleiben erlaubt, bis du sie widerrufst.</string>
+    <string name="agent_approvals_remote_note">Diese Aktionen laufen auf jenem Computer ohne Rückfrage. Öffne dort die Einstellungen, um sie zu widerrufen.</string>
+    <string name="agent_approvals_receipts_title">Letzte Entscheidungen</string>
+    <string name="agent_approvals_loading">Freigaben werden gelesen…</string>
+    <string name="agent_approvals_load_failed">Die Freigaben konnten nicht gelesen werden.</string>
+    <string name="agent_approvals_retry">Erneut versuchen</string>
+    <string name="agent_approvals_empty_title">Keine aktiven Freigaben</string>
+    <string name="agent_approvals_empty_detail">Wenn du eine Anfrage einer verbundenen App immer erlaubst, erscheint sie hier. Regeln für einzelne Tools findest du unter Connectors.</string>
+    <string name="agent_approvals_revoke">Widerrufen</string>
+    <string name="agent_approvals_revoking">Wird widerrufen…</string>
+    <string name="agent_approvals_revoke_failed">Der Widerruf ist fehlgeschlagen. Die Freigabe ist vielleicht noch aktiv. Versuche es erneut.</string>
+    <string name="agent_approvals_revoke_for">Freigabe widerrufen: %1$s</string>
+    <string name="agent_approvals_undo">Rückgängig machen</string>
+    <string name="agent_approvals_undoing">Wird rückgängig gemacht…</string>
+    <string name="agent_approvals_undo_for">Rückgängig machen auf %1$s</string>
+    <string name="agent_approvals_undo_failed">Das konnte nicht rückgängig gemacht werden. Prüfe %1$s, bevor du es erneut versuchst.</string>
+    <string name="agent_approvals_details">Details</string>
+    <string name="agent_approvals_lease_id">Freigabe-ID</string>
+    <string name="agent_approvals_plan_hash">Plan-Hash</string>
+    <string name="agent_approvals_unverified">Vom Agenten geschrieben, nicht geprüft</string>
+    <string name="agent_approvals_risk_r1">Geringes Risiko</string>
+    <string name="agent_approvals_risk_r2">Mittleres Risiko</string>
+    <string name="agent_approvals_risk_r3">Hohes Risiko</string>
+    <string name="agent_approvals_risk_r4">Kritisches Risiko</string>
+    <string name="agent_approvals_time_left">Noch %1$s</string>
+    <string name="agent_approvals_only_bot">Nur für %1$s</string>
+    <string name="agent_approvals_since">Erlaubt seit %1$s</string>
+    <string name="agent_approvals_status_accepted">Angenommen</string>
+    <string name="agent_approvals_status_rejected">Abgelehnt</string>
+    <string name="agent_approvals_status_unknown">Ergebnis unbekannt</string>
+    <string name="agent_approvals_status_undone">Rückgängig gemacht</string>
+    <string name="agent_approvals_unknown_hint">%1$s hat das Ergebnis nicht bestätigt. Prüfe es dort, bevor du es erneut versuchst.</string>
+    <string name="agent_approvals_show_all">Alle %1$d anzeigen</string>
+    <string name="agent_approvals_target_label">Ziel</string>
+    <string name="agent_approvals_scope_label">Bereich</string>
+    <string name="agent_approvals_origin_label">Origin</string>
+    <string name="agent_approvals_lease_duration_label">Gültigkeitsdauer</string>
+</resources>

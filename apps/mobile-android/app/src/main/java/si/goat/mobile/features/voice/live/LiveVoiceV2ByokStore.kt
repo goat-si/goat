@@ -203,25 +203,24 @@ class LiveVoiceV2ByokStore(
 
     fun removeLocalKey(provider: LiveVoiceByokProvider): Boolean = synchronized(lock) {
         val removed = secretStore.remove(keySlot(provider))
-        _state.update { current ->
-            current.copy(
-                configuredLocalProviders = current.configuredLocalProviders - provider,
-                maskedHints = current.maskedHints - provider,
-            )
-        }
+        if (removed || isGone(provider)) forgetLocked(provider)
         removed
     }
 
     fun clearAllLocalKeys() {
         synchronized(lock) {
-            LiveVoiceByokProvider.entries.forEach { secretStore.remove(keySlot(it)) }
-            _state.update { current ->
-                current.copy(
-                    configuredLocalProviders = emptySet(),
-                    maskedHints = emptyMap(),
-                )
-            }
+            LiveVoiceByokProvider.entries.forEach { if (secretStore.remove(keySlot(it)) || isGone(it)) forgetLocked(it) }
         }
+    }
+
+    /** A key that the store did not let go of stays on the page. */
+    private fun isGone(provider: LiveVoiceByokProvider): Boolean = runCatching { !secretStore.contains(keySlot(provider)) }.getOrDefault(false)
+
+    private fun forgetLocked(provider: LiveVoiceByokProvider) = _state.update { current ->
+        current.copy(
+            configuredLocalProviders = current.configuredLocalProviders - provider,
+            maskedHints = current.maskedHints - provider,
+        )
     }
 
     /**

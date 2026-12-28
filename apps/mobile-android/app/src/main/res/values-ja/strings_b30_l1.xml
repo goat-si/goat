@@ -87,5 +87,8 @@
         <item>モデル検索をクリア</item>
         <item>モデルを絞り込む</item>
         <item>実行 {0} がエンジンに届いていない可能性があります。再送信するか破棄してください。</item>
+        <item>{0}モデルソース</item>
+        <item>{0}のソース: {1}</item>
+        <item>残り{0}%</item>
     </string-array>
 </resources>

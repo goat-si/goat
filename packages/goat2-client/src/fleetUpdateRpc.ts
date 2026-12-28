@@ -4,6 +4,7 @@
 // (Part 3 slice 5C).
 import type { CommandError } from "@goat2/contracts-rs";
 import type { OpenCodexSyncResult } from "./openCodexSyncRpc.ts";
+import { knownProviderDisplayLabel } from "./providerManifest.ts";
 
 export * from "./openCodexSyncRpc.ts";
 
@@ -40,8 +41,14 @@ export type FleetRuntimeKind =
   | "claude"
   | "codex"
   | "antigravity"
+  | "aside"
+  | "grok"
   | "opencode"
   | "pi"
+  | "omo"
+  | "mhc"
+  | "muse"
+  | "fx"
   | "opencodex";
 
 export type FleetRuntimeUpdateStatus = "update_available" | "up_to_date" | "error";
@@ -236,8 +243,8 @@ function defaultRuntimeLabel(runtime: string): string {
   const lower = runtime.toLowerCase();
   if (lower === "opencodex") return "OpenCodex";
   if (lower === "opencodex-desktop") return "OpenCodex Desktop";
-  if (lower === "opencode") return "OpenCode";
-  if (lower === "pi") return "Pi";
+  const providerLabel = knownProviderDisplayLabel(runtime);
+  if (providerLabel !== null) return providerLabel;
   if (runtime.length === 0) return runtime;
   return `${runtime.slice(0, 1).toUpperCase()}${runtime.slice(1)}`;
 }

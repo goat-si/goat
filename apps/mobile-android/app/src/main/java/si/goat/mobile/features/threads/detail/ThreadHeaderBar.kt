@@ -100,6 +100,7 @@ fun ThreadHeaderBar(
     menuItems: List<ThreadActionsMenuItem>,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    autoReviewActive: Boolean = false,
     windowInsets: WindowInsets = WindowInsets.statusBars,
 ) {
     val colors = GoatTheme.colors
@@ -152,6 +153,7 @@ fun ThreadHeaderBar(
                 subtitle = subtitle,
                 // Title and project fit above each other in the same bar. Side by side they cut each other short, so that is for large text only.
                 compact = compact && fontScale > STACKED_TITLE_MAX_FONT_SCALE,
+                autoReviewActive = autoReviewActive,
                 modifier = Modifier
                     .weight(1f)
                     .padding(
@@ -266,21 +268,33 @@ private fun ThreadHeaderTitleBlock(
     title: String,
     subtitle: String?,
     compact: Boolean,
+    autoReviewActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val cleanSubtitle = subtitle?.takeIf { it.isNotBlank() }
     when {
-        cleanSubtitle == null -> GoatHeaderTitle(text = title, modifier = modifier)
+        cleanSubtitle == null && !autoReviewActive -> GoatHeaderTitle(text = title, modifier = modifier)
+        cleanSubtitle == null -> Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            GoatHeaderTitle(text = title, modifier = Modifier.weight(1f, fill = false))
+            ThreadAutoReviewBadge(active = true, colors = colors)
+        }
         compact -> Row(
             modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             GoatHeaderTitle(
                 text = title,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            if (autoReviewActive) {
+                ThreadAutoReviewBadge(active = true, colors = colors)
+            }
             Text(
                 text = cleanSubtitle,
                 style = GoatType.Caption,
@@ -294,7 +308,15 @@ private fun ThreadHeaderTitleBlock(
             modifier = modifier,
             verticalArrangement = Arrangement.Center,
         ) {
-            GoatHeaderTitle(text = title)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GoatHeaderTitle(text = title, modifier = Modifier.weight(1f, fill = false))
+                if (autoReviewActive) {
+                    ThreadAutoReviewBadge(active = true, colors = colors)
+                }
+            }
             Text(
                 text = cleanSubtitle,
                 style = GoatType.Caption,

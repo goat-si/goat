@@ -59,6 +59,16 @@ fn session_window_script(version: &str, log: &std::path::Path, first: &str) -> S
         .replacen("ACTIVE_CONN = [None]", "ACTIVE_CONN = [None]\nSNAPS = {}", 1)
 }
 
+/// [session_window_script] of a 0.80.0 driver that lists get_window_state's include_ocr or does not, on every OS. The
+/// shared fake lists it by OS.
+#[cfg(unix)]
+fn ocr_window_script(log: &std::path::Path, first: &str, lists_include_ocr: bool) -> String {
+    const BY_OS: &str = r#"if sys.platform != "linux":"#;
+    let script = session_window_script("0.80.0", log, first);
+    assert_eq!(script.matches(BY_OS).count(), 2, "the daemon's and the stdio driver's tool list");
+    script.replace(BY_OS, if lists_include_ocr { "if True:" } else { "if False:" })
+}
+
 /// [SESSION_WINDOW] behind the released 0.87.0's own checks.
 #[cfg(target_os = "linux")]
 fn strict_087_script(version: &str, log: &std::path::Path, reloads: bool) -> String {
@@ -140,6 +150,28 @@ impl ContractRig {
             .await
             .unwrap_or_else(|e| panic!("bind: {e:?}\n{}", std::fs::read_to_string(&log).unwrap_or_default()));
         Self { dir, engine }
+    }
+
+    /// A rig on [ocr_window_script] whose tool list the engine has read. A list it could not read in time refuses a wait
+    /// the same way as one without include_ocr.
+    async fn start_with_ocr_listing(first: &str, lists_include_ocr: bool) -> Self {
+        use crate::cua::driver::ToolParamSupport;
+        let rig = Self::start("0.80.0", |log| ocr_window_script(log, first, lists_include_ocr)).await;
+        let expected = if lists_include_ocr { ToolParamSupport::Supported } else { ToolParamSupport::Unsupported };
+        let started = tokio::time::Instant::now();
+        loop {
+            let listed = {
+                let inner = rig.engine.inner.lock().await;
+                let driver = inner.driver.as_ref().expect("the bind started the driver");
+                driver.tool_param_support("get_window_state", "include_ocr").await
+            };
+            if listed == expected {
+                return rig;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "include_ocr is {listed:?}: {:#?}", rig.events());
+            // discipline-allow: test-fixed-sleep the poll interval of a bounded wait for the driver's tool list
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn call(&self, method: AppMethod, args: Value) -> AppReply {
@@ -360,7 +392,7 @@ async fn foreground_set_value_goes_only_to_a_driver_that_lists_delivery_mode() {
 #[cfg(unix)]
 #[tokio::test]
 async fn with_screen_capture_off_a_wait_reads_only_through_a_driver_without_ocr() {
-    let rig = ContractRig::start("0.80.0", |log| session_window_script("0.80.0", log, "")).await;
+    let rig = ContractRig::start_with_ocr_listing("", false).await;
     let (_settings, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
         enable_computer_screen_capture: false,
         ..goat2_contracts::HostSettings::default()
@@ -381,11 +413,31 @@ async fn with_screen_capture_off_a_wait_reads_only_through_a_driver_without_ocr(
     assert_eq!(listed.value["met"], true, "{}", listed.value);
 }
 
+/// With screen capture off, a wait still reads the window through a driver that lists include_ocr, and every read turns
+/// OCR off.
+#[cfg(unix)]
+#[tokio::test]
+async fn with_screen_capture_off_a_wait_turns_ocr_off_in_a_driver_that_lists_it() {
+    let rig = ContractRig::start_with_ocr_listing("", true).await;
+    let (_settings, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings {
+        enable_computer_screen_capture: false,
+        ..goat2_contracts::HostSettings::default()
+    });
+    rig.engine.attach_settings(rx);
+    let before = rig.sent("get_window_state").len();
+    let found = rig.call(AppMethod::WaitFor, json!({"name": "go", "timeoutMs": 2000})).await;
+    assert_eq!(found.value["met"], true, "{}", found.value);
+    let sent = rig.sent("get_window_state");
+    let reads = &sent[before..];
+    assert!(!reads.is_empty(), "the wait did not read the window");
+    assert!(reads.iter().all(|a| a["include_ocr"] == json!(false)), "{reads:?}");
+}
+
 /// Turning screen capture off while a wait is polling ends it before its next read.
 #[cfg(unix)]
 #[tokio::test]
 async fn screen_capture_turned_off_during_a_wait_stops_its_reads() {
-    let rig = ContractRig::start("0.80.0", |log| session_window_script("0.80.0", log, "")).await;
+    let rig = ContractRig::start_with_ocr_listing("", false).await;
     let (settings, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
     rig.engine.attach_settings(rx);
     let before = rig.sent("get_window_state").len();
@@ -420,7 +472,7 @@ const SESSION_ENDS_IN_A_WAIT: &str = r#"
 #[cfg(unix)]
 #[tokio::test]
 async fn screen_capture_turned_off_while_a_session_restarts_stops_the_second_read() {
-    let rig = ContractRig::start("0.80.0", |log| session_window_script("0.80.0", log, SESSION_ENDS_IN_A_WAIT)).await;
+    let rig = ContractRig::start_with_ocr_listing(SESSION_ENDS_IN_A_WAIT, false).await;
     let (settings, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
     rig.engine.attach_settings(rx);
     let before = rig.sent("get_window_state").len();

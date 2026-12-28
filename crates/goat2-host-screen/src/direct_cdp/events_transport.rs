@@ -57,11 +57,7 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
             };
             super::handle_with_target(
                 browser,
-                CdpEvent {
-                    session_id: resolved_session,
-                    method,
-                    params,
-                },
+                CdpEvent::new(resolved_session, method, params),
                 Some(&target),
             );
         }

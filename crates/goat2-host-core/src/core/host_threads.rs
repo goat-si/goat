@@ -2,6 +2,7 @@
 //! deletes, held queues and provider readiness; moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Host {
     #[cfg(any(test, feature = "test-support"))]

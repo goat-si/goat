@@ -1,5 +1,6 @@
 //! Signals that release waits when a person queues a new bot input.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::HashMap;
 use std::sync::{
     Arc,

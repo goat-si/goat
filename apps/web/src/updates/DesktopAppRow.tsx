@@ -231,7 +231,7 @@ export function DesktopAppRow({
   const currentVersion = state?.currentVersion ?? item.currentVersion;
   const versions = formatVersionDelta(currentVersion, view.targetVersion);
   const kindLabel = t("fleetUpdates.dialog.appSubtitle");
-  const manualDownload = view.manualDownload;
+  const manualDownload = view.manualDownload ?? (desktop?.summary.failureNotice ? desktop.summary.manualDownload : null) ?? null;
   const run = (kind: RowAction) => {
     if (!desktop || restartingPending) return;
     if (state?.status === "unlinked_bundle_restart_required") {

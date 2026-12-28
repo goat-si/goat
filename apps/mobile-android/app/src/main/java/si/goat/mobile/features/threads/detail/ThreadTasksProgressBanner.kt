@@ -55,9 +55,9 @@ internal data class ThreadTaskList(val itemId: String, val runId: String?, val s
             val steps = (0 until raw.length()).mapNotNull { index ->
                 val step = raw.optJSONObject(index) ?: return@mapNotNull null
                 val text = step.optString("text").trim().ifEmpty { return@mapNotNull null }
-                val status = when (step.optString("status")) {
-                    "completed" -> ThreadTaskStatus.COMPLETED
-                    "running" -> ThreadTaskStatus.RUNNING
+                val status = when (step.optString("status").trim().lowercase(java.util.Locale.ROOT)) {
+                    "completed", "done" -> ThreadTaskStatus.COMPLETED
+                    "running", "in_progress", "inprogress" -> ThreadTaskStatus.RUNNING
                     else -> ThreadTaskStatus.PENDING
                 }
                 ThreadTaskStep(step.optString("id").ifBlank { "$text:$index" }, text, status)

@@ -96,7 +96,7 @@ class Wave12FSettingsSuiteTest {
         )
         assertEquals(listOf("Account", "Paired hosts", "Notifications"), labels(sections, SettingsHubSection.CONNECTIONS))
         assertEquals(listOf("Appearance", "Keyboard", "Language", "Microphone"), labels(sections, SettingsHubSection.INTERFACE))
-        assertEquals(listOf("Decision inbox"), labels(sections, SettingsHubSection.AUTOMATIONS))
+        assertEquals(listOf("Agent approvals", "Decision inbox"), labels(sections, SettingsHubSection.AUTOMATIONS))
         assertEquals(
             listOf("Project grouping", "Thread behavior", "Follow-ups", "Archived threads"),
             labels(sections, SettingsHubSection.PROJECTS_AND_THREADS),
@@ -169,7 +169,7 @@ class Wave12FSettingsSuiteTest {
         val withBot = SettingsSurface.resolve(listOf(home), SettingsScope())
         assertTrue(withBot.goatBotHomeSupported)
         assertEquals(
-            listOf("GOAT Bot", "Channels", "Connectors", "Decision inbox"),
+            listOf("GOAT Bot", "Channels", "Connectors", "Agent approvals", "Decision inbox"),
             labels(SettingsHub.build(withBot, SettingsHubInputs()), SettingsHubSection.AUTOMATIONS),
         )
         val legacy = SettingsSurface.resolve(listOf(home), SettingsScope(), legacyPrimarySelection = true)

@@ -5,6 +5,7 @@
 use super::*;
 use crate::core::actor::board_wake;
 use goat2_host_mcp::launch_lines::{pause_until, read_missed};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::thread_rules::ChildResult;
 
 pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {

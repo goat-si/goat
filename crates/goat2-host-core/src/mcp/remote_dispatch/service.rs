@@ -11,6 +11,12 @@ impl RemoteDispatchService {
         let _ = self.workspace_data.set(holds);
     }
 
+    /// The answer to that question, as a peer client gets it.
+    #[cfg(test)]
+    pub(crate) fn keeps_text_here(&self, thread: &ThreadId) -> bool {
+        self.workspace_data.get().is_none_or(|holds| holds(thread))
+    }
+
     pub fn open(data_dir: Option<&Path>, default_dialer: Option<Arc<dyn PeerDialer>>) -> Arc<Self> {
         let state_path = data_dir.map(|d| d.join("remote-dispatch").join("state.json"));
         // An unparsable file is moved aside (state.json.unreadable-<unix secs>) so nothing is lost and the next

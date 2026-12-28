@@ -59,6 +59,7 @@ import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
 import si.goat.mobile.designsystem.components.GoatIconButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.GuardedClipboard
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -571,12 +572,14 @@ internal fun ArtifactSourceText(
                 textAlign = TextAlign.End,
                 modifier = Modifier.clearAndSetSemantics {},
             )
-            SelectionContainer {
-                Text(
-                    text = highlightedText,
-                    style = GoatTokens.MonoStyle,
-                    color = colors.foreground,
-                )
+            GuardedClipboard {
+                SelectionContainer {
+                    Text(
+                        text = highlightedText,
+                        style = GoatTokens.MonoStyle,
+                        color = colors.foreground,
+                    )
+                }
             }
         }
     }

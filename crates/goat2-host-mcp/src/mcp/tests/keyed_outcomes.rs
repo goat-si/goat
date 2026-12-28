@@ -424,6 +424,11 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Conflict, "partly_moved", true),
             Settle::Release,
         ),
+        // control.run lost an approval before its first step: the same key runs once a person approved again.
+        (
+            err(ErrorCode::Conflict, "approval_ended", true),
+            Settle::Release,
+        ),
         // Unknown reasons: the code alone proves nothing ran for no failure, whatever retryable says.
         (
             err(ErrorCode::Internal, "append_failed", false),

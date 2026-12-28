@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -194,7 +194,7 @@ internal fun EnvironmentComputerUseSection(viewModel: ComputerUseReadinessViewMo
             summary?.let { Text(stringResource(it), style = GoatType.Body, color = colors.foreground) }
             if (readiness != null) {
                 readiness.nextStep?.let {
-                    SelectionContainer { Text(it, style = GoatType.Caption, color = colors.foregroundMuted) }
+                    GoatSelectionContainer { Text(it, style = GoatType.Caption, color = colors.foregroundMuted) }
                 }
                 readiness.checks.forEach { check ->
                     ComputerUseCheckRow(stringResource(check.label), stringResource(check.status.label))

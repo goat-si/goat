@@ -275,7 +275,7 @@ internal fun parseDirectoryBrowse(raw: String, asked: String): HostDirectoryBrow
         ?: root
     val currentDir = payload.optString("parentPath", asked).trim().ifEmpty { asked }
     val arr = payload.optJSONArray("entries")
-    val entries = buildList(arr?.length() ?: 0) {
+    val entries = buildList<HostDirectoryEntry>(arr?.length() ?: 0) {
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val entry = arr.optJSONObject(i)
@@ -294,7 +294,7 @@ internal fun parseDirectoryBrowse(raw: String, asked: String): HostDirectoryBrow
                 }
             }
         }
-    }
+    }.distinctBy { it.fullPath }
     return HostDirectoryBrowseResult(currentDir = currentDir, entries = entries, truncated = payload.optBoolean("truncated", false))
 }
 

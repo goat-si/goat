@@ -109,6 +109,28 @@ impl ReceiptLang {
         }]
     }
 
+    /// The line of a run GOAT's permissions stopped. It has to make sense to someone who reads it
+    /// long after a routine ran.
+    pub fn policy_stop(self) -> &'static str {
+        match self {
+            Self::En => {
+                "GOAT refused several actions in this run because this bot isn't allowed to do them. The same request will be refused every time. To allow it, change what this bot may do in GOAT, then start the run once more."
+            }
+            Self::Ko => {
+                "이 봇에 허용되지 않은 작업이라 GOAT이 이번 실행에서 여러 번 거절했어요. 같은 요청은 몇 번을 해도 거절돼요. 허용하려면 GOAT에서 이 봇의 권한을 바꾼 뒤 새로 실행해 주세요."
+            }
+            Self::Ja => {
+                "このボットに許可されていない操作のため、GOAT がこの実行で複数回拒否しました。同じ依頼は何度でも拒否されます。許可するには、GOAT でこのボットの権限を変更してから実行し直してください。"
+            }
+            Self::Zh => {
+                "此机器人没有相应权限，GOAT 在这次运行中多次拒绝了它的操作。同样的请求每次都会被拒绝。如需允许，请先在 GOAT 中更改此机器人的权限，然后重新运行。"
+            }
+            Self::Ru => {
+                "GOAT несколько раз отклонил действия в этом запуске: у этого бота нет на них прав. Такой же запрос будет отклонён каждый раз. Чтобы разрешить, измените права бота в GOAT и запустите заново."
+            }
+        }
+    }
+
     /// [super::guards::SESSION_NO_REPLY]: a completed run that wrote no reply and handed no work on.
     pub fn session_no_reply(self) -> &'static str {
         match self {

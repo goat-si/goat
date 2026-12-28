@@ -452,7 +452,7 @@ async fn look(host: &Host, thread: &ThreadId, last: &mut LastLook) -> Look {
 }
 
 /// The person's language on `thread`: that of their last message; None when they wrote none.
-fn person_lang(host: &Host, thread: &ThreadId) -> Option<ReceiptLang> {
+pub(super) fn person_lang(host: &Host, thread: &ThreadId) -> Option<ReceiptLang> {
     let lines = host.store().read_after(thread, 0).ok()?;
     lines.iter().rev().find_map(|line| match &line.event {
         LogEvent::InputAccepted(input)
@@ -506,7 +506,7 @@ async fn send_wake(host: &Host, thread: &ThreadId, inputs: &[InputId], work_left
         return;
     }
     let key = format!("{HELD_WAKE_KEY}{}", crate::util::new_id("w"));
-    let results = with_held(host, |b| {
+    let mut results = with_held(host, |b| {
         b.wake(inputs, &key, now_ms());
         let woken: Vec<HeldResult> = (b.on(thread))
             .filter(|h| inputs.contains(&h.input_id))
@@ -517,6 +517,10 @@ async fn send_wake(host: &Host, thread: &ThreadId, inputs: &[InputId], work_left
     // An answer may have settled them since the look.
     if results.is_empty() {
         return;
+    }
+    // The titles stand in the host's own words, outside any boundary.
+    for h in &mut results {
+        h.title = super::super::report_boundary::defang(&h.title);
     }
     let recaps: Vec<String> = results
         .iter()

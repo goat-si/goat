@@ -583,11 +583,8 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "pinentry-tty",
 ];
 
-fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
-    let lower = id.trim().to_lowercase();
-    if crate::cua::desktop::webapp_shim::is_shim(&lower) {
-        return true;
-    }
+/// The file name of a lowercase executable path.
+fn executable_basename(lower: &str) -> &str {
     let raw_basename = lower
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -595,11 +592,19 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         .unwrap_or("");
     // Defense-in-depth on Windows: strip NTFS alternate data stream (`:stream`) and trailing
     // dots/spaces that Win32 resolves to the same executable (`taskmgr.exe::$DATA`, `regedit.exe.`).
-    let basename = raw_basename
+    raw_basename
         .split(':')
         .next()
         .unwrap_or(raw_basename)
-        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
+    let lower = id.trim().to_lowercase();
+    if crate::cua::desktop::webapp_shim::is_shim(&lower) {
+        return true;
+    }
+    let basename = executable_basename(&lower);
     if host.contains(&app_key(id))
         || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
         || GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
@@ -652,6 +657,17 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
                     .is_some_and(char::is_alphanumeric)
         })
     })
+}
+/// Whether app is a GOAT desktop app, the kind with windows a person works in. The driver, the helper,
+/// the host and Pen are excluded as well but have no such window.
+pub fn is_goat_window_app(app: &str) -> bool {
+    let lower = app.trim().to_lowercase();
+    let basename = executable_basename(&lower);
+    (GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
+        && lower.starts_with("si.goat.")
+        && !lower.ends_with(".computer-use"))
+        || (GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
+            && (basename.starts_with("goat 2") || basename.starts_with("goat2-desktop")))
 }
 pub fn is_excluded_application(app: &str) -> bool {
     excluded(&ListedApp::default(), app, &HashSet::new(), false)

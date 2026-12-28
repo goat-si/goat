@@ -30,7 +30,7 @@ pub(super) async fn sync_linked(host: &Host, threads: &[ThreadId]) -> Vec<(Threa
         stream::iter(syncable.into_iter().map(|card| {
             let host = host.clone();
             async move {
-                let cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+                let cwd = goat2_host_worktree::thread_cwd::resolve_thread_cwd_in_background(&card)
                     .await
                     .ok()
                     .map(PathBuf::from);
@@ -44,7 +44,7 @@ pub(super) async fn sync_linked(host: &Host, threads: &[ThreadId]) -> Vec<(Threa
                     } else {
                         entry.cwd
                     };
-                    let fetch_cwd = host.forge().credential_context_cwd(&stored).await;
+                    let fetch_cwd = host.forge().background_context_cwd(&stored).await;
                     linked.push((fetch_cwd, entry.summary));
                 }
                 (card, linked)

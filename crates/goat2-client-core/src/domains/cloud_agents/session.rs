@@ -1,8 +1,8 @@
 //! The list and the page of sessions.
 
 use goat2_contracts::{
-    CloudAgentLifecycle, CloudAgentProviderOverview, CloudAgentResourceSample,
-    CloudAgentSessionState,
+    CloudAgentDiffStats, CloudAgentLifecycle, CloudAgentProviderOverview, CloudAgentResourceSample,
+    CloudAgentSessionState, CloudAgentTimelineEntry, CloudAgentTimelineMode,
 };
 use serde::Serialize;
 
@@ -27,6 +27,9 @@ pub struct CloudSessionView {
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The message is GOAT's own note, so it is not shown as the agent's words.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub message_is_note: bool,
     pub badge: CloudBadge,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<CloudSessionNotice>,
@@ -41,7 +44,24 @@ pub struct CloudSessionView {
     pub max_cost_cents: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<CloudAgentResourceSample>,
+    /// The model and effort the start named. Absent: the provider's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_stats: Option<CloudAgentDiffStats>,
+    /// How much of the conversation the machine gets. Absent: an older machine does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<CloudAgentTimelineMode>,
+    /// The conversation, oldest first. Only the answer about one session has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<CloudAgentTimelineEntry>>,
     pub actions: Vec<CloudActionView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_prompt_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -103,6 +123,7 @@ fn view(
         repository: state.repository.clone(),
         branch: state.branch.clone(),
         message: state.message.clone(),
+        message_is_note: state.message_is_note == Some(true),
         badge: badge(&state.lifecycle),
         notice: actions::notice(state, can),
         url: page(state.url.as_deref()),
@@ -111,7 +132,14 @@ fn view(
         spent_cents: state.spent_cents,
         max_cost_cents: state.max_cost_cents,
         resources: state.resources.clone(),
+        model: state.model.clone(),
+        effort: state.effort.clone(),
+        diff_stats: state.diff_stats.clone(),
+        conversation: can.and_then(|can| can.timeline.clone()),
+        timeline: None,
         actions: actions::actions(state, can),
+        last_prompt_at: state.last_prompt_at.clone(),
+        completed_at: state.completed_at.clone(),
         created_at: state.created_at.clone(),
         updated_at: state.updated_at.clone(),
     }

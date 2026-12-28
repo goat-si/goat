@@ -5,6 +5,7 @@
 //!    dynamic/vault secret redaction (`redact_dynamic` closure backed by host `ApprovalValues`),
 //!    caller-supplied secret needles (`ui_token`, etc.), case-insensitive OS home paths
 //!    (`/Users/`, `/home/`, `/root/`, `C:\Users\`, percent-encoded `%2FUsers%2F` / `%2Fhome%2F`),
+//!    device, network, chat and person ids (numbered markers that go on from those of the report),
 //!    and non-HTTP credential URLs (`ws://`, `wss://`, `postgres://`, `redis://`, `amqp://`,
 //!    `mongodb://`).
 //! 2. An autonomy diagnostic summary (`BotAutonomyDiagnostics`: Pool graduation/concurrency
@@ -17,9 +18,15 @@
 //! 4. Deterministic deflated `.zip` packaging with per-entry SHA-256 checksums and a hard
 //!    archive byte ceiling (`MAX_SUPPORT_SHARE_ZIP_BYTES`).
 
+use std::cell::RefCell;
 use std::io::Write as _;
 
+use goat2_secret_redaction::identifiers::singular;
+use goat2_secret_redaction::{
+    Pseudonyms, redact_exact_needles, redact_live_values, redact_text, replacement,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
@@ -176,59 +183,142 @@ pub fn support_share_zip_file_name(report_id: &str) -> String {
     format!("goat-support-share-{id}.zip")
 }
 
-/// Applies extended Support Share scrubbing (dynamic secrets, exact forbidden needles, static
-/// secret redaction, case-insensitive OS home paths, percent-encoded paths, and non-HTTP
-/// credential URLs) twice for idempotence.
-pub fn scrub_support_share_text(
-    input: &str,
-    forbidden_needles: &[String],
-    redact_dynamic: &impl Fn(&str) -> String,
-) -> String {
-    let pass = |text: &str| -> String {
-        let mut s = redact_dynamic(text);
-        s = scrub_non_http_cred_urls(&s);
-        s = scrub_extended_home_paths(&s);
-        let needles: Vec<&str> = forbidden_needles
-            .iter()
-            .map(String::as_str)
-            .filter(|n| !n.is_empty())
-            .collect();
-        if !needles.is_empty() {
-            s = goat2_secret_redaction::redact_exact_needles(&s, &needles, "[REDACTED]");
-        }
-        goat2_secret_redaction::redact_diagnostic(&s)
-    };
-    let p1 = pass(input);
-    pass(&p1)
+/// Cleans the texts of one share and checks them at the end.
+struct ShareScrubber<'a, F: Fn(&str) -> String> {
+    needles: Vec<&'a str>,
+    redact_dynamic: &'a F,
+    /// One numbering for the share, which goes on where the report stopped.
+    identifiers: RefCell<Pseudonyms>,
 }
 
-fn scrub_support_share_json(
-    value: serde_json::Value,
-    forbidden_needles: &[String],
-    redact_dynamic: &impl Fn(&str) -> String,
-) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(s) => serde_json::Value::String(scrub_support_share_text(
-            &s,
-            forbidden_needles,
+impl<'a, F: Fn(&str) -> String> ShareScrubber<'a, F> {
+    fn new(forbidden_needles: &'a [String], redact_dynamic: &'a F) -> Self {
+        let needles = forbidden_needles.iter().map(String::as_str);
+        Self {
+            needles: needles.filter(|n| !n.is_empty()).collect(),
             redact_dynamic,
-        )),
-        serde_json::Value::Array(arr) => serde_json::Value::Array(
-            arr.into_iter()
-                .map(|v| scrub_support_share_json(v, forbidden_needles, redact_dynamic))
-                .collect(),
-        ),
-        serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.into_iter()
-                .map(|(k, v)| {
-                    (
-                        scrub_support_share_text(&k, forbidden_needles, redact_dynamic),
-                        scrub_support_share_json(v, forbidden_needles, redact_dynamic),
-                    )
-                })
-                .collect(),
-        ),
-        other => other,
+            identifiers: RefCell::default(),
+        }
+    }
+
+    /// Reads the whole report first, so an id has one marker in it and no new id gets a number that is taken.
+    fn learn(&self, report: &ProblemReportBundle) -> Result<(), SupportShareError> {
+        let report = serde_json::to_value(report)
+            .map_err(|e| SupportShareError::ArchiveWriteFailed(e.to_string()))?;
+        let mut identifiers = self.identifiers.borrow_mut();
+        identifiers.reserve(&report.to_string());
+        identifiers.learn_json(&report);
+        Ok(())
+    }
+
+    /// What this host knows to be secret or private: dynamic secrets, credentials in URLs, home paths and exact needles.
+    fn scrub_known(&self, input: &str) -> String {
+        let mut text = (self.redact_dynamic)(input);
+        text = scrub_non_http_cred_urls(&text);
+        text = scrub_extended_home_paths(&text);
+        text = redact_exact_needles(&text, &self.needles, replacement());
+        redact_live_values(&text, replacement())
+    }
+
+    /// Twice for idempotence, then the ids. The secret rules go first, because an id can be a part of a key.
+    fn scrub_text(&self, input: &str) -> String {
+        let mut identifiers = self.identifiers.borrow_mut();
+        let once = identifiers.redact_diagnostic(&self.scrub_known(input));
+        let twice = identifiers.redact_diagnostic(&self.scrub_known(&once));
+        identifiers.scrub(&twice)
+    }
+
+    /// Whether a field holds a commit id or a version in which nothing known to be private is left.
+    fn keeps(&self, name: &str, text: &str) -> bool {
+        self.scrub_known(text) == text && self.identifiers.borrow_mut().keeps(name, text)
+    }
+
+    /// The value of a field of this name. The name is empty where there is none.
+    fn scrub_json(&self, name: &str, value: Value) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.scrub_json(singular(name), item))
+                    .collect(),
+            ),
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| (self.scrub_text(&key), self.scrub_json(&key, value)))
+                    .collect(),
+            ),
+            Value::String(text) if self.keeps(name, &text) => Value::String(text),
+            value => {
+                let marker = self.identifiers.borrow_mut().scrub_field(name, &value);
+                match (marker, value) {
+                    (Some(marker), _) => Value::String(marker),
+                    (None, Value::String(text)) => Value::String(self.scrub_text(&text)),
+                    (None, other) => other,
+                }
+            }
+        }
+    }
+
+    /// Whether nothing known to be secret or private is left. A commit id and a version have to pass this too.
+    fn is_clear_of_known(&self, text: &str) -> bool {
+        if redact_text(text) != text || (self.redact_dynamic)(text) != text {
+            return false;
+        }
+        if self.needles.iter().any(|needle| text.contains(needle)) {
+            return false;
+        }
+        let lower = text.to_ascii_lowercase();
+        const FORBIDDEN_SIGNATURES: &[&str] = &[
+            "-----begin rsa private key-----",
+            "-----begin openssh private key-----",
+            "-----begin ec private key-----",
+            "-----begin private key-----",
+            "bearer eyj",
+            "/users/",
+            "/home/",
+            "/root/",
+            "c:\\users\\",
+            "c:\\\\users\\\\",
+            "%2fusers%2f",
+            "%2fhome%2f",
+            "%2froot%2f",
+        ];
+        !FORBIDDEN_SIGNATURES.iter().any(|sig| lower.contains(sig))
+            && !contains_non_http_cred_url(&lower)
+    }
+
+    fn is_clean_text(&self, text: &str, strict_diagnostic: bool) -> bool {
+        let mut identifiers = self.identifiers.borrow_mut();
+        (!strict_diagnostic || identifiers.redact_diagnostic(text) == text)
+            && identifiers.scrub(text) == text
+            && self.is_clear_of_known(text)
+    }
+
+    fn is_clean_json(&self, name: &str, value: &Value, is_manifest: bool) -> bool {
+        match value {
+            Value::Array(items) => items
+                .iter()
+                .all(|item| self.is_clean_json(singular(name), item, is_manifest)),
+            Value::Object(map) => map.iter().all(|(key, value)| {
+                self.is_clean_text(key, false) && self.is_clean_json(key, value, is_manifest)
+            }),
+            _ if self
+                .identifiers
+                .borrow_mut()
+                .scrub_field(name, value)
+                .is_some() =>
+            {
+                false
+            }
+            Value::String(text) if self.keeps(name, text) => self.is_clear_of_known(text),
+            Value::String(text) => {
+                // The header line of the Markdown ("(secrets: N, ...)") and the digests of the archive's own files would
+                // trip the rules for bare hex and free text.
+                let own = matches!(name, "markdownSummary" | "sha256");
+                self.is_clean_text(text, !is_manifest && !own)
+            }
+            _ => true,
+        }
     }
 }
 
@@ -239,35 +329,31 @@ pub fn build_support_share(
     forbidden_needles: &[String],
     redact_dynamic: impl Fn(&str) -> String,
 ) -> Result<(SupportShareBundle, Vec<u8>), SupportShareError> {
-    // Pass 1 & 2: re-scrub every field of the report with dynamic secrets, ui_token, and extended rules.
-    report.summary = scrub_support_share_text(&report.summary, forbidden_needles, &redact_dynamic);
-    report.markdown_summary =
-        scrub_support_share_text(&report.markdown_summary, forbidden_needles, &redact_dynamic);
+    // Re-scrub every field of the report with dynamic secrets, ui_token, the extended rules and the ids.
+    let scrubber = ShareScrubber::new(forbidden_needles, &redact_dynamic);
+    scrubber.learn(&report)?;
+    report.summary = scrubber.scrub_text(&report.summary);
+    report.markdown_summary = scrubber.scrub_text(&report.markdown_summary);
     if let Some(diag) = report.diagnostics.take() {
-        report.diagnostics = Some(scrub_support_share_json(
-            diag,
-            forbidden_needles,
-            &redact_dynamic,
-        ));
+        report.diagnostics = Some(scrubber.scrub_json("", diag));
     }
-    if let Some(mut outline) = report.thread_outline.take() {
-        outline.thread_kind =
-            scrub_support_share_text(&outline.thread_kind, forbidden_needles, &redact_dynamic);
+    if let Some(outline) = &mut report.thread_outline {
+        outline.thread_kind = scrubber.scrub_text(&outline.thread_kind);
         for t in &mut outline.tool_outcomes {
-            t.tool = scrub_support_share_text(&t.tool, forbidden_needles, &redact_dynamic);
+            t.tool = scrubber.scrub_text(&t.tool);
         }
         for r in &mut outline.recent_stop_reasons {
-            *r = scrub_support_share_text(r, forbidden_needles, &redact_dynamic);
+            *r = scrubber.scrub_text(r);
         }
-        report.thread_outline = Some(outline);
     }
-    if let Some(mut transcript) = report.transcript.take() {
+    if let Some(transcript) = &mut report.transcript {
         for turn in &mut transcript.turns {
-            turn.text = scrub_support_share_text(&turn.text, forbidden_needles, &redact_dynamic);
+            turn.text = scrubber.scrub_text(&turn.text);
         }
         transcript.total_bytes = transcript.turns.iter().map(|t| t.text.len()).sum();
-        report.transcript = Some(transcript);
     }
+    report.redaction_summary.private_context += scrubber.identifiers.borrow().replaced();
+    report.redaction_summary.recompute_total();
 
     // Serialize all payload entries deterministically first so we can verify + digest every byte.
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -321,14 +407,9 @@ pub fn build_support_share(
             let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
                 return Err(SupportShareError::RedactionVerificationFailed);
             };
-            verify_json_no_residual_leaks(
-                &parsed,
-                name == "support-share.json",
-                forbidden_needles,
-                &redact_dynamic,
-            )
+            scrubber.is_clean_json("", &parsed, name == "support-share.json")
         } else {
-            verify_text_no_residual_leaks(text, false, forbidden_needles, &redact_dynamic)
+            scrubber.is_clean_text(text, false)
         };
         if !check_ok {
             return Err(SupportShareError::RedactionVerificationFailed);
@@ -358,86 +439,7 @@ pub fn verify_no_residual_leaks(
     forbidden_needles: &[String],
     redact_dynamic: &impl Fn(&str) -> String,
 ) -> bool {
-    verify_text_no_residual_leaks(text, true, forbidden_needles, redact_dynamic)
-}
-
-fn verify_json_no_residual_leaks(
-    value: &serde_json::Value,
-    is_manifest: bool,
-    forbidden_needles: &[String],
-    redact_dynamic: &impl Fn(&str) -> String,
-) -> bool {
-    match value {
-        serde_json::Value::String(s) => {
-            verify_text_no_residual_leaks(s, !is_manifest, forbidden_needles, redact_dynamic)
-        }
-        serde_json::Value::Array(arr) => arr.iter().all(|v| {
-            verify_json_no_residual_leaks(v, is_manifest, forbidden_needles, redact_dynamic)
-        }),
-        serde_json::Value::Object(map) => map.iter().all(|(k, v)| {
-            if !verify_text_no_residual_leaks(k, false, forbidden_needles, redact_dynamic) {
-                return false;
-            }
-            // `markdownSummary` carries the ProblemReport header line `(secrets: N, ...)`,
-            // and `sha256` carries deterministic archive file digests; verify those with
-            // `redact_text` + dynamic + needles + signatures rather than the bare-hex/free-text rule.
-            if matches!(k.as_str(), "markdownSummary" | "sha256")
-                && let serde_json::Value::String(s) = v
-            {
-                return verify_text_no_residual_leaks(s, false, forbidden_needles, redact_dynamic);
-            }
-            verify_json_no_residual_leaks(v, is_manifest, forbidden_needles, redact_dynamic)
-        }),
-        _ => true,
-    }
-}
-
-fn verify_text_no_residual_leaks(
-    text: &str,
-    strict_diagnostic: bool,
-    forbidden_needles: &[String],
-    redact_dynamic: &impl Fn(&str) -> String,
-) -> bool {
-    if strict_diagnostic && goat2_secret_redaction::redact_diagnostic(text) != text {
-        return false;
-    }
-    if goat2_secret_redaction::redact_text(text) != text {
-        return false;
-    }
-    if redact_dynamic(text) != text {
-        return false;
-    }
-    if goat2_secret_redaction::has_identifiers(text) {
-        return false;
-    }
-    for needle in forbidden_needles {
-        if !needle.is_empty() && text.contains(needle.as_str()) {
-            return false;
-        }
-    }
-    let lower = text.to_ascii_lowercase();
-    const FORBIDDEN_SIGNATURES: &[&str] = &[
-        "-----begin rsa private key-----",
-        "-----begin openssh private key-----",
-        "-----begin ec private key-----",
-        "-----begin private key-----",
-        "bearer eyj",
-        "/users/",
-        "/home/",
-        "/root/",
-        "c:\\users\\",
-        "c:\\\\users\\\\",
-        "%2fusers%2f",
-        "%2fhome%2f",
-        "%2froot%2f",
-    ];
-    if FORBIDDEN_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
-        return false;
-    }
-    if contains_non_http_cred_url(&lower) {
-        return false;
-    }
-    true
+    ShareScrubber::new(forbidden_needles, redact_dynamic).is_clean_text(text, true)
 }
 
 fn scrub_non_http_cred_urls(input: &str) -> String {

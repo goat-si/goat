@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use goat2_contracts::ThreadId;
+use goat2_host_connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
 use serde_json::{Map, Value, json};
 
 use super::google_ai_transfer::{TaintUnavailable, TransferRefusal, WorkspaceSet};
@@ -20,8 +21,18 @@ pub enum ResultReader<'a> {
 pub trait WorkspaceThreads {
     /// The connectors whose data a thread holds. None for an id that names no thread of this host.
     fn held(&self, id: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>>;
-    /// Asks whether the model the thread runs now may get this data, and marks the thread if so.
-    fn admit_running(&self, id: &ThreadId, incoming: &WorkspaceSet) -> Option<TransferRefusal>;
+    /// Whether the model the thread runs now may still get what the thread holds.
+    fn may_run(&self, id: &ThreadId, held: &WorkspaceSet) -> bool;
+    /// Asks whether the model the thread runs now may get this data of these chats, and marks the
+    /// thread if so.
+    fn admit_running(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        from: &[ThreadId],
+    ) -> Option<TransferRefusal>;
+    /// Whether the policy may stop what this thread holds, or what comes to it.
+    fn is_checked(&self, id: &ThreadId) -> bool;
 }
 
 /// Calls made to read what another thread said. Others answer with it only by the way, so they
@@ -167,17 +178,32 @@ pub fn screen_result(
     reader: ResultReader<'_>,
     path: &str,
     args: &Value,
+    value: Value,
+    members: &BTreeMap<String, ThreadId>,
+) -> Value {
+    screen(host, reader, path, args, value, members, None)
+}
+
+/// [screen_result]. still_allowed: whether the reader may get more of what it holds, once known.
+fn screen(
+    host: &dyn WorkspaceThreads,
+    reader: ResultReader<'_>,
+    path: &str,
+    args: &Value,
     mut value: Value,
     members: &BTreeMap<String, ThreadId>,
+    mut still_allowed: Option<bool>,
 ) -> Value {
     let held = match reader {
         ResultReader::Thread(id) => host.held(id).and_then(Result::ok).unwrap_or_default(),
         ResultReader::OtherMachine => WorkspaceSet::new(),
     };
-    let mut still_allowed = None;
     let mut seen = BTreeMap::<String, bool>::new();
     // None: could not be read, so it stays hidden whatever the reader may get.
     let mut incoming = Some(WorkspaceSet::new());
+    let mut hidden_threads = Vec::new();
+    // What the reader gets because it has such data already, and from whom.
+    let (mut passed, mut passed_threads) = (WorkspaceSet::new(), Vec::new());
     let mut is_hidden = |id: &str| {
         if let Some(known) = seen.get(id) {
             return *known;
@@ -188,24 +214,35 @@ pub fn screen_result(
             && match host.held(&thread) {
                 None => false,
                 Some(Ok(data)) if data.is_empty() => false,
+                // Text of a chat in full access may leave this machine.
+                Some(_)
+                    if matches!(reader, ResultReader::OtherMachine)
+                        && !host.is_checked(&thread) =>
+                {
+                    false
+                }
                 // The reader has such data already, but its account may no longer be allowed more.
                 Some(Ok(data))
                     if data.is_subset(&held)
                         && *still_allowed.get_or_insert_with(|| match reader {
-                            ResultReader::Thread(id) => host.admit_running(id, &held).is_none(),
+                            ResultReader::Thread(id) => host.may_run(id, &held),
                             ResultReader::OtherMachine => false,
                         }) =>
                 {
+                    passed.extend(data);
+                    passed_threads.push(thread);
                     false
                 }
                 Some(Ok(data)) => {
                     if let Some(incoming) = &mut incoming {
                         incoming.extend(data);
                     }
+                    hidden_threads.push(thread);
                     true
                 }
                 Some(Err(_)) => {
                     incoming = None;
+                    hidden_threads.push(thread);
                     true
                 }
             };
@@ -231,6 +268,13 @@ pub fn screen_result(
             hidden.insert(id.to_owned());
         }
     });
+    if let ResultReader::Thread(id) = reader
+        && !passed.is_empty()
+        && host.admit_running(id, &passed, &passed_threads).is_some()
+    {
+        // Refused since it was asked, or the arrival could not be written: nothing passes unseen.
+        return screen(host, reader, path, args, value, members, Some(false));
+    }
     if !about_hidden && hidden.is_empty() {
         return value;
     }
@@ -243,9 +287,20 @@ pub fn screen_result(
     if left == value {
         return value;
     }
+    if let ResultReader::Thread(id) = reader
+        && !host.is_checked(id)
+    {
+        // It gets everything, and its mark says so. What could not be read counts as every app.
+        let every = || WORKSPACE_CONNECTORS.map(str::to_owned).into();
+        let all = incoming.clone().unwrap_or_else(every);
+        // Refused only when the check was turned on meanwhile. Then the rules below hold.
+        if host.admit_running(id, &all, &hidden_threads).is_none() {
+            return value;
+        }
+    }
     let refusal = match (reader, incoming) {
         (ResultReader::Thread(id), Some(incoming)) if asks_for_content(path, args) => {
-            match host.admit_running(id, &incoming) {
+            match host.admit_running(id, &incoming, &hidden_threads) {
                 None => return value,
                 refusal => refusal,
             }
@@ -272,6 +327,46 @@ pub fn screen_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader that holds mail and is refused between the question and the arrival.
+    struct Withdrawn(std::cell::Cell<usize>);
+
+    impl WorkspaceThreads for Withdrawn {
+        fn held(&self, _: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>> {
+            Some(Ok(["gmail".to_owned()].into()))
+        }
+        fn may_run(&self, _: &ThreadId, _: &WorkspaceSet) -> bool {
+            true
+        }
+        fn admit_running(
+            &self,
+            _: &ThreadId,
+            _: &WorkspaceSet,
+            _: &[ThreadId],
+        ) -> Option<TransferRefusal> {
+            self.0.set(self.0.get() + 1);
+            Some(TransferRefusal::Unavailable)
+        }
+        fn is_checked(&self, _: &ThreadId) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_reader_refused_at_the_last_moment_gets_no_words() {
+        let host = Withdrawn(Default::default());
+        let reader = ThreadId::from("thr_reader");
+        let value = json!({"thread": {"id": "thr_mail", "title": "Mail from Ann"}});
+        let args = json!({"threadId": "thr_mail"});
+        let reader = ResultReader::Thread(&reader);
+        let got = screen_result(&host, reader, "thread.read", &args, value, &BTreeMap::new());
+        assert!(!got.to_string().contains("Ann"), "{got}");
+        assert_eq!(
+            got["withheld"]["code"],
+            goat2_contracts::GOOGLE_AI_TRANSFER_UNAVAILABLE
+        );
+        assert_eq!(host.0.get(), 2);
+    }
 
     #[test]
     fn a_reduced_result_keeps_ids_and_states_and_no_words() {

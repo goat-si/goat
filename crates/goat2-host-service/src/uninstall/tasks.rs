@@ -47,13 +47,44 @@ fn is_own_service(task: &Task, data_dir: &Path) -> bool {
         .split_once(&format!("{MARKER}: data-dir="))
         .and_then(|(_, rest)| rest.split_once("</Description>"))
         .is_some_and(|(dir, _)| {
-            let dir = dir
-                .replace("&quot;", "\"")
-                .replace("&gt;", ">")
-                .replace("&lt;", "<")
-                .replace("&amp;", "&");
-            crate::service::definitions::same_windows_folder(&dir, &data_dir.to_string_lossy())
+            crate::service::definitions::same_windows_folder(
+                &plain(dir),
+                &data_dir.to_string_lossy(),
+            )
         })
+}
+
+/// Whether the task is a one-shot start of the server of `data_dir` or of its updater
+/// ([crate::service::windows_detached::start_transient_task]). Its registration outlives the process until the next
+/// start, and would read as another user of this install.
+fn is_own_one_shot(task: &Task, data_dir: &Path) -> bool {
+    use crate::service::windows_detached::{SERVER_TASK, UPDATER_TASK};
+    let command = plain(&task.xml);
+    [SERVER_TASK, UPDATER_TASK]
+        .iter()
+        .any(|prefix| task.path.starts_with(&format!("\\{prefix}-")))
+        && command
+            .split_once("\"--data-dir\" \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .is_some_and(|(dir, _)| {
+                crate::service::definitions::same_windows_folder(dir, &data_dir.to_string_lossy())
+            })
+}
+
+fn plain(xml: &str) -> String {
+    xml.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+/// Removes the registrations [is_own_one_shot] finds, once the host has stopped. This ends no process.
+pub(super) fn forget_own_one_shots(request: &Request) {
+    for task in all().unwrap_or_default() {
+        if is_own_one_shot(&task, &request.data_dir) {
+            crate::service::windows_detached::delete_task(&ProcessRunner, &task.path);
+        }
+    }
 }
 
 /// The Pen 2 logon task of this account whose node is in this data folder (service_task.go taskName).
@@ -75,6 +106,7 @@ pub(super) fn other_users(request: &Request) -> Result<Vec<String>, String> {
         .iter()
         .filter(|task| {
             !is_own_service(task, &request.data_dir)
+                && !is_own_one_shot(task, &request.data_dir)
                 && Some(*task) != own_pen.as_ref()
                 && users::names_install(&task.xml, request)
         })
@@ -90,5 +122,34 @@ pub(super) fn remove(path: &str) -> Result<(), String> {
     match run(&["/Delete", "/TN", path, "/F"])? {
         out if out.code == Some(0) => Ok(()),
         out => Err(format!("schtasks /Delete ended with {:?}", out.code)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_one_shot_start_belongs_to_the_folder_it_serves() {
+        let argv = [
+            r"C:\Users\A & B\goat2-host\versions\v1\goat2-host.exe",
+            "--detached-log",
+            r"C:\Users\A & B\.goat2\service.log",
+            "serve",
+            "--data-dir",
+            r"C:\Users\A & B\.goat2",
+            "--port",
+            "4123",
+        ]
+        .map(str::to_owned);
+        let task = |path: &str| Task {
+            path: path.to_owned(),
+            xml: crate::service::windows_detached::render_transient_task(&argv, "PC\\a").unwrap(),
+        };
+        let own = |path: &str, dir: &str| is_own_one_shot(&task(path), Path::new(dir));
+        assert!(own("\\goat2-server-7-9", r"c:\users\a & b\.goat2"));
+        assert!(!own("\\goat2-server-7-9", r"C:\Users\A & B\.goat2-dev"));
+        assert!(own("\\goat2-auto-update-7-9", r"C:\Users\A & B\.goat2"));
+        assert!(!own("\\other-7-9", r"C:\Users\A & B\.goat2"));
     }
 }

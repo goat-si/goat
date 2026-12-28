@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudAgentAccountAccess, CloudAgentCapabilities, CloudAgentProviderOverview, CloudAgentRepoResult } from "@goat2/contracts-rs";
 import { FakeCloudAgents } from "../host/fakeCloudAgents.ts";
 import { gateView, pageUrl } from "./cloudGate.ts";
-import { asksProvider, cloudGroup, cloudState, cloudSteps } from "./cloudLifecycle.ts";
+import { asksProvider, canCheck, cloudState, cloudSteps } from "./cloudLifecycle.ts";
 import { currentChoices, limitCents, NO_CHOICES, presetFacts, spawnInput } from "./cloudSpawn.ts";
 import { accountRows, accountStanding, canPickAccount, capabilitiesOf, connectRows, defaultCloudTarget, offersCloud, switchRows, type MachineOverview } from "./cloudTargets.ts";
 
@@ -94,10 +94,6 @@ describe("a session's state and steps", () => {
     expect(asked).toEqual(["submitting", "booting", "running"]);
   });
 
-  it("groups what needs a person first", () => {
-    expect(["waiting_input", "failed", "unknown", "running", "sleeping", "pr_ready"].map(cloudGroup)).toEqual(["needs", "needs", "needs", "working", "rest", "rest"]);
-  });
-
   it("offers each step with its reverse", () => {
     expect(steps("running").steps).toEqual(["keepAwake", "sleep", "stop"]);
     expect(steps("running", all, { keepAwake: true }).steps).toEqual(["cancelKeepAwake", "sleep", "stop"]);
@@ -119,6 +115,23 @@ describe("a session's state and steps", () => {
       expect(steps(state, can({ ...all, send: false })).message).toBeNull();
       expect(steps(state, can({ ...all, stop: false })).steps).not.toContain("stop");
     }
+  });
+
+  it("offers a check only where it can bring something new", () => {
+    const at = { lifecycle: "sleeping", sessionId: "p", url: "https://example.com" };
+    expect(canCheck(at, all)).toBe(true);
+    expect(canCheck({ lifecycle: "submitting" }, all)).toBe(false);
+    expect(canCheck(at, can({ readStatus: false }))).toBe(false);
+    expect(canCheck({ ...at, lifecycle: "unknown" }, all)).toBe(true);
+    expect(canCheck({ lifecycle: "unknown", sessionId: "p" }, all)).toBe(false);
+  });
+
+  it("takes a message for a session whose provider reports no state, and says that it may start the machine", () => {
+    expect(steps("not_reported")).toEqual({ steps: [], message: "wake" });
+    expect(steps("not_reported", can({ send: false, stop: false }))).toEqual({ steps: [], message: null });
+    expect(cloudSteps({ lifecycle: "not_reported" }, all)).toEqual({ steps: [], message: null });
+    expect(cloudState("not_reported").tone).toBe("quiet");
+    expect(asksProvider("not_reported")).toBe(false);
   });
 
   it("offers nothing on a session that ended or was never confirmed", () => {

@@ -63,7 +63,7 @@ pub fn breakaway_verdict(job_limits: Option<u32>) -> Result<(), String> {
         Some(flags) if flags & (JOB_LIMIT_BREAKAWAY_OK | JOB_LIMIT_SILENT_BREAKAWAY_OK) != 0 => Ok(()),
         Some(flags) if flags & JOB_LIMIT_KILL_ON_JOB_CLOSE == 0 => Ok(()),
         Some(_) => Err(
-            "this process runs in a Windows job that ends its processes with it and allows no breakaway, so a server it started would stop with it; run goat2-host update from a terminal or let the service update it"
+            "this process runs in a Windows job that ends its processes with it and allows no breakaway, so a server it started would stop with it"
                 .into(),
         ),
     }
@@ -97,7 +97,7 @@ pub fn probe_verdict(probe_in_job: Result<bool, String>) -> Result<(), String> {
     match probe_in_job {
         Ok(false) => Ok(()),
         Ok(true) => Err(
-            "a process started from here stays inside a Windows job even when it asks to leave, so a server it started could stop with this process; run goat2-host update from a terminal or let the service update it"
+            "a process started from here stays inside a Windows job even when it asks to leave, so a server it started could stop with this process"
                 .into(),
         ),
         Err(e) => Err(format!(
@@ -112,7 +112,7 @@ pub fn probe_verdict(probe_in_job: Result<bool, String>) -> Result<(), String> {
 pub fn fallback_verdict(job_limits: Option<u32>) -> Result<(), String> {
     match job_limits {
         Some(_) => Err(
-            "this process runs in a Windows job that refused to let the server leave, so it could stop with this process; run goat2-host update from a terminal or let the service update it"
+            "this process runs in a Windows job that refused to let the server leave, so it could stop with this process"
                 .into(),
         ),
         None => Ok(()),
@@ -414,6 +414,236 @@ pub fn start_transient_task(
         name: name.to_owned(),
         confirmed,
     })
+}
+
+/// The one-shot task that runs a server ([start_server_task]).
+pub(crate) const SERVER_TASK: &str = "goat2-server";
+/// The one-shot task that runs a server updater.
+pub(crate) const UPDATER_TASK: &str = "goat2-auto-update";
+/// The one-shot task that proves Task Scheduler can start one ([prove_task_start]).
+const START_CHECK_TASK: &str = "goat2-start-check";
+/// How long the start check has to run and end.
+const START_CHECK_WAIT: Duration = Duration::from_secs(30);
+
+/// Whether a server started from here outlives this process, before anything is stopped: started
+/// directly ([breakaway_preflight]) or, where a Windows job keeps every process started from here
+/// (explorer.exe's own job allows no breakaway on some PCs, #5892, and a terminal is in it too), as a
+/// one-shot task ([start_server_task]). `program` is the `goat2-host` that will be started.
+pub fn server_start_preflight(program: &Path) -> Result<(), String> {
+    start_preflight_with(breakaway_preflight(), || task_start_preflight(program))
+}
+
+/// Whether `program` can run as a one-shot task as it would run from here: with the settings this process has
+/// ([settings_lost_in_a_task]), and started by Task Scheduler at all ([prove_task_start]).
+fn task_start_preflight(program: &Path) -> Result<(), String> {
+    let runner = task::ProcessRunner;
+    let here = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    let lost = settings_lost_in_a_task(&runner, here)?;
+    if !lost.is_empty() {
+        return Err(format!(
+            "a task gets your Windows account's settings, and {} differs here. Set it for your account and try again",
+            lost.join(", ")
+        ));
+    }
+    prove_task_start(
+        &runner,
+        program,
+        &std::env::temp_dir(),
+        START_CHECK_WAIT,
+        |log| std::fs::read_to_string(log).is_ok_and(|text| text.contains("\"version\"")),
+    )
+}
+
+/// Whether a process that must outlive this one runs as a one-shot task: always from the service's own task, else where
+/// it cannot leave this process's job and Task Scheduler is proven to start one. Err: neither works, so a process
+/// started from here could end with this one.
+pub fn needs_own_task(in_service_task: bool) -> Result<bool, String> {
+    needs_own_task_with(in_service_task, breakaway_preflight, || {
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        task_start_preflight(&program)
+    })
+}
+
+pub(crate) fn needs_own_task_with(
+    in_service_task: bool,
+    direct: impl FnOnce() -> Result<(), String>,
+    by_task: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    if in_service_task {
+        return Ok(true);
+    }
+    let direct = direct();
+    let cannot_leave = direct.is_err();
+    start_preflight_with(direct, by_task).map(|()| cannot_leave)
+}
+
+/// Settings a server reads from its environment, besides the proxies, certificates and release source an updater needs
+/// too ([super::updater_fence::FORWARDED_ENV]) and the engine paths (`GOAT2_*_BIN`).
+const SERVER_SETTINGS: &[&str] = &[
+    "NODE_EXTRA_CA_CERTS",
+    "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
+    "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+    "GOAT2_AUTO_SETTLE_AFTER_SECS",
+    "GOAT2_DISABLE_PROVIDER_AUTO_REFRESH",
+    "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
+    "GOAT2_ENABLE_BOT_CHANNELS",
+    "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
+    "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+    "GOAT2_LOG",
+    "GOAT2_MANAGED_PEN",
+    "GOAT2_MAX_RUNS",
+    "GOAT2_OFFLINE",
+    "GOAT2_OTLP_ENDPOINT",
+    "GOAT2_OTLP_HEADERS",
+    "GOAT2_PEN_DIRECT",
+    "GOAT2_PEN_HOME",
+    "GOAT2_PEN_RELAY",
+    "GOAT2_PEN_RELAYS",
+    "GOAT2_POOL",
+    "GOAT2_PROVIDER_PROBE_SECS",
+    "GOAT2_SLACK_NATIVE",
+    "GOAT2_WEBHOOK_LISTEN_ADDR",
+];
+
+/// The variables among `here` a server or updater depends on that a one-shot task would start without: a task gets the
+/// account's environment, so one set only for this session is lost. Names only, no value leaves the script.
+pub(crate) fn settings_lost_in_a_task(
+    runner: &dyn Runner,
+    here: impl Iterator<Item = String>,
+) -> Result<Vec<String>, String> {
+    let needed = |name: &str| {
+        let upper = name.to_ascii_uppercase();
+        let plain = upper
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        plain
+            && (super::updater_fence::FORWARDED_ENV.contains(&upper.as_str())
+                || SERVER_SETTINGS.contains(&upper.as_str())
+                // GOAT2_HOST_BIN only tells the CLI which server to start.
+                || (upper.starts_with("GOAT2_")
+                    && upper.ends_with("_BIN")
+                    && upper != "GOAT2_HOST_BIN"))
+    };
+    let names: Vec<String> = here.filter(|name| needed(name)).collect();
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let script = format!(
+        "$ErrorActionPreference='Stop'; foreach ($n in '{}') {{ $a=[Environment]::GetEnvironmentVariable($n,'User'); if ($null -eq $a) {{ $a=[Environment]::GetEnvironmentVariable($n,'Machine') }}; if ([Environment]::GetEnvironmentVariable($n) -cne $a) {{ $n }} }}",
+        names.join("','")
+    );
+    let encoded = super::windows::encode_script(&script);
+    let out = runner.run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        Duration::from_secs(30),
+    )?;
+    if out.code != Some(0) {
+        return Err("cannot read your Windows account's settings".into());
+    }
+    let lost = task::decode_output(&out.stdout)?;
+    Ok(names
+        .into_iter()
+        .filter(|name| lost.lines().any(|line| line.trim() == name))
+        .collect())
+}
+
+/// [server_start_preflight] from both answers; Task Scheduler is asked only when a direct start is refused.
+pub(crate) fn start_preflight_with(
+    direct: Result<(), String>,
+    by_task: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    direct.or_else(|why| {
+        by_task().map_err(|e| format!("{why}, and Task Scheduler could not start it: {e}"))
+    })
+}
+
+/// Runs `program version` as a one-shot task and waits until it ended with its answer in the log
+/// (`answered`), so a server is never stopped where Task Scheduler cannot start the next one.
+pub(crate) fn prove_task_start(
+    runner: &dyn Runner,
+    program: &Path,
+    dir: &Path,
+    wait: Duration,
+    answered: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let name = transient_task_name(START_CHECK_TASK, std::process::id(), unix_ms());
+    let log = dir.join(format!("{}.log", name.trim_start_matches('\\')));
+    let argv = [program.to_string_lossy().into_owned(), "version".to_owned()];
+    start_transient_task(runner, &argv, &log, START_CHECK_TASK, &name)?;
+    let deadline = std::time::Instant::now() + wait;
+    let result = loop {
+        // Absent: another start check swept it after it ended.
+        if matches!(
+            task_end(runner, &name),
+            Ok(TaskEnd::Ended | TaskEnd::Absent)
+        ) {
+            break if answered(&log) {
+                Ok(())
+            } else {
+                Err("the start check ended without an answer".to_owned())
+            };
+        }
+        if std::time::Instant::now() >= deadline {
+            break Err("the start check did not end in time".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(200).min(wait));
+    };
+    delete_task(runner, &name);
+    let _ = std::fs::remove_file(&log);
+    result
+}
+
+/// How often [start_server_task] tries. The old server is already stopped then, so one slow answer of Task Scheduler
+/// must not leave the machine without a server.
+const SERVER_TASK_TRIES: u32 = 3;
+
+/// Starts `exe serve` for `data_dir` as a one-shot task, with its output in `log`: outside every job of this
+/// process. It gets the account's environment, not this process's. A start that failed, or that Task Scheduler neither
+/// confirmed nor shows as run, is tried again after `pause`. Two starts at once are harmless: one server holds a data
+/// folder and the other ends.
+pub fn start_server_task(
+    runner: &dyn Runner,
+    exe: &Path,
+    data_dir: &Path,
+    port: Option<u16>,
+    log: &Path,
+    pause: Duration,
+) -> Result<TransientTask, String> {
+    let mut argv = vec![
+        exe.to_string_lossy().into_owned(),
+        "serve".to_owned(),
+        "--data-dir".to_owned(),
+        data_dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(port) = port {
+        argv.extend(["--port".to_owned(), port.to_string()]);
+    }
+    let mut why = String::new();
+    for attempt in 0..SERVER_TASK_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(pause);
+        }
+        let name = transient_task_name(SERVER_TASK, std::process::id(), unix_ms());
+        match start_transient_task(runner, &argv, log, SERVER_TASK, &name) {
+            Ok(task) if task.confirmed => return Ok(task),
+            Ok(task) => match task_end(runner, &name) {
+                Ok(TaskEnd::Running | TaskEnd::Ended) => return Ok(task),
+                _ => {
+                    delete_task(runner, &name);
+                    why = "Task Scheduler did not start it".to_owned();
+                }
+            },
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 /// Removes a one-shot task's registration (best effort; this never stops a running instance).

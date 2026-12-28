@@ -1712,10 +1712,16 @@ async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, C
         panic!("interactive escalation must open a human approval: {result:?}");
     };
     assert!(next.is_none());
-    let approval = handoff.approval.as_ref().expect("approval binding");
-    assert_eq!(approval.request_id, handoff.handoff_id);
+    let Some(crate::api::HandoffApproval::Message {
+        request_id,
+        approval_digest,
+    }) = handoff.approval.as_deref()
+    else {
+        panic!("approval binding: {handoff:?}");
+    };
+    assert_eq!(*request_id, handoff.handoff_id);
     assert_eq!(
-        Some(approval.approval_digest.as_str()),
+        Some(approval_digest.as_str()),
         handoff.handoff_id.strip_prefix("escalation_")
     );
     let fold = host.store().fold(&sender).unwrap();

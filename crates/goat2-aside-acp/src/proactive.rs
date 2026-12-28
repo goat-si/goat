@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::catalog::{AsideCatalog, EFFORT_ULTRABROWSE, clamp_effort};
+use crate::catalog::{EFFORT_ULTRABROWSE, clamp_effort};
 use crate::errors::AsideError;
 use crate::prompt::ExtractedPrompt;
 use crate::server::ServerContext;
@@ -93,7 +93,7 @@ pub(crate) async fn run_command(
         session_id,
         json!({
             "sessionUpdate": "config_option_update",
-            "configOptions": AsideCatalog::build_config_options(&catalog, &session.selection)
+            "configOptions": catalog.build_config_options(&session.selection, session.transport)
         }),
     );
     if let Request::Task(task) = request {

@@ -7,6 +7,7 @@ import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { cloudRefOfRow } from "../ui-state/rowPlace.ts";
 import { useUiStateStore } from "../uiStateStore.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
@@ -34,7 +35,7 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
       : row.wokeAt;
   return (
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
-      isActive={row.isActive} dragging={hoverDragging} onPrewarm={client ? () => prewarmRowThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
+      isActive={row.isActive} dragging={hoverDragging} onPrewarm={client && !cloudRefOfRow(hoverCard.id) ? () => prewarmRowThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
       <SortableThreadRow {...row} wokeAt={wokeAt}
         latestRunOutcome={hoverCard.latestRunOutcome ?? null}
         persistence={hoverCard.kind !== "bot" && !hoverCard.fenced && persistenceEnabled(hoverCard.engine.modelSelection)

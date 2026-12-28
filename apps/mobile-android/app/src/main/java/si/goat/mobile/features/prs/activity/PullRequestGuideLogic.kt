@@ -205,11 +205,14 @@ fun parseUnifiedPatchFiles(patchText: String): Map<String, List<GuideDiffRow>> {
             }
             line.startsWith("@@ ") -> {
                 val match = HUNK_HEADER_REGEX.find(line)
-                if (match != null) {
+                val oldStart = match?.groupValues?.get(1)?.toIntOrNull()
+                val newStart = match?.groupValues?.get(2)?.toIntOrNull()
+                // Lines after a header that cannot be read have no numbers to show, so they are left out.
+                inHunk = oldStart != null && newStart != null
+                if (oldStart != null && newStart != null) {
                     hunkIndex += 1
-                    oldLine = match.groupValues[1].toInt()
-                    newLine = match.groupValues[2].toInt()
-                    inHunk = true
+                    oldLine = oldStart
+                    newLine = newStart
                 }
             }
             inHunk && line.startsWith("+") -> {

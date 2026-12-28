@@ -1,0 +1,308 @@
+//! The control registry covers every host setting and only real client frames, agrees with the TypeScript access list,
+//! and plans are bounded, typed and hashed the same way every time.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use goat2_contracts::codegen::schema_value;
+use goat2_contracts::{
+    ActionPlan, CONTROL_REGISTRY, ClientFrame, ControlAccess, ControlDirectionSensitivity,
+    ControlRiskClass, ControlWrite, HostSettings, PlanError, control, setting_controls,
+};
+use serde_json::{Value, json};
+
+fn plan(steps: Value) -> Result<ActionPlan, serde_json::Error> {
+    serde_json::from_value(json!({"schema": 1, "steps": steps, "maxParallel": 4}))
+}
+
+fn set(id: &str, key: &str, value: Value) -> Value {
+    json!({"id": id, "action": {"type": "update_setting", "key": key, "value": value}})
+}
+
+fn ids(settings: bool) -> BTreeSet<String> {
+    CONTROL_REGISTRY
+        .iter()
+        .filter(|control| control.is_setting() == settings)
+        .map(|control| control.id.to_owned())
+        .collect()
+}
+
+/// The schema names every field, those left out of the JSON at their defaults too, so a new field fails here until it
+/// is classified.
+#[test]
+fn every_host_setting_is_classified() {
+    let schema = schema_value::<HostSettings>();
+    let fields: BTreeSet<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert!(fields.contains("finalConfirm") && fields.contains("hubStandbyMachines"));
+    assert_eq!(ids(true), fields);
+    assert_eq!(
+        CONTROL_REGISTRY.len(),
+        ids(true).len() + ids(false).len(),
+        "an id is listed twice"
+    );
+}
+
+fn frame_variants() -> BTreeMap<String, Value> {
+    let schema = schema_value::<ClientFrame>();
+    let variants = schema["oneOf"].as_array().unwrap();
+    let named = variants.iter().map(|variant| {
+        let name = variant["properties"]["type"]["const"].as_str().unwrap();
+        (name.to_owned(), variant["properties"].clone())
+    });
+    named.collect()
+}
+
+#[test]
+fn actions_are_client_frames_and_plan_settings_are_update_fields() {
+    let frames = frame_variants();
+    for id in ids(false) {
+        assert!(frames.contains_key(&id), "{id} is not a ClientFrame");
+    }
+    let update = &frames["update_settings"];
+    for control in CONTROL_REGISTRY.iter().filter(|c| c.is_setting()) {
+        let writable = control.write == ControlWrite::UpdateSettings;
+        assert_eq!(update.get(control.id).is_some(), writable, "{}", control.id);
+    }
+}
+
+#[test]
+fn risk_follows_who_may_write() {
+    for control in CONTROL_REGISTRY {
+        match control.access {
+            ControlAccess::Agent => assert_eq!(control.risk, ControlRiskClass::R0Routine),
+            ControlAccess::Person if control.id != "finalConfirm" => {
+                assert!(control.risk >= ControlRiskClass::R1Person, "{}", control.id);
+            }
+            _ => {}
+        }
+        if let ControlDirectionSensitivity::OnExpands(risk)
+        | ControlDirectionSensitivity::OffExpands(risk) = control.direction
+        {
+            assert!(risk > control.risk, "{}", control.id);
+        }
+    }
+}
+
+#[test]
+fn risk_depends_on_the_direction() {
+    let risk = |id: &str, value: Value| control(id).unwrap().risk_for(&value);
+    assert_eq!(
+        risk("finalConfirm", json!(true)),
+        (ControlRiskClass::R0Routine, false)
+    );
+    assert_eq!(
+        risk("finalConfirm", json!(false)),
+        (ControlRiskClass::R2Sensitive, true)
+    );
+    assert_eq!(
+        risk("computerUseEnabled", json!(false)),
+        (ControlRiskClass::R0Routine, false)
+    );
+    assert_eq!(
+        risk("computerUseEnabled", json!(true)),
+        (ControlRiskClass::R2Sensitive, true)
+    );
+    // Anything but a clear "safe" value counts as widening.
+    assert_eq!(
+        risk("finalConfirm", Value::Null),
+        (ControlRiskClass::R2Sensitive, true)
+    );
+    assert_eq!(
+        risk("memoryEpisodicRetention", json!("30d")).0,
+        ControlRiskClass::R3Destructive
+    );
+}
+
+/// The TypeScript half (settingsAccess.test.ts) compares its own list with this file.
+#[test]
+fn the_shared_access_table_is_current() {
+    let table: BTreeMap<&str, ControlAccess> = setting_controls()
+        .map(|control| (control.id, control.access))
+        .collect();
+    let text = serde_json::to_string_pretty(&table).unwrap() + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/contracts/src/agentSurface/goat2SettingsAccess.json");
+    if std::env::var_os("GOAT2_CONTRACTS_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let saved = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        saved, text,
+        "run GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test control_registry"
+    );
+}
+
+#[test]
+fn a_plan_keeps_its_bounds() {
+    let step = |n: usize| {
+        let action =
+            json!({"type": "set_default_account", "driver": format!("d{n}"), "instanceId": "a"});
+        json!({"id": format!("s{n}"), "action": action})
+    };
+    let steps = |count: usize| (0..count).map(step).collect::<Vec<_>>();
+    assert!(plan(json!(steps(1))).is_ok());
+    assert!(plan(json!(steps(64))).is_ok());
+    for count in [0, 65] {
+        assert!(plan(json!(steps(count))).is_err(), "{count} steps");
+    }
+    for (schema, max_parallel, ok) in [
+        (1, 1, true),
+        (1, 4, true),
+        (1, 0, false),
+        (1, 5, false),
+        (0, 1, false),
+        (2, 1, false),
+    ] {
+        let raw = json!({"schema": schema, "steps": steps(1), "maxParallel": max_parallel});
+        assert_eq!(
+            serde_json::from_value::<ActionPlan>(raw.clone()).is_ok(),
+            ok,
+            "{raw}"
+        );
+    }
+    let mut long = steps(1);
+    long[0]["id"] = json!("x".repeat(65));
+    assert!(plan(json!(long)).is_err());
+    let twice = json!([
+        set("a", "promptSuggestions", json!(true)),
+        set("a", "finalConfirm", json!(true))
+    ]);
+    assert!(plan(twice).is_err(), "step ids are unique");
+    let huge = set(
+        "a",
+        "sourceControlCustomInstructions",
+        json!("x".repeat(70_000)),
+    );
+    assert!(plan(json!([huge])).is_err());
+}
+
+#[test]
+fn unknown_fields_are_refused_at_every_level() {
+    let step = set("a", "promptSuggestions", json!(true));
+    assert!(plan(json!([step])).is_ok());
+    let mut top = json!({"schema": 1, "steps": [step], "maxParallel": 1});
+    top["force"] = json!(true);
+    assert!(serde_json::from_value::<ActionPlan>(top).is_err());
+    let mut in_step = step.clone();
+    in_step["force"] = json!(true);
+    let mut in_action = step.clone();
+    in_action["action"]["force"] = json!(true);
+    let model = json!({"instanceId": "codex", "model": "m", "force": true});
+    let bad = [
+        in_step,
+        in_action,
+        set("a", "textGenerationModelSelection", model),
+        set("a", "storageCleanup", json!({"force": true})),
+        json!({"id": "a", "action": {"type": "invoke_control_frame", "frame": {"type": "delete_bot", "botId": "b", "force": true}}}),
+        json!({"id": "a", "action": {"type": "invoke_control_frame", "frame": {"type": "trust_machine", "nodeId": "n"}}}),
+        json!({"id": "a", "action": {"type": "set_default_account", "driver": "codex", "instanceId": "a", "force": true}}),
+    ];
+    for step in bad {
+        assert!(plan(json!([step])).is_err(), "{step}");
+    }
+}
+
+#[test]
+fn a_setting_takes_only_its_own_kind_of_value() {
+    let ok = [
+        ("finalConfirm", json!(true)),
+        ("automaticUpdateWindow", Value::Null),
+        ("worktreeCleanup", Value::Null),
+        ("storageCleanup", json!({"worktreeAfterDays": null})),
+        ("disabledGlobalSkills", json!(["goat:a"])),
+    ];
+    for (key, value) in ok {
+        let decoded = plan(json!([set("a", key, value.clone())])).unwrap();
+        assert_eq!(decoded.steps()[0].action.after(), value, "{key}");
+    }
+    let bad = [
+        ("finalConfirm", json!("yes")),
+        ("finalConfirm", Value::Null),
+        ("finalConfirm", json!({"a": 1})),
+        ("projectServerIdleMinutes", json!(0)),
+        ("noSuchSetting", json!(true)),
+        ("deleteThread", json!(true)),
+        ("delete_thread", json!(true)),
+        ("mcpServers", json!({})),
+        ("cliProxyEnabled", json!(true)),
+        ("modelFavorites", json!([])),
+        ("pullRequestWatchPolicySupported", json!(true)),
+    ];
+    for (key, value) in bad {
+        let refused = plan(json!([set("a", key, value.clone())])).unwrap_err();
+        assert!(!refused.to_string().contains("yes"), "{refused}");
+    }
+}
+
+#[test]
+fn one_thing_changes_once_per_machine() {
+    let mut elsewhere = set("b", "finalConfirm", json!(false));
+    elsewhere["host"] = json!("mini");
+    let mut here = set("c", "finalConfirm", json!(false));
+    here["host"] = json!(" LOCAL ");
+    let first = set("a", "finalConfirm", json!(true));
+    let two = plan(json!([first, elsewhere])).unwrap();
+    assert!(plan(json!([first, here])).is_err(), "local is this machine");
+    // Two names for one machine are found once they are resolved.
+    let resolved: Result<_, PlanError> = two.with_hosts(|_| Ok(None));
+    assert_eq!(resolved, Err(PlanError::DuplicateTarget("finalConfirm")));
+}
+
+#[test]
+fn the_first_sensitive_step_runs_alone() {
+    let host = |id: &str, value: bool| {
+        let mut step = set(id, "finalConfirm", json!(value));
+        step["host"] = json!(id);
+        step
+    };
+    let routine = plan(json!([
+        host("a", true),
+        host("b", true),
+        host("c", true),
+        host("d", true),
+        host("e", true)
+    ]));
+    assert_eq!(routine.unwrap().batches(), [vec![0, 1, 2, 3], vec![4]]);
+    let mixed = plan(json!([
+        host("a", true),
+        host("b", false),
+        host("c", false),
+        host("d", false)
+    ]))
+    .unwrap();
+    assert_eq!(mixed.batches(), [vec![0], vec![1], vec![2, 3]]);
+    assert_eq!(mixed.highest_risk(), ControlRiskClass::R2Sensitive);
+}
+
+#[test]
+fn the_hash_is_stable_and_covers_every_field() {
+    let base = r#"{"schema":1,"steps":[{"id":"a","host":"mini","action":{"type":"update_setting","key":"finalConfirm","value":true}}],"maxParallel":2}"#;
+    let shuffled = r#"{"maxParallel":2,"steps":[{"action":{"value":true,"key":"finalConfirm","type":"update_setting"},"host":"mini","id":"a"}],"schema":1}"#;
+    let hash = |text: &str| {
+        serde_json::from_str::<ActionPlan>(text)
+            .unwrap()
+            .plan_hash_hex()
+    };
+    let expected = hash(base);
+    assert_eq!(
+        expected,
+        "b4aee138a97fe085602447ae4714098f724dd158fa43e51e3cc79b8644870548"
+    );
+    assert_eq!(hash(shuffled), expected);
+    for (from, to) in [
+        ("\"a\"", "\"b\""),
+        ("mini", "studio"),
+        ("\"value\":true", "\"value\":false"),
+        ("finalConfirm", "vaultFenceEnabled"),
+        ("\"maxParallel\":2", "\"maxParallel\":1"),
+    ] {
+        assert_ne!(hash(&base.replace(from, to)), expected, "{to}");
+    }
+}

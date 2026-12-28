@@ -344,7 +344,10 @@ data class DiffViewerUiState(
         get() {
             val range = rangeSelection?.takeIf { it.end != null && it.end != it.anchor } ?: return null
             val path = selectedFileDetail?.summary?.path ?: return null
-            val lines = commentLines.map { it.line }.slice(range.indices)
+            val all = commentLines
+            // The file may have been read again since, and be shorter now.
+            if (range.indices.first < 0 || range.indices.last > all.lastIndex) return null
+            val lines = all.slice(range.indices).map { it.line }
             return DiffLineCommentTarget(path, lines.first(), lines, range.indices.first)
         }
 

@@ -109,7 +109,7 @@ pub async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
             .map(|folder| async move {
                 #[cfg(any(test, feature = "test-support"))]
                 super::write_faults::reach("sweep.place", &folder).await;
-                let placed = host.forge().credential_context_cwd(&folder).await;
+                let placed = host.forge().background_context_cwd(&folder).await;
                 (folder, placed)
             })
             .buffer_unordered(FOLDER_CHECKS)

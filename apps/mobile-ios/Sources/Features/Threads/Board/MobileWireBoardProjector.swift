@@ -44,8 +44,8 @@ enum MobileWireBoardProjector {
         guard !boardID.isEmpty else { return nil }
         let epoch = (root["epoch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedMembers = ((root["members"] as? [[String: Any]]) ?? []).compactMap(decodeMember)
-        let members = parsedMembers.isEmpty ? existingMembers : parsedMembers
-        let membersByID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        let members = ThreadBoardViewModel.deduplicateLatest(parsedMembers.isEmpty ? existingMembers : parsedMembers)
+        let membersByID = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let resolvedIDs = Set(
             ((root["resolvedReceipts"] as? [[String: Any]]) ?? []).compactMap { receipt -> String? in
                 guard let id = receipt["eventId"] as? String, !id.isEmpty,

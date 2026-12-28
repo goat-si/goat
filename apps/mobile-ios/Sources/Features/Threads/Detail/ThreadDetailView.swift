@@ -637,9 +637,17 @@ public struct ThreadDetailView: View {
         if #available(iOS 26.0, *), usesCompactHeader {
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count))
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count),
+                    autoReviewActive: snapshot.autoReviewActive)
             }
             .sharedBackgroundVisibility(.hidden)
+        } else if snapshot.autoReviewActive {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Text(navigationTitle).font(.headline.bold()).lineLimit(1)
+                    ThreadAutoReviewBadgeView(active: true)
+                }
+            }
         }
         #endif
         ThreadHeaderToolbar(

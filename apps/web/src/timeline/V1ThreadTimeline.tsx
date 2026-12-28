@@ -4,6 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
+import { cloudRefOfRow } from "../ui-state/rowPlace.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
 import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
@@ -346,6 +347,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   };
 
   const isRemoteThread = threadKeyParts(threadId) !== null || card?.machine != null;
+  // All of its lines are here, and no host can search it.
+  const isCloudSession = cloudRefOfRow(threadId) !== null;
   const remotePanelsSupported = useSyncExternalStore(
     isRemoteThread ? remotePanelsSubscriber(client) : NO_SUBSCRIBE,
     isRemoteThread && client ? () => client.hasRemotePanelsCapability() : READ_FALSE,
@@ -776,7 +779,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
-    client, threadId, isRemoteThread, remoteMachineKnown: card?.machine != null && card.kind !== "bot", stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
+    client, threadId, isRemoteThread, remoteMachineKnown: card?.machine != null && card.kind !== "bot", stopped: stopped || isCloudSession, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
     readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, isLoadedInput: (id) => lines.some((line) => line.type === "input.accepted" && line.inputId === id), onConfirmRestoreFiles: confirmRestoreFiles,
   });
 
@@ -799,7 +802,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread || isCloudSession ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client && !isCloudSession ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">

@@ -496,7 +496,7 @@ async fn a_google_sign_in_waits_for_consent_and_a_sign_out_forgets_it() {
     assert_eq!(unanswered, TransferRefusal::Unavailable);
 
     let missing = TransferRefusal::ConsentRequired {
-        connectors: BTreeSet::from(["gmail".to_owned()]),
+        about: Default::default(),
     };
     let scope = Arc::new(Connects {
         refusal: Mutex::new(Some(missing.clone())),

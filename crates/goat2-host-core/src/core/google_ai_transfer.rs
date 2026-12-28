@@ -6,14 +6,12 @@ use goat2_host_ports::api::{TransferCommandError, TransferStates};
 use goat2_host_ports::connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
 use goat2_host_ports::core::google_ai_transfer::TransferPolicy;
 pub use goat2_host_ports::core::google_ai_transfer::{TransferReceiver, TransferRefusal};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_speech::realtime::byok_vault::{parse_provider_slug, resolve_byok_api_key};
 use serde_json::Value;
 
 use super::Host;
 use super::workspace_taint::WorkspaceSet;
-
-/// The reason of a turn the policy stopped at the provider write.
-pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
 
 fn unnamed_model(receiver: &str) -> ModelSelection {
     ModelSelection {
@@ -90,7 +88,7 @@ impl Host {
             }
             let mut held = WorkspaceSet::new();
             self.inner.store.cards().iter().all(|card| {
-                if card.machine.is_some() {
+                if card.machine.is_some() || !self.checks_workspace_transfer(&card.id) {
                     return true;
                 }
                 let Ok(data) = self.workspace_data_of(&card.id) else {
@@ -121,17 +119,6 @@ impl Host {
         (svc.transfer_consents.forget_consents(&apps)).map_err(|e| e.to_string())?;
         self.stop_refused_runs();
         Ok(())
-    }
-
-    /// Whether a connector call's arguments, or what its server asks a model, may go to this background model.
-    pub fn may_review_call(&self, id: &ThreadId, server: &str, receiver: &ModelSelection) -> bool {
-        goat2_thread_store::off_async_workers(|| {
-            let Ok(mut data) = self.workspace_data_of(id) else {
-                return false;
-            };
-            data.extend(self.connectors_of_server(server));
-            self.transfer_refusal_for(&data, receiver).is_none()
-        })
     }
 
     /// Why an app with data of these connectors may not be connected now.
@@ -166,31 +153,6 @@ impl Host {
             .unwrap_or(Some(TransferRefusal::Unavailable))
     }
 
-    /// Why the thread's content may not go to the selected provider now. A side chat also sends its
-    /// parent's text on every turn, so the parent's data counts and is recorded once allowed.
-    pub(crate) fn thread_transfer_refusal(
-        &self,
-        id: &ThreadId,
-        selection: &ModelSelection,
-    ) -> Option<TransferRefusal> {
-        goat2_thread_store::off_async_workers(|| {
-            let Ok(own) = self.workspace_data_of(id) else {
-                return Some(TransferRefusal::Unavailable);
-            };
-            let parent = self.inner.store.card(id).and_then(|card| card.side_chat_of);
-            let Ok(incoming) = self.inherited_workspace_data(&parent) else {
-                return Some(TransferRefusal::Unavailable);
-            };
-            let incoming: WorkspaceSet = incoming.into_iter().collect();
-            let all = own.union(&incoming).cloned().collect();
-            self.transfer_refusal_for(&all, selection).or_else(|| {
-                self.note_workspace_data(id, &incoming)
-                    .is_err()
-                    .then_some(TransferRefusal::Unavailable)
-            })
-        })
-    }
-
     /// Why data of these connectors may not go to the model a thread's live session runs now. Asks
     /// about the recorded receiver, never the card. With `record` an allowed answer first marks the
     /// thread durably.
@@ -200,6 +162,33 @@ impl Host {
         incoming: &WorkspaceSet,
         record: bool,
     ) -> Option<TransferRefusal> {
+        self.running_refusal(id, incoming, record.then_some(&[]))
+    }
+
+    /// [Self::running_model_refusal] for data of these chats, which marks the thread when allowed.
+    pub(crate) fn admit_to_running_model(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        from: &[ThreadId],
+    ) -> Option<TransferRefusal> {
+        self.running_refusal(id, incoming, Some(from))
+    }
+
+    fn running_refusal(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        record: Option<&[ThreadId]>,
+    ) -> Option<TransferRefusal> {
+        let mark = || {
+            if let Some(from) = record {
+                self.note_arrival(id, incoming, from);
+            }
+        };
+        if self.is_free_once_marked(id, mark) {
+            return None;
+        }
         let live = self.runtime_of(id).and_then(|rt| {
             rt.transfer_receiver
                 .filter(|r| rt.session_alive && r.process_generation == rt.process_generation)
@@ -221,9 +210,23 @@ impl Host {
                 self.runtime_update(id, |rt| rt.transfer_session_stale = true);
                 return Some(TransferRefusal::Unavailable);
             }
-            (record && self.note_workspace_data(id, incoming).is_err())
+            record
+                .is_some_and(|from| self.note_data_from(id, incoming, from).is_err())
                 .then_some(TransferRefusal::Unavailable)
         })
+    }
+
+    /// What may go where can have changed, for whoever checked before and is still sending.
+    pub(super) fn note_transfer_change(&self) {
+        if let Some(svc) = self.inner.mcp.connectors() {
+            svc.transfer_consents.note_change();
+        }
+    }
+
+    /// After a person turned the check for full access on or off, or a chat changed its mode.
+    pub(crate) fn workspace_transfer_setting_changed(&self) {
+        self.note_transfer_change();
+        self.stop_refused_runs();
     }
 
     pub(crate) fn transfer_fingerprint(&self, instance_id: &str) -> Option<String> {
@@ -237,8 +240,12 @@ impl Host {
     /// After a stricter answer was saved: ends the runs whose thread holds data that the model they
     /// run on may no longer get. A new turn is refused by its own check.
     pub(super) fn stop_refused_runs(&self) {
+        // Without a runtime there is no run to end.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let host = self.clone();
-        self.track(&tokio::spawn(async move {
+        self.track(&runtime.spawn(async move {
             let live = host
                 .inner
                 .sessions
@@ -249,9 +256,12 @@ impl Host {
                 .collect();
             let live: Vec<ThreadId> = live;
             for id in live {
-                let running = host.runtime_of(&id).filter(|rt| rt.active_run.is_some());
+                // A turn on its way is no active run until the engine says that it started.
+                let running = (host.runtime_of(&id))
+                    .filter(|rt| rt.active_run.is_some() || rt.start_gate.is_some());
                 let refused = running
                     .and_then(|rt| rt.transfer_receiver)
+                    .filter(|_| host.checks_workspace_transfer(&id))
                     .is_some_and(|to| {
                         goat2_thread_store::off_async_workers(|| {
                             host.workspace_data_of(&id).map_or(true, |data| {

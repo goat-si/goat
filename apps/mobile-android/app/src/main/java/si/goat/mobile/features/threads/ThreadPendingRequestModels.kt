@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.settings.agentapprovals.HumanApprovalCardView
 
 /** Pending thread request values from RN `features/threads/PendingApprovalCard.tsx:46-75`. */
 enum class ProviderRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICITATION, PERMISSION }
@@ -39,6 +40,8 @@ data class PendingApproval(
     val isSingleCall: Boolean = false,
     /** Which call of the script that is, and with what. */
     val codeCell: CodeCellApproval? = null,
+    /** Structured `human_approval/1` signed display fields when present on the request. */
+    val humanApproval: HumanApprovalCardView? = null,
 ) {
     /** The computer still has all of the text (`get_turn_item`). */
     val canLoadWhole: Boolean get() = isItemMissing || isItemShortened

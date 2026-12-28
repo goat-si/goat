@@ -3,6 +3,7 @@
 //! children; a worker may not start children (depth 1); a parent runs up to its configured
 //! concurrent child budget (default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -41,6 +42,7 @@ use crate::util::new_id;
 
 // The rest of the MCP effects, by topic (PART_HOT W3 slice 2). Each module reads this one's names
 // through `use super::*;` and its items are re-exported here, so `mcp_ops::<item>` paths hold.
+mod aside_bridge;
 mod attachments_requests;
 mod channel_tools;
 mod child_start;
@@ -162,7 +164,7 @@ fn isolated_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult>
 
 /// Memory reaches every later chat, on any provider, and does not say where a line came from.
 fn workspace_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
-    host.may_hold_workspace_data(&caller.thread_id).then(|| {
+    host.keeps_workspace_data(&caller.thread_id).then(|| {
         err(
             ErrorCode::PermissionDenied,
             goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
@@ -644,10 +646,7 @@ impl McpHost for McpSurface {
         let matched = self.mcp_state().grant(token);
         // B-08 MCP boundary: never a grant for a confined API thread, whatever token it holds.
         if let Some(grant) = &matched
-            && self
-                .store()
-                .card(&grant.thread_id)
-                .is_some_and(|card| card.execution_fence.is_confined())
+            && self.is_confined_thread(&grant.thread_id)
         {
             return None;
         }
@@ -661,6 +660,10 @@ impl McpHost for McpSurface {
             return Some(McpGrant::outside_client(client_grant));
         }
         None
+    }
+
+    fn aside_turn_grant(&self, client: &crate::auth::ClientTokenGrant) -> Option<McpGrant> {
+        self.running_aside_grant(client)
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {
@@ -1318,7 +1321,7 @@ impl McpHost for McpSurface {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
         // The semantic filter sends the caller's sample to the background model.
-        if args.semantic_filter.is_some() && self.may_hold_workspace_data(&caller.thread_id) {
+        if args.semantic_filter.is_some() && self.keeps_workspace_data(&caller.thread_id) {
             let model = goat2_host_ports::core::git_text_context::text_generation_route(
                 self.providers_service(),
                 self.settings_store(),
@@ -1982,6 +1985,9 @@ impl McpHost for McpSurface {
         path: &str,
         args: &serde_json::Value,
     ) -> Result<(), SurfaceResult> {
+        if path == "control.run" {
+            return crate::mcp::control_plane::precheck_run(self, caller, args).await;
+        }
         crate::mcp::control_extended::precheck_write(self, caller, path, args)
     }
 
@@ -2608,14 +2614,31 @@ mod schedule_test_filter_tests {
             .host
             .note_workspace_data(&fixture.parent, &["gmail".to_owned()].into())
             .unwrap();
+        let set_mode = |mode| {
+            let changed = goat2_contracts::ThreadChanged {
+                runtime_mode: Some(mode),
+                ..Default::default()
+            };
+            let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
+            (fixture.host.append(&fixture.parent, vec![line])).unwrap();
+        };
+        set_mode(goat2_contracts::RuntimeMode::ApprovalRequired);
         let refused = fixture
             .host
             .mcp()
-            .schedule_test_filter(&fixture.caller, args)
+            .schedule_test_filter(&fixture.caller, args.clone())
             .await;
         assert!(matches!(refused, SurfaceResult::Error { error }
             if error.reason == goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED));
         assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+
+        // Full access does not stop it, also where no background model is set up.
+        set_mode(goat2_contracts::RuntimeMode::FullAccess);
+        let run = (fixture.host.mcp())
+            .schedule_test_filter(&fixture.caller, args)
+            .await;
+        assert!(matches!(run, SurfaceResult::Ok { .. }), "{run:?}");
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -2624,6 +2647,7 @@ mod workspace_memory_tests {
     use super::{Host, McpHost, SurfaceResult, task_cancel_pending_start_tests::fixture};
     use crate::HostMcp as _;
     use crate::api::Caller;
+    use goat2_host_ports::core::workspace_data::WorkspaceData as _;
     use serde_json::json;
 
     /// The refusal reason of each way a chat can write what other chats later read.
@@ -2649,6 +2673,13 @@ mod workspace_memory_tests {
             .collect()
     }
 
+    /// The chats of the fixture run in full access, which is checked only on a person's word.
+    fn turn_the_check_on(host: &Host) {
+        host.settings_store()
+            .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+            .unwrap();
+    }
+
     /// decision.answer and queue.edit put the caller's words into another chat's next turn.
     #[tokio::test]
     async fn a_marked_chat_puts_no_words_into_another_chat() {
@@ -2662,6 +2693,7 @@ mod workspace_memory_tests {
         fx.host
             .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
             .unwrap();
+        turn_the_check_on(&fx.host);
         let mcp = fx.host.mcp();
         let listed = mcp
             .decision_list(&fx.caller, serde_json::from_value(json!({})).unwrap())
@@ -2704,6 +2736,9 @@ mod workspace_memory_tests {
         fx.host
             .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
             .unwrap();
+        let free = reasons(&fx.host, &fx.caller).await;
+        assert!(!free.contains(&blocked), "{free:?}");
+        turn_the_check_on(&fx.host);
         assert_eq!(reasons(&fx.host, &fx.caller).await, vec![blocked; 3]);
         fx.host.shutdown().await;
     }

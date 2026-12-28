@@ -90,7 +90,7 @@ fun GoatSearchField(
     val focusRequester = remember { FocusRequester() }
     if (autoFocus) {
         // RN and iOS WorkspaceSearchField focus the field when it appears (WorkspaceTabHeader.swift:220-222).
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        LaunchedEffect(Unit) { focusRequester.requestFocusWhenShown() }
     }
 
     // The whole pill is the text field's decoration, so a tap anywhere outside the clear button

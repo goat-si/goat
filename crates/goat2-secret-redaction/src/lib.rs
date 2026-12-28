@@ -11,7 +11,9 @@
 use serde::Deserialize;
 
 mod cards;
+mod lists;
 mod markers;
+mod names;
 mod render;
 mod rules;
 mod spans;

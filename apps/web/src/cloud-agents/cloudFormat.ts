@@ -6,5 +6,7 @@ export const dollars = (cents: number): string =>
 
 export const shortTime = (iso: string): string => {
   const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? "" : at.toLocaleString(getWebLocale(), { dateStyle: "medium", timeStyle: "short" });
+  if (Number.isNaN(at.getTime())) return "";
+  const day = at.toDateString() === new Date().toDateString() ? {} : { month: "short", day: "numeric" } as const;
+  return at.toLocaleString(getWebLocale(), { ...day, hour: "numeric", minute: "2-digit" });
 };

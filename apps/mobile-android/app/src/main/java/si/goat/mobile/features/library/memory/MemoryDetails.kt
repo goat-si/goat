@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -18,12 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.bots.chat.GoatBotPendingDraftBridge
 import si.goat.mobile.features.library.BotNote
 import si.goat.mobile.features.library.GoatMemoryClient
@@ -85,7 +84,7 @@ internal fun botNoteHeldBackCopy(
 /** RN features/library/HostMemoryBrowser.tsx:468-501. */
 @Composable
 internal fun MemoryReadContent(view: MemoryReadView) {
-    SelectionContainer {
+    GoatSelectionContainer {
         Column {
             if (view.lines.isEmpty()) Text(libraryText("This memory file is empty.")) else view.lines.forEach { line ->
                 Text(line.text, style = if (line.kind == "heading") MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
@@ -119,7 +118,7 @@ internal fun BotMemoryFooter(
     val tr = appCopy()
     val scope = rememberCoroutineScope()
     val navigator = LocalGoatNavigator.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val controller = remember(client, environmentId) { BotMemoryController(client, environmentId, scope) }
     val notes = controller.notes
     val failure = controller.failure
@@ -132,8 +131,7 @@ internal fun BotMemoryFooter(
             GoatBotPendingDraftBridge.stage(environmentId, draft)
             navigator.navigate(GoatRoute.GoatBot(botId = null, rosterEnvironmentId = environmentId))
         } else {
-            clipboard.setText(AnnotatedString(draft))
-            feedback = tr("Copied request for GOAT Bot.")
+            if (clipboard.copy(draft)) feedback = tr("Copied request for GOAT Bot.")
         }
     }
 
@@ -176,8 +174,7 @@ internal fun BotMemoryFooter(
                         heldBack = heldBackByIndex[note.index],
                         onDraft = sendDraft,
                         onCopy = { copied ->
-                            clipboard.setText(AnnotatedString(copied))
-                            feedback = tr("Copied note text.")
+                            if (clipboard.copy(copied)) feedback = tr("Copied note text.")
                         },
                     )
                 }

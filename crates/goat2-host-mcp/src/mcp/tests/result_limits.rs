@@ -306,6 +306,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         ("skill", vec!["skill.list", "skill.set_enabled"]),
         ("secret", vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"]),
         ("channel", vec!["channel.list", "channel.status"]),
+        ("control", goat2_host_ports::mcp::control_plane::PATHS.to_vec()),
     ] {
         let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;
         assert_eq!(grouped["status"], "ok", "{grouped}");

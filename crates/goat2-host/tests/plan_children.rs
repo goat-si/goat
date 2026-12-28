@@ -55,6 +55,7 @@ async fn plan_parent_without_legacy_options_delegates_plan_task() {
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     let result = service
         .call(

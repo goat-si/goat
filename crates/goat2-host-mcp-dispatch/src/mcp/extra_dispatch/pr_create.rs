@@ -354,7 +354,9 @@ async fn resolve_pr_cwd(
     let ws = PathBuf::from(thread_cwd);
     let raw_owned = raw.to_owned();
     let fenced = fenced.cloned();
-    let probed = goat2_host_worktree::fs_gate::probe("pull_request.create.cwd", move || {
+    // The folder itself is the key, so a disk that does not answer is known for this check too.
+    let asked = ws.join(raw);
+    let probed = goat2_host_worktree::fs_gate::probe(asked, move || {
         goat2_host_ports::mcp::pr_cwd::resolve_bounded_pr_cwd_for(
             &data_dir,
             home.as_deref(),

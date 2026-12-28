@@ -17,6 +17,7 @@ repository = "https://github.com/goat-si/goat"
 [workspace.dependencies]
 # Internal crates.
 goat2-acp-mcp-bridge = { path = "crates/goat2-acp-mcp-bridge" }
+goat2-aside-acp = { path = "crates/goat2-aside-acp" }
 goat2-board = { path = "crates/goat2-board" }
 goat2-bot-face = { path = "crates/goat2-bot-face" }
 goat2-client-core = { path = "crates/goat2-client-core" }

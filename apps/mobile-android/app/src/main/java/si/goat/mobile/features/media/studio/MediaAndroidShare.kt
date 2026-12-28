@@ -200,7 +200,7 @@ internal suspend fun readPickedImageFromUri(
     }
 
     val mime = normalizePickedImageMime(
-        resolver.getType(uri) ?: inferImageMimeFromName(displayName),
+        runCatching { resolver.getType(uri) }.getOrNull() ?: inferImageMimeFromName(displayName),
     )
     if (mime !in SUPPORTED_PICKED_IMAGE_MIMES) {
         return@withContext PickedImageReadResult.UnsupportedType(

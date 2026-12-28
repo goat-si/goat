@@ -64,6 +64,31 @@ class NewTaskBranchSearchTest {
         assertEquals(listOf("fix-1", "fix-2"), store.get("r1").branchSearch?.branches?.map { it.name })
     }
 
+    /**
+     * The host counts pages from the start of a list that is sorted by the newest commit. A commit on another branch between two
+     * pages moves the last branch of page one onto page two, and the picker's list ends the app when one key is there twice.
+     */
+    @Test
+    fun aBranchThatMovedToTheNextPageIsListedOnce() = runTest(UnconfinedTestDispatcher()) {
+        val client = object : GoatCoreClient by PreviewGoatCoreClient() {
+            override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?) =
+                CoreValueResult.Success(
+                    if (cursor == null) {
+                        NewTaskBranchPage(listOf(NewTaskBranch("main"), NewTaskBranch("a"), NewTaskBranch("a", isRemote = true)), nextCursor = "3")
+                    } else {
+                        NewTaskBranchPage(listOf(NewTaskBranch("a", isRemote = true), NewTaskBranch("b")), nextCursor = null)
+                    },
+                )
+        }
+        val controller = NewTaskDraftController(client, store, this)
+        controller.searchBranches("r1", ref, "")
+        controller.loadMoreBranches("r1", ref)
+        assertEquals(
+            listOf("main" to false, "a" to false, "a" to true, "b" to false),
+            store.get("r1").branchSearch?.branches?.map { it.name to it.isRemote },
+        )
+    }
+
     @Test
     fun theQueryIsSanitizedLikeANewRefName() {
         assertEquals("my-branch", branchSearchQuery("  my branch "))

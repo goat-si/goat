@@ -192,4 +192,15 @@ describe("ProviderDetail autoCompactWindow", () => {
     await act(async () => preset("auto").click());
     expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ config: { autoCompactWindow: null } }));
   });
+
+  it("renders Auto-compact after row for non-claudeAgent providers when host entry advertises autoCompactWindow", () => {
+    const call = vi.fn().mockResolvedValue(undefined);
+    const entry: ServerProviderEntry = {
+      ...entryFor("codex", ["autoCompactWindow"]),
+      autoCompactWindow: 400_000,
+    };
+    const dom = mountDetail(entry, makePort(call));
+    expect(dom.textContent).toContain("Auto-compact after");
+    expect(dom.textContent).toContain("Configured · 400k");
+  });
 });

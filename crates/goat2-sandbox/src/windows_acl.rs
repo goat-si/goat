@@ -614,6 +614,8 @@ pub(crate) fn apply(
     let _lock = Lock::take()?;
     let refuse_open = |paths: BTreeSet<PathBuf>| {
         for path in paths {
+            // The files of a git folder outside can be links, and this opens what they lead to.
+            crate::windows_links::resolve(&path)?;
             if changeable(&path)? {
                 return Err(failed(format!(
                     "the permissions of {path:?} let every container change it, so nothing in it can be protected"

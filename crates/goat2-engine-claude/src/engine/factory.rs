@@ -200,7 +200,7 @@ impl ClaudeEngineFactory {
 
 #[async_trait]
 impl EngineFactory for ClaudeEngineFactory {
-    fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
+    fn supports_plan_mode(&self, _: &str, _: &goat2_contracts::ProviderProbeResult) -> bool {
         true
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {

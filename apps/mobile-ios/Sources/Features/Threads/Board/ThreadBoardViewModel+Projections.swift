@@ -418,7 +418,7 @@ extension ThreadBoardViewModel {
         post.needsAttention && !post.isStaleAttention
     }
 
-    static func deduplicateLatest<T: Identifiable>(_ items: [T]) -> [T] {
+    nonisolated static func deduplicateLatest<T: Identifiable>(_ items: [T]) -> [T] {
         guard items.count > 1 else { return items }
         var lastIndexByID: [T.ID: Int] = [:]
         lastIndexByID.reserveCapacity(items.count)

@@ -690,6 +690,11 @@ pub async fn sync_repository_identities(
                 let Some((id, root)) = pending.next() else {
                     break;
                 };
+                // Nobody asked for this read: it must not make macOS ask about an external volume.
+                if !goat2_engine_api::external_volume::background_may_read(Path::new(&root)) {
+                    due.insert((id, root), Instant::now() + NEGATIVE_TTL);
+                    continue;
+                }
                 let git = git.clone();
                 let key = (id.clone(), root.clone());
                 let task = reads.spawn(async move {

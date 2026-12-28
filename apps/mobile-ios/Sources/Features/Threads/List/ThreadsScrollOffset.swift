@@ -122,14 +122,14 @@ extension View {
     @ViewBuilder
     func threadsScrollOffset(_ handle: ThreadsScrollOffsetHandle) -> some View {
         #if canImport(UIKit)
-        onScrollGeometryChange(for: CGFloat.self) { geometry in
+        onScrollGeometryChange(for: CGFloat.self) { @Sendable geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, newOffset in
             handle.geometryOffset = newOffset
         }
         .background(ThreadsScrollViewFinder(handle: handle).frame(width: 0, height: 0))
         #else
-        onScrollGeometryChange(for: CGFloat.self) { geometry in
+        onScrollGeometryChange(for: CGFloat.self) { @Sendable geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, newOffset in
             handle.geometryOffset = newOffset

@@ -239,6 +239,7 @@ pub(super) fn update_settings_frame(
         enable_computer_screen_capture: None,
         final_confirm: None,
         vault_fence_enabled: None,
+        enforce_workspace_transfer_in_full_access: None,
         default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,

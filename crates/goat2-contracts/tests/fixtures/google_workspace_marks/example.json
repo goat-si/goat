@@ -1,0 +1,12 @@
+{
+  "marks": [
+    {
+      "threadId": "thr_1",
+      "title": "Release notes",
+      "connectors": [
+        "google-drive",
+        "google-sheets"
+      ]
+    }
+  ]
+}

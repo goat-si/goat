@@ -297,6 +297,9 @@ impl Store {
                 store.recover_bot_preview(&mut slot, &mut report);
             }
             if !matches!(slot.health, Health::Ready) {
+                // Not checked now (a clean row, or a log whose identity could not be read).
+                slot.unsettled =
+                    store.read_only.is_none() && matches!(slot.health, Health::Unverified);
                 continue;
             }
             if store.read_only.is_some() {
@@ -309,7 +312,7 @@ impl Store {
                 match store.settlement(&slot, recover_thread::HOST_RESTARTED) {
                     Ok(settlement) => settlement,
                     Err(e) if is_refusal(&e) => {
-                        report.leave(&slot.id, format!("not settled: {}", refusal_detail(&e)));
+                        store.leave_unsettled(&mut slot, &e, &mut report);
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -562,11 +565,21 @@ impl Store {
         match self.append_locked(slot, events) {
             Ok(_) => Ok(true),
             Err(e) if is_refusal(&e) => {
-                report.leave(&slot.id, format!("not settled: {}", refusal_detail(&e)));
+                self.leave_unsettled(slot, &e, report);
                 Ok(false)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The first use of the thread checks and settles it.
+    fn leave_unsettled(&self, slot: &mut Slot, refused: &StoreError, report: &mut StartupReport) {
+        slot.health = Health::Unverified;
+        slot.unsettled = true;
+        report.leave(
+            &slot.id,
+            format!("not settled: {}", refusal_detail(refused)),
+        );
     }
 
     /// Verify the log tail through the write gate (H). The handle is opened without truncating, and

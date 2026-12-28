@@ -15,6 +15,8 @@ mod auth_local;
 mod auth_remote;
 mod auth_shared;
 mod check_wait;
+pub(crate) mod handoff_driver;
+mod handoff_receiver;
 mod install;
 mod instances;
 
@@ -22,7 +24,9 @@ mod instances;
 mod approval_scope_tests;
 #[cfg(test)]
 mod fence_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+mod handoff_receiver_tests;
+#[cfg(test)]
 mod page_wait_tests;
 
 /// The answer to an agent while the Vault fence is on. It asked for another program, home folder or sign-in of an account, and

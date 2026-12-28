@@ -93,6 +93,29 @@ pub struct InventoryContext {
     pub managed_records: Vec<super::managed_record::ManagedRecord>,
 }
 
+impl InventoryContext {
+    /// A folder an automatic cleanup would read although it must not or cannot now: one on an external volume that macOS
+    /// has not allowed or that does not answer. The whole cleanup then waits. Leaving out only that folder would make its
+    /// worktrees look unused. Nothing on the volume is touched to find out.
+    pub fn waits_for_volume(&self, data_dir: &Path) -> Option<PathBuf> {
+        let worktrees = data_dir.join("worktrees");
+        let records = self
+            .managed_records
+            .iter()
+            .flat_map(|record| [&record.worktree_path, &record.main_checkout]);
+        std::iter::once(&worktrees)
+            .chain(self.project_roots.iter())
+            .chain(self.threads.iter().map(|thread| &thread.worktree_path))
+            .chain(records)
+            .find(|folder| {
+                goat2_engine_api::external_volume::volume_of(folder).is_some()
+                    && (!goat2_engine_api::external_volume::background_may_read(folder)
+                        || super::fs_gate::is_not_responding(folder))
+            })
+            .cloned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InventoryThread {

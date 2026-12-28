@@ -480,9 +480,26 @@ async fn link_code_five_attempt_lockout_unlink_outbox_purge_and_failsafe_remove(
     )
     .unwrap();
 
+    let early = mgr.issue_link_code("disc-1", "acct-owner", 11_100).unwrap();
     let unlink = mgr.unlink_user("disc-1", "u-good").unwrap();
     assert!(unlink.removed);
     assert_eq!(unlink.purged_outbox_rows, 1);
+    // Neither a code from before the unlink nor a new one links this person again.
+    let late = mgr.issue_link_code("disc-1", "acct-owner", 11_200).unwrap();
+    for code in [&early.code, &late.code] {
+        assert!(matches!(
+            mgr.redeem_link_code("disc-1", "u-good", code, None, 11_300)
+                .unwrap(),
+            RedeemLinkOutcome::LockedOut { .. }
+        ));
+    }
+    assert!(mgr.store().list_user_links("disc-1").unwrap().is_empty());
+    // The refused code is not used up: another person can redeem it.
+    assert!(matches!(
+        mgr.redeem_link_code("disc-1", "u-new", &early.code, None, 11_400)
+            .unwrap(),
+        RedeemLinkOutcome::Linked { .. }
+    ));
     let remaining = mgr.store().list_outbox("disc-1").unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].idempotency_key, "k-other");

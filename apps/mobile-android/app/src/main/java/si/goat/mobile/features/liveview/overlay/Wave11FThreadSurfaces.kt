@@ -1,14 +1,10 @@
 package si.goat.mobile.features.liveview.overlay
 
 import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -53,6 +49,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.setClip
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.adaptive.threadChipClipHtml
@@ -219,9 +216,7 @@ fun Wave11FThreadActionsButton(
                         val ref = surfaces.threadRef
                         val chipText = threadChipReference(ref, threadTitle.ifBlank { surfaces.threadId })
                         val chipHtml = threadChipClipHtml(ref, threadTitle.ifBlank { surfaces.threadId })
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newHtmlText("GOAT thread", chipText, chipHtml))
-                        onCopyThreadFeedback?.invoke(copiedLabel)
+                        if (context.setClip(ClipData.newHtmlText("GOAT thread", chipText, chipHtml))) onCopyThreadFeedback?.invoke(copiedLabel)
                     }
                     Wave11FThreadActionId.FIND_IN_THREAD -> surfaces.openFind()
                     Wave11FThreadActionId.OPEN_SIDE_CHAT -> onOpenSideChat?.invoke()

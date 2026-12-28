@@ -115,6 +115,15 @@ impl GoogleAccessLedger {
             .collect()
     }
 
+    /// [Self::called_by], each with the last line of the thread's log at its first call.
+    pub fn calls_of(&self, thread: &ThreadId) -> Vec<(&'static str, Option<u64>)> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        GOOGLE_WORKSPACE_CONNECTOR_IDS
+            .into_iter()
+            .filter_map(|id| Some((id, entries.get(&key(id, thread))?.after_seq)))
+            .collect()
+    }
+
     /// Record that `thread` is about to send a request to `connector_id`. Only the first one is
     /// written to disk. On an error the request must not be sent. A connector outside Google Workspace is
     /// not recorded.

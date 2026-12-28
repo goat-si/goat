@@ -14,6 +14,8 @@ use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOu
 mod card_limit_tests;
 mod cursor_kv;
 #[cfg(test)]
+mod cursor_kv_tests;
+#[cfg(test)]
 mod hotpath_tests;
 pub(crate) mod parser;
 mod parser_cards;

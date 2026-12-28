@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.media.DirectDiskRichMediaHost
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.markdownImageCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -100,7 +100,7 @@ fun RichMarkdownImage(
 
     // Only a missing host scope falls back to link text; null/blank threadId loads against the machine (artifacts).
     if (scope == null) {
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = fallbackLabel,
                 style = MaterialTheme.typography.bodyMedium,
@@ -447,7 +447,7 @@ fun RichMarkdownImage(
             }
 
             if (image.alt.isNotBlank() && decoded !is DecodedMedia.Failed) {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = image.alt,
                         style = MaterialTheme.typography.bodySmall,
