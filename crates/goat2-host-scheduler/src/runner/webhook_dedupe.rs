@@ -31,6 +31,8 @@ pub(super) enum Gate {
     Held,
     /// Its outcome is recorded; the outbox row can go.
     Settled,
+    /// The row now belongs to a transfer to another Hub: leave it alone.
+    Moved,
     /// An earlier pass started it and it is too old to go on, for this reason.
     Overdue(String),
     /// It joined a window; the outbox row of the event it replaced can go, unless that event
@@ -173,13 +175,15 @@ pub(super) fn overdue(
 
 impl Runner {
     /// Decides what happens to a new delivery of a live webhook task before it can run: too old,
-    /// a replay, part of a burst, or ready. Nothing here claims the outbox row, so a transfer to
-    /// another Hub can still take a held event along.
+    /// a replay, part of a burst, or ready. claim takes the outbox row for this host and is asked
+    /// before an outcome is recorded. A held event stays unclaimed, so a transfer to another Hub can
+    /// still take it along.
     pub(super) fn gate_webhook(
         &self,
         ledger: &mut Ledger,
         delivery: &PendingWebhook,
         signature_verified: bool,
+        claim: &dyn Fn() -> Result<bool, ScheduleError>,
     ) -> Result<Gate, ScheduleError> {
         let id = &delivery.delivery_id;
         let now = self.now_ms();
@@ -197,7 +201,7 @@ impl Runner {
             .as_deref()
             .is_some_and(|o| o != "pending" && o != "coalesced")
         {
-            return Ok(Gate::Settled);
+            return Ok(if claim()? { Gate::Settled } else { Gate::Moved });
         }
         let Some(task) = task.filter(|task| task.live_at(now)) else {
             return Ok(Gate::Run);
@@ -225,6 +229,9 @@ impl Runner {
             if prior.is_some() {
                 return Ok(Gate::Overdue(reason));
             }
+            if !claim()? {
+                return Ok(Gate::Moved);
+            }
             log("expired", Some(reason))?;
             return Ok(Gate::Settled);
         }
@@ -241,12 +248,23 @@ impl Runner {
         let coalesce = dedupe
             .coalesce_key
             .as_deref()
-            .and_then(|template| resolve_key(template, delivery));
+            .and_then(|template| resolve_key(template, delivery))
+            // A run is logged as signed or not, so events that differ in it never share one.
+            .map(|key| {
+                format!(
+                    "{}-{}",
+                    key.hash,
+                    if signature_verified { "s" } else { "u" }
+                )
+            });
         let joins = coalesce.as_ref().and_then(|key| {
-            let window = ledger.windows().get(&key.hash)?;
+            let window = ledger.windows().get(key)?;
             (received < window.due_at_ms && !ledger.holds(id)).then(|| window.clone())
         });
         if let Some(error) = self.replayed(ledger, dedupe, delivery, joins.as_ref(), now)? {
+            if !claim()? {
+                return Ok(Gate::Moved);
+            }
             if prior.is_none() {
                 log("duplicate", Some(error))?;
             }
@@ -260,12 +278,12 @@ impl Runner {
                 let into = format!("combined into the run of delivery {}", window.holder);
                 log("coalesced", Some(into))?;
             }
-            ledger.join_window(&key.hash, burst_event(delivery))?;
+            ledger.join_window(&key, burst_event(delivery))?;
             return Ok(Gate::Joined {
                 replaced: (window.latest != window.holder).then_some(window.latest),
             });
         }
-        if ledger.windows().len() >= MAX_OPEN_WINDOWS && !ledger.windows().contains_key(&key.hash) {
+        if ledger.windows().len() >= MAX_OPEN_WINDOWS && !ledger.windows().contains_key(&key) {
             tracing::warn!(task_id = %task.id, "too many open webhook windows; the event runs alone");
             return Ok(Gate::Run);
         }
@@ -277,7 +295,7 @@ impl Runner {
             log("pending", None)?;
         }
         let window = Window::open(burst_event(delivery), i64::from(seconds) * 1000);
-        ledger.open_window(&key.hash, window)?;
+        ledger.open_window(&key, window)?;
         Ok(Gate::Held)
     }
 
@@ -308,12 +326,11 @@ impl Runner {
                 )
             }));
         }
-        let owner = joins.map_or(&delivery.delivery_id, |window| &window.holder);
         ledger.claim(
             &key.hash,
             Claim {
                 delivery: delivery.delivery_id.clone(),
-                owner: owner.clone(),
+                joined: joins.map(|window| window.holder.clone()),
                 at_ms: now_ms,
             },
         )?;

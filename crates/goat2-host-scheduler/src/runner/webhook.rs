@@ -83,12 +83,12 @@ impl Runner {
             return Ok(());
         }
         if !task.live_at(self.now_ms()) || !task.schedule.is_webhook() {
-            self.finish_webhook_delivery(
-                &delivery.delivery_id,
-                false,
-                Some("scheduled webhook task disabled or invalid"),
-            )?;
-            return Ok(());
+            return self.refuse_webhook(
+                host,
+                delivery,
+                intake.signature_verified,
+                "scheduled webhook task disabled or invalid",
+            );
         }
         // A delivery whose input a previous pass already admitted (the host stopped before
         // recording it) is settled from the target log first: it is never classified, posted or
@@ -99,12 +99,12 @@ impl Runner {
             return Ok(());
         }
         let Ok(routing) = routing_read.map(Option::unwrap_or_default) else {
-            self.finish_webhook_delivery(
-                &delivery.delivery_id,
-                false,
-                Some("webhook routing unreadable"),
-            )?;
-            return Ok(());
+            return self.refuse_webhook(
+                host,
+                delivery,
+                intake.signature_verified,
+                "webhook routing unreadable",
+            );
         };
         if goat2_host_ports::scheduled_tasks::edit::is_team_routine_prompt(&task.prompt) {
             self.finish_webhook_delivery(
@@ -287,10 +287,11 @@ impl Runner {
                 if matches!(&err, ScheduleError::Internal(_)) {
                     return Err(err);
                 }
-                self.finish_webhook_delivery(
-                    &delivery.delivery_id,
-                    false,
-                    Some("scheduled webhook dispatch refused or failed"),
+                self.refuse_webhook(
+                    host,
+                    delivery,
+                    intake.signature_verified,
+                    "scheduled webhook dispatch refused or failed",
                 )?;
             }
         }

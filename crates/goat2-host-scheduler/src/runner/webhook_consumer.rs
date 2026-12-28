@@ -173,6 +173,14 @@ impl Worker {
             .map_err(|err| outbox_error("claim", err))
     }
 
+    /// Removes a row nothing runs for, unless a transfer took it.
+    fn remove(&self, id: &str) -> Result<(), ScheduleError> {
+        if self.claim(id)? {
+            self.complete(id)?;
+        }
+        Ok(())
+    }
+
     fn verified(&self, id: &str) -> Result<bool, ScheduleError> {
         self.gateway
             .delivery_signature_verified(id)
@@ -181,7 +189,7 @@ impl Worker {
 
     async fn perform(&self, ledger: &mut Ledger, work: &Work) -> Result<(), ScheduleError> {
         match work {
-            Work::Drop(id) => self.complete(id),
+            Work::Drop(id) => self.remove(id),
             Work::Forget(key) => ledger.close_window(key),
             Work::Deliver(delivery) => self.deliver(ledger, delivery).await,
             Work::Fire {
@@ -217,13 +225,17 @@ impl Worker {
     ) -> Result<(), ScheduleError> {
         let id = &delivery.delivery_id;
         let verified = self.verified(id)?;
-        match self.runner.gate_webhook(ledger, delivery, verified)? {
-            Gate::Held | Gate::Joined { replaced: None } => return Ok(()),
+        let claim = || self.claim(id);
+        match self
+            .runner
+            .gate_webhook(ledger, delivery, verified, &claim)?
+        {
+            Gate::Held | Gate::Moved | Gate::Joined { replaced: None } => return Ok(()),
             Gate::Joined {
                 replaced: Some(replaced),
             } => {
                 // The next pass drops a row that stays behind.
-                if let Err(err) = self.complete(&replaced) {
+                if let Err(err) = self.remove(&replaced) {
                     tracing::warn!(%err, "replaced webhook event kept in the outbox for now");
                 }
                 return Ok(());
@@ -658,5 +670,39 @@ mod tests {
         );
         ledger.clear_retry("a");
         assert_eq!(next(&rows[1..], &ledger, i64::MAX, 100), "deliver b");
+    }
+
+    #[tokio::test]
+    async fn a_row_fenced_for_a_transfer_after_it_was_read_is_left_alone() {
+        use crate::webhook_durability_tests::{Rig, delivery, now_ms, schedule};
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::open(dir.path()).await;
+        let task = rig.task("Run", schedule(Some(5), None, None), false);
+        let worker = Worker {
+            runner: Runner(Arc::clone(rig.host.scheduled_tasks())),
+            host: rig.host.clone(),
+            gateway: Arc::clone(&rig.gateway),
+        };
+        let stale = delivery(&task, "stale", "{}", now_ms() - 10 * 60_000);
+        let fresh = delivery(&task, "fresh", "{}", now_ms());
+        rig.enqueue(&stale);
+        rig.enqueue(&fresh);
+        let db = rusqlite::Connection::open(dir.path().join("gateway.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, 't', 'source', 0)",
+            [&task],
+        )
+        .unwrap();
+        let mut ledger = Ledger::load(dir.path(), &task);
+        for row in [&stale, &fresh] {
+            worker.deliver(&mut ledger, row).await.unwrap();
+            worker.remove(&row.delivery_id).unwrap();
+        }
+        let left: i64 = db
+            .query_row("SELECT count(*) FROM webhook_outbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 2, "the transfer still finds both rows");
+        assert!(rig.rows(&task).is_empty());
+        rig.close().await;
     }
 }

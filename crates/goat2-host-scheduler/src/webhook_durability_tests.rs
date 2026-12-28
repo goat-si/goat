@@ -30,15 +30,15 @@ use crate::store::LaneAStore;
 /// Longer than any window these tests open.
 const TWO_HOURS_MS: i64 = 2 * 60 * 60 * 1000;
 
-struct Rig {
-    host: Host,
-    gateway: Arc<GatewayStore>,
+pub(crate) struct Rig {
+    pub(crate) host: Host,
+    pub(crate) gateway: Arc<GatewayStore>,
     /// How far the scheduler's clock is ahead of the real one.
     ahead_ms: Arc<AtomicI64>,
 }
 
 impl Rig {
-    async fn open(dir: &Path) -> Self {
+    pub(crate) async fn open(dir: &Path) -> Self {
         let (store, _) = LaneAStore::open(dir).unwrap();
         let ahead_ms = Arc::new(AtomicI64::new(0));
         let ahead = Arc::clone(&ahead_ms);
@@ -83,11 +83,11 @@ impl Rig {
         self.ahead_ms.store(TWO_HOURS_MS, Ordering::SeqCst);
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         self.host.shutdown().await;
     }
 
-    fn enqueue(&self, delivery: &PendingWebhook) {
+    pub(crate) fn enqueue(&self, delivery: &PendingWebhook) {
         assert!(
             self.gateway
                 .enqueue_webhook(
@@ -109,7 +109,7 @@ impl Rig {
             .collect()
     }
 
-    fn rows(&self, task: &str) -> Vec<WebhookDeliveryView> {
+    pub(crate) fn rows(&self, task: &str) -> Vec<WebhookDeliveryView> {
         self.host
             .scheduled_tasks()
             .list_deliveries(task, None)
@@ -143,7 +143,7 @@ impl Rig {
             })
     }
 
-    fn task(&self, prompt: &str, schedule: StoredSchedule, semantic: bool) -> String {
+    pub(crate) fn task(&self, prompt: &str, schedule: StoredSchedule, semantic: bool) -> String {
         self.host
             .scheduled_tasks()
             .create_task(CreateTaskRequest {
@@ -168,7 +168,7 @@ impl Rig {
     }
 }
 
-fn schedule(
+pub(crate) fn schedule(
     max_age: Option<u32>,
     dedupe: Option<StoredWebhookDedupe>,
     filters: Option<Vec<StoredWebhookFilter>>,
@@ -199,11 +199,11 @@ fn coalesce(key: &str) -> Option<StoredWebhookDedupe> {
     })
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     u64::try_from(crate::app_events::now_ms()).unwrap()
 }
 
-fn delivery(task: &str, id: &str, body: &str, received_at_ms: u64) -> PendingWebhook {
+pub(crate) fn delivery(task: &str, id: &str, body: &str, received_at_ms: u64) -> PendingWebhook {
     PendingWebhook {
         delivery_id: id.into(),
         webhook_id: task.into(),
@@ -868,5 +868,86 @@ async fn a_burst_posted_to_a_thread_says_how_many_events_it_combines() {
         posts[0].starts_with("Build bbb\n\nCombines 2 webhook events"),
         "{posts:?}"
     );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_run_that_already_started_is_not_recorded_as_failed_after_the_task_is_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let target = rig.task("Target", schedule(None, None, None), false);
+    rig.enqueue(&delivery(&target, "target", "{}", now_ms()));
+    rig.consume();
+    eventually("a thread to run in", || rig.outbox().is_empty()).await;
+    let fresh = rig.task("Run", schedule(None, None, None), false);
+    let bound = rig.task("Run", schedule(None, None, None), false);
+    let scheduler = rig.host.scheduled_tasks();
+    let update = |id: &str, bound: Option<&str>, enabled: bool| {
+        scheduler
+            .update_task(UpdateTaskRequest {
+                id: id.into(),
+                bound_thread_id: bound.map(|thread| Some(thread.to_owned())),
+                enabled: Some(enabled),
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    update(&bound, Some("thr-target"), true);
+    let db = rusqlite::Connection::open(dir.path().join("scheduled-tasks.sqlite")).unwrap();
+    for (task, id) in [(&fresh, "fresh"), (&bound, "bound")] {
+        let event = delivery(task, id, "{}", now_ms());
+        rig.enqueue(&event);
+        eventually("the run", || rig.outbox().is_empty()).await;
+        // The host stopped between the input's admission and its record, then the task was turned off.
+        db.execute(
+            "UPDATE webhook_admissions SET state = 'pending' WHERE delivery_id = ?1",
+            [id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE webhook_deliveries SET outcome = 'pending' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        update(task, None, false);
+        rig.enqueue(&event);
+        eventually("the recovery", || rig.outbox().is_empty()).await;
+        assert_eq!(rig.outcome(task, id).as_deref(), Some("accepted"), "{id}");
+    }
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn signed_and_unsigned_events_never_share_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let task = rig.task(
+        "Build {{body.sha}}",
+        schedule(None, coalesce("{{body.pr}}"), None),
+        false,
+    );
+    let at = now_ms();
+    rig.enqueue(&delivery(&task, "signed", r#"{"pr":7,"sha":"aaa"}"#, at));
+    rig.enqueue(&delivery(
+        &task,
+        "unsigned",
+        r#"{"pr":7,"sha":"bbb"}"#,
+        at + 1,
+    ));
+    rusqlite::Connection::open(dir.path().join("gateway.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE webhook_signature_proofs SET verified = 1 WHERE delivery_id = 'signed'",
+            [],
+        )
+        .unwrap();
+    rig.consume();
+    eventually("both events to be held", || rig.rows(&task).len() == 2).await;
+    rig.close_windows();
+    eventually("both windows", || rig.outbox().is_empty()).await;
+    assert!(rig.prompt("signed").unwrap().contains("aaa"));
+    assert!(rig.prompt("unsigned").unwrap().contains("bbb"));
+    assert!(rig.row(&task, "signed").signature_verified);
+    assert!(!rig.row(&task, "unsigned").signature_verified);
     rig.close().await;
 }

@@ -20,8 +20,9 @@ const PRIVATE_FILE: u32 = 0o600;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long a replay key is remembered (GOAT 1 parity).
 pub(super) const REPLAY_RETENTION_MS: i64 = 7 * DAY_MS;
-/// Replay keys remembered per task; the oldest go first past it.
-const MAX_REPLAY_KEYS: usize = 100_000;
+/// Replay keys remembered per task: seven days at an endpoint's default limit of 60 requests a
+/// minute, so only an endpoint with a raised limit can lose its oldest keys early.
+const MAX_REPLAY_KEYS: usize = 7 * 24 * 60 * 60;
 /// Expired keys are dropped each time a task's key count reaches a multiple of this.
 const PRUNE_EVERY: usize = 1_000;
 /// Events of one burst kept with their time and payload summary; the rest are only counted.
@@ -128,16 +129,22 @@ struct State {
     retries: BTreeMap<String, Retry>,
 }
 
-/// One claimed replay key: the delivery that brought it and the delivery whose run it counts for
-/// (they differ for an event that joined a burst).
+/// One claimed replay key: the delivery that brought it and, for an event that joined a burst, the
+/// delivery whose run it counts for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Claim {
     #[serde(rename = "d")]
     pub(super) delivery: String,
-    #[serde(rename = "o")]
-    pub(super) owner: String,
+    #[serde(rename = "o", default, skip_serializing_if = "Option::is_none")]
+    pub(super) joined: Option<String>,
     #[serde(rename = "t")]
     pub(super) at_ms: i64,
+}
+
+impl Claim {
+    fn owner(&self) -> &str {
+        self.joined.as_deref().unwrap_or(&self.delivery)
+    }
 }
 
 /// A line of the append-only replay journal.
@@ -228,7 +235,7 @@ impl Ledger {
                     self.replay.insert(k, claim);
                 }
                 Ok(JournalLine::Release { release }) => {
-                    self.replay.retain(|_, claim| claim.owner != release);
+                    self.replay.retain(|_, claim| claim.owner() != release);
                 }
                 Err(_) => self.journal_torn = true,
             }
@@ -425,14 +432,14 @@ impl Ledger {
 
     /// Gives back every key claimed for the run of delivery owner, which never started.
     pub(super) fn release(&mut self, owner: &str) -> Result<(), ScheduleError> {
-        if !self.replay.values().any(|claim| claim.owner == owner) {
+        if !self.replay.values().any(|claim| claim.owner() == owner) {
             return Ok(());
         }
         self.record(&JournalLine::Release {
             release: owner.to_owned(),
         })
         .map_err(|err| io_error("release a replay key", &err))?;
-        self.replay.retain(|_, claim| claim.owner != owner);
+        self.replay.retain(|_, claim| claim.owner() != owner);
         Ok(())
     }
 
@@ -520,7 +527,7 @@ mod tests {
     fn claim(delivery: &str, owner: &str, at_ms: i64) -> Claim {
         Claim {
             delivery: delivery.into(),
-            owner: owner.into(),
+            joined: (owner != delivery).then(|| owner.into()),
             at_ms,
         }
     }
