@@ -42,6 +42,8 @@ pub use types::{
 
 struct PendingRpc {
     tx: oneshot::Sender<Result<Value, ChromeBridgeError>>,
+    tab_id: Option<i64>,
+    is_read: bool,
 }
 
 struct ActiveSession {
@@ -61,6 +63,9 @@ struct BrokerInner {
     instance_to_profile: StdMutex<HashMap<String, String>>,
     next_req_id: AtomicU64,
     events: EventBus,
+    origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable,
+    state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
+    tab_origins: StdMutex<HashMap<(String, i64), String>>,
 }
 
 /// Clonable handle to a running [`ChromeBridgeBroker`].
@@ -99,6 +104,156 @@ impl ChromeBridgeBrokerHandle {
     /// Subscribe to events with the state changes of `profile_key`'s tabs restored after a lag.
     pub fn subscribe_reconciled(&self, profile_key: &str) -> ReconciledEvents {
         self.inner.events.subscribe_reconciled(profile_key)
+    }
+
+    /// Live per-session origin grant table checked on CDP navigation, fetch, and DOM observe.
+    pub fn origin_grants(&self) -> &crate::direct_cdp::origin_grants::OriginGrantTable {
+        &self.inner.origin_grants
+    }
+
+    /// AEAD sealing key for consent-gated browser state handoff on this broker.
+    pub fn state_seal_key(&self) -> &goat2_host_secrets::state_seal::StateSealKey {
+        &self.inner.state_seal_key
+    }
+
+    /// Records the live URL of `(profile_key, tab_id)` so origin-grant enforcement tracks it.
+    pub fn record_tab_url(&self, profile_key: &str, tab_id: i64, url: &str) {
+        if let Some(origin) = crate::secrets::normalize_secret_origin(url)
+            && let Ok(mut map) = self.inner.tab_origins.lock()
+        {
+            map.insert((profile_key.to_owned(), tab_id), origin);
+        }
+    }
+
+    /// Revokes `origin` live for `profile_key`, immediately aborting any in-flight read RPCs
+    /// on tabs matching `origin` with typed `origin_grant_revoked` without restarting Chrome.
+    /// Returns the number of in-flight reads aborted.
+    pub fn revoke_origin_live(
+        &self,
+        profile_key: &str,
+        origin: &str,
+    ) -> Result<usize, crate::direct_cdp::origin_grants::OriginGrantError> {
+        let canonical = crate::secrets::normalize_secret_origin(origin)
+            .ok_or(crate::direct_cdp::origin_grants::OriginGrantError::InvalidOrigin)?;
+        self.inner
+            .origin_grants
+            .revoke_origin(profile_key, &canonical)?;
+
+        let matching_tabs: std::collections::HashSet<i64> = self
+            .inner
+            .tab_origins
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|((pk, _), tab_origin)| {
+                        pk == profile_key && tab_origin.as_str() == canonical.as_str()
+                    })
+                    .map(|((_, tab_id), _)| *tab_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let pending_map = self
+            .inner
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|sessions| sessions.get(profile_key).map(|s| s.pending.clone()));
+
+        let mut aborted = 0usize;
+        if let Some(pending) = pending_map
+            && let Ok(mut guard) = pending.lock()
+        {
+            let abort_ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, rpc)| {
+                    rpc.is_read && rpc.tab_id.is_some_and(|tid| matching_tabs.contains(&tid))
+                })
+                .map(|(req_id, _)| req_id.clone())
+                .collect();
+            for req_id in abort_ids {
+                if let Some(rpc) = guard.remove(&req_id) {
+                    let _ = rpc.tx.send(Err(ChromeBridgeError::Remote {
+                        code: crate::direct_cdp::origin_grants::ORIGIN_GRANT_REVOKED_CODE
+                            .to_owned(),
+                        cdp_code: None,
+                        message: "Origin grant was revoked during an in-flight read.".to_owned(),
+                        nothing_sent: false,
+                        next_step: Some(
+                            "Re-grant access to this origin before retrying.".to_owned(),
+                        ),
+                    }));
+                    aborted += 1;
+                }
+            }
+        }
+        Ok(aborted)
+    }
+
+    /// Consent-gated AEAD browser state export over the Chrome bridge (`browser.export_state`).
+    pub fn seal_exported_state(
+        &self,
+        profile_key: &str,
+        consent: &crate::direct_cdp::state_handoff::StateHandoffConsent,
+        now_ms: i64,
+        payload: &goat2_host_secrets::state_seal::BrowserStatePayload,
+    ) -> Result<
+        crate::direct_cdp::state_handoff::StateExportReceipt,
+        crate::direct_cdp::state_handoff::StateHandoffError,
+    > {
+        let allowed = consent.validate_at(now_ms)?;
+        for origin in &allowed {
+            if self
+                .inner
+                .origin_grants
+                .check_origin(profile_key, origin)
+                .is_err()
+            {
+                return Err(
+                    crate::direct_cdp::state_handoff::StateHandoffError::OriginNotConsented,
+                );
+            }
+        }
+        crate::direct_cdp::state_handoff::seal_consented_state(
+            &self.inner.state_seal_key,
+            profile_key,
+            consent,
+            now_ms,
+            payload,
+        )
+    }
+
+    /// Consent-gated AEAD browser state open over the Chrome bridge (`browser.import_state`).
+    pub fn open_imported_state(
+        &self,
+        profile_key: &str,
+        consent: &crate::direct_cdp::state_handoff::StateHandoffConsent,
+        now_ms: i64,
+        envelope: &goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+    ) -> Result<
+        goat2_host_secrets::state_seal::BrowserStatePayload,
+        crate::direct_cdp::state_handoff::StateHandoffError,
+    > {
+        let allowed = consent.validate_at(now_ms)?;
+        for origin in &allowed {
+            if self
+                .inner
+                .origin_grants
+                .check_origin(profile_key, origin)
+                .is_err()
+            {
+                return Err(
+                    crate::direct_cdp::state_handoff::StateHandoffError::OriginNotConsented,
+                );
+            }
+        }
+        crate::direct_cdp::state_handoff::open_consented_state(
+            &self.inner.state_seal_key,
+            profile_key,
+            consent,
+            now_ms,
+            envelope,
+        )
     }
 
     /// Snapshot all currently authenticated Chrome profiles.
@@ -185,7 +340,8 @@ impl ChromeBridgeBrokerHandle {
             "op": op,
             "payload": payload,
         });
-        self.send_rpc(profile_key, req_id, frame, deadline).await
+        self.send_rpc(profile_key, req_id, frame, deadline, None, false)
+            .await
     }
 
     /// Send a `cdp.call` frame to the specified profile/tab/(optional child sessionId) and await `cdp.res`.
@@ -198,6 +354,48 @@ impl ChromeBridgeBrokerHandle {
         params: Value,
         deadline: Instant,
     ) -> Result<Value, ChromeBridgeError> {
+        // Enforce live per-session origin grants on navigation, fetch, and DOM observe/reads.
+        if let Some(target_url) = params.get("url").and_then(Value::as_str)
+            && let Err(err) = self
+                .inner
+                .origin_grants
+                .check_origin(profile_key, target_url)
+        {
+            return Err(ChromeBridgeError::Remote {
+                code: err.wire_code().to_owned(),
+                cdp_code: None,
+                message: err.to_string(),
+                nothing_sent: true,
+                next_step: Some("Grant access to this origin before navigating or reading.".into()),
+            });
+        }
+        let tracked_origin = self
+            .inner
+            .tab_origins
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&(profile_key.to_owned(), tab_id)).cloned());
+        if let Some(origin) = tracked_origin
+            && let Err(err) = self.inner.origin_grants.check_origin(profile_key, &origin)
+        {
+            return Err(ChromeBridgeError::Remote {
+                code: err.wire_code().to_owned(),
+                cdp_code: None,
+                message: err.to_string(),
+                nothing_sent: true,
+                next_step: Some("Grant access to this origin before accessing this tab.".into()),
+            });
+        }
+        let is_read = matches!(
+            method,
+            "Runtime.callFunctionOn"
+                | "Runtime.evaluate"
+                | "DOM.getDocument"
+                | "DOMSnapshot.captureSnapshot"
+                | "Accessibility.getFullAXTree"
+                | "Network.getCookies"
+                | "Page.captureScreenshot"
+        );
         let req_id = self.next_req_id();
         let budget_ms = remaining_budget_ms(deadline);
         let deadline_ms = now_unix_ms().saturating_add(budget_ms);
@@ -216,7 +414,8 @@ impl ChromeBridgeBrokerHandle {
         {
             obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
         }
-        self.send_rpc(profile_key, req_id, frame, deadline).await
+        self.send_rpc(profile_key, req_id, frame, deadline, Some(tab_id), is_read)
+            .await
     }
 
     fn next_req_id(&self) -> String {
@@ -230,6 +429,8 @@ impl ChromeBridgeBrokerHandle {
         req_id: String,
         frame: Value,
         deadline: Instant,
+        tab_id: Option<i64>,
+        is_read: bool,
     ) -> Result<Value, ChromeBridgeError> {
         let serialized =
             serde_json::to_string(&frame).map_err(|e| ChromeBridgeError::Framing(e.to_string()))?;
@@ -253,7 +454,14 @@ impl ChromeBridgeBrokerHandle {
             let mut guard = pending_map
                 .lock()
                 .map_err(|_| ChromeBridgeError::Disconnected)?;
-            guard.insert(req_id.clone(), PendingRpc { tx });
+            guard.insert(
+                req_id.clone(),
+                PendingRpc {
+                    tx,
+                    tab_id,
+                    is_read,
+                },
+            );
         }
 
         for chunk in wire_frames {
@@ -319,6 +527,12 @@ impl ChromeBridgeBroker {
             instance_to_profile: StdMutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
             events: EventBus::new(),
+            origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable::new(),
+            state_seal_key: Arc::new(
+                goat2_host_secrets::state_seal::StateSealKey::generate()
+                    .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?,
+            ),
+            tab_origins: StdMutex::new(HashMap::new()),
         });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_inner = inner.clone();
@@ -879,10 +1093,17 @@ async fn handle_inbound_message(
         }
         "tab.updated" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
+                let url = msg.get("url").and_then(Value::as_str).map(str::to_owned);
+                if let Some(ref u) = url
+                    && let Some(origin) = crate::secrets::normalize_secret_origin(u)
+                    && let Ok(mut map) = inner.tab_origins.lock()
+                {
+                    map.insert((profile_key.to_owned(), tab_id), origin);
+                }
                 inner.events.emit(ChromeBridgeEvent::TabUpdated {
                     profile_key: profile_key.to_owned(),
                     tab_id,
-                    url: msg.get("url").and_then(Value::as_str).map(str::to_owned),
+                    url,
                     title: msg.get("title").and_then(Value::as_str).map(str::to_owned),
                     status: msg.get("status").and_then(Value::as_str).map(str::to_owned),
                     discarded: msg

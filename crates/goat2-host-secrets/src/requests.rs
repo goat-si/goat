@@ -644,6 +644,7 @@ pub struct SecretRequests {
     /// block an unrelated secret"). The store's own lock ([SecretStore::consume_lock]), so every
     /// service sharing a store shares it and two instances never hand one ref out twice.
     consume_lock: Arc<Mutex<()>>,
+    otp_handles: crate::otp_handle::OtpHandleStore,
     now: Clock,
 }
 
@@ -717,11 +718,17 @@ impl SecretRequests {
             salt,
             turn_files,
             consume_lock,
+            otp_handles: crate::otp_handle::OtpHandleStore::new(),
             now,
         };
         service.sweep();
         service.schedule_existing_files();
         Ok(service)
+    }
+
+    /// Opaque `[otp-handle:<id>]` verification code store bound to snapshot-pinned approvals.
+    pub fn otp_handles(&self) -> &crate::otp_handle::OtpHandleStore {
+        &self.otp_handles
     }
 
     /// Let people answer with a saved Vault item.

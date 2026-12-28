@@ -13,7 +13,9 @@ use security_framework::passwords::{
 };
 use zeroize::Zeroizing;
 
-use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable};
+use crate::keyring::{
+    KEYRING_SERVICE, KeyStoreUnavailable, KeychainProbeFailure, classify_macos_status,
+};
 
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
@@ -28,12 +30,25 @@ fn options(account: &str, tier: KeychainTier) -> PasswordOptions {
 }
 
 fn unavailable(step: &'static str, code: i32) -> KeyStoreUnavailable {
+    let classification = classify_macos_status(code);
     tracing::warn!(
         step,
         code,
+        classification = ?classification,
         "the macOS keychain refused a vault key operation"
     );
     KeyStoreUnavailable
+}
+
+#[allow(dead_code)] // reason: cross-OS probe surface used by macOS wallet diagnostics
+pub(crate) fn probe_load(
+    account: &str,
+    tier: KeychainTier,
+) -> Result<Zeroizing<Vec<u8>>, KeychainProbeFailure> {
+    match generic_password(options(account, tier)) {
+        Ok(bytes) => Ok(Zeroizing::new(bytes)),
+        Err(e) => Err(classify_macos_status(e.code())),
+    }
 }
 
 pub(crate) fn load(

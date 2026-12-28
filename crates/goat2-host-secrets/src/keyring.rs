@@ -11,12 +11,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind, assert_not_implemented};
 use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::keyring_wrapped::WrappedKeyStore;
@@ -39,6 +41,199 @@ pub(crate) const KEYRING_SERVICE: &str = "si.goat.goat2.vault";
 const MIN_PASSPHRASE_CHARS: usize = 12;
 /// How long an operation waits for the system keyring, which may be showing a dialog.
 const KEYRING_WAIT: Duration = Duration::from_secs(5);
+/// Threshold after which a host keychain/wallet lookup emits a non-blocking wait notice.
+pub const KEYCHAIN_WAIT_NOTICE_THRESHOLD: Duration = Duration::from_millis(1500);
+
+/// Classified failure from a macOS or system keychain/wallet probe.
+/// Distinguishes biometric prompts and locked keychains from a genuinely missing credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
+#[serde(rename_all = "snake_case")]
+pub enum KeychainProbeFailure {
+    #[error("No matching credential exists in the system keychain.")]
+    CredentialMissing,
+    #[error("The system keychain is locked and must be unlocked before reading credentials.")]
+    KeychainLocked,
+    #[error("Biometric or user authentication is required to access the system keychain.")]
+    BiometricAuthRequired,
+    #[error("System keychain interaction is not allowed in the current session.")]
+    InteractionNotAllowed,
+    #[error("This build lacks permission or entitlement to access the requested keychain.")]
+    PermissionDenied,
+    #[error("The system keychain lookup did not respond before the timeout.")]
+    Timeout,
+    #[error("The system keychain is unavailable.")]
+    Unavailable,
+}
+
+/// Lifecycle phase of a structured non-blocking keychain wait notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeychainWaitPhase {
+    Waiting,
+    Cleared,
+}
+
+/// Structured non-blocking notice emitted when a host keychain/wallet lookup exceeds
+/// [KEYCHAIN_WAIT_NOTICE_THRESHOLD], auto-cleared the instant the OS call resolves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeychainWaitNotice {
+    pub operation_id: String,
+    pub operation: String,
+    pub phase: KeychainWaitPhase,
+    pub elapsed_ms: u64,
+    pub reason: String,
+}
+
+/// Non-blocking callback receiving [KeychainWaitNotice] lifecycle transitions.
+pub type KeychainWaitCallback = Arc<dyn Fn(KeychainWaitNotice) + Send + Sync>;
+
+static KEYCHAIN_WAIT_CALLBACK: LazyLock<Mutex<Option<KeychainWaitCallback>>> =
+    LazyLock::new(|| Mutex::new(None));
+static NEXT_KEYCHAIN_WAIT_OP_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Registers or clears the process-wide non-blocking keychain wait-notice observer.
+pub fn set_keychain_wait_callback(callback: Option<KeychainWaitCallback>) {
+    *KEYCHAIN_WAIT_CALLBACK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = callback;
+}
+
+fn current_keychain_wait_callback() -> Option<KeychainWaitCallback> {
+    KEYCHAIN_WAIT_CALLBACK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+/// Classifies a macOS Security.framework / LocalAuthentication `OSStatus` code.
+/// Distinguishes `BiometricAuthRequired` and `KeychainLocked` from `CredentialMissing`.
+pub fn classify_macos_status(code: i32) -> KeychainProbeFailure {
+    match code {
+        // errSecItemNotFound
+        -25300 => KeychainProbeFailure::CredentialMissing,
+        // errSecInteractionNotAllowed, errSecNotAvailable, errSecNoSuchKeychain
+        -25308 | -25291 | -25294 => KeychainProbeFailure::KeychainLocked,
+        // errSecAuthFailed, errSecUserCanceled, errSecPassphraseRequired,
+        // errSecAuthRequired (-25322), LocalAuthentication LAError* (-1, -2, -4, -8)
+        -25293 | -128 | -25260 | -25322 | -1 | -2 | -4 | -8 => {
+            KeychainProbeFailure::BiometricAuthRequired
+        }
+        // errSecMissingEntitlement
+        -34018 => KeychainProbeFailure::PermissionDenied,
+        _ => KeychainProbeFailure::Unavailable,
+    }
+}
+
+/// Classifies a Linux Secret Service (GNOME Keyring / KWallet) probe failure.
+pub fn classify_linux_secret_service_error(
+    locked: bool,
+    prompt_required: bool,
+) -> KeychainProbeFailure {
+    if locked {
+        KeychainProbeFailure::KeychainLocked
+    } else if prompt_required {
+        KeychainProbeFailure::BiometricAuthRequired
+    } else {
+        KeychainProbeFailure::Unavailable
+    }
+}
+
+/// Classifies a Windows Credential Manager Win32 error code.
+pub fn classify_windows_cred_error(code: u32) -> KeychainProbeFailure {
+    match code {
+        // ERROR_NOT_FOUND
+        1168 => KeychainProbeFailure::CredentialMissing,
+        // ERROR_CANCELLED (e.g. Windows Hello / interactive prompt canceled)
+        1223 => KeychainProbeFailure::BiometricAuthRequired,
+        // ERROR_ACCESS_DENIED, ERROR_LOGON_FAILURE
+        5 | 1326 => KeychainProbeFailure::KeychainLocked,
+        _ => KeychainProbeFailure::Unavailable,
+    }
+}
+
+/// Runs a blocking keychain/wallet lookup on a worker thread, emitting a structured non-blocking
+/// [KeychainWaitNotice] (`Waiting`) if the OS call exceeds `threshold`, and auto-emitting `Cleared`
+/// the instant the call resolves or times out.
+pub fn run_with_keychain_wait_notice<T, F, C>(
+    operation: &str,
+    threshold: Duration,
+    timeout: Duration,
+    on_notice: C,
+    call: F,
+) -> Result<T, KeychainProbeFailure>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, KeychainProbeFailure> + Send + 'static,
+    C: Fn(KeychainWaitNotice) + Send + Sync + 'static,
+{
+    let op_id = format!(
+        "kc-wait-{}",
+        NEXT_KEYCHAIN_WAIT_OP_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let op_name = operation.to_owned();
+    let started = Instant::now();
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("goat2-keyring-probe".into())
+        .spawn(move || {
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+                .unwrap_or(Err(KeychainProbeFailure::Unavailable));
+            let _ = send.send(answer);
+        })
+        .map_err(|_| KeychainProbeFailure::Unavailable)?;
+
+    let first_wait = threshold.min(timeout);
+    match receive.recv_timeout(first_wait) {
+        Ok(answer) => return answer,
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Err(KeychainProbeFailure::Unavailable),
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+    }
+
+    if timeout <= threshold {
+        return Err(KeychainProbeFailure::Timeout);
+    }
+
+    on_notice(KeychainWaitNotice {
+        operation_id: op_id.clone(),
+        operation: op_name.clone(),
+        phase: KeychainWaitPhase::Waiting,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        reason: "keychain_lookup_pending".to_owned(),
+    });
+
+    struct ClearOnDrop<C: Fn(KeychainWaitNotice)> {
+        on_notice: C,
+        op_id: String,
+        op_name: String,
+        started: Instant,
+    }
+    impl<C: Fn(KeychainWaitNotice)> Drop for ClearOnDrop<C> {
+        fn drop(&mut self) {
+            (self.on_notice)(KeychainWaitNotice {
+                operation_id: self.op_id.clone(),
+                operation: self.op_name.clone(),
+                phase: KeychainWaitPhase::Cleared,
+                elapsed_ms: self.started.elapsed().as_millis() as u64,
+                reason: "keychain_lookup_resolved".to_owned(),
+            });
+        }
+    }
+
+    let _clear_guard = ClearOnDrop {
+        on_notice,
+        op_id,
+        op_name,
+        started,
+    };
+
+    let remaining = timeout.saturating_sub(started.elapsed());
+    match receive.recv_timeout(remaining) {
+        Ok(answer) => answer,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(KeychainProbeFailure::Timeout),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(KeychainProbeFailure::Unavailable),
+    }
+}
 
 /// A vault master key. It lives in locked memory, is wiped on drop, and has no `Clone`, `Copy`,
 /// `Serialize` or `Display` (checked below).
@@ -358,7 +553,40 @@ fn bounded<T: Send + 'static>(
             }
         })
         .map_err(|_| KeyStoreUnavailable)?;
-    if let Ok(answer) = receive.recv_timeout(wait) {
+    if let Ok(answer) = receive.recv_timeout(wait.min(KEYCHAIN_WAIT_NOTICE_THRESHOLD)) {
+        return answer;
+    }
+    let callback = current_keychain_wait_callback();
+    let wait_op_id = callback.as_ref().map(|cb| {
+        let id = format!(
+            "kc-wait-{}",
+            NEXT_KEYCHAIN_WAIT_OP_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        cb(KeychainWaitNotice {
+            operation_id: id.clone(),
+            operation: "system_keyring".to_owned(),
+            phase: KeychainWaitPhase::Waiting,
+            elapsed_ms: KEYCHAIN_WAIT_NOTICE_THRESHOLD.as_millis() as u64,
+            reason: "keychain_lookup_pending".to_owned(),
+        });
+        id
+    });
+    let remaining = wait.saturating_sub(KEYCHAIN_WAIT_NOTICE_THRESHOLD);
+    let waited = if remaining.is_zero() {
+        Err(mpsc::RecvTimeoutError::Timeout)
+    } else {
+        receive.recv_timeout(remaining)
+    };
+    if let (Some(cb), Some(id)) = (callback, wait_op_id) {
+        cb(KeychainWaitNotice {
+            operation_id: id,
+            operation: "system_keyring".to_owned(),
+            phase: KeychainWaitPhase::Cleared,
+            elapsed_ms: wait.as_millis() as u64,
+            reason: "keychain_lookup_resolved".to_owned(),
+        });
+    }
+    if let Ok(answer) = waited {
         return answer;
     }
     given_up.fetch_add(1, Ordering::SeqCst);

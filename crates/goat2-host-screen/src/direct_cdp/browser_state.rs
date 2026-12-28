@@ -28,6 +28,10 @@ pub(crate) struct BrowserOptions {
     pub(crate) max_tabs_total: usize,
     /// Shared WebSocket instance guard across browser relaunches/reconnects.
     pub(crate) ws_guard: super::stability::WsInstanceGuard,
+    /// Shared live per-session origin grant table (no Chrome restart on revoke).
+    pub(crate) origin_grants: super::origin_grants::OriginGrantTable,
+    /// Shared AEAD sealing key for consent-gated browser state handoff.
+    pub(crate) state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
 }
 
 /// What a session is attached to.

@@ -1312,3 +1312,201 @@ fn a_corrupt_pair_store_is_set_aside_before_any_pairing_can_overwrite_it() {
     assert!(PairKeyStore::load(tmp.path()).is_err());
     assert_eq!(std::fs::read(&path).expect("untouched"), b"{");
 }
+
+#[tokio::test]
+async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_and_seals_state() {
+    use crate::direct_cdp::state_handoff::StateHandoffConsent;
+    use goat2_host_secrets::state_seal::{
+        BrowserCookieRecord, BrowserStatePayload, OriginStorageRecords,
+    };
+    use std::collections::BTreeSet;
+
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "0.2.0").expect("start broker");
+    let handle = broker.handle();
+
+    let (mut ext_stream, _pair_key, profile_key) =
+        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Work", None).await;
+
+    // Grant two origins live on this profile session.
+    handle
+        .origin_grants()
+        .grant_origin(&profile_key, "https://app.example.test")
+        .expect("grant app");
+    handle
+        .origin_grants()
+        .grant_origin(&profile_key, "https://docs.example.test")
+        .expect("grant docs");
+
+    // Report tab 101 on app.example.test and tab 102 on docs.example.test.
+    handle.record_tab_url(&profile_key, 101, "https://app.example.test/dashboard");
+    handle.record_tab_url(&profile_key, 102, "https://docs.example.test/index");
+
+    // Start an in-flight read RPC on tab 101; extension intentionally holds its reply.
+    let read_handle = handle.clone();
+    let pk_for_read = profile_key.clone();
+    let in_flight = tokio::spawn(async move {
+        read_handle
+            .send_cdp_call(
+                &pk_for_read,
+                101,
+                None,
+                "Runtime.callFunctionOn",
+                json!({"functionDeclaration": "() => document.title"}),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+    });
+
+    // Wait for the outbound cdp.call frame to arrive at the extension so the RPC is guaranteed in-flight.
+    let inbound_frame = tokio::time::timeout(
+        Duration::from_secs(2),
+        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
+    )
+    .await
+    .expect("read cdp.call timeout")
+    .expect("read cdp.call");
+    let parsed_call: Value = serde_json::from_slice(&inbound_frame).expect("parse cdp.call");
+    assert_eq!(parsed_call["t"], "cdp.call");
+    assert_eq!(parsed_call["tabId"], 101);
+
+    // Revoke app.example.test live — must abort the in-flight read immediately without Chrome restart.
+    let aborted = handle
+        .revoke_origin_live(&profile_key, "https://app.example.test")
+        .expect("revoke origin");
+    assert_eq!(aborted, 1);
+
+    let err = tokio::time::timeout(Duration::from_secs(2), in_flight)
+        .await
+        .expect("in-flight read abort timeout")
+        .expect("join")
+        .expect_err("in-flight read must fail with origin_grant_revoked");
+    assert_eq!(err.wire_code(), "origin_grant_revoked");
+
+    // Subsequent navigation or read on revoked origin fails immediately without sending to Chrome.
+    let denied = handle
+        .send_cdp_call(
+            &profile_key,
+            101,
+            None,
+            "Page.navigate",
+            json!({"url": "https://app.example.test/settings"}),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .expect_err("revoked origin must be denied");
+    assert_eq!(denied.wire_code(), "origin_grant_revoked");
+
+    // Profile stays connected (no restart!) and unrelated granted tab 102 keeps working.
+    assert_eq!(handle.connected_profiles().len(), 1);
+    let docs_handle = handle.clone();
+    let pk_docs = profile_key.clone();
+    let docs_call = tokio::spawn(async move {
+        docs_handle
+            .send_cdp_call(
+                &pk_docs,
+                102,
+                None,
+                "Runtime.callFunctionOn",
+                json!({"functionDeclaration": "() => 1"}),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+    });
+    let docs_frame = tokio::time::timeout(
+        Duration::from_secs(2),
+        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
+    )
+    .await
+    .expect("docs cdp.call timeout")
+    .expect("docs cdp.call");
+    let docs_req: Value = serde_json::from_slice(&docs_frame).expect("parse docs cdp.call");
+    let docs_res = json!({
+        "v": PROTOCOL_VERSION,
+        "t": "cdp.res",
+        "reqId": docs_req["reqId"],
+        "ok": true,
+        "result": {"value": 1}
+    });
+    write_frame_async(
+        &mut ext_stream,
+        &serde_json::to_vec(&docs_res).unwrap(),
+        MAX_CLIENT_FRAME_BYTES,
+    )
+    .await
+    .expect("send docs cdp.res");
+    assert_eq!(
+        docs_call.await.unwrap().expect("docs call ok"),
+        json!({"value": 1})
+    );
+
+    // Consent-gated AEAD state handoff on the bridge: revoked origin rejected, granted origin sealed.
+    let revoked_consent = StateHandoffConsent {
+        consent_id: "c-rev".into(),
+        thread_id: profile_key.clone(),
+        allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: 9_999_999_999_999,
+    };
+    let payload = BrowserStatePayload {
+        cookies: vec![
+            BrowserCookieRecord {
+                name: "sid".into(),
+                value: "CANARY-BRIDGE-COOKIE-99".into(),
+                domain: "docs.example.test".into(),
+                path: "/".into(),
+                secure: true,
+                http_only: true,
+                same_site: Some("Lax".into()),
+                expires: None,
+            },
+            BrowserCookieRecord {
+                name: "other".into(),
+                value: "CANARY-UNCONSENTED-00".into(),
+                domain: "app.example.test".into(),
+                path: "/".into(),
+                secure: true,
+                http_only: true,
+                same_site: Some("Strict".into()),
+                expires: None,
+            },
+        ],
+        storage: vec![OriginStorageRecords {
+            origin: "https://docs.example.test".into(),
+            local_storage: vec![("tok".into(), "CANARY-BRIDGE-STORAGE-88".into())],
+            session_storage: vec![],
+        }],
+    };
+    assert!(
+        handle
+            .seal_exported_state(&profile_key, &revoked_consent, 1000, &payload)
+            .is_err()
+    );
+
+    let granted_consent = StateHandoffConsent {
+        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
+        ..revoked_consent
+    };
+    let exported = handle
+        .seal_exported_state(&profile_key, &granted_consent, 1000, &payload)
+        .expect("seal granted origin state");
+    assert_eq!(exported.cookie_count, 1);
+    assert_eq!(exported.storage_entry_count, 1);
+    let exported_json = serde_json::to_string(&exported).unwrap();
+    assert!(!exported_json.contains("CANARY-BRIDGE-COOKIE-99"));
+    assert!(!exported_json.contains("CANARY-BRIDGE-STORAGE-88"));
+    assert!(!exported_json.contains("CANARY-UNCONSENTED-00"));
+
+    let imported = handle
+        .open_imported_state(&profile_key, &granted_consent, 1000, &exported.sealed_state)
+        .expect("open sealed state");
+    assert_eq!(imported.cookies.len(), 1);
+    assert_eq!(imported.cookies[0].value, "CANARY-BRIDGE-COOKIE-99");
+    assert_eq!(
+        imported.storage[0].local_storage[0].1,
+        "CANARY-BRIDGE-STORAGE-88"
+    );
+
+    broker.shutdown().await;
+}

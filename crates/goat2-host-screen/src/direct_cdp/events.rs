@@ -697,7 +697,17 @@ fn guard_judges(
                         parent_frame_url: effective_parent.filter(|_| asks),
                         previous_hop: previous.as_deref(),
                     };
-                    guard::allow_paused(&paused, &(browser.policy)(), egress, &context.grants)
+                    let grant_ok = browser
+                        .origin_grants
+                        .check_origin(&context.thread_key, url)
+                        .is_ok();
+                    grant_ok
+                        && guard::allow_paused(
+                            &paused,
+                            &(browser.policy)(),
+                            egress,
+                            &context.grants,
+                        )
                 }
                 _ => false,
             };

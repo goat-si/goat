@@ -129,6 +129,12 @@ async fn dispatch_core(
         "fill_secret" | "fill_login" | "fill_card" => {
             super::ops_fill::run(handle, op, request).await
         }
+        "export_state" | "browser.export_state" => {
+            super::state_handoff::export_state(handle, request).await
+        }
+        "import_state" | "browser.import_state" => {
+            super::state_handoff::import_state(handle, request).await
+        }
         // human_navigate (the fallback port refuses it first): refused before anything happens.
         _ => refused("unsupported_op"),
     }
@@ -538,6 +544,13 @@ async fn verify_scope_exists(handle: &TabHandle, scope: Option<&str>) -> Result<
 }
 
 async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+        return refused("tab_closed");
+    };
+    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+        return refused(err.wire_code());
+    }
+    let mut grant_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
     let Ok(limits) = parse_limits(request) else {
         return refused("params_not_allowed");
     };
@@ -567,8 +580,23 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         viewport_only,
         scope,
     };
-    match observe_value_filtered(handle, &limits, query, &filters).await {
+    let observed = tokio::select! {
+        biased;
+        () = grant_watcher.wait_revoked() => {
+            return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+        }
+        res = observe_value_filtered(handle, &limits, query, &filters) => res,
+    };
+    match observed {
         Ok((observation, truncated)) => {
+            if let Some(final_url) = observation.get("url").and_then(Value::as_str)
+                && let Err(err) = handle
+                    .browser
+                    .origin_grants
+                    .check_origin(&thread, final_url)
+            {
+                return refused(err.wire_code());
+            }
             handle.with_tab(|t| {
                 t.needs_fresh_observe = false;
                 t.unknown_effect = false;
@@ -584,6 +612,12 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 }
 
 async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+        return refused("tab_closed");
+    };
+    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+        return refused(err.wire_code());
+    }
     let format = match request.get("format") {
         None | Some(Value::Null) => "markdown",
         Some(Value::String(s)) if s == "markdown" || s == "text" => s.as_str(),
@@ -621,7 +655,15 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         viewport_only: false,
         scope,
     };
-    match observe_value_filtered(handle, &limits, None, &filters).await {
+    let mut grant_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
+    let observed = tokio::select! {
+        biased;
+        () = grant_watcher.wait_revoked() => {
+            return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+        }
+        res = observe_value_filtered(handle, &limits, None, &filters) => res,
+    };
+    match observed {
         Ok((observation, _)) => {
             handle.with_tab(|t| t.needs_fresh_observe = false);
             let mut page =

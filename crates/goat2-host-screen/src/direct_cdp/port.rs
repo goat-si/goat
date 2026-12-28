@@ -40,6 +40,8 @@ struct PortInner {
     next_seq: AtomicU64,
     receipts: Mutex<Receipts>,
     presence_leases: BrowserPresenceLeaseRegistry,
+    origin_grants: super::origin_grants::OriginGrantTable,
+    state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
 }
 
 /// The direct CDP tab backend (see the module docs).
@@ -82,6 +84,17 @@ impl DirectCdpTabPort {
                 next_seq: AtomicU64::new(1),
                 receipts: Mutex::new(Receipts::default()),
                 presence_leases: BrowserPresenceLeaseRegistry::default(),
+                origin_grants: super::origin_grants::OriginGrantTable::new(),
+                state_seal_key: Arc::new(
+                    goat2_host_secrets::state_seal::StateSealKey::generate().unwrap_or_else(|_| {
+                        let mut fallback = [0u8; 32];
+                        rng.fill_bytes(&mut fallback);
+                        goat2_host_secrets::state_seal::StateSealKey::from_bytes(
+                            "port-fallback",
+                            fallback,
+                        )
+                    }),
+                ),
             }),
         }
     }
@@ -94,10 +107,27 @@ impl DirectCdpTabPort {
         config: DirectCdpConfig,
         policy: ScreenBrowserPolicy,
     ) -> Self {
-        let port = Self::new_with_ownership(config, BrowserOwnership::External);
-        *port.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
-        *port.inner.browser.lock().await = Some(browser);
-        port
+        use rand::RngCore;
+        let mut rng = rand::rng();
+        let origin_grants = browser.origin_grants.clone();
+        let state_seal_key = browser.state_seal_key.clone();
+        Self {
+            inner: Arc::new(PortInner {
+                config,
+                ownership: BrowserOwnership::External,
+                ws_guard: WsInstanceGuard::new(),
+                policy: Arc::new(Mutex::new(policy)),
+                browser: tokio::sync::Mutex::new(Some(browser)),
+                closed: AtomicBool::new(false),
+                epoch: format!("{:016x}{:016x}", rng.next_u64(), rng.next_u64()),
+                start: format!("{:016x}", rng.next_u64()),
+                next_seq: AtomicU64::new(1),
+                receipts: Mutex::new(Receipts::default()),
+                presence_leases: BrowserPresenceLeaseRegistry::default(),
+                origin_grants,
+                state_seal_key,
+            }),
+        }
     }
 
     fn executable(&self) -> Option<PathBuf> {
@@ -156,6 +186,16 @@ impl DirectCdpTabPort {
     /// Bounded presence lease registry gating interactive control per `(thread_id, tab_id)`.
     pub fn presence_leases(&self) -> &BrowserPresenceLeaseRegistry {
         &self.inner.presence_leases
+    }
+
+    /// Live per-session origin grant table checked on CDP navigation, fetch, and DOM observe.
+    pub fn origin_grants(&self) -> &super::origin_grants::OriginGrantTable {
+        &self.inner.origin_grants
+    }
+
+    /// AEAD sealing key for consent-gated browser state export/import.
+    pub fn state_seal_key(&self) -> &goat2_host_secrets::state_seal::StateSealKey {
+        &self.inner.state_seal_key
     }
 
     /// Closes the port for good and ends the browser.
@@ -220,6 +260,8 @@ impl DirectCdpTabPort {
             max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
             max_tabs_total: self.inner.config.max_tabs_total,
             ws_guard: self.inner.ws_guard.clone(),
+            origin_grants: self.inner.origin_grants.clone(),
+            state_seal_key: self.inner.state_seal_key.clone(),
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {

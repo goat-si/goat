@@ -43,6 +43,10 @@ pub(crate) struct Browser {
     pub(crate) downloads: super::ops_download::ContextDownloads,
     /// Secrets filled into pages, and what stays shut because of them (ops_fill.rs).
     pub(crate) fills: super::ops_fill::FillMemory,
+    /// Live per-session origin grant table checked on navigation, fetch, and observe.
+    pub(crate) origin_grants: super::origin_grants::OriginGrantTable,
+    /// Session AEAD sealing key for consent-gated browser state export/import.
+    pub(crate) state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
     pub(crate) call_fences: CallFenceRegistry,
     pub(crate) reattaching_tabs: Mutex<HashSet<String>>,
     pub(crate) egress: EgressOptions,
@@ -232,6 +236,8 @@ impl Browser {
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
             fills: Default::default(),
+            origin_grants: options.origin_grants.clone(),
+            state_seal_key: options.state_seal_key.clone(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions {
@@ -280,6 +286,15 @@ impl Browser {
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
             fills: Default::default(),
+            origin_grants: super::origin_grants::OriginGrantTable::new(),
+            state_seal_key: Arc::new(
+                goat2_host_secrets::state_seal::StateSealKey::generate().unwrap_or_else(|_| {
+                    goat2_host_secrets::state_seal::StateSealKey::from_bytes(
+                        "external-fallback",
+                        [0u8; 32],
+                    )
+                }),
+            ),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions { allow_loopback },

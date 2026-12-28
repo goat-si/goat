@@ -98,6 +98,24 @@ pub(crate) async fn fetch_value(
     if (handle.browser.policy)().refusal(parsed.as_str()).is_some() {
         return Err(refused("blocked_host"));
     }
+    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+        return Err(refused("tab_closed"));
+    };
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(&thread, parsed.as_str())
+    {
+        return Err(refused(err.wire_code()));
+    }
+    if let Err(err) = handle.browser.origin_grants.check_origin(&thread, &tab_url) {
+        return Err(refused(err.wire_code()));
+    }
+    let mut target_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(&thread, parsed.as_str());
+    let mut tab_watcher = handle.browser.origin_grants.watch_origin(&thread, &tab_url);
     let left = handle.deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(refused("expired"));
@@ -105,18 +123,23 @@ pub(crate) async fn fetch_value(
     let timeout = left
         .min(Duration::from_millis(MAX_FETCH_TIMEOUT_MS))
         .max(Duration::from_millis(100));
-    let fetched = handle
-        .call_world(
-            TAB_FETCH_FN,
-            &[
-                json!(parsed.as_str()),
-                json!(MAX_FETCH_BODY_BYTES),
-                json!(timeout.as_millis() as u64),
-                json!(format),
-                json!(MAX_FETCH_PDF_BYTES),
-            ],
-        )
-        .await;
+    let fetch_args = [
+        json!(parsed.as_str()),
+        json!(MAX_FETCH_BODY_BYTES),
+        json!(timeout.as_millis() as u64),
+        json!(format),
+        json!(MAX_FETCH_PDF_BYTES),
+    ];
+    let fetched = tokio::select! {
+        biased;
+        () = target_watcher.wait_revoked() => {
+            return Err(refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE));
+        }
+        () = tab_watcher.wait_revoked() => {
+            return Err(refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE));
+        }
+        res = handle.call_world(TAB_FETCH_FN, &fetch_args) => res,
+    };
     let fetched = match fetched {
         Ok(Value::Object(fetched)) => fetched,
         Ok(_) | Err(OpError::Failed) => return Err(refused("unavailable")),

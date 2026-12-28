@@ -28,6 +28,7 @@ use tokio::time::Instant;
 pub(in crate::screen) mod agent_url;
 mod annotate;
 mod args;
+pub mod auth_diagnostics;
 mod auth_wall;
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;

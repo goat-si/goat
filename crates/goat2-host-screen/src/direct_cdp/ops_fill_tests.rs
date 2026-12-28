@@ -156,12 +156,11 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     let address = server.url("/login");
     let tab = open(&port, &address).await;
     let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    assert_eq!(
-        value,
-        Some(
-            json!({"filled": true, "delivery": "complete", "filledFields": ["username", "password"]})
-        )
-    );
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
+    assert_eq!(value["filledFields"], json!(["username", "password"]));
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(
         typed_until(&server, 2).await,
         [
@@ -226,17 +225,21 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
     let address = server.url("/steps");
     let tab = open(&port, &address).await;
     let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    assert_eq!(
-        value,
-        Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]}))
-    );
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "partial");
+    assert_eq!(value["filledFields"], json!(["username"]));
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(typed_until(&server, 1).await, ["user=jun%40example.test"]);
     // The next page is the password step; scripts on the first one would close it for the fill.
     ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
     let password = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
         "target": {"kind": "selector", "selector": "input[type=\"password\"]"}});
     let (_, value) = ok_parts(send(&port, password).await);
-    assert_eq!(value, Some(json!({"filled": true, "delivery": "complete"})));
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
     assert_eq!(
         evaluate(&port, &tab, "1").await,
@@ -254,9 +257,12 @@ async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
         let address = server.url(path);
         let tab = open(&port, &address).await;
         let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
+        let value = value.unwrap();
+        assert_eq!(value["filled"], true, "{path}");
+        assert_eq!(value["delivery"], "partial", "{path}");
+        assert_eq!(value["filledFields"], json!(["username"]), "{path}");
         assert_eq!(
-            value,
-            Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]})),
+            value["submission_diagnostics"]["schema_version"], 1,
             "{path}"
         );
         tabs.push(tab);
@@ -317,12 +323,14 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
         "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
     let (_, value) = ok_parts(send(&port, card).await);
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
     assert_eq!(
-        value,
-        Some(
-            json!({"filled": true, "delivery": "complete", "filledFields": ["number", "expMonth", "expYear", "cvc", "name"]})
-        )
+        value["filledFields"],
+        json!(["number", "expMonth", "expYear", "cvc", "name"])
     );
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(
         typed_until(&server, 4).await,
         [

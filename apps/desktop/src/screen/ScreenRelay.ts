@@ -610,9 +610,22 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const request = frame["request"];
     if (typeof id !== "string" || typeof threadKey !== "string") return;
     const reply = (outcome: Outcome) => {
-      if (outcome.kind !== "refused" || hostTakesDiagnostics) return send(own, { type: "screen_tab_reply", id, outcome });
-      const { diagnostic: _, ...known } = outcome;
-      send(own, { type: "screen_tab_reply", id, outcome: known });
+      // Strip host-diagnostic extension properties not declared on the strict ScreenTabOutcome wire contract.
+      const wireBase = (() => {
+        if (outcome.kind === "ok") {
+          const { locator_error: _le, submission_diagnostics: _sd, ...rest } = outcome;
+          return rest;
+        }
+        if (outcome.kind === "refused") {
+          const { locator_error: _le, submission_diagnostics: _sd, ...rest } = outcome;
+          if (hostTakesDiagnostics) return rest;
+          const { diagnostic: _d, ...known } = rest;
+          return known;
+        }
+        const { submission_diagnostics: _sd, ...rest } = outcome;
+        return rest;
+      })();
+      send(own, { type: "screen_tab_reply", id, outcome: wireBase });
     };
     if (!attached || typeof request !== "object" || request === null) {
       reply(refused(attached ? "params_not_allowed" : "not_authorized"));

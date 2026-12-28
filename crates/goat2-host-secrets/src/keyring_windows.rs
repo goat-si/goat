@@ -9,7 +9,7 @@ use windows_sys::Win32::Security::Credentials::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable};
+use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable, classify_windows_cred_error};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -20,9 +20,11 @@ fn target(account: &str) -> Vec<u16> {
 }
 
 fn unavailable(step: &'static str, code: u32) -> KeyStoreUnavailable {
+    let classification = classify_windows_cred_error(code);
     tracing::warn!(
         step,
         code,
+        classification = ?classification,
         "the Credential Manager refused a vault key operation"
     );
     KeyStoreUnavailable
