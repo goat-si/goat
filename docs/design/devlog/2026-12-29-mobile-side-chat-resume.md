@@ -54,6 +54,8 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 
 - A side chat the person moved under another thread is not in the group of its main thread. If it is idle, the phone does not find
   it after a restart and starts a new one.
-- The same happens after a restart with an idle side chat on a linked machine without `group_rollups/1`, until it is updated.
+  A tap before the first answer of a connection is complete can start a new one too.
+- On a linked machine without `group_rollups/1`, until it is updated: an idle side chat is not found after a restart. One that was
+  archived or deleted elsewhere can open again until the app restarts or `/side <question>` starts another.
 - The read has no filter for side chats, so it goes through every thread under the main thread, 100 at a time. With thousands of
   them the tap waits.
