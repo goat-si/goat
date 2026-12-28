@@ -67,6 +67,17 @@ pub trait WorkspaceData {
                 .enforce_workspace_transfer_in_full_access
     }
 
+    /// Whether what comes to this thread is not checked, once mark has recorded it. Asked again after
+    /// that: whoever turns the check on, or changes the mode, then looks for marked runs to end. So
+    /// either that look sees the mark, or this sees the change.
+    fn is_free_once_marked(&self, id: &ThreadId, mark: impl FnOnce()) -> bool {
+        if self.checks_workspace_transfer(id) {
+            return false;
+        }
+        off_async_workers(mark);
+        !self.checks_workspace_transfer(id)
+    }
+
     /// The connectors whose data the thread holds. A thread older than the recorded set is looked
     /// through once, with the threads its content came from, and the answer is saved. Reads files:
     /// call it off the async threads when the thread may be old.
@@ -256,8 +267,8 @@ pub trait WorkspaceData {
     fn withholds_from(&self, id: &ThreadId, reader: &ThreadId) -> bool {
         off_async_workers(|| {
             if !self.checks_workspace_transfer(reader) {
-                self.note_arrivals_from(reader, [id]);
-                return false;
+                // Turned on meanwhile: the mark just written must not pass for data it had before.
+                return !self.is_free_once_marked(reader, || self.note_arrivals_from(reader, [id]));
             }
             let Ok(data) = self.workspace_data_of(id) else {
                 return true;
@@ -275,8 +286,8 @@ pub trait WorkspaceData {
     ) -> Result<(), TransferRefusal> {
         off_async_workers(|| {
             let sources: Vec<&ThreadId> = sources.into_iter().filter(|s| *s != id).collect();
-            if !self.checks_workspace_transfer(id) {
-                self.note_arrivals_from(id, sources);
+            let mark = || self.note_arrivals_from(id, sources.iter().copied());
+            if self.is_free_once_marked(id, mark) {
                 return Ok(());
             }
             let incoming = self
@@ -333,8 +344,7 @@ pub trait WorkspaceData {
             if incoming.is_empty() {
                 return Ok(());
             }
-            if !self.checks_workspace_transfer(id) {
-                self.note_arrival(id, &incoming, from);
+            if self.is_free_once_marked(id, || self.note_arrival(id, &incoming, from)) {
                 return Ok(());
             }
             let own = self.workspace_data_of(id).map_err(unavailable)?;
@@ -380,15 +390,13 @@ pub trait WorkspaceData {
         selection: &ModelSelection,
     ) -> Option<TransferRefusal> {
         off_async_workers(|| {
-            if !self.checks_workspace_transfer(id) {
-                let parent = self.threads().card(id).and_then(|card| card.side_chat_of);
-                self.note_arrivals_from(id, &parent);
+            let parent = self.threads().card(id).and_then(|card| card.side_chat_of);
+            if self.is_free_once_marked(id, || self.note_arrivals_from(id, &parent)) {
                 return None;
             }
             let Ok(own) = self.workspace_data_of(id) else {
                 return Some(TransferRefusal::Unavailable);
             };
-            let parent = self.threads().card(id).and_then(|card| card.side_chat_of);
             let Ok(incoming) = self.inherited_workspace_data(&parent) else {
                 return Some(TransferRefusal::Unavailable);
             };
@@ -508,3 +516,7 @@ pub trait WorkspaceData {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_data_tests.rs"]
+mod tests;

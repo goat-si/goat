@@ -292,8 +292,11 @@ fn screen(
     {
         // It gets everything, and its mark says so. What could not be read counts as every app.
         let every = || WORKSPACE_CONNECTORS.map(str::to_owned).into();
-        host.admit_running(id, &incoming.unwrap_or_else(every), &hidden_threads);
-        return value;
+        let all = incoming.clone().unwrap_or_else(every);
+        // Refused only when the check was turned on meanwhile. Then the rules below hold.
+        if host.admit_running(id, &all, &hidden_threads).is_none() {
+            return value;
+        }
     }
     let refusal = match (reader, incoming) {
         (ResultReader::Thread(id), Some(incoming)) if asks_for_content(path, args) => {

@@ -41,6 +41,10 @@ machine. A person can turn the check on for full access too. The other modes kee
   Workspace app. The mode is taken from the card read before, since the store drops a chat it could
   not read.
 
+- The memory GOAT extracts by itself at the end of a run still leaves out every marked chat, in full
+  access too. Every chat reads that memory and it has no mark, so words of a mail would reach a chat in
+  another mode unseen. What an agent in full access writes to memory on purpose is not stopped.
+
 ## Review round 1 (gpt-6.1-terra, xhigh, 0bc652e703b): blocked, 4 P1 and 1 P2
 
 - P1 fixed: an arrival in a chat without a recorded set was written before the chat had one, so a look
@@ -53,6 +57,18 @@ machine. A person can turn the check on for full access too. The other modes kee
 - P1 fixed: a tool result is withheld when the reader is refused between the question and the
   arrival, or when the arrival cannot be written.
 - P2 fixed: a consent saved late no longer returns to a model the person has left.
+
+The reviewer withdrew the finding that was not taken.
+
+Two tests of a stopped run passed without the code they were for: the fake engine ends each turn by
+itself after 50 ms. They, and an older one in workspace_relay_tests.rs, now keep the turn open.
+
+## Review round 2 (3966f899b9a): blocked, 1 P1
+
+- P1 fixed after the round: in full access the check was asked, then the arrival was marked. A person
+  who turned the check on between the two left a run going that then got the data. The host now asks
+  again after the mark is written (is_free_once_marked), on every way into a chat in full access. The
+  fix has a test that is red without it. No third round, by the two-round rule.
 
 ## Not in this change
 

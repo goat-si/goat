@@ -2668,6 +2668,13 @@ mod workspace_memory_tests {
             .collect()
     }
 
+    /// The chats of the fixture run in full access, which is checked only on a person's word.
+    fn turn_the_check_on(host: &Host) {
+        host.settings_store()
+            .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+            .unwrap();
+    }
+
     /// decision.answer and queue.edit put the caller's words into another chat's next turn.
     #[tokio::test]
     async fn a_marked_chat_puts_no_words_into_another_chat() {
@@ -2681,6 +2688,7 @@ mod workspace_memory_tests {
         fx.host
             .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
             .unwrap();
+        turn_the_check_on(&fx.host);
         let mcp = fx.host.mcp();
         let listed = mcp
             .decision_list(&fx.caller, serde_json::from_value(json!({})).unwrap())
@@ -2723,6 +2731,9 @@ mod workspace_memory_tests {
         fx.host
             .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
             .unwrap();
+        let free = reasons(&fx.host, &fx.caller).await;
+        assert!(!free.contains(&blocked), "{free:?}");
+        turn_the_check_on(&fx.host);
         assert_eq!(reasons(&fx.host, &fx.caller).await, vec![blocked; 3]);
         fx.host.shutdown().await;
     }

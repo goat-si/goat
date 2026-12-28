@@ -181,10 +181,12 @@ impl Host {
         incoming: &WorkspaceSet,
         record: Option<&[ThreadId]>,
     ) -> Option<TransferRefusal> {
-        if !self.checks_workspace_transfer(id) {
+        let mark = || {
             if let Some(from) = record {
-                goat2_thread_store::off_async_workers(|| self.note_arrival(id, incoming, from));
+                self.note_arrival(id, incoming, from);
             }
+        };
+        if self.is_free_once_marked(id, mark) {
             return None;
         }
         let live = self.runtime_of(id).and_then(|rt| {
