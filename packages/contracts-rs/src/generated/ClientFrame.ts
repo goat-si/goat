@@ -1896,7 +1896,11 @@ expiresAt?: string | null, } | { "type": "delete_scheduled_task", reqId: string,
  * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
  * that offer a grace period suggest one day (86400).
  */
-gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, payloadOverride?: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string,
+/**
+ * At most 65536 bytes of UTF-8 (the schema below can only count characters).
+ */
+payloadOverride?: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
 /**
  * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
  * that offer a grace period suggest one day (86400).

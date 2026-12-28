@@ -33498,19 +33498,13 @@
           "format": "double",
           "maximum": 1.0,
           "minimum": 0.0,
-          "type": [
-            "number",
-            "null"
-          ]
+          "type": "number"
         },
         "model": {
           "description": "The model that checks events. Omitted: the host's background text model.",
           "maxLength": 256,
           "minLength": 1,
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -33812,14 +33806,7 @@
           ]
         },
         "coalesceMode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScheduledTaskWebhookCoalesceMode"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/ScheduledTaskWebhookCoalesceMode",
           "description": "Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here."
         },
         "coalesceWindowSeconds": {

@@ -20,14 +20,15 @@ fn frame(kind: &str, extra: Value) -> Value {
     frame
 }
 
+static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    let files = codegen::render_json_schemas();
+    let schema: Value =
+        serde_json::from_str(&files[&format!("{SCHEMA_DIR}/ClientFrame.schema.json")]).unwrap();
+    jsonschema::validator_for(&schema).unwrap()
+});
+
 /// Whether the host's decoder takes the frame; the published JSON Schema must say the same.
 fn accepts(frame: &Value) -> bool {
-    static SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-        let files = codegen::render_json_schemas();
-        let schema: Value =
-            serde_json::from_str(&files[&format!("{SCHEMA_DIR}/ClientFrame.schema.json")]).unwrap();
-        jsonschema::validator_for(&schema).unwrap()
-    });
     let by_schema = SCHEMA.is_valid(frame);
     let decoded = serde_json::from_value::<ClientFrame>(frame.clone());
     assert_eq!(
@@ -145,6 +146,7 @@ fn coalesce_mode_is_latest_or_batch() {
         json!({"coalesceKey": "body.id", "coalesceMode": "batch"})
     )));
     assert!(!accepts(&with(json!({"coalesceMode": "oldest"}))));
+    assert!(!accepts(&with(json!({"coalesceMode": null}))));
 }
 
 /// The MCP tools already name these fields semanticFilter.instruction, minConfidence and deliveryMode.
@@ -174,6 +176,8 @@ fn a_webhook_schedule_carries_the_routing_the_mcp_tools_take() {
         json!({"semanticFilter": {"instruction": "x", "minConfidence": 1.1}}),
         json!({"semanticFilter": {"instruction": "x", "minConfidence": -0.1}}),
         json!({"semanticFilter": {"instruction": "x", "model": ""}}),
+        json!({"semanticFilter": {"instruction": "x", "minConfidence": null}}),
+        json!({"semanticFilter": {"instruction": "x", "model": null}}),
         json!({"semanticFilter": {"instruction": "x", "prompt": "y"}}),
         json!({"deliveryMode": "board"}),
         json!({"postTemplate": ""}),
@@ -331,8 +335,10 @@ fn a_replay_takes_an_edited_body_of_at_most_64_kib() {
     assert!(accepts(&replay(json!("x".repeat(65_536)))));
     assert!(!accepts(&replay(json!("x".repeat(65_537)))));
     assert!(!accepts(&replay(Value::Null)));
-    // The schema counts characters; the decoder counts bytes and decides.
+    // JSON Schema can only count characters; the decoder counts bytes and decides.
+    assert!(accepts(&replay(json!("é".repeat(32_768)))));
     let multibyte = replay(json!("é".repeat(32_769)));
+    assert!(SCHEMA.is_valid(&multibyte));
     assert!(serde_json::from_value::<ClientFrame>(multibyte).is_err());
 }
 

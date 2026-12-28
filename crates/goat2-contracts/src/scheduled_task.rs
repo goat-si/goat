@@ -115,8 +115,13 @@ pub struct ScheduledTaskWebhookDedupe {
     #[schemars(range(min = 10, max = 3600))]
     pub coalesce_window_seconds: Option<u32>,
     /// Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
+    #[schemars(with = "ScheduledTaskWebhookCoalesceMode")]
     pub coalesce_mode: Option<ScheduledTaskWebhookCoalesceMode>,
 }
 

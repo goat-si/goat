@@ -27,7 +27,7 @@ pub struct ScheduledTaskSemanticFilter {
         deserialize_with = "confidence"
     )]
     #[ts(optional)]
-    #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(with = "f64", range(min = 0.0, max = 1.0))]
     pub min_confidence: Option<f64>,
     /// The model that checks events. Omitted: the host's background text model.
     #[serde(
@@ -36,7 +36,7 @@ pub struct ScheduledTaskSemanticFilter {
         deserialize_with = "model"
     )]
     #[ts(optional)]
-    #[schemars(length(min = 1, max = 256))]
+    #[schemars(with = "String", length(min = 1, max = 256))]
     pub model: Option<String>,
 }
 
@@ -61,26 +61,23 @@ fn instruction<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Erro
 }
 
 fn confidence<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    let value = Option::<f64>::deserialize(d)?;
-    if value.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+    let value = f64::deserialize(d)?;
+    if !(0.0..=1.0).contains(&value) {
         return Err(serde::de::Error::custom(
             "semanticFilter.minConfidence must be a number from 0 to 1",
         ));
     }
-    Ok(value)
+    Ok(Some(value))
 }
 
 fn model<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let value = Option::<String>::deserialize(d)?;
-    if value
-        .as_deref()
-        .is_some_and(|v| v.is_empty() || v.chars().count() > 256)
-    {
+    let value = String::deserialize(d)?;
+    if value.is_empty() || value.chars().count() > 256 {
         return Err(serde::de::Error::custom(
             "semanticFilter.model must be 1 to 256 characters",
         ));
     }
-    Ok(value)
+    Ok(Some(value))
 }
 
 /// What an admitted webhook event does.

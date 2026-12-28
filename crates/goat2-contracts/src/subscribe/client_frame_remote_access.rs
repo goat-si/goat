@@ -271,6 +271,7 @@ macro_rules! client_frame_remote_access {
                 scheduled_task_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 delivery_id: String,
+                /// At most 65536 bytes of UTF-8 (the schema below can only count characters).
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 #[schemars(with = "String", length(max = 65536))]

@@ -2101,6 +2101,21 @@ async fn ws_webhook_token_rotation_reveals_the_secret_once_and_replays_scrubbed(
         "the journal entry is cleared once the scrubbed receipt is stored"
     );
 
+    // A grace period this host cannot keep is refused before anything rotates: the current secret stays.
+    let mut graced = rotate("rot-grace");
+    if let ClientFrame::RotateScheduledTaskWebhookToken {
+        grace_period_seconds,
+        ..
+    } = &mut graced
+    {
+        *grace_period_seconds = Some(3_600);
+    }
+    let refused = env.host.command(graced).await.unwrap_err();
+    assert_eq!(refused.reason, "invalid_request");
+    assert!(refused.message.contains("gracePeriodSeconds"));
+    let kept = env.host.scheduled_tasks().get_task(&task_id).unwrap();
+    assert_eq!(kept.unwrap().webhook_secret_digest, digest);
+
     // Case C: the same request again answers without the secret and rotates nothing.
     let again = env.host.command(rotate("rot-1")).await.unwrap();
     assert_eq!(again.deduped, Some(true));
