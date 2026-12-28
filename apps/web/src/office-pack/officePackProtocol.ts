@@ -1,10 +1,19 @@
 import type { OfficePackId } from "./officePacks.ts";
 import type { OfficePackFailureCode } from "./officePackStore.ts";
 
-/** `recheck` hashes the stored files first: an engine just refused one of them. */
-export type OfficePackRequest = { readonly pack: OfficePackId; readonly recheck: boolean };
+export type OfficePackRequest = {
+  readonly pack: OfficePackId;
+  /** Hashes the stored files first: an engine just refused one of them. */
+  readonly recheck: boolean;
+  /** The worker before this one went silent. If its lock is still held, this one does without the folder. */
+  readonly afterFreeze: boolean;
+};
 
+/** Every reply also says that the worker still runs. The page ends one that goes silent (officePackSession.ts). */
 export type OfficePackReply =
+  | { readonly type: "working" }
+  /** Another window has the lock and its download moves. */
+  | { readonly type: "waiting" }
   | { readonly type: "progress"; readonly receivedBytes: number; readonly totalBytes: number }
   | { readonly type: "ready"; readonly files: Readonly<Record<string, Blob>>; readonly saved: boolean }
   | { readonly type: "error"; readonly code: OfficePackFailureCode };

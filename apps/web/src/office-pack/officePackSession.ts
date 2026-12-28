@@ -21,16 +21,30 @@ export interface OfficePackSession {
   reportDamaged(): void;
 }
 
-export function createOfficePackSession(pack: OfficePackId, createWorker: () => Worker): OfficePackSession {
+/**
+ * How long a worker may say nothing. A blocked worker cannot run a timer of its own, so the page watches. Longer than the worker's
+ * own limits, 30 s for the server and 20 s for a storage step (officePackStore.ts), because those know the reason. A window that
+ * waits gives the first one time to be ended before it.
+ */
+const SILENT_MS = { working: 45_000, waiting: 75_000 };
+
+export function createOfficePackSession(
+  pack: OfficePackId,
+  createWorker: () => Worker,
+  silentMs: typeof SILENT_MS = SILENT_MS,
+): OfficePackSession {
   let snapshot: OfficePackSnapshot = { status: "checking" };
   let worker: Worker | null = null;
   let recheck = false;
+  let afterFreeze = false;
+  let watch: ReturnType<typeof setInterval> | undefined;
   const listeners = new Set<() => void>();
   const publish = (next: OfficePackSnapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
   };
   const stop = () => {
+    clearInterval(watch);
     worker?.terminate();
     worker = null;
   };
@@ -43,20 +57,34 @@ export function createOfficePackSession(pack: OfficePackId, createWorker: () => 
       stop();
       publish(next);
     };
+    // Counts short ticks, so that a sleeping computer or a busy page does not use up the time.
+    const tickMs = silentMs.working / 45;
+    let silent = 0;
+    let limit = silentMs.working;
+    watch = setInterval(() => {
+      silent += tickMs;
+      if (silent < limit) return;
+      afterFreeze = true;
+      settle({ status: "error", code: "office-pack-interrupted" });
+    }, tickMs);
     active.addEventListener("message", (event: MessageEvent<OfficePackReply>) => {
       if (worker !== active) return;
       const message = event.data;
+      silent = 0;
+      limit = message.type === "waiting" ? silentMs.waiting : silentMs.working;
+      if (message.type === "working" || message.type === "waiting") return;
       if (message.type === "progress") {
         publish({ status: "downloading", receivedBytes: message.receivedBytes, totalBytes: message.totalBytes });
       } else if (message.type === "ready") {
         recheck = false;
+        afterFreeze = false;
         settle({ status: "ready", files: message.files, saved: message.saved });
       } else {
         settle({ status: "error", code: message.code });
       }
     });
     active.addEventListener("error", () => settle({ status: "error", code: "office-pack-interrupted" }));
-    active.postMessage({ pack, recheck } satisfies OfficePackRequest);
+    active.postMessage({ pack, recheck, afterFreeze } satisfies OfficePackRequest);
   };
 
   return {

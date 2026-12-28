@@ -2,7 +2,9 @@
 import { officePackFiles, officePackHashes } from "./officePacks.ts";
 import type { OfficePackReply, OfficePackRequest } from "./officePackProtocol.ts";
 import {
+  beforeStall,
   ensureOfficePack,
+  OFFICE_PACK_STORAGE_MS,
   OfficePackError,
   officePackProgress,
   verifiedPackBytes,
@@ -60,14 +62,33 @@ async function openStorage(): Promise<OfficePackStorage | undefined> {
 
 const reply = (message: OfficePackReply) => self.postMessage(message);
 
-async function run({ pack, recheck }: OfficePackRequest): Promise<void> {
+/** Tells the waiting windows that this download moves. They cannot see it in the folder when nothing is kept there. */
+const moves = new BroadcastChannel(LOCK);
+let told = -Infinity;
+function working(message: OfficePackReply = { type: "working" }): void {
+  reply(message);
+  if (performance.now() - told < 500) return;
+  told = performance.now();
+  moves.postMessage(null);
+}
+
+async function run({ pack, recheck }: OfficePackRequest, keeps: boolean): Promise<void> {
+  working();
   const files = officePackFiles(pack);
-  const storage = await openStorage();
+  let storage = keeps ? await beforeStall(openStorage(), OFFICE_PACK_STORAGE_MS).catch(() => undefined) : undefined;
   if (recheck && storage) {
     for (const file of files) {
-      const stored = await storage.read(file.sha256).catch(() => undefined);
-      if (stored && !(await verifiedPackBytes(file, stored).catch(() => undefined))) {
-        await storage.remove(file.sha256).catch(() => undefined);
+      working();
+      const { read, remove } = storage;
+      const check = async () => {
+        const stored = await read(file.sha256);
+        if (stored && !(await verifiedPackBytes(file, stored).catch(() => undefined))) await remove(file.sha256);
+        return true;
+      };
+      const answered = await beforeStall(check(), OFFICE_PACK_STORAGE_MS).catch((cause: unknown) => !(cause instanceof OfficePackError));
+      if (!answered) {
+        storage = undefined;
+        break;
       }
     }
   }
@@ -76,26 +97,32 @@ async function run({ pack, recheck }: OfficePackRequest): Promise<void> {
     officePackHashes,
     {
       storage,
+      onStep: working,
       // Always this page's own origin and a name from the lock, whatever the document is.
       fetch: (asset, init) =>
         fetch(`/office-packs/${asset}`, { ...init, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" }),
     },
     new AbortController().signal,
-    (receivedBytes, totalBytes) => reply({ type: "progress", receivedBytes, totalBytes }),
+    (receivedBytes, totalBytes) => working({ type: "progress", receivedBytes, totalBytes }),
   );
   reply({ type: "ready", ...result });
 }
 
 /** Another window holds the lock: shows how far its download is until this window's turn comes. */
 async function followOtherWindow({ pack }: OfficePackRequest, turn: AbortSignal): Promise<void> {
+  moves.addEventListener("message", () => reply({ type: "waiting" }), { signal: turn });
   const storage = await openStorage();
+  let seen = -1;
   while (storage) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     if (turn.aborted) return;
     const progress = await officePackProgress(officePackFiles(pack), storage);
     if (turn.aborted) return;
+    if (progress.receivedBytes === seen) continue;
+    seen = progress.receivedBytes;
     // All there: the other window is only finishing, and this one opens in a moment.
     if (progress.receivedBytes < progress.totalBytes) reply({ type: "progress", ...progress });
+    reply({ type: "waiting" });
   }
 }
 
@@ -104,9 +131,9 @@ self.addEventListener("message", (event: MessageEvent<OfficePackRequest>) => {
   const turn = new AbortController();
   void followOtherWindow(event.data, turn.signal).catch(() => undefined);
   void navigator.locks
-    .request(LOCK, () => {
+    .request(LOCK, { ifAvailable: event.data.afterFreeze }, (lock) => {
       turn.abort();
-      return run(event.data);
+      return run(event.data, lock !== null);
     })
     .catch((cause: unknown) =>
       reply({ type: "error", code: cause instanceof OfficePackError ? cause.code : "office-pack-interrupted" }),

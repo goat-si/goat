@@ -44,6 +44,10 @@ export interface OfficePackDeps {
   readonly fetch: (asset: string, init: { readonly headers: Record<string, string>; readonly signal: AbortSignal }) => Promise<Response>;
   /** How long a download may go without a byte before it counts as interrupted. */
   readonly stallMs?: number;
+  /** How long one step in the storage may take before the download goes on without it. */
+  readonly storageMs?: number;
+  /** Called after every storage step and unpacked chunk: the work moves although no new byte arrived. */
+  readonly onStep?: () => void;
 }
 
 export interface OfficePackResult {
@@ -53,6 +57,7 @@ export interface OfficePackResult {
 }
 
 const DEFAULT_STALL_MS = 30_000;
+export const OFFICE_PACK_STORAGE_MS = 20_000;
 /** Another zlib may pack a file a little differently, so the pinned download size is not a limit. The unpacked size is. */
 const PACKED_SLACK_BYTES = 64 * 1024;
 
@@ -81,7 +86,7 @@ function join(chunks: readonly Uint8Array[], size: number): Uint8Array<ArrayBuff
 }
 
 /** Unpacks to at most `limit` bytes, so a hostile answer cannot expand without bound. */
-async function gunzip(packed: Uint8Array<ArrayBuffer>, limit: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+async function gunzip(packed: Uint8Array<ArrayBuffer>, limit: number, onStep?: () => void): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -95,14 +100,15 @@ async function gunzip(packed: Uint8Array<ArrayBuffer>, limit: number): Promise<U
         return undefined;
       }
       chunks.push(value);
+      onStep?.();
     }
   } catch {
     return undefined;
   }
 }
 
-/** The server's next answer, or a rejection when it goes quiet for `stallMs`. */
-async function beforeStall<T>(answer: Promise<T>, stallMs: number): Promise<T> {
+/** The next answer, or a rejection when there is none for `stallMs`. */
+export async function beforeStall<T>(answer: Promise<T>, stallMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -114,6 +120,30 @@ async function beforeStall<T>(answer: Promise<T>, stallMs: number): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** After one step without an answer the storage is not asked again: the pack then comes from memory, as on a full disk. */
+function limitStorage(storage: OfficePackStorage, limitMs: number, onStep?: () => void): OfficePackStorage {
+  let silent = false;
+  const limited =
+    <A extends readonly unknown[], T>(step: (...args: A) => Promise<T>) =>
+    async (...args: A): Promise<T> => {
+      if (silent) throw new OfficePackError("office-pack-interrupted");
+      try {
+        return await beforeStall(step(...args), limitMs);
+      } catch (cause) {
+        silent ||= cause instanceof OfficePackError;
+        throw cause;
+      } finally {
+        onStep?.();
+      }
+    };
+  return {
+    names: limited(storage.names),
+    read: limited(storage.read),
+    write: limited(storage.write),
+    remove: limited(storage.remove),
+  };
 }
 
 function resumesAt(response: Response, offset: number): boolean {
@@ -144,7 +174,11 @@ async function download(
   };
 
   const part = await storage?.read(partName(file)).catch(() => undefined);
-  const prefix = part && part.size > 0 && part.size <= limit ? new Uint8Array(await part.arrayBuffer()) : undefined;
+  const resumed =
+    part && part.size > 0 && part.size <= limit
+      ? await beforeStall(part.arrayBuffer(), deps.storageMs ?? OFFICE_PACK_STORAGE_MS).catch(() => undefined)
+      : undefined;
+  const prefix = resumed && new Uint8Array(resumed);
   let chunks: Uint8Array[] = prefix ? [prefix] : [];
   let size = prefix?.length ?? 0;
 
@@ -172,6 +206,7 @@ async function download(
     size = 0;
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => undefined);
+      onReceived(0);
       response = await request(0);
     }
   }
@@ -208,7 +243,7 @@ async function download(
   if (!response.headers.has("content-encoding") && Number.isSafeInteger(declared) && size < declared) {
     throw new OfficePackError("office-pack-interrupted");
   }
-  const bytes = file.encoding === "gzip" ? await gunzip(packed, file.bytes) : packed;
+  const bytes = file.encoding === "gzip" ? await gunzip(packed, file.bytes, deps.onStep) : packed;
   if (!bytes || bytes.length !== file.bytes || (await sha256Hex(bytes)) !== file.sha256) {
     // Never resume from bytes that turned out wrong.
     await storage?.remove(partName(file)).catch(() => undefined);
@@ -243,7 +278,7 @@ export async function ensureOfficePack(
   signal: AbortSignal,
   onProgress: (receivedBytes: number, totalBytes: number) => void,
 ): Promise<OfficePackResult> {
-  const { storage } = deps;
+  const storage = deps.storage && limitStorage(deps.storage, deps.storageMs ?? OFFICE_PACK_STORAGE_MS, deps.onStep);
   const found: Record<string, Blob> = {};
   const missing: OfficePackFileSpec[] = [];
   for (const file of files) {
@@ -258,7 +293,7 @@ export async function ensureOfficePack(
   if (missing.length > 0) onProgress(0, total);
   for (const file of missing) {
     signal.throwIfAborted();
-    const done = await download(file, deps, signal, (received) =>
+    const done = await download(file, { ...deps, storage }, signal, (received) =>
       onProgress(finished + Math.min(received, file.downloadBytes), total),
     );
     finished += file.downloadBytes;
