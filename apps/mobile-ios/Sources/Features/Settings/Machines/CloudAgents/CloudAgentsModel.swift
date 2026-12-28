@@ -12,6 +12,8 @@ final class CloudAgentsHeldSteps {
     }
 
     static let shared = CloudAgentsHeldSteps()
+    /// The one start of a computer without a definite answer, by its request.
+    static func startKey(_ environmentID: String) -> String { environmentID + "|start|" }
     /// By computer and session, then by step.
     var steps: [String: [String: Step]] = [:]
 }
@@ -46,6 +48,9 @@ final class CloudAgentsModel: Identifiable {
 
     @ObservationIgnored private let client: any GoatCloudAgentsClientProtocol
     @ObservationIgnored private let rules: CloudAgentsRules
+    @ObservationIgnored private let startRules: CloudStartRules
+    /// The start pages by the session they go on from. They outlive a page, so going back loses no text and a start that runs is seen again.
+    @ObservationIgnored private var starts: [String: CloudStartModel] = [:]
     @ObservationIgnored private let makeID: () -> String
     @ObservationIgnored private var overview = ""
     @ObservationIgnored private var generation = 0
@@ -55,18 +60,42 @@ final class CloudAgentsModel: Identifiable {
 
     init(
         environmentID: String, client: any GoatCloudAgentsClientProtocol, rules: CloudAgentsRules = .core,
+        startRules: CloudStartRules = .core,
         held: CloudAgentsHeldSteps = .shared, now: @escaping () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000 },
         makeID: @escaping () -> String = { UUID().uuidString }
     ) {
         self.environmentID = environmentID
         self.client = client
         self.rules = rules
+        self.startRules = startRules
         self.held = held
         self.now = now
         self.makeID = makeID
     }
 
     func session(_ id: String) -> CloudAgentSession? { sessions.first { $0.id == id } }
+
+    /// The page of a new session, or of a handoff from a session's repository and branch.
+    func startPage(handoffFrom sessionID: String? = nil) -> CloudStartModel {
+        let key = sessionID ?? ""
+        if let open = starts[key] { return open }
+        let from = sessionID.flatMap(session)
+        let page = CloudStartModel(
+            environmentID: environmentID, client: client,
+            handoff: from.flatMap { from in from.repository.map { CloudStartPlace(repository: $0, branch: from.branch) } },
+            sessionRules: rules, rules: startRules, held: held, now: now, makeID: makeID
+        )
+        starts[key] = page
+        return page
+    }
+
+    /// Shows a session that just started, and gives up its start page.
+    func add(_ session: CloudAgentSession, handoffFrom sessionID: String?) {
+        starts[sessionID ?? ""] = nil
+        sessions = [session] + sessions.filter { $0.id != session.id }
+        loadState = .loaded
+        recount()
+    }
 
     func load() async {
         generation += 1
@@ -75,8 +104,10 @@ final class CloudAgentsModel: Identifiable {
         notice = nil
         do {
             overview = try await send(.overview)
+            let start = now()
             let page = try await projection(.list(cursor: nil))
             guard current == generation else { return }
+            settleStart(before: start)
             show(page)
             loadState = .loaded
         } catch {
@@ -113,6 +144,12 @@ final class CloudAgentsModel: Identifiable {
     }
 
     private func heldKey(_ id: String) -> String { environmentID + "|" + id }
+
+    /// The computer lists a session before it asks the provider, so a list from after a start shows what became of it.
+    private func settleStart(before listed: UInt64) {
+        let key = CloudAgentsHeldSteps.startKey(environmentID)
+        held.steps[key] = held.steps[key]?.filter { !rules.refreshSettles($0.value.outcome, listed - min(listed, $0.value.sentAt)) }
+    }
 
     func choose(_ action: CloudAgentSession.Action, for session: CloudAgentSession) async {
         guard busySessionID == nil, action.available else { return }
