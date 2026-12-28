@@ -12,7 +12,7 @@ export type OfficePackRequest = {
 /** Every reply also says that the worker still runs. The page ends one that goes silent (officePackSession.ts). */
 export type OfficePackReply =
   | { readonly type: "working" }
-  /** Another window has the lock and its download moves. */
+  /** Another window may have the lock: said at the start and whenever its download moves. */
   | { readonly type: "waiting" }
   | { readonly type: "progress"; readonly receivedBytes: number; readonly totalBytes: number }
   | { readonly type: "ready"; readonly files: Readonly<Record<string, Blob>>; readonly saved: boolean }

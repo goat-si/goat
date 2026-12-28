@@ -13,6 +13,7 @@ import {
 
 const FOLDER = "office-packs";
 const LOCK = "goat-office-packs";
+const WRITE_BYTES = 1024 * 1024;
 
 interface SyncAccessHandle {
   truncate(size: number): void;
@@ -45,8 +46,13 @@ async function openStorage(): Promise<OfficePackStorage | undefined> {
         const handle = await file.createSyncAccessHandle();
         try {
           handle.truncate(offset);
-          // A full disk either throws or writes less than asked.
-          if (handle.write(bytes, { at: offset }) !== bytes.length) throw new DOMException("The disk is full", "QuotaExceededError");
+          // In pieces, because the page hears nothing from this worker during a single call.
+          for (let done = 0; done < bytes.length; done += WRITE_BYTES) {
+            const piece = bytes.subarray(done, done + WRITE_BYTES);
+            // A full disk either throws or writes less than asked.
+            if (handle.write(piece, { at: offset + done }) !== piece.length) throw new DOMException("The disk is full", "QuotaExceededError");
+            working();
+          }
           handle.flush();
         } finally {
           handle.close();
@@ -62,20 +68,24 @@ async function openStorage(): Promise<OfficePackStorage | undefined> {
 
 const reply = (message: OfficePackReply) => self.postMessage(message);
 
-/** Tells the waiting windows that this download moves. They cannot see it in the folder when nothing is kept there. */
+/**
+ * Tells the waiting windows that this download moves. They cannot see it in the folder when nothing is kept there. Only the worker
+ * with the lock tells them: another one that moves says nothing about the one they wait for.
+ */
 const moves = new BroadcastChannel(LOCK);
+let holdsLock = false;
 let told = -Infinity;
 function working(message: OfficePackReply = { type: "working" }): void {
   reply(message);
-  if (performance.now() - told < 500) return;
+  if (!holdsLock || performance.now() - told < 500) return;
   told = performance.now();
   moves.postMessage(null);
 }
 
-async function run({ pack, recheck }: OfficePackRequest, keeps: boolean): Promise<void> {
+async function run({ pack, recheck }: OfficePackRequest): Promise<void> {
   working();
   const files = officePackFiles(pack);
-  let storage = keeps ? await beforeStall(openStorage(), OFFICE_PACK_STORAGE_MS).catch(() => undefined) : undefined;
+  let storage = holdsLock ? await beforeStall(openStorage(), OFFICE_PACK_STORAGE_MS).catch(() => undefined) : undefined;
   if (recheck && storage) {
     for (const file of files) {
       working();
@@ -129,11 +139,13 @@ async function followOtherWindow({ pack }: OfficePackRequest, turn: AbortSignal)
 self.addEventListener("message", (event: MessageEvent<OfficePackRequest>) => {
   // Two windows share one folder: the second waits, then finds the files there.
   const turn = new AbortController();
+  reply({ type: "waiting" });
   void followOtherWindow(event.data, turn.signal).catch(() => undefined);
   void navigator.locks
     .request(LOCK, { ifAvailable: event.data.afterFreeze }, (lock) => {
       turn.abort();
-      return run(event.data, lock !== null);
+      holdsLock = lock !== null;
+      return run(event.data);
     })
     .catch((cause: unknown) =>
       reply({ type: "error", code: cause instanceof OfficePackError ? cause.code : "office-pack-interrupted" }),

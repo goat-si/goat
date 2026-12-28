@@ -2,7 +2,7 @@
 import JSZip from "jszip";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../app.css";
 import "../index.css";
 import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
@@ -198,15 +198,21 @@ describe("Office viewer pack in the browser", () => {
         });
       });
     });
+    const others = new BroadcastChannel("goat-office-packs");
     try {
       let starts = 0;
       const silent = URL.createObjectURL(new Blob([""], { type: "text/javascript" }));
       const session = createOfficePackSession("office", () => (starts++ === 0 ? new Worker(silent) : realWorker()), { working: 2_000, waiting: 3_000 });
       session.subscribe(() => undefined);
       await expect.poll(() => session.snapshot().status, { timeout: 10_000 }).toBe("error");
+      const told = vi.fn();
+      others.addEventListener("message", told);
       session.retry();
       await expect.poll(() => session.snapshot(), { timeout: 60_000 }).toMatchObject({ status: "ready", saved: false });
+      // It does not have the lock, so it must not keep the windows waiting that wait for the one who has it.
+      expect(told).not.toHaveBeenCalled();
     } finally {
+      others.close();
       release();
     }
   }, 90_000);
@@ -222,8 +228,8 @@ describe("Office viewer pack in the browser", () => {
       });
     });
     const moves = new BroadcastChannel("goat-office-packs");
-    const moving = setInterval(() => moves.postMessage(null), 500);
-    const session = createOfficePackSession("office", realWorker, { working: 1_500, waiting: 2_000 });
+    const moving = setInterval(() => moves.postMessage(null), 2_500);
+    const session = createOfficePackSession("office", realWorker, { working: 1_500, waiting: 4_000 });
     const seen: string[] = [];
     const start = performance.now();
     session.subscribe(() => seen.push(session.snapshot().status));
