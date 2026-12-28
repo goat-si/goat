@@ -30,6 +30,9 @@ pub struct StoredSessionRecord {
     /// The options the Aside session last ran with; they differ from the ones above after a change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_selection: Option<SessionSelection>,
+    /// The effort a session in Ultrabrowse goes back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_before_proactive: Option<String>,
     #[serde(default)]
     pub recent_summary: Vec<String>,
 }

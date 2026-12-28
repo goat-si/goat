@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "Disponibles",
   "providers.account.creditsUnlimited": "Illimités",
   "providers.account.default": "Par défaut",
+  "providers.account.delete": "Supprimer",
+  "providers.account.deleteAria": "Supprimer {account}",
   "providers.account.deleteNote": "La suppression retire le compte et le dossier privé créé par GOAT sur cette machine.",
   "providers.account.extraCredits": "Crédits supplémentaires : {amount}",
   "providers.account.hereOnly": "Ici uniquement : {account}",

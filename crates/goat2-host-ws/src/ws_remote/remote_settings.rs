@@ -207,6 +207,15 @@ impl<'a> PeerSecretFilter<'a> {
             self.redact_opt(&mut skill.scope);
             self.redact_opt(&mut skill.display_name);
             self.redact_opt(&mut skill.short_description);
+            self.redact_opt(&mut skill.plugin_name);
+            // Identifiers are matched and typed, so one that holds a secret is left out whole.
+            skill.harness_id = (skill.harness_id.take()).filter(|id| self.is_identifier_safe(id));
+            for ids in [&mut skill.also_in_harnesses, &mut skill.aliases] {
+                *ids = ids.take().and_then(|mut ids| {
+                    ids.retain(|id| self.is_identifier_safe(id));
+                    (!ids.is_empty()).then_some(ids)
+                });
+            }
         }
     }
 
@@ -1730,3 +1739,63 @@ pub(crate) async fn execute_peer_patch_provider_accounts(
 #[cfg(test)]
 #[path = "remote_settings_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod skill_redaction_tests {
+    use super::*;
+
+    /// What a folder, plugin or manifest is called can hold a secret of this host as well as its text.
+    #[tokio::test]
+    async fn a_skill_reaches_another_machine_without_a_secret_in_its_harness_or_plugin_names() {
+        const LONG: &str = "skillOwnerSecret-998877665544";
+        const SHORT: &str = "q9z2";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = goat2_host_core::core::HostOptions::new(
+            path.clone(),
+            1,
+            "ui-token".into(),
+            path.to_string_lossy().into_owned(),
+        );
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let store = std::sync::Arc::new(store);
+        let host = Host::open_with_factories(opts, store, Default::default(), stall).unwrap();
+        let filter = PeerSecretFilter {
+            host: &host,
+            long_secrets: vec![LONG.into()],
+            short_secrets: vec![SHORT.into()],
+        };
+        let skill = |harness: &str, others: [&str; 2], plugin: &str, aliases: [&str; 2]| {
+            serde_json::from_value::<ServerProviderSkill>(json!({
+                "name": "lint", "path": "/skills/lint", "enabled": true, "source": "agents",
+                "harnessId": harness, "alsoIn": ["codex"], "alsoInHarnesses": others,
+                "pluginName": plugin, "aliases": aliases,
+            }))
+            .unwrap()
+        };
+        let tainted = format!("tools-{LONG}");
+        let clean = skill("grok", ["pi", "codex"], "tools", ["tools:lint", "lint2"]);
+        let mut skills = vec![
+            clean.clone(),
+            skill(
+                LONG,
+                ["pi", SHORT],
+                &tainted,
+                [&format!("{tainted}:lint"), "lint2"],
+            ),
+            skill(SHORT, [LONG, SHORT], SHORT, [LONG, SHORT]),
+        ];
+        filter.sanitize_skills(&mut skills);
+        let sent = serde_json::to_string(&skills).unwrap();
+        assert!(!sent.contains(LONG) && !sent.contains(SHORT), "{sent}");
+        assert_eq!(skills[0], clean, "nothing else changes");
+        // An identifier with a hole in it names nothing, so it is left out.
+        assert_eq!(skills[1].harness_id, None);
+        assert_eq!(skills[1].also_in_harnesses, Some(vec!["pi".to_owned()]));
+        assert_eq!(skills[1].aliases, Some(vec!["lint2".to_owned()]));
+        assert_eq!(skills[2].also_in_harnesses, None);
+        assert_eq!(skills[2].aliases, None);
+        host.shutdown().await;
+    }
+}

@@ -166,6 +166,7 @@ struct Profile {
     account: Option<ObservedAccount>,
     models_observed_at: Option<String>,
     slash_commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+    skills: Vec<goat2_contracts::ServerProviderSkill>,
     /// v1 `defaultModelSlug`: the model a fresh session opened with.
     default_model: Option<String>,
     thinking: ThinkingLevels,
@@ -356,18 +357,12 @@ impl AntigravityAccounts {
     }
 
     pub fn set_commands(&self, profile: &Path, instance: &str, commands: &[serde_json::Value]) {
-        let commands = crate::probe::registry::normalize_registry_commands(commands)
-            .slash_commands
-            .into_iter()
-            .map(|command| goat2_contracts::ServerProviderSlashCommand {
-                name: command.name,
-                description: command.description,
-                input: command
-                    .input_hint
-                    .map(|hint| goat2_contracts::ServerProviderSlashCommandInput { hint }),
-            })
-            .collect();
-        self.with(profile, |p| p.slash_commands = commands);
+        let (commands, skills) =
+            crate::probe::registry::normalize_registry_commands(commands).to_wire();
+        self.with(profile, |p| {
+            p.slash_commands = commands;
+            p.skills = skills;
+        });
         self.notify(instance);
     }
 
@@ -375,6 +370,14 @@ impl AntigravityAccounts {
         locked(&self.profiles)
             .get(profile)
             .map(|p| p.slash_commands.clone())
+            .unwrap_or_default()
+    }
+
+    /// The commands of the same list that are skills.
+    pub fn skills(&self, profile: &Path) -> Vec<goat2_contracts::ServerProviderSkill> {
+        locked(&self.profiles)
+            .get(profile)
+            .map(|p| p.skills.clone())
             .unwrap_or_default()
     }
 
@@ -620,6 +623,7 @@ impl AntigravityAccounts {
             // A new session proves its commands again. The engine replays early advertisements
             // after this point, so a provider/version change cannot inherit stale capabilities.
             p.slash_commands.clear();
+            p.skills.clear();
             p.models_observed_at = Some(crate::probe::checked_at_now());
             p.account = Some(ObservedAccount::SignedIn {
                 models,
@@ -830,6 +834,7 @@ fn forget_account(p: &mut Profile) {
     p.default_model = None;
     p.thinking.clear();
     p.slash_commands.clear();
+    p.skills.clear();
     if p.catalog != CatalogCheck::Running {
         p.catalog = CatalogCheck::Idle;
     }

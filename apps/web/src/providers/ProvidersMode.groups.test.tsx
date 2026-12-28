@@ -175,6 +175,19 @@ describe("the page stays with the person", () => {
     expect([detail(), current(), detailShown()]).toEqual(["codex", ["codex"], true]);
   });
 
+  it("keeps the page when another account's card is deleted, and hands over when its own is", async () => {
+    const third = { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" };
+    open({ instanceId: "codex-2" }, [...only("opencode", "codex", "codex-2"), third]);
+    const remove = async (id: string) => { const button = $('[data-account-card="' + id + '"] [data-provider-action="delete-account"]'); button?.focus(); await click(button); };
+    await remove("codex-3");
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]);
+    expect([detail(), current(), detailShown(), ui.settingsSearch]).toEqual(["codex-2", ["codex"], true, { instanceId: "codex-2" }]);
+    expect(document.activeElement).toBe(cardName("codex-2"));
+    await remove("codex-2");
+    expect([detail(), current(), detailShown()]).toEqual(["codex", ["codex"], true]);
+    expect(document.activeElement).toBe($("[data-provider-detail] h1"));
+  });
+
   it("hands a removed account over to the same provider", async () => {
     open({ instanceId: "codex" }, only("opencode", "codex", "codex-2"));
     await click(action("remove"));

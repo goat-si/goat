@@ -865,7 +865,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts \
-            scripts/release/build-mac-host.test.ts
+            scripts/release/build-mac-host.test.ts scripts/release/build-linux-host.test.ts
           base='HEAD^1'
           if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
             && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; }; then
@@ -1832,7 +1832,10 @@ jobs:
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
           cc_env=()
           [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
-          if [ "$PLATFORM" = "linux" ]; then
+          if [ "$PLATFORM-$XBUILD_PART" = linux-all ] && [ -f scripts/release/build-linux-host.sh ]; then
+            # goat2-host with fat LTO in a second step. Stable may build a commit that does not have the script yet.
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" bash scripts/release/build-linux-host.sh --target "$RUST_TARGET" --channel "$CHANNEL" --timings
+          elif [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else

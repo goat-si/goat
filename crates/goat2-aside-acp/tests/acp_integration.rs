@@ -660,3 +660,125 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
     client.shutdown().await;
     srv.abort();
 }
+
+/// Remote Control takes `/proactive` as the session's proactive mode, never as a message.
+#[tokio::test]
+async fn proactive_sets_the_remote_control_sessions_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = Arc::new(MockRemoteState::default());
+    let (mut client, srv) = remote_client(dir.path(), &state).await;
+    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
+    let sid = new["result"]["sessionId"].as_str().expect("sid").to_owned();
+    let prompt =
+        |text: &str| json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] });
+    let allow = |_: &str, _: &Value| json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } });
+
+    let (on, _) = client.call("session/prompt", prompt("/proactive")).await;
+    assert_eq!(on["result"]["stopReason"], "end_turn", "{on}");
+    assert!(
+        state.created_payloads.lock().await.is_empty(),
+        "no turn ran"
+    );
+
+    let (ran, _) = client
+        .call_with_handler("session/prompt", prompt("Run check"), allow)
+        .await;
+    assert_eq!(ran["result"]["stopReason"], "end_turn", "{ran}");
+    let created = state.created_payloads.lock().await.clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["runtimeConfig"]["proactiveMode"], true);
+
+    client
+        .call("session/prompt", prompt("/proactive off"))
+        .await;
+    let modes = |updates: &[Value]| -> Vec<Value> {
+        let mode = |update: &Value| update["runtimeConfig"]["proactiveMode"].clone();
+        updates.iter().map(mode).collect()
+    };
+    let updated = state.updated_payloads.lock().await.clone();
+    assert_eq!(modes(&updated), [json!(false)]);
+
+    let (ran, _) = client
+        .call_with_handler("session/prompt", prompt("/proactive Run check"), allow)
+        .await;
+    assert_eq!(ran["result"]["stopReason"], "end_turn", "{ran}");
+    let updated = state.updated_payloads.lock().await.clone();
+    assert_eq!(modes(&updated), [json!(false), json!(true)]);
+    client.shutdown().await;
+    srv.abort();
+}
+
+/// An option changed while a turn runs is what Aside has after it. The end of the turn does not take that
+/// back, so the next turn has nothing to send again.
+#[tokio::test]
+async fn an_option_changed_during_a_turn_stays_applied_after_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = Arc::new(MockRemoteState::default());
+    let (mut client, srv) = remote_client(dir.path(), &state).await;
+    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
+    let sid = new["result"]["sessionId"].as_str().expect("sid").to_owned();
+    let prompt = json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "Run check" }] });
+    let allow = |_: &str, _: &Value| json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } });
+    // The first turn binds the options to the Aside session.
+    client
+        .call_with_handler("session/prompt", prompt.clone(), allow)
+        .await;
+
+    let turn = client.send_request("session/prompt", prompt.clone()).await;
+    let asked = loop {
+        let message = client.read_msg().await;
+        if message["method"] == "session/request_permission" {
+            break message["id"].clone();
+        }
+    };
+    let effort = json!({ "sessionId": sid, "configId": "thought_level", "value": "low" });
+    let (set, _) = client.call("session/set_config_option", effort).await;
+    assert!(set.get("error").is_none(), "{set}");
+    assert_eq!(state.updated_payloads.lock().await.len(), 1);
+    client
+        .send_raw(json!({ "jsonrpc": "2.0", "id": asked, "result": allow("", &Value::Null) }))
+        .await;
+    while client.read_msg().await.get("id") != Some(&json!(turn)) {}
+
+    client
+        .call_with_handler("session/prompt", prompt, allow)
+        .await;
+    let updated = state.updated_payloads.lock().await.clone();
+    assert_eq!(updated.len(), 1, "{updated:?}");
+    client.shutdown().await;
+    srv.abort();
+}
+
+/// A bridge on the mock's Remote Control.
+async fn remote_client(
+    dir: &std::path::Path,
+    state: &Arc<MockRemoteState>,
+) -> (TestClient, tokio::task::JoinHandle<()>) {
+    let app = Router::new()
+        .route("/remote/hosts", get(mock_hosts))
+        .route("/billing/v2/subscription", get(mock_subscription))
+        .route("/remote/hosts/{host_id}/trpc/{proc}", post(mock_trpc))
+        .route(
+            "/remote/hosts/{host_id}/bayside/sessions/{session_id}",
+            get(mock_bayside_ws),
+        )
+        .with_state(Arc::clone(state));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = TestClient::start(AsideAcpConfig {
+        aside_bin: PathBuf::from("nonexistent-aside-cli"),
+        api_token: Some("test-rc-token".to_owned()),
+        api_url: format!("http://{addr}"),
+        account: None,
+        profile: None,
+        host: None,
+        caller_agent: "other".to_owned(),
+        state_dir: dir.join("state"),
+        models_config_path: dir.join("missing-models.toml"),
+        aside_home: None,
+    });
+    (client, srv)
+}

@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "利用可能",
   "providers.account.creditsUnlimited": "無制限",
   "providers.account.default": "デフォルト",
+  "providers.account.delete": "削除",
+  "providers.account.deleteAria": "{account}を削除",
   "providers.account.deleteNote": "削除すると、アカウントとGOATがこのマシンに作成した専用フォルダーが消去されます。",
   "providers.account.extraCredits": "追加クレジット: {amount}",
   "providers.account.hereOnly": "ここでのみ: {account}",

@@ -13,7 +13,10 @@ use goat2_contracts::{
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::Value;
 
-use super::antigravity::selection_option_writes;
+use super::{
+    antigravity::selection_option_writes,
+    skill_access::{WorkspaceTrust, launch_home},
+};
 use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
@@ -204,6 +207,8 @@ pub struct Fx {
     pub binary_path: Option<String>,
     /// v1 `defaultModel`: fx's id for "Default", from `fx status`.
     pub default_model: Option<String>,
+    /// Which workspaces may offer skills of their own.
+    pub workspace_trust: WorkspaceTrust,
 }
 
 impl AcpFlavor for Fx {
@@ -243,17 +248,17 @@ impl AcpFlavor for Fx {
     }
     /// v1 `discoverFxSkills` per workspace ([crate::agents::fx_skills::discover_fx_skills]),
     /// under the HOME fx itself gets: the instance's launch environment when it sets HOME (a
-    /// blank value included: fx then reads no skills), else the host's. fx has no private home.
+    /// blank value included: fx then reads no skills), else the host's, else USERPROFILE. fx has
+    /// no private home.
     fn workspace_skills(
         &self,
         target: &goat2_engine_api::ProviderTarget,
         cwd: &std::path::Path,
     ) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
-        let home = match target.launch.as_ref().and_then(|l| l.env.get("HOME")) {
-            Some(home) => Some(home.clone()),
-            None => std::env::var("HOME").ok(),
-        };
-        let skills = crate::agents::fx_skills::discover_fx_skills(cwd, home.as_deref())
+        let env = target.launch.as_ref().map(|l| l.env.clone());
+        let home = launch_home(&env.unwrap_or_default());
+        let trust = &self.workspace_trust;
+        let skills = crate::agents::fx_skills::discover_fx_skills(cwd, home.as_deref(), trust)
             .into_iter()
             .map(|skill| goat2_contracts::ServerProviderSkill {
                 name: skill.name,
@@ -261,10 +266,8 @@ impl AcpFlavor for Fx {
                 path: skill.path.to_string_lossy().into_owned(),
                 scope: Some(skill.scope.to_owned()),
                 enabled: skill.enabled,
-                display_name: None,
-                short_description: None,
-                user_invocation_only: None,
-                user_invocable: None,
+                source: Some(goat2_contracts::SkillSource::Agents),
+                harness_id: Some("fx".to_owned()),
                 ..Default::default()
             })
             .collect();

@@ -91,6 +91,15 @@ impl ExtractedPrompt {
         }
     }
 
+    /// The same prompt with `text`, which is what a command in front of it leaves.
+    pub(crate) fn with_text(self, text: String) -> Self {
+        Self {
+            only_attachments: self.only_attachments || text.is_empty() || only_notes(&text),
+            text,
+            images: self.images,
+        }
+    }
+
     /// The prompt for the CLI, which takes text only: an image no note names a saved file of is lent to
     /// it as a private file.
     pub(crate) fn for_cli(&self, on_this_machine: bool) -> Result<CliPrompt, AsideError> {

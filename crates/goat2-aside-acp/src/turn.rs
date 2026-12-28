@@ -78,6 +78,22 @@ pub(crate) async fn handle_session_prompt(
         return;
     }
 
+    let prompt = match crate::proactive::run_command(&ctx, &session_id, prompt).await {
+        Ok(Some(prompt)) => prompt,
+        Ok(None) => {
+            if let Some(req_id) = id {
+                ctx.send_response(req_id, json!({ "stopReason": "end_turn" }));
+            }
+            return;
+        }
+        Err(err) => {
+            if let Some(req_id) = id {
+                ctx.send_error(req_id, &err);
+            }
+            return;
+        }
+    };
+
     // Serialize concurrent turns per Aside account/profile via OS advisory file lock, racing
     // against cancellation so a cancelled queued prompt never executes.
     let profile_key = ctx.config.profile_lock_key();
@@ -190,7 +206,12 @@ pub(crate) async fn handle_session_prompt(
                 // to no session: the previous one still runs with the options it had.
                 if let Some(ref sid) = snap.aside_session_id {
                     live.aside_session_id = Some(sid.clone());
-                    live.committed_selection = Some(snap.selection.clone());
+                    // Over Remote Control an option changed meanwhile is applied already.
+                    if snap.transport == TransportMode::CliFallback
+                        || live.committed_selection.is_none()
+                    {
+                        live.committed_selection = Some(snap.selection.clone());
+                    }
                 }
                 record_summary_turn(&mut live.recent_summary, &prompt.summary(), &assistant_text);
             }
@@ -268,6 +289,13 @@ async fn run_remote_turn(
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
     let aside_sid = if let Some(existing_id) = snap.aside_session_id.clone() {
+        let updating = ctx.option_updates.lock().await;
+        // The newest choice: one made after the snapshot may be with Aside already.
+        if let Some(live) = ctx.sessions.lock().await.get(&snap.acp_session_id) {
+            snap.selection.clone_from(&live.selection);
+            snap.committed_selection
+                .clone_from(&live.committed_selection);
+        }
         if snap.committed_selection.as_ref() != Some(&snap.selection) {
             remote
                 .update_session(
@@ -277,6 +305,8 @@ async fn run_remote_turn(
                     Some(&snap.working_dirs),
                 )
                 .await?;
+            ctx.selection_applied(&snap.acp_session_id, &snap.selection, &updating)
+                .await;
         }
         existing_id
     } else {

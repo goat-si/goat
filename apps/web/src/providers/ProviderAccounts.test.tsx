@@ -12,6 +12,9 @@ import { ProviderDetail } from "./ProviderDetail.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { RateLimitRecoveryBar, ThreadRateLimitRecovery } from "./RateLimitRecoveryBar.tsx";
 
+const confirm = vi.hoisted(() => vi.fn<(message: string, options?: unknown) => Promise<boolean>>());
+vi.mock("../surfaces.ts", () => ({ confirmDialog: confirm, projectSettingsToast: () => {} }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: ReturnType<typeof accountsTestHost>;
@@ -21,7 +24,7 @@ function Page({ id }: { id: string }) {
   const providerOrder = useProviderOrder({ scoped: true });
   return entry ? <ProviderDetail entry={entry} now={Date.parse("2026-12-23T00:00:00.000Z")} providerOrder={providerOrder} {...spies} /> : null;
 }
-beforeEach(() => { host = accountsTestHost(); for (const s of Object.values(spies)) s.mockClear(); });
+beforeEach(() => { host = accountsTestHost(); for (const s of Object.values(spies)) s.mockClear(); confirm.mockReset().mockResolvedValue(true); });
 afterEach(() => { host.unmount(); vi.restoreAllMocks(); });
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
@@ -157,6 +160,148 @@ describe("signing one account out", () => {
     await click(buttonNamed(document.querySelector('[data-account-logout]') ?? document, "Delete account"));
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-2" }]);
     expect(spies.onDeleted).toHaveBeenCalledWith("codex-2");
+  });
+});
+
+describe("deleting an account from its card", () => {
+  const add = (instanceId: string, displayName?: string) => act(async () => {
+    host.fake.run({ type: "set_provider_instance", instanceId, driver: "codex", enabled: true, ...(displayName ? { displayName } : {}) });
+  });
+  const press = async (id: string, name: string) => {
+    const button = buttonNamed(card(id), "Delete " + name);
+    button?.focus();
+    await click(button);
+  };
+
+  it("offers it on a paused, signed-out account, and deletes that account only once confirmed", async () => {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex-2"), "Pause Work"));
+    // The host reports no sign-in for an account that is off, so Sign out is gone.
+    expect(buttonNamed(card("codex-2"), "Sign out of Work only")).toBeUndefined();
+    expect(buttonNamed(card("codex-2"), "Delete Work")?.textContent).toBe("Delete");
+    confirm.mockResolvedValueOnce(false);
+    await press("codex-2", "Work");
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Delete Codex · Work?"), { variant: "destructive", initialFocus: "cancel" });
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(spies.onDeleted).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(buttonNamed(card("codex-2"), "Delete Work"));
+    await press("codex-2", "Work");
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-2" }]);
+    expect(spies.onDeleted).toHaveBeenCalledExactlyOnceWith("codex-2");
+  });
+
+  it("offers it on a signed-in account beside Pause and Sign out, and never on the built-in one", async () => {
+    host.render(<Page id="codex" />);
+    const names = (id: string) => [...card(id).querySelectorAll("[data-account-actions] button")].map((b) => b.getAttribute("aria-label"));
+    expect(names("codex-2")).toEqual(["Pause Work", "Sign out of Work only", "Delete Work"]);
+    expect(names("codex")).toEqual(["Pause Personal", "Sign out of Personal only"]);
+    await click(buttonNamed(card("codex"), "Pause Personal"));
+    expect(names("codex")).toEqual(["Resume Personal"]);
+    host.render(<Page id="codex-2" />);
+    expect(names("codex")).toEqual(["Resume Personal"]);
+  });
+
+  it("names an unnamed account by its number in the question", async () => {
+    await add("codex-3");
+    host.render(<Page id="codex" />);
+    await press("codex-3", "Account 3");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Delete Codex · Account 3?"), expect.anything());
+    // The header asks the same way, also while an edit of the account waits for the host.
+    await add("codex-3");
+    host.refuse.set("goat2.setProviderInstance", "hold");
+    confirm.mockClear().mockResolvedValue(false);
+    host.render(<Page id="codex-3" />);
+    await click(buttonNamed(card("codex-3"), "Pause Account 3"));
+    await click($('[data-provider-action="delete"]'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Delete Codex · Account 3?"), expect.anything());
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]);
+  });
+
+  it("asks once however often the button is pressed", async () => {
+    let answer = (_yes: boolean) => {};
+    confirm.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    await press("codex-2", "Work");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await act(async () => { answer(false); });
+    await press("codex-2", "Work");
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes only what the question named: an account changed meanwhile is asked about again, a removed one is left", async () => {
+    let answer = (_yes: boolean) => {};
+    confirm.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const say = (yes: boolean) => act(async () => { answer(yes); });
+    const drop = (id: string) => act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === id), 1); host.fake.run({ type: "refresh_providers" }); });
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    // Another window deletes the account and adds a different one, which gets the free id.
+    await drop("codex-2");
+    await add("codex-2", "Side");
+    await say(true);
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("Delete Codex · Side?"), expect.anything());
+    await drop("codex-2");
+    await say(true);
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(spies.onDeleted).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe($("h1"));
+  });
+
+  it("does not move the focus on another machine's page", async () => {
+    let answer = () => {};
+    host.gate("goat2.deleteProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    host.unmount();
+    const first = host;
+    host = accountsTestHost(demoProviderEntries("2026-12-22T00:00:00.000Z").filter((e) => e.instanceId !== "codex-2"));
+    host.render(<Page id="codex" />);
+    expect($("h1")).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { answer(); });
+    expect(first.sent("goat2.deleteProviderInstance")).toHaveLength(1);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("moves the focus to the next card, then the one before, then the heading", async () => {
+    await add("codex-3", "Side");
+    await add("codex-4", "Spare");
+    host.render(<Page id="codex" />);
+    const nameOf = (id: string) => card(id).querySelector("[data-account-name]");
+    await press("codex-3", "Side");
+    expect(cardIds()).toEqual(["codex", "codex-2", "codex-4"]);
+    expect(document.activeElement).toBe(nameOf("codex-4"));
+    await press("codex-4", "Spare");
+    expect(document.activeElement).toBe(nameOf("codex-2"));
+    await press("codex-2", "Work");
+    expect(cardIds()).toEqual([]);
+    expect(document.activeElement).toBe($("h1"));
+  });
+
+  it("leaves the focus alone when the person went on before the host answered", async () => {
+    await add("codex-3", "Side");
+    let answer = () => {};
+    host.gate("goat2.deleteProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await press("codex-3", "Side");
+    card("codex").querySelector<HTMLElement>("[data-account-name]")?.focus();
+    await act(async () => { answer(); });
+    expect(cardIds()).toEqual(["codex", "codex-2"]);
+    expect(document.activeElement).toBe(card("codex").querySelector("[data-account-name]"));
+  });
+
+  it("keeps the card and the focus, and says why, when the host refuses", async () => {
+    host.refuse.set("goat2.deleteProviderInstance", "The host is busy.");
+    host.render(<Page id="codex" />);
+    await press("codex-2", "Work");
+    expect($('[role="alert"]')?.textContent).toContain("The host is busy.");
+    expect(cardIds()).toEqual(["codex", "codex-2"]);
+    expect(spies.onDeleted).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(buttonNamed(card("codex-2"), "Delete Work"));
   });
 });
 

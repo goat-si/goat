@@ -1271,7 +1271,10 @@ jobs:
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
           cc_env=()
           [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
-          if [ "$PLATFORM" = "linux" ]; then
+          if [ "$PLATFORM-$XBUILD_PART" = linux-all ] && [ -f scripts/release/build-linux-host.sh ]; then
+            # goat2-host with fat LTO in a second step. Stable may build a commit that does not have the script yet.
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" bash scripts/release/build-linux-host.sh --target "$RUST_TARGET" --channel "$CHANNEL" --timings
+          elif [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
@@ -1352,6 +1355,8 @@ jobs:
           out="$RUNNER_TEMP/host-bin"
           rm -rf "$out"
           mkdir -p "$out"
+          # Which form goat2-host has (build-linux-host.sh), for the size check of the desktop leg.
+          [ ! -f "$bin_dir/goat2-host.form" ] || names+=(goat2-host.form)
           # tar keeps the Linux executable bits that the artifact zip would drop.
           tar -cf "$out/host-bin.tar" -C "$bin_dir" "${names[@]}"
           (cd "$bin_dir" && sha256sum "${names[@]}") > "$out/SHA256SUMS"
@@ -1579,7 +1584,10 @@ jobs:
         if: env.HOST_PREBUILT != 'true'
         run: |
           set -euo pipefail
-          if [ "$PLATFORM" = "linux" ]; then
+          if [ "$PLATFORM" = "linux" ] && [ -f scripts/release/build-linux-host.sh ]; then
+            # goat2-host with fat LTO in a second step. Stable may build a commit that does not have the script yet.
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" bash scripts/release/build-linux-host.sh --target "$RUST_TARGET" --channel "$CHANNEL"
+          elif [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
               --target "${RUST_TARGET}.2.28" \
               -p goat2-host \
@@ -1747,6 +1755,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # build-linux-host.sh always records the form. Without the record nobody knows which goat2-host this leg ships.
+          if [ "$PLATFORM" = "linux" ] && [ -f scripts/release/build-linux-host.sh ] && [ ! -f "target/${RUST_TARGET}/release/goat2-host.form" ]; then
+            echo "::error::goat2-host.form is missing, so the form of goat2-host is unknown"
+            exit 1
+          fi
           args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
           [ "$CHANNEL" = nightly ] || args+=(--report-only)
           node scripts/release/host-size.ts "${args[@]}"

@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "Verfügbar",
   "providers.account.creditsUnlimited": "Unbegrenzt",
   "providers.account.default": "Standard",
+  "providers.account.delete": "Löschen",
+  "providers.account.deleteAria": "{account} löschen",
   "providers.account.deleteNote": "Löschen entfernt das Konto und den privaten Ordner, den GOAT dafür auf dieser Maschine angelegt hat.",
   "providers.account.extraCredits": "Zusatzguthaben: {amount}",
   "providers.account.hereOnly": "Nur hier: {account}",

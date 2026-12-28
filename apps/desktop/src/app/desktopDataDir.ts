@@ -1,5 +1,5 @@
 import { mkdirSync, statSync } from "node:fs";
-import { isSensitiveCredentialPath } from "@goat2/secret-redaction";
+import { isSensitiveCredentialPath } from "./sensitivePath.ts";
 
 /**
  * Create the desktop data root before logs, Electron user data or the compile cache can create it

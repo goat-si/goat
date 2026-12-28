@@ -15,12 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::is_valid_skill_folder_name;
-
 use super::catalog_watch::Watch;
-use super::disk::{is_safe_skill_file, read_skill_meta_nofollow};
-use super::frontmatter::{SkillFrontmatter, parse_skill_frontmatter};
-use super::{DiscoveredSkillRoot, read_entries_lenient};
+use super::scan::{RootKey, ScannedSkill, read_skill, walk};
+use super::{DiscoveredSkillRoot, MAX_FILE};
 
 /// Roots kept; the one listed longest ago goes first.
 const MAX_ROOTS: usize = 128;
@@ -28,45 +25,10 @@ const MAX_ROOTS: usize = 128;
 /// read is not served from memory yet.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// One skill of a root, as read from disk.
-#[derive(Debug)]
-pub(super) struct ScannedSkill {
-    pub(super) folder: String,
-    pub(super) dir: PathBuf,
-    pub(super) realpath: String,
-    pub(super) content_hash: String,
-    pub(super) frontmatter: SkillFrontmatter,
-}
-
-/// A root as a listing asks for it: its path and the folder it must stay in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct RootKey {
-    pub(super) path: PathBuf,
-    pub(super) confinement: Option<PathBuf>,
-}
-
-impl RootKey {
-    pub(super) fn of(root: &DiscoveredSkillRoot) -> Self {
-        Self {
-            path: root.path.clone(),
-            confinement: root.confinement_root.clone(),
-        }
-    }
-
-    /// The real path of the root, when it exists and lies inside its confinement folder.
-    pub(super) fn real(&self) -> Option<PathBuf> {
-        let real = fs::canonicalize(&self.path).ok()?;
-        match &self.confinement {
-            Some(boundary) => real
-                .starts_with(fs::canonicalize(boundary).ok()?)
-                .then_some(real),
-            None => Some(real),
-        }
-    }
-}
-
 struct CachedRoot {
     skills: Arc<Vec<ScannedSkill>>,
+    /// The folders below the root that hold them.
+    containers: Vec<PathBuf>,
     /// None when what was read may not be served again (see [SETTLE]).
     print: Option<Print>,
     /// What the listeners know of this root.
@@ -152,7 +114,8 @@ impl Kept {
     fn read(&self, key: &RootKey, print: Option<Print>) -> (Arc<Vec<ScannedSkill>>, bool) {
         #[cfg(test)]
         self.scans.fetch_add(1, Ordering::Relaxed);
-        let skills = Arc::new(scan(key));
+        let (skills, containers) = scan(key);
+        let skills = Arc::new(skills);
         let mut roots = lock(&self.roots);
         let used = self.clock.fetch_add(1, Ordering::Relaxed);
         let changed = match roots.get_mut(key) {
@@ -161,7 +124,9 @@ impl Kept {
                     .skills
                     .iter()
                     .map(|s| &s.folder)
-                    .eq(skills.iter().map(|s| &s.folder));
+                    .eq(skills.iter().map(|s| &s.folder))
+                    && entry.containers == containers;
+                entry.containers = containers;
                 entry.skills = skills.clone();
                 entry.print = print;
                 entry.used = used;
@@ -173,6 +138,7 @@ impl Kept {
                     CachedRoot {
                         told: summary(&skills),
                         skills: skills.clone(),
+                        containers,
                         print,
                         used,
                     },
@@ -224,12 +190,21 @@ impl Kept {
         lock(&self.roots).keys().cloned().collect()
     }
 
-    /// The folders that hold a root's skills.
+    /// The skills of a root that are folders.
     pub(super) fn folders(&self, key: &RootKey) -> Vec<PathBuf> {
-        lock(&self.roots)
+        let skills = lock(&self.roots).get(key).map(|entry| entry.skills.clone());
+        let dirs = skills
+            .iter()
+            .flat_map(|skills| skills.iter().map(|s| &s.dir));
+        dirs.filter(|dir| dir.is_dir()).cloned().collect()
+    }
+
+    /// The folders below a root where a skill may come or go.
+    pub(super) fn containers(&self, key: &RootKey) -> Vec<PathBuf> {
+        let roots = lock(&self.roots);
+        roots
             .get(key)
-            .map(|entry| entry.skills.iter().map(|s| s.dir.clone()).collect())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |entry| entry.containers.clone())
     }
 }
 
@@ -240,43 +215,22 @@ fn summary(skills: &[ScannedSkill]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Reads every valid skill folder of a root, in name order. A root outside its confinement folder,
-/// and a SKILL.md that is a link or leads out of its folder, give nothing.
-fn scan(key: &RootKey) -> Vec<ScannedSkill> {
-    if key.real().is_none() {
-        return Vec::new();
-    }
-    let confinement = key.confinement.as_deref();
-    let mut entries = read_entries_lenient(&key.path);
-    entries.sort();
-    entries
-        .into_iter()
-        .filter_map(|folder| {
-            if !is_valid_skill_folder_name(&folder) {
-                return None;
-            }
-            let dir = key.path.join(&folder);
-            if dir.parent() != Some(key.path.as_path()) || !is_safe_skill_file(&dir, confinement) {
-                return None;
-            }
-            let meta = read_skill_meta_nofollow(&dir, confinement).ok()?;
-            Some(ScannedSkill {
-                folder,
-                dir,
-                realpath: meta.realpath,
-                content_hash: meta.content_hash,
-                frontmatter: parse_skill_frontmatter(&meta.head_text),
-            })
-        })
-        .collect()
+/// Reads every skill of a root, the shallow ones first and in name order. A root outside its
+/// confinement folder, and a SKILL.md that is a link or leads out of its folder, give nothing.
+fn scan(key: &RootKey) -> (Vec<ScannedSkill>, Vec<PathBuf>) {
+    let found = walk(key);
+    let skills = found.skills.into_iter();
+    let skills = skills.filter_map(|(folder, dir)| read_skill(key, folder, dir, MAX_FILE));
+    (skills.collect(), found.containers)
 }
 
 /// What tells two states of a root apart without reading its files: where it really is, and the
-/// identity, size and times of each skill folder (the link itself and its target) and SKILL.md.
+/// identity, size and times of each folder or file that counts (the link itself and its target) and of
+/// the SKILL.md in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Print {
     real: PathBuf,
-    folders: Vec<(String, [Option<Stamp>; 3])>,
+    folders: Vec<(PathBuf, [Option<Stamp>; 3])>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,14 +254,8 @@ impl Print {
             .as_nanos();
         let settled = i128::try_from(settled).ok()?;
         let real = key.real()?;
-        let mut entries = read_entries_lenient(&key.path);
-        entries.sort();
-        let mut folders = Vec::with_capacity(entries.len());
-        for folder in entries {
-            if !is_valid_skill_folder_name(&folder) {
-                continue;
-            }
-            let dir = key.path.join(&folder);
+        let mut folders = Vec::new();
+        for dir in walk(key).seen {
             let stamps = [
                 stamp(fs::symlink_metadata(&dir)),
                 stamp(fs::metadata(&dir)),
@@ -318,7 +266,7 @@ impl Print {
             if stamps.iter().flatten().any(|s| s.changed >= settled) {
                 return None;
             }
-            folders.push((folder, stamps));
+            folders.push((dir, stamps));
         }
         Some(Self { real, folders })
     }
