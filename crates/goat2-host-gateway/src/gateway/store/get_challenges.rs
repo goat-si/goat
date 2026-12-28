@@ -49,6 +49,7 @@ impl GatewayStore {
                 "a verify token has 16 to 256 bytes",
             ));
         }
+        let _replacing = self.replace_secrets();
         let new_ref = token
             .map(|token| {
                 let new_ref = format!("webhook-verify-{}", uuid::Uuid::new_v4());

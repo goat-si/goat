@@ -266,46 +266,88 @@ fn a_database_from_before_rotations_opens_and_rotates() {
     assert_eq!(receipt.matched_secret, Some(MatchedSecret::Previous));
 }
 
-/// The clock is read after the endpoint is loaded and before the delivery is stored, so the rotation starts between.
-#[test]
-fn once_a_rotation_returns_nothing_proven_with_the_ended_secret_is_stored_any_more() {
-    let (_dir, store) = store();
-    gateway(&store)
-        .register_endpoint(WebhookEndpoint::github("wh", secret("old-secret")))
-        .unwrap();
-    let (rotated, stored_by_then) = std::sync::mpsc::channel();
-    let started = std::sync::atomic::AtomicBool::new(false);
-    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stored_by_then = Mutex::new(stored_by_then);
-    let seen = Arc::new(Mutex::new(None));
+/// Whether ending a credential finishes while a request that was let in with it is still under way. The gateway reads its
+/// clock after it loaded the endpoint and before it decides, so the change is started from there.
+fn overtakes(
+    store: &Arc<GatewayStore>,
+    change: fn(&GatewayStore),
+    request: impl FnOnce(&WebhookIngressGateway),
+) -> bool {
+    use std::sync::atomic::AtomicBool;
+    let (armed, early) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (done, finished) = std::sync::mpsc::channel();
+    let shared = Mutex::new((finished, None));
+    let running = Arc::new(shared);
     let clock: ClockFn = {
-        let (store, seen, armed) = (Arc::clone(&store), Arc::clone(&seen), Arc::clone(&armed));
+        let (store, armed) = (Arc::clone(store), Arc::clone(&armed));
+        let (early, running) = (Arc::clone(&early), Arc::clone(&running));
         Arc::new(move || {
-            if armed.load(Ordering::SeqCst) && !started.swap(true, Ordering::SeqCst) {
-                let (store, rotated) = (Arc::clone(&store), rotated.clone());
-                std::thread::spawn(move || {
-                    store
-                        .rotate_with_grace("wh", &secret("new-secret"), 0, NOW_MS)
-                        .unwrap();
-                    let _ = rotated.send(store.pending_webhooks(8).unwrap().len());
-                });
-                // A rotation that does not wait for this delivery is done by now.
-                let early = stored_by_then
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(std::time::Duration::from_millis(300));
-                *seen.lock().unwrap() = early.ok();
+            if armed.swap(false, Ordering::SeqCst) {
+                let (store, done) = (Arc::clone(&store), done.clone());
+                let mut running = running.lock().unwrap();
+                running.1 = Some(std::thread::spawn(move || {
+                    change(&store);
+                    let _ = done.send(());
+                }));
+                // A change that does not wait for this request is done by now.
+                let wait = std::time::Duration::from_millis(300);
+                early.store(running.0.recv_timeout(wait).is_ok(), Ordering::SeqCst);
             }
             NOW_MS
         })
     };
-    let gateway = WebhookIngressGateway::with_store(clock, Arc::clone(&store)).unwrap();
+    let gateway = WebhookIngressGateway::with_store(clock, Arc::clone(store)).unwrap();
     armed.store(true, Ordering::SeqCst);
-    let first = gateway.verify_delivery(&signed("old-secret", "a")).unwrap();
-    assert_eq!(first.verdict, Verdict::Accepted);
-    assert_eq!(
-        *seen.lock().unwrap(),
-        None,
-        "the rotation overtook a delivery"
-    );
+    request(&gateway);
+    let change = running
+        .lock()
+        .unwrap()
+        .1
+        .take()
+        .expect("the clock was read");
+    change.join().unwrap();
+    early.load(Ordering::SeqCst)
+}
+
+#[test]
+fn nothing_let_in_with_an_ended_credential_goes_on_after_the_change_returned() {
+    let (_dir, store) = store();
+    let main = gateway(&store);
+    let old = || WebhookEndpoint::github("wh", secret("old-secret"));
+    let deliver = |id: &'static str| {
+        move |gateway: &WebhookIngressGateway| {
+            let decision = gateway.verify_delivery(&signed("old-secret", id)).unwrap();
+            assert_eq!(decision.verdict, Verdict::Accepted, "{id}");
+        }
+    };
+    main.register_endpoint(old()).unwrap();
+    let rotate = |store: &GatewayStore| {
+        store
+            .rotate_with_grace("wh", &secret("new-secret"), 0, NOW_MS)
+            .unwrap();
+    };
+    assert!(!overtakes(&store, rotate, deliver("rotation")));
+
+    main.register_endpoint(old()).unwrap();
+    store
+        .rotate_with_grace("wh", &secret("new-secret"), NOW_MS + 1, NOW_MS)
+        .unwrap();
+    let expire = |store: &GatewayStore| assert_eq!(store.clear_expired_grace(NOW_MS + 2), Ok(1));
+    assert!(!overtakes(&store, expire, deliver("expiry")));
+
+    let token = secret("verify-token-0001");
+    store.set_get_challenge_token("wh", Some(&token)).unwrap();
+    let query = "hub.mode=subscribe&hub.verify_token=verify-token-0001&hub.challenge=1";
+    let ask = inbound_request("wh".to_owned(), None, [], Some(query), Vec::new()).unwrap();
+    let stop = |store: &GatewayStore| store.set_get_challenge_token("wh", None).unwrap();
+    assert!(!overtakes(&store, stop, |gateway| {
+        assert_eq!(gateway.answer_get_challenge(&ask).unwrap().body, "1");
+    }));
+
+    main.register_endpoint(old()).unwrap();
+    let delete = |store: &GatewayStore| store.delete_webhook_endpoint("wh").unwrap();
+    assert!(!overtakes(&store, delete, deliver("deletion")));
 }

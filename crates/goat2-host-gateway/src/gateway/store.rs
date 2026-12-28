@@ -99,8 +99,9 @@ pub struct GatewayStore {
     /// One for every gateway over this store, so a webhook has one budget whatever route a delivery takes.
     rate_limits: Arc<WebhookRateLimits>,
     webhook_enqueued: Arc<Notify>,
-    /// Read while a delivery is proven and stored, written while a secret is replaced: once a replacement returns,
-    /// nothing proven with a secret it ended is stored any more, whichever gateway took the delivery.
+    /// Read while a request is proven and carried out, written while a credential is replaced or removed: once that
+    /// returns, nothing let in with an ended credential goes on, whichever gateway took the request. Taken after a
+    /// gateway's endpoint guard and before every other lock.
     secrets_in_use: RwLock<()>,
 }
 
@@ -299,7 +300,7 @@ impl GatewayStore {
         &self.webhook_enqueued
     }
 
-    /// Hold from loading an endpoint's secrets until its delivery is stored. Not reentrant.
+    /// Hold from loading an endpoint's secrets until its request is answered. Not reentrant.
     pub(super) fn use_secrets(&self) -> RwLockReadGuard<'_, ()> {
         self.secrets_in_use
             .read()
@@ -593,6 +594,7 @@ impl GatewayStore {
 
     /// Delete a webhook endpoint with everything that hangs on it. The relay is told to drop its public address at once.
     pub fn delete_webhook_endpoint(&self, webhook_id: &str) -> Result<(), GatewayStoreError> {
+        let _replacing = self.replace_secrets();
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         if fenced(&conn, webhook_id)? {
             return Err(GatewayStoreError::TransferFenced);

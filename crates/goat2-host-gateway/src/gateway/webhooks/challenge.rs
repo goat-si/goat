@@ -87,32 +87,44 @@ impl WebhookIngressGateway {
         &self,
         req: &InboundWebhookRequest,
     ) -> Result<ChallengeReply, WebhookGatewayError> {
+        let answer = self.checked_get_challenge(req);
+        // A webhook that answers no GET says so to anyone; only a wrong check is a failed sender.
+        if let Ok(None) = answer {
+            self.record_unauth_failure(req, (self.clock)());
+            self.audit_refusal(req, "GET", &Err(WebhookGatewayError::UnknownEndpoint));
+        }
+        let body = answer?.ok_or(WebhookGatewayError::UnknownEndpoint)?;
+        Ok(ChallengeReply {
+            content_type: "text/plain; charset=utf-8",
+            body,
+        })
+    }
+
+    /// The challenge to echo, or None for a wrong check of a webhook that answers them.
+    fn checked_get_challenge(
+        &self,
+        req: &InboundWebhookRequest,
+    ) -> Result<Option<String>, WebhookGatewayError> {
         const UNKNOWN: WebhookGatewayError = WebhookGatewayError::UnknownEndpoint;
         let store = self.store.as_ref().ok_or(UNKNOWN)?;
-        let storage =
-            |e: crate::gateway::store::GatewayStoreError| WebhookGatewayError::Storage(e.kind());
+        let _endpoint_guard = self.endpoint_guard(&req.webhook_id);
+        let _secrets = store.use_secrets();
         let expected = store
             .get_challenge_token(&req.webhook_id)
-            .map_err(storage)?
+            .map_err(|e| WebhookGatewayError::Storage(e.kind()))?
             .ok_or(UNKNOWN)?;
-        self.sync_endpoint_from_store(&req.webhook_id)?;
+        self.sync_endpoint_from_store_locked(&req.webhook_id)?;
         let endpoint = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = state.endpoints.get(&req.webhook_id).ok_or(UNKNOWN)?;
             entry.endpoint.clone()
         };
         let query = req.internal_header("x-goat-internal-query").unwrap_or("");
-        let (token, challenge) = hub_check(query).unwrap_or_default();
-        let url_ok = self.url_secret_accepted(req, &endpoint);
-        if !expected.matches(token.as_bytes()) || !url_ok || challenge.is_empty() {
-            self.record_unauth_failure(req, (self.clock)());
-            self.audit_refusal(req, "GET", &Err(UNKNOWN));
-            return Err(UNKNOWN);
-        }
-        Ok(ChallengeReply {
-            content_type: "text/plain; charset=utf-8",
-            body: challenge,
-        })
+        let Some((token, challenge)) = hub_check(query) else {
+            return Ok(None);
+        };
+        let proven = expected.matches(token.as_bytes()) && self.url_secret_accepted(req, &endpoint);
+        Ok(proven.then_some(challenge))
     }
 
     /// Whether a GET's path segment fits the webhook: the declared URL secret, or for a URL-token webhook its token.

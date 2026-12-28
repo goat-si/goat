@@ -135,6 +135,7 @@ impl GatewayStore {
     pub fn clear_expired_grace(&self, now_ms: u64) -> Result<usize, GatewayStoreError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let _replacing = self.replace_secrets();
         self.end_graces(None, now)
     }
 

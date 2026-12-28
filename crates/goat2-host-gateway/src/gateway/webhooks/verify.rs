@@ -45,9 +45,24 @@ impl WebhookIngressGateway {
             let _endpoint_guard = self.endpoint_guard(&req.webhook_id);
             self.receive_guarded(req)
         };
+        self.drop_expired_secret(&req.webhook_id);
         let decision = result.as_ref().map(|receipt| receipt.decision.clone());
         self.audit_refusal(req, "POST", &decision.map_err(Clone::clone));
         result
+    }
+
+    /// Remove the previous secret of a rotation whose grace is over. It already proves nothing.
+    fn drop_expired_secret(&self, webhook_id: &str) {
+        let Some(store) = &self.store else { return };
+        let now_ms = (self.clock)();
+        let over = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = state.endpoints.get(webhook_id);
+            entry.is_some_and(|entry| entry.endpoint.grace_is_over(now_ms))
+        };
+        if over && let Err(err) = store.clear_expired_grace(now_ms) {
+            tracing::warn!(kind = err.kind(), "expired webhook secret not removed");
+        }
     }
 
     fn receive_guarded(
@@ -113,12 +128,6 @@ impl WebhookIngressGateway {
             url_secret::compare_with_unknown(sent_url_secret);
             return Err(WebhookGatewayError::UnknownEndpoint);
         };
-        if endpoint.grace_is_over(now_ms)
-            && let Some(store) = &self.store
-            && let Err(err) = store.clear_expired_grace(now_ms)
-        {
-            tracing::warn!(kind = err.kind(), "expired webhook secret not removed");
-        }
 
         // 1b. The declared URL secret comes before every other answer, which would otherwise show the endpoint exists.
         let url_secret_ok = match &endpoint.url_secret {
