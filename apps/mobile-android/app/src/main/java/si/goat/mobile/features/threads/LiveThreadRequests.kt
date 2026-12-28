@@ -142,8 +142,8 @@ internal fun JSONObject.approvalDetails(id: String, prompt: String): PendingAppr
             val option = raw.optJSONObject(i) ?: continue
             val decision = when (option.optNonNullString("decision")) {
                 "accept" -> ProviderApprovalDecision.ACCEPT
-                "acceptForSession" -> ProviderApprovalDecision.ACCEPT_FOR_SESSION
-                "acceptAlways" -> ProviderApprovalDecision.ACCEPT_ALWAYS
+                "acceptForSession", "accept_for_session" -> ProviderApprovalDecision.ACCEPT_FOR_SESSION
+                "acceptAlways", "accept_always" -> ProviderApprovalDecision.ACCEPT_ALWAYS
                 "decline" -> ProviderApprovalDecision.DECLINE
                 "cancel" -> ProviderApprovalDecision.CANCEL
                 else -> continue
@@ -164,6 +164,7 @@ internal fun JSONObject.approvalDetails(id: String, prompt: String): PendingAppr
         } else responseCapability(),
         computerUseApp = optJSONObject("computerUseApp")?.optNonNullString("app")?.trim()?.ifEmpty { null },
         isSingleCall = optJSONObject("codeCellApproval") != null,
+        humanApproval = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.projectHumanApprovalCard(this.toString()),
     )
 }
 

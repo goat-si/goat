@@ -923,7 +923,7 @@ pub fn service_host(data_dir: &Path, timeout: std::time::Duration) -> serde_json
     } else {
         None
     };
-    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir, "version": version})
+    json!({"running": answering, "owner": owner, "ownerId": raw["ownerId"], "pid": record.pid, "dataDir": record.data_dir, "version": version})
 }
 
 #[cfg(all(test, unix))]

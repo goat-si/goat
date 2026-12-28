@@ -300,6 +300,7 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["displayName"] = json!("Work");
                 full["examples"][0]["args"]["paused"] = json!(true);
                 full["examples"][0]["args"]["accountOrder"] = json!(["codex"]);
+                full["examples"][0]["args"]["shareActiveThreadMcp"] = json!(true);
                 fields::<api::ProviderUpdateArgs>(&full);
             }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
@@ -628,6 +629,11 @@ fn registry_schema_fields_match_structs() {
             }
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
+            "control.find" => fields::<goat2_host_ports::mcp::control_plane::ControlFindArgs>(e),
+            "control.plan" => fields::<goat2_host_ports::mcp::control_plane::ControlPlanArgs>(e),
+            "control.run" => fields::<goat2_host_ports::mcp::control_plane::ControlRunArgs>(e),
+            "control.status" => fields::<goat2_host_ports::mcp::control_plane::ControlStatusArgs>(e),
+            "control.undo" => fields::<goat2_host_ports::mcp::control_plane::ControlUndoArgs>(e),
             "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),
             "worktree.handoff" => fields::<part5_ops::WorktreeHandoffArgs>(e),
             "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),

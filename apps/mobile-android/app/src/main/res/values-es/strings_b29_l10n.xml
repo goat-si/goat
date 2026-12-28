@@ -1111,5 +1111,10 @@
         <item>No se encontró un remoto de Git compatible para este proyecto.</item>
         <item>Este ordenador ha retirado el acceso al dispositivo. Vuelve a vincularlo.</item>
         <item>No hay ningún ordenador vinculado conectado.</item>
+        <item>Permitir siempre</item>
+        <item>Revisión automática</item>
+        <item>Aprobado automáticamente</item>
+        <item>Rechazado automáticamente</item>
+        <item>Enviado a revisión</item>
     </string-array>
 </resources>

@@ -1,0 +1,54 @@
+/* Settings > Security & System > Agent approvals (AgentApprovalsSection.tsx). */
+.goat2-approvals-button {
+  align-items: center;
+  background: transparent;
+  border: var(--hairline-width, 1px) solid var(--border-strong);
+  border-radius: calc(var(--radius-control) - 2px);
+  box-sizing: border-box;
+  color: var(--fg-primary);
+  cursor: pointer;
+  display: inline-flex;
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  justify-content: center;
+  line-height: 17px;
+  min-height: 28px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+
+:lang(ko) .goat2-approvals-button { font-weight: 600; }
+
+.goat2-approvals-button:hover:not(:disabled) { background: var(--surface-row-hover); }
+.goat2-approvals-button:disabled { color: var(--fg-faint); cursor: default; }
+
+.goat2-approvals-button:focus-visible,
+.goat2-approvals-details > summary:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+.goat2-approvals-details > summary {
+  border-radius: var(--radius-mark);
+  color: var(--fg-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 17px;
+  width: fit-content;
+}
+
+.goat2-approvals-details > summary:hover { color: var(--fg-primary); }
+
+/* What an agent wrote. The dashed edge and its label keep it apart from the signed facts above it. */
+.goat2-approvals-unverified {
+  border: var(--hairline-width, 1px) dashed var(--fg-faint);
+  border-radius: calc(var(--radius-control) - 2px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 12px;
+}

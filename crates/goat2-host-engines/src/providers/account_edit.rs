@@ -4,7 +4,9 @@ use goat2_contracts::account_settings::{MAX_ACCOUNT_NAME_CHARS, MAX_MOVE_THREADS
 use goat2_contracts::settings::provider_order;
 use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts, ThreadId};
 
+use super::account_identity::{AccountExpectation, AccountMatchOutcome};
 use super::account_moves::{AccountMove, default_account};
+use super::account_select::match_instance;
 use super::*;
 
 /// Why an edit changed nothing.
@@ -26,6 +28,20 @@ impl From<ProviderRefusal> for EditRefusal {
     }
 }
 
+/// Why the default did not move to the expected account.
+#[derive(Debug)]
+pub enum DefaultRefusal {
+    Edit(EditRefusal),
+    /// The entry is not confirmed as the expected account: IdentityUnconfirmed or Mismatch.
+    Identity(AccountMatchOutcome),
+}
+
+impl From<EditRefusal> for DefaultRefusal {
+    fn from(refusal: EditRefusal) -> Self {
+        Self::Edit(refusal)
+    }
+}
+
 impl Providers {
     /// Changes one entry of driver's account settings and answers with what they are then.
     pub fn edit_account(
@@ -35,6 +51,28 @@ impl Providers {
         edit: ProviderAccountEdit,
     ) -> Result<ProviderAccounts, EditRefusal> {
         apply(self, host, driver, edit)
+    }
+
+    /// Makes instance_id the default of driver, only while it is confirmed as the expected account. Otherwise nothing
+    /// is stored. The identity is read in the same step as the write, so a sign-in that ends meanwhile is noticed.
+    pub fn set_default_expecting(
+        &self,
+        host: &dyn ProvidersHost,
+        driver: &str,
+        instance_id: &str,
+        expected: &AccountExpectation,
+    ) -> Result<ProviderAccounts, DefaultRefusal> {
+        let account = account_of(self, driver, instance_id)?;
+        let (settings, affected_threads) =
+            set_default(self, host, &account, || {
+                match match_instance(&self.locked(), &account, expected) {
+                    AccountMatchOutcome::Matched { .. } => Ok(()),
+                    other => Err(DefaultRefusal::Identity(other)),
+                }
+            })?;
+        let mut accounts = accounts_in(self, driver, &settings, None);
+        accounts.affected_threads = affected_threads;
+        Ok(accounts)
     }
 }
 
@@ -71,39 +109,11 @@ fn apply(
     let mut affected_threads = None;
     let settings = match edit {
         ProviderAccountEdit::SetDefault { instance_id } => {
-            let id = instance_id.as_str();
-            if !account_of(providers, driver, id)?.enabled {
-                return Err(EditRefusal::NoDefault {
-                    reason: "account_disabled",
-                    message: format!(
-                        "{id} is turned off. Turn it on before making it the default."
-                    ),
-                });
-            }
-            let mut changed = false;
-            let settings = change(providers, host, |s| {
-                if s.paused_accounts
-                    .get(driver)
-                    .is_some_and(|paused| paused.iter().any(|p| p == id))
-                {
-                    return Err(EditRefusal::NoDefault {
-                        reason: "account_paused",
-                        message: format!("{id} is paused. Resume it before making it the default."),
-                    });
-                }
-                changed = default_account(s, driver) != id;
-                // The driver's first account is the default when nothing is stored.
-                if id == driver {
-                    s.driver_default_accounts.remove(driver);
-                } else {
-                    s.driver_default_accounts
-                        .insert(driver.to_owned(), id.to_owned());
-                }
-                Ok(())
-            })?;
-            if changed {
-                affected_threads = providers.default_moved(host, &settings, driver, id);
-            }
+            let account = account_of(providers, driver, instance_id.as_str())?;
+            // The person chose this entry itself, whoever it is signed in as.
+            let (settings, moved) =
+                set_default(providers, host, &account, || Ok::<_, EditRefusal>(()))?;
+            affected_threads = moved;
             settings
         }
         ProviderAccountEdit::MoveThreads {
@@ -173,6 +183,46 @@ fn apply(
     Ok(accounts)
 }
 
+/// Stores account as the default of its driver once confirm lets it, and answers with the settings and how many threads
+/// that concerns ([Providers::default_moved]). confirm runs under the settings lock.
+fn set_default<E: From<EditRefusal>>(
+    providers: &Providers,
+    host: &dyn ProvidersHost,
+    account: &ProviderInstance,
+    confirm: impl FnOnce() -> Result<(), E>,
+) -> Result<(HostSettings, Option<u32>), E> {
+    let (driver, id) = (account.driver.as_str(), account.instance_id.as_str());
+    let refused = |reason, message| E::from(EditRefusal::NoDefault { reason, message });
+    if !account.enabled {
+        let message = format!("{id} is turned off. Turn it on before making it the default.");
+        return Err(refused("account_disabled", message));
+    }
+    let mut changed = false;
+    let settings = change_or(providers, host, |s| {
+        if s.paused_accounts
+            .get(driver)
+            .is_some_and(|paused| paused.iter().any(|p| p == id))
+        {
+            let message = format!("{id} is paused. Resume it before making it the default.");
+            return Err(refused("account_paused", message));
+        }
+        confirm()?;
+        changed = default_account(s, driver) != id;
+        // The driver's first account is the default when nothing is stored.
+        if id == driver {
+            s.driver_default_accounts.remove(driver);
+        } else {
+            s.driver_default_accounts
+                .insert(driver.to_owned(), id.to_owned());
+        }
+        Ok(())
+    })?;
+    let moved = changed
+        .then(|| providers.default_moved(host, &settings, driver, id))
+        .flatten();
+    Ok((settings, moved))
+}
+
 /// The person moves threads to one account: the named ones, or every one with work on another account of driver.
 /// Threads without work there, or that are gone, are passed over. Answers how many move.
 fn move_threads(
@@ -227,6 +277,15 @@ fn change(
     host: &dyn ProvidersHost,
     change: impl FnOnce(&mut HostSettings) -> Result<(), EditRefusal>,
 ) -> Result<HostSettings, EditRefusal> {
+    change_or(providers, host, change)
+}
+
+/// [change] with a refusal of the caller's own type.
+fn change_or<E: From<EditRefusal>>(
+    providers: &Providers,
+    host: &dyn ProvidersHost,
+    change: impl FnOnce(&mut HostSettings) -> Result<(), E>,
+) -> Result<HostSettings, E> {
     let store = providers
         .settings
         .get()

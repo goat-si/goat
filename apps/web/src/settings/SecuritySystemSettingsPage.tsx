@@ -1,5 +1,5 @@
 // Settings › Security & System (System group): strict 720px single-column surface uniting
-// #secrets, #os-permissions (consolidated macOS/Windows/Linux permissions), #developer, and #about.
+// #secrets, #agent-approvals, #os-permissions (consolidated macOS/Windows/Linux permissions), #developer, and #about.
 import { useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ScopedClientProvider, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -8,6 +8,7 @@ import { machineScopedClient } from "../host/machineScopedClient.ts";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { Button, MUTED, text } from "../providers/ui.tsx";
+import { AgentApprovalsMain } from "../providers/AgentApprovalsSection.tsx";
 import { AboutSettingsMain } from "./AboutSettingsPage.tsx";
 import { DeveloperSettingsMain } from "./DeveloperSettingsPage.tsx";
 import { PermissionsSettingsMain, permissionsAvailable } from "./PermissionsPage.tsx";
@@ -153,12 +154,16 @@ export interface SecuritySystemSettingsMainProps {
   readonly tab?: SecuritySystemTab | undefined;
   readonly onSelectTab?: ((tab: SecuritySystemTab) => void) | undefined;
   readonly onOpenComputerUse?: (() => void) | undefined;
+  readonly onOpenInbox?: (() => void) | undefined;
+  readonly bots?: ReadonlyArray<{ readonly id: string; readonly name: string }> | undefined;
 }
 
 export function SecuritySystemSettingsMain({
   tab,
   onSelectTab,
   onOpenComputerUse,
+  onOpenInbox,
+  bots,
 }: SecuritySystemSettingsMainProps = {}) {
   const webT = useWebT();
   const [localTab, setLocalTab] = useState<SecuritySystemTab>(tab ?? "secrets");
@@ -207,6 +212,7 @@ export function SecuritySystemSettingsMain({
           onSelect={handleSelectTab}
           tabs={[
             { id: "secrets", label: webT("settings.section.secrets") },
+            { id: "agent-approvals", label: webT("settings.agentApprovals.title") },
             { id: "os-permissions", label: webT("settings.securitySystem.osPermissionsTitle") },
             { id: "developer", label: webT("settings.section.developer") },
             { id: "about", label: webT("settings.section.about") },
@@ -215,7 +221,18 @@ export function SecuritySystemSettingsMain({
         {scoped === null ? <ChromiumSandboxCard /> : null}
       </div>
 
-      {activeTab === "os-permissions" ? (
+      {activeTab === "agent-approvals" ? (
+        <div key="agent-approvals" id="agent-approvals" data-settings-tab-panel="agent-approvals" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+          {scoped?.pending ? (
+            <RemoteNote data="data-approvals-pending">{webT("settings.scope.loadingEnvironment")}</RemoteNote>
+          ) : scoped !== null && scoped.machine === null ? (
+            <RemoteNote data="data-approvals-remote-unavailable">{webT("settings.agentApprovals.machineUnavailable", { machine: scoped.label })}</RemoteNote>
+          ) : (
+            // This window's bots are not another machine's, whose permissions show the bot's id.
+            <AgentApprovalsMain key={scoped?.machine?.nodeId ?? "local"} remoteMachineId={scoped?.machine?.nodeId ?? null} bots={scoped === null ? bots : undefined} onOpenInbox={onOpenInbox} />
+          )}
+        </div>
+      ) : activeTab === "os-permissions" ? (
         <div key="os-permissions" id="os-permissions" data-settings-tab-panel="os-permissions" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {remote ? (
             <RemoteNote data="data-os-permissions-remote">

@@ -52,6 +52,7 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
+import si.goat.mobile.designsystem.components.GuardedClipboard
 import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
@@ -212,7 +213,7 @@ class MainActivity : FragmentActivity() {
                 } }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
-            ProvideGoatHaptics {
+            ProvideGoatHaptics { GuardedClipboard {
                 val haptics = LocalGoatHaptics.current
                 SideEffect { activeRootHapticEngine = haptics }
                 when {
@@ -238,7 +239,7 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
-            }
+            } }
         }
         // The cold orientation change can dispatch the first insets before Compose attaches.
         // Request the actual window geometry after content installation on every creation.
@@ -365,11 +366,12 @@ class MainActivity : FragmentActivity() {
             )
             return
         }
-        val extras = intent.extras
+        // Any app can start this activity, also with extras of a class this app does not have. Those cannot be read at all.
+        val extras = intent.extras?.takeIf { runCatching { it.keySet() }.isSuccess }
         if (extras != null && extras.getString("kind").equals("dismiss", ignoreCase = true)) {
             val map = buildMap {
                 for (key in extras.keySet()) {
-                    val v = extras.getString(key) ?: extras.get(key)?.toString() ?: continue
+                    val v = extras.getString(key) ?: runCatching { extras.get(key)?.toString() }.getOrNull() ?: continue
                     put(key, v)
                 }
             }

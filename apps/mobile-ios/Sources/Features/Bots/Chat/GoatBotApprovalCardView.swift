@@ -82,28 +82,39 @@ public struct GoatBotApprovalCard: View {
 
     @ViewBuilder
     private var request: some View {
-        if let detail = approval.detail {
-            let text = GoatBotApprovalText(detail)
-            Text(text.head)
-                .font(.subheadline)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            if let note = text.localizedHiddenNote(locale: effectiveLocale) {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(palette.warning.color)
-                Text(text.tail)
+        if let humanApproval = approval.humanApproval {
+            HumanApprovalCardSection(card: humanApproval)
+            if humanApproval.actionSummary.isEmpty,
+               let fallbackDetail = approval.detail.flatMap(AgentApprovalsCore.sanitizeUnverifiedReason) {
+                UnverifiedAgentReasonBox(
+                    reason: fallbackDetail,
+                    label: AgentApprovalsText(locale: effectiveLocale).unverified
+                )
+            }
+        } else {
+            if let detail = approval.detail {
+                let text = GoatBotApprovalText(detail)
+                Text(text.head)
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note = text.localizedHiddenNote(locale: effectiveLocale) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(palette.warning.color)
+                    Text(text.tail)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textSelection(.enabled)
+                }
             }
-        }
-        if let reason = approval.reason {
-            Text(reason)
-                .font(.caption)
-                .foregroundStyle(palette.warning.color)
-                .fixedSize(horizontal: false, vertical: true)
+            if let reason = approval.reason {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(palette.warning.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         if let override = approval.fullAccessOverride {
             Button {

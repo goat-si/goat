@@ -1,4 +1,5 @@
 import { threadKey } from "../host/threadIdentity.ts";
+import { cloudRefOfRow } from "../ui-state/rowPlace.ts";
 import type { HostClient } from "../host/client.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { createV1ThreadChipInsertion, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "../surfaces.ts";
@@ -17,7 +18,8 @@ export function insertDroppedThreadContext(
       const id = ref.threadId.trim();
       const host = ref.environmentId?.trim();
       const remoteHost = host && host !== "goat2-local" ? host : undefined;
-      return id.length > 0 && !(id === self?.id && remoteHost === activeHost);
+      // No agent can read a cloud session by its row.
+      return id.length > 0 && cloudRefOfRow(id) === null && !(id === self?.id && remoteHost === activeHost);
     })
     .map((ref) => {
       const host = ref.environmentId?.trim();

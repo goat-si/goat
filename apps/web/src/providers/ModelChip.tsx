@@ -9,7 +9,9 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
+import { setRefusedSwitch, workspaceRefusalOfError } from "../workspace-transfer/workspaceRefusal.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
+import { driverNamedByInstance } from "@goat2/client/subagents";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
 import { iconOf, title, titleParts } from "./view.ts";
@@ -27,7 +29,7 @@ import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
+import { PROVIDERS_CHOICE, cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
 import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
 import { accountIndexOf } from "./accounts.ts";
 import { useDefaultAccounts } from "./accountView.ts";
@@ -62,7 +64,7 @@ export function useModelChangePending(threadId: string | null | undefined): bool
 function useQueuedModelChange(
   queueKey: string | null,
   current: Selection | undefined,
-  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string } }>) | null,
+  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string; readonly details?: unknown } }>) | null,
 ) {
   // The pick and its error belong to one queue. Another queueKey starts a new epoch during render, so the new queue shows
   // neither, and an answer that arrives for an earlier epoch (even after switching back to the same key) is dropped.
@@ -75,11 +77,15 @@ function useQueuedModelChange(
   const latest = useRef(0);
   const change = queueKey === null || send === null ? null : (selection: Selection) => {
     setQueued((s) => (s.epoch === epoch ? { ...s, pending: selection, error: null } : s));
+    setRefusedSwitch(queueKey, null);
     const mine = ++latest.current;
     const settle = (patch: { readonly pending?: Selection; readonly error: string | null } | { readonly pending: null; readonly error: string }) =>
       setQueued((s) => (s.epoch === epoch && mine === latest.current ? { ...s, ...patch } : s));
     const next = (inflight.get(queueKey) ?? Promise.resolve(true)).then(async (tookSoFar) => {
       const r = await send(selection);
+      // The chat offers the way out next to the composer; the chip only has room for the reason.
+      const refusal = r.ok ? null : workspaceRefusalOfError(r.error);
+      if (mine === latest.current) setRefusedSwitch(queueKey, refusal === null ? null : { refusal, again: () => change?.(selection) });
       if (!r.ok) settle({ pending: null, error: r.error?.message ?? webT("modelChip.error.changeFailed") });
       else settle(r.applied ? { pending: r.applied, error: null } : { error: null });
       return tookSoFar && r.ok;
@@ -137,11 +143,12 @@ export function useBotModelChange(botId: string | null, threadId: string | null,
 }
 
 /** The rail's effort label: the reasoning step's name ("High", "Ultracode"), a thinking switch's name while it is on,
- * or null. */
+ * or null. A choice left to the provider is silent, as every default is. */
 function effortLabel(selection: Selection, m: ServerProviderModel | undefined): string | null {
   const track = resolveEffortTrack(selection, m);
   if (!track || (track.kind === "boolean" && track.index === 0)) return null;
-  return track.kind === "boolean" ? track.label : track.steps[track.index]?.label ?? null;
+  const step = track.steps[track.index];
+  return track.kind === "boolean" ? track.label : step && step.id !== PROVIDERS_CHOICE ? step.label : null;
 }
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
@@ -301,7 +308,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const effort = effortLabel(selection, model);
   const speed = resolveSpeed(selection, model);
   const tierChoice = speed && speed.index > 0 ? speed.choices[speed.index] : undefined;
-  const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
+  const driver = entry?.driver ?? driverNamedByInstance(selection.instanceId) ?? (selection.instanceId.split(/[-_:]/)[0] || "codex");
   const composer = variant === "composer";
   const bg = composer
     ? (open ? "var(--goat2-selected-strong, #E8E8E8)" : "var(--goat2-surface-muted, #F3F3F3)")
@@ -355,7 +362,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
             {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>

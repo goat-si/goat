@@ -700,6 +700,59 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     // ---- 4. Typing and new lines ----
 
+    /** Hangul that is still composed, drags, tool calls, a feed that empties and a draft that is replaced, in any order. */
+    @Test
+    fun typingScrollingAndNewRowsInAnyOrderDoNotEndTheApp() {
+        val failures = mutableListOf<String>()
+        var typedSteps = 0
+        val places = HashSet<Int?>()
+        for (seed in 1..24) {
+            val random = Random(seed)
+            val log = ArrayDeque<String>()
+            val client = RunningClient(running(30))
+            try {
+                screen(client) {
+                    var keys = keyboard()
+                    var syllable = 0
+                    var n = 0
+                    repeat(90) { step ->
+                        val op = random.nextInt(14)
+                        log.addLast("$step:$op"); if (log.size > 12) log.removeFirst()
+                        if (typed().isNotEmpty()) typedSteps++
+                        places += topOf("Line 20")
+                        when (op) {
+                            0, 1, 2 -> { keys.setComposingText(listOf("ㅎ", "하", "한", "한ㄱ", "한그", "한글")[syllable++ % 6], 1) }
+                            3 -> keys.commitText(listOf("글 ", "[@Browser](capability:browser) ", "\n", "@파일 ", "/com", "[a](src/main/App.kt) ")[random.nextInt(6)], 1)
+                            4 -> keys.deleteSurroundingText(random.nextInt(6), random.nextInt(3))
+                            5 -> { val end = random.nextInt(40); keys.setSelection(random.nextInt(40), end) }
+                            6 -> keys.setComposingRegion(random.nextInt(20), random.nextInt(20))
+                            7, 8 -> {
+                                touch(MotionEvent.ACTION_DOWN, 900f)
+                                for (move in 1..random.nextInt(2, 9)) {
+                                    touch(MotionEvent.ACTION_MOVE, 900f - move * 70f)
+                                    if (random.nextBoolean()) keys.setComposingText("한", 1)
+                                    if (random.nextBoolean()) frames(1)
+                                }
+                                touch(MotionEvent.ACTION_UP, 300f)
+                            }
+                            9 -> { client.streaming.value += "word "; client.thread.value = client.thread.value!!.let { it.copy(items = listOf(tool(1000 + n++)) + it.items) } }
+                            10 -> client.thread.value = client.thread.value!!.let { it.copy(items = if (random.nextInt(4) == 0) emptyList() else it.items.drop(random.nextInt(5))) }
+                            11 -> drafts.mutate(key) { it.copy(draftText = listOf("", "새 초안", "[@Browser](capability:browser) 보기")[random.nextInt(3)], draftRevision = it.draftRevision + 1) }
+                            12 -> keys = keyboard()
+                            13 -> keys.finishComposingText()
+                        }
+                        if (random.nextInt(3) > 0) frames(random.nextInt(1, 4))
+                    }
+                    frames(20)
+                }
+            } catch (error: Throwable) {
+                failures += "seed $seed after $log: " + error.stackTraceToString().lines().take(14).joinToString("\n")
+            }
+        }
+        assertTrue(failures.size.toString() + " of 24\n" + failures.take(4).joinToString("\n\n"), failures.isEmpty())
+        assertTrue("The run typed ($typedSteps steps) and scrolled (${places.size} places)", typedSteps > 1_000 && places.size > 5)
+    }
+
     @Test
     fun typingOnOneLineMovesNothing() {
         val client = RunningClient(running())

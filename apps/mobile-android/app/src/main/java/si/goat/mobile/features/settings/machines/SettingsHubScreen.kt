@@ -248,8 +248,9 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     contentPadding = PaddingValues(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 16.dp + dock.bottomClearance),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    if (liveSubscriptions.activeClones.isNotEmpty()) item(key = "settings-live-clones") {
-                        val activeClone = liveSubscriptions.activeClones.first()
+                    // Read once: the clone can end before the row is drawn.
+                    val activeClone = liveSubscriptions.activeClones.firstOrNull()
+                    if (activeClone != null) item(key = "settings-live-clones") {
                         Surface(
                             color = colors.card,
                             shape = RoundedCornerShape(GoatRadius.Card),
@@ -625,6 +626,7 @@ private fun settingsIcon(route: SettingsRoute?, rowId: String = ""): ImageVector
     route == SettingsRoute.GOAT_BOT -> Icons.Outlined.ChatBubbleOutline
     route == SettingsRoute.CHANNELS -> Icons.Outlined.Forum
     route == SettingsRoute.CONNECTORS -> Icons.Outlined.GridView
+    route == SettingsRoute.AGENT_APPROVALS -> Icons.Outlined.VerifiedUser
     route == SettingsRoute.DECISION_INBOX -> Icons.AutoMirrored.Outlined.HelpOutline
     route == SettingsRoute.SCHEDULED_TASKS -> Icons.Outlined.Schedule
     route == SettingsRoute.PROJECT_OVERVIEW || route == SettingsRoute.PROJECT_GROUPING -> Icons.Outlined.Folder

@@ -3,10 +3,9 @@ import type { CloudAgentRepoTarget, CloudAgentSessionState } from "@goat2/contra
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
 import { readNewThreadDraft } from "../newThreadDraft.ts";
-import { toastManager } from "../components/ui/toast";
 import { isAnotherStart, startCloudSession, type CloudAnswer } from "./cloudAgentClient.ts";
 import { runCloudCheck, startDecision } from "./cloudCheck.ts";
-import { openCloudDialog } from "./cloudDialogs.ts";
+import { openCloudHandoff } from "./cloudHandoffState.ts";
 import { changeCloudChoices, changeCloudDraft, readCloudDraft, resetCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts, readCloudAccounts } from "./cloudOverviews.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
@@ -14,6 +13,7 @@ import { keepCloudSession, refreshCloudSessions, rememberHolder } from "./cloudS
 import { choiceGone, CLOUD_PROMPT_MAX, currentChoices, limitCents, limitLost, spawnInput, type CloudChoices } from "./cloudSpawn.ts";
 import { capabilitiesOf, type CloudTarget } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
+import { openCloudSession } from "./openCloudSession.ts";
 import "../i18n/groups/cloudAgents.ts";
 
 export interface ComposerCloudStart {
@@ -46,8 +46,8 @@ export const limitMessage = (target: CloudTarget): string => webT("cloudAgents.l
 
 export const choiceGoneMessage = (target: CloudTarget): string => webT("cloudAgents.option.choiceGone", { provider: cloudProviderMeta(target.providerId).label });
 
-/** Starts the session and shows it. Every way to start one ends here. */
-export async function startAndShow(client: HostClient, input: Parameters<typeof startRequest>[1]): Promise<CloudAnswer<CloudAgentSessionState>> {
+/** Starts the session and keeps it, so the list and its view have it. Every way to start one ends here. */
+export async function startAndKeep(client: HostClient, input: Parameters<typeof startRequest>[1]): Promise<CloudAnswer<CloudAgentSessionState>> {
   if (limitLost(input.choices, capabilitiesOf(readCloudAccounts(client), input.target))) {
     return { ok: false, reason: "limit_unsupported", message: limitMessage(input.target), outcome: "refused", judged: false };
   }
@@ -63,14 +63,6 @@ export async function startAndShow(client: HostClient, input: Parameters<typeof 
   }
   rememberHolder(input.target.machine);
   keepCloudSession(client, input.target.machine, answer.value);
-  toastManager.add({
-    type: "success",
-    title: webT("cloudAgents.start.started", { provider: cloudProviderMeta(input.target.providerId).label }),
-    actionProps: {
-      children: webT("cloudAgents.session.open"),
-      onClick: () => openCloudDialog({ kind: "session", client, id: answer.value.id, machine: input.target.machine }),
-    },
-  });
   return answer;
 }
 
@@ -110,17 +102,18 @@ export async function startCloudFromComposer(client: HostClient, input: Composer
   const decision = startDecision(checkout, check, draft);
   if (decision.kind === "panel") return inPanel(null);
   if (decision.kind === "handoff" && checkout) {
-    const started = await new Promise<boolean>((done) => openCloudDialog({
-      kind: "handoff", client,
-      request: { checkout, target, choices, prompt: input.text, title: "", thread: null, without: decision.skippable ? decision.repo : null, done },
+    const started = await new Promise<boolean>((done) => openCloudHandoff(client, {
+      checkout, target, choices, prompt: input.text, title: "", thread: null, without: decision.skippable ? decision.repo : null, done,
     }));
     if (started) resetCloudDraft();
     return started ? { sent: true } : held(null);
   }
   const start = { target, prompt: input.text, repos: decision.kind === "start" ? decision.repos : [], choices };
   if (isAnotherStart(startRequest(client, start), target.machine)) return inPanel(null, { openStart: true });
-  const answer = await startAndShow(client, start);
+  const answer = await startAndKeep(client, start);
   if (!answer.ok) return held(answer.outcome === "refused" ? answer.message : webT("cloudAgents.start.unknown"));
   resetCloudDraft();
+  // As a new thread does, a started session opens.
+  openCloudSession({ id: answer.value.id, machine: target.machine });
   return { sent: true };
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
@@ -70,6 +69,8 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -433,7 +434,7 @@ internal fun ThreadMessageMenu(
             ThreadMessageActionKind.SHARE -> shareThreadMessage(context, message)
             ThreadMessageActionKind.QUOTE_REPLY -> actions.onQuoteReply?.invoke(target.item, message, null)
             ThreadMessageActionKind.READ_ALOUD ->
-                reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
+                reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.firstLocale, codeSummary)
             ThreadMessageActionKind.STOP_READING -> reader.stop()
             ThreadMessageActionKind.EDIT_AND_RESEND -> branches?.beginEdit(target.item.id, target.editText)
             ThreadMessageActionKind.SWITCH_BRANCH -> state.switchOptions = siblings
@@ -537,7 +538,7 @@ private fun ThreadSelectTextSheet(
                 }
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-            SelectionContainer(
+            GoatSelectionContainer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())

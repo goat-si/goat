@@ -48,12 +48,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -61,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -355,7 +354,7 @@ internal fun ThreadWorkActivityRow(
 ) {
     val colors = GoatTheme.colors
     val tool = row.item.toolCall ?: return
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     var copied by remember(row.item.id) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -382,8 +381,7 @@ internal fun ThreadWorkActivityRow(
                 .combinedClickable(
                     onClick = {},
                     onLongClick = {
-                        clipboard.setText(AnnotatedString(copyPayload))
-                        copied = true
+                        copied = clipboard.copy(copyPayload)
                     },
                 )
                 .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -487,8 +485,7 @@ internal fun ThreadWorkActivityRow(
                         }
                     },
                     onLongClick = {
-                        clipboard.setText(AnnotatedString(copyPayload))
-                        copied = true
+                        copied = clipboard.copy(copyPayload)
                     },
                 )
                 .padding(horizontal = 2.dp)

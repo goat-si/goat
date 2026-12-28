@@ -25,6 +25,9 @@ pub(crate) mod download_folder;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
 pub(crate) mod evaluate_guard;
+mod event_caps;
+#[cfg(test)]
+mod event_caps_tests;
 pub(crate) mod events;
 #[cfg(test)]
 mod external_tab_tests;
@@ -45,6 +48,8 @@ mod ops_fetch_pdf_tests;
 #[cfg(test)]
 mod ops_fetch_tests;
 pub(crate) mod ops_fill;
+#[cfg(test)]
+mod ops_fill_card_tests;
 #[cfg(test)]
 mod ops_fill_tests;
 pub(crate) mod ops_input;

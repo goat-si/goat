@@ -195,7 +195,7 @@ extension LiveGoatCoreClientProjections {
                 isStreaming: (item["streaming"] as? Bool) ?? false, createdAt: tsDate, updatedAt: tsDate,
                 attachments: decodeMessageAttachments(item["attachments"]), inlineAttachmentIDs: inlineIDs,
                 inputAttribution: attr, scheduledTaskId: taskID
-            ).sent(byThread: sender).hosted(as: hostMessageID(of: rawEntry, isInherited: fromInherited)))
+            ).sent(byThread: sender).hosted(as: hostMessageID(of: rawEntry, isInherited: fromInherited)).woken(by: rawEntry))
         }
 
         // Hydrate iOS-specific parity cards BEFORE appending `streaming-tail` so cards attach to real messages.
@@ -222,6 +222,9 @@ extension LiveGoatCoreClientProjections {
         if let tail = deferredStreamingTail { messages.append(tail) }
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
+        if let projectedTodo = meta?["todoList"] as? [String: Any] {
+            ThreadProjectedTodoListCache.shared.record(projectedTodoJSON: projectedTodo)
+        }
         return (
             messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries).markingQuotes(from: rawEntries),
             uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,
@@ -329,7 +332,7 @@ extension LiveGoatCoreClientProjections {
                 createdAt: cDate, updatedAt: uDate ?? cDate, inlineApproval: approval, askRequest: ask, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"], contextRecords: entry["contextRecords"]),
                 inputAttribution: resInput?.attribution, scheduledTaskId: resInput?.scheduledTaskId
-            ).sent(byThread: recordedSender(entry, attribution: resInput?.attribution, inherited: inherited)).hosted(as: GoatQuoteLog.messageID(of: entry)))
+            ).sent(byThread: recordedSender(entry, attribution: resInput?.attribution, inherited: inherited)).hosted(as: GoatQuoteLog.messageID(of: entry)).woken(by: entry))
         }
 
         if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }

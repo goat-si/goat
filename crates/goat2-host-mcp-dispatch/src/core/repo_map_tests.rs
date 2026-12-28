@@ -132,6 +132,7 @@ async fn repo_map_is_described_on_demand_and_maps_the_callers_workspace() {
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     let call = |path: &'static str, args: Value| {
         let (service, breaker, grant) = (&service, &breaker, grant.clone());
@@ -327,6 +328,7 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
 
     // 1. ApprovalRequired User thread: CAN map registered project (by projectId or abs path),

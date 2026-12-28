@@ -745,6 +745,7 @@ struct HandshakeFailure {
 
 mod answer_limit;
 pub(crate) mod approval_prompt;
+mod shared_account;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;

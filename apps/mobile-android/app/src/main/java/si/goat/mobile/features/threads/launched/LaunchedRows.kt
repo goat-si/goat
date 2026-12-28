@@ -48,6 +48,7 @@ import kotlin.math.roundToInt
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustExternalJob
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
+import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.LocalGoatColors
@@ -60,7 +61,7 @@ import si.goat.mobile.features.threads.list.ThreadsScreenRowScope
 
 /** "1,475 threads · 13 running · 42 unread" in the language and number format of the phone. */
 internal fun groupSummaryText(resources: Resources, parts: List<RustGroupSummaryPart>): String {
-    val numbers = NumberFormat.getIntegerInstance(resources.configuration.locales[0])
+    val numbers = NumberFormat.getIntegerInstance(resources.configuration.firstLocale)
     return parts.joinToString(" · ") {
         when (it) {
             is RustGroupSummaryPart.Threads -> counted(resources, R.plurals.launched_threads, it.count)
@@ -73,7 +74,7 @@ internal fun groupSummaryText(resources: Resources, parts: List<RustGroupSummary
 }
 
 private fun counted(resources: Resources, words: Int, count: Long): String = resources.getQuantityString(
-    words, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), NumberFormat.getIntegerInstance(resources.configuration.locales[0]).format(count),
+    words, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), NumberFormat.getIntegerInstance(resources.configuration.firstLocale).format(count),
 )
 
 /** The same line for the eye: it breaks between two counts and never inside one, also where a language breaks between any two letters. */

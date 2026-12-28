@@ -73,6 +73,9 @@ impl Goat2PhoneAdapter {
         if !matches!(result, Ok(ActionEffect::NotSent)) {
             self.mark_mutated_since_observe(device_id);
         }
+        if let Err(err) = &result {
+            self.note_error_lock(device_id, err);
+        }
         if matches!(result, Err(PhoneError::Transport(_))) {
             self.mark_adapter_tainted(device_id);
         }

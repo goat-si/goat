@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -64,7 +65,7 @@ internal fun LiveVoiceTypedReply(
     var sending by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
+    LaunchedEffect(focus) { focus.requestFocusWhenShown() }
     val canSend = text.isNotBlank() && !sending && withinCodePoints(text.trim(), LIVE_V2_MAX_TEXT)
     val send = {
         if (canSend) {

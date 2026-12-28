@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import org.json.JSONObject
+import si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore
 
 /** The computer cuts a request's summary at this length (goat2-contracts limits.rs, NEEDS_YOU_SUMMARY_MAX_CHARS). An older one sets no mark. */
 private const val SUMMARY_MAX_CHARS = 200
@@ -109,6 +110,7 @@ internal fun JSONObject.openedApproval(id: String): PendingApproval {
         computerUseApp = details.computerUseApp ?: optJSONObject("computerUseApp")?.words("app")?.trim()?.ifEmpty { null },
         isSingleCall = details.isSingleCall || optJSONObject("codeCellApproval") != null,
         codeCell = codeCellApproval(),
+        humanApproval = details.humanApproval ?: AgentApprovalsCore.projectHumanApprovalCard(toString()),
         isItemMissing = item == null && namesItem,
         isItemShortened = namesItem && (hasLogGap(rawPrompt) || hasLogGap(rawReason)),
         hasOwnText = context.isNotEmpty(),
@@ -128,6 +130,7 @@ internal fun PendingApproval.withItem(item: PendingApproval): PendingApproval {
         responseCapability = if (responseCapability == RequestResponseCapability.LIVE) item.responseCapability else responseCapability,
         computerUseApp = computerUseApp ?: item.computerUseApp, isSingleCall = isSingleCall || item.isSingleCall,
         codeCell = codeCell ?: item.codeCell,
+        humanApproval = item.humanApproval ?: humanApproval,
         isItemMissing = false, isItemShortened = item.isItemShortened, hasOwnText = hasOwnText, isContextCut = isContextCut,
         isSummaryCut = isSummaryCut, isTextCut = isContextCut || item.isTextCut || itemText == null && isSummaryCut,
     )

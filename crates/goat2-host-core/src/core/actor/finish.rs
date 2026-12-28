@@ -1,6 +1,7 @@
 //! Actor methods: Ending runs, settling after a run and child results.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Actor {
     /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
@@ -145,6 +146,7 @@ impl Actor {
                 .clear_run(self.id.as_str(), run.run_id.as_str());
         }
         self.workspace_hold = None;
+        run.aside_turn = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
@@ -594,7 +596,9 @@ impl Actor {
                                 .unwrap_or(u.used_tokens)
                         }),
                     };
-                    // Memory reaches later chats on any provider and names no source.
+                    // Memory reaches later chats on any provider and names no source. Nobody asked for
+                    // this copy, so a marked chat is left out in full access too: a chat in another
+                    // mode would read its words without a mark.
                     if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
                         self.host
                             .inner

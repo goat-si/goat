@@ -367,6 +367,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.settings = { ...this.settings, vaultFenceEnabled: frame.vaultFenceEnabled };
           for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
         }
+        if (frame.enforceWorkspaceTransferInFullAccess !== undefined) this.settings = { ...this.settings, enforceWorkspaceTransferInFullAccess: frame.enforceWorkspaceTransferInFullAccess };
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
         if (frame.hubStandbyReplication !== undefined) this.settings = { ...this.settings, hubStandbyReplication: frame.hubStandbyReplication };
         if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };

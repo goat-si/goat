@@ -46,6 +46,8 @@ mod outbound_upload_path;
 mod outbound_upload_tar;
 mod outbound_upload_zip_meta;
 pub mod passkeys;
+#[cfg(unix)]
+mod peer_check;
 /// Core dumps, debuggers and swap.
 pub mod process_hardening;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).

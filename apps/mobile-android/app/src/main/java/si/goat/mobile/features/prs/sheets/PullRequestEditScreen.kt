@@ -1,10 +1,10 @@
 package si.goat.mobile.features.prs.sheets
 
 import androidx.compose.foundation.text.KeyboardActions
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -159,7 +159,7 @@ internal fun PullRequestEditSheetBody(
         }
         val errorText = state.saveError ?: state.loadError
         if (errorText != null) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,

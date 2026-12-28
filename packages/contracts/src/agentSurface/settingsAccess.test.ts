@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import goat2Access from "./goat2SettingsAccess.json" with { type: "json" };
 import { requiredScopesForServerSettingsPatch, ServerSettingsPatch } from "../settings.ts";
 import { type AgentSurfaceEntry, agentSurfaceRegistry } from "./registry.ts";
 import { SETTINGS_ACCESS, SETTINGS_WRITE_EXCEPTIONS, type SettingsKey } from "./settingsAccess.ts";
@@ -53,6 +54,19 @@ describe("settings access", () => {
         "defaultAppearanceSetAt",
       ].sort(),
     );
+  });
+
+  it("agrees with the GOAT 2 control registry on who may change a setting", () => {
+    const shared = Object.entries(goat2Access).flatMap(([key, access]) => {
+      const rule = (SETTINGS_ACCESS as Record<string, { readonly access: string } | undefined>)[key];
+      return rule === undefined ? [] : [{ key, goat2: access, here: rule.access }];
+    });
+    expect(shared.map((entry) => entry.key)).toEqual(
+      expect.arrayContaining(["automaticServerUpdates", "pullRequestWatchPolicy", "finalConfirm"]),
+    );
+    // A dedicated path has its own approval, so GOAT 2 counts it with the person's settings.
+    const differing = shared.filter(({ goat2, here }) => (here === "agent") !== (goat2 === "agent"));
+    expect(differing).toEqual([]);
   });
 
   it("never lets agents change or read a setting that holds a credential", () => {

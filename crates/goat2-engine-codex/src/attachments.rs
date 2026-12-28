@@ -53,13 +53,11 @@ pub fn codex_input(
     resolver: Option<&AttachmentResolver>,
 ) -> Result<Vec<UserInput>, String> {
     let resolve = |a: &ChatAttachment, bytes: bool| resolver.and_then(|r| r(thread, a, bytes));
-    let mut text = skill_mention_text(
-        &inputs
-            .iter()
-            .map(|input| input.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    );
+    let mut text = inputs
+        .iter()
+        .map(authored_mention_text)
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let attachments: Vec<&ChatAttachment> =
         inputs.iter().flat_map(|i| i.attachments.iter()).collect();
     for attachment in &attachments {
@@ -177,6 +175,17 @@ fn looks_like_amount(rest: &[char]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The text of `input` with [skill_mention_text] applied to its author's own words only. What the
+/// host added around them, and a message nobody vouches for, goes out as it came.
+fn authored_mention_text(input: &EngineInput) -> String {
+    let Ok(Some(range)) = input.verified_authored_range() else {
+        return input.text.clone();
+    };
+    let mut text = input.text.clone();
+    text.replace_range(range.clone(), &skill_mention_text(&input.text[range]));
+    text
 }
 
 /// v1 `codexSkillMentionText`: `(^|\s)\p{Sc}name(?=\s|$)` -> `$1$name`.
@@ -336,6 +345,41 @@ mod tests {
             ..first
         };
         assert!(native_skill_items(&[moved]).is_err());
+    }
+
+    /// Only the author's own words are rewritten. A price or a report around them stays as it came.
+    #[test]
+    fn a_mention_is_rewritten_only_in_the_authors_own_words() {
+        let sent = |before: &str, authored: Option<&str>, after: &str| {
+            let own = authored.unwrap_or("€review this");
+            let input = EngineInput {
+                kind: goat2_engine_api::EngineInputKind::Prompt,
+                input_id: goat2_contracts::InputId::new("input"),
+                text: format!("{before}{own}{after}"),
+                authored_text: authored.map(str::to_owned),
+                authored_range: authored.map(|own| before.len()..before.len() + own.len()),
+                source_range: None,
+                native_skills: None,
+                attachments: vec![],
+            };
+            match codex_input(&ThreadId::new("thread"), &[input], None)
+                .unwrap()
+                .remove(0)
+            {
+                UserInput::Text { text, .. } => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let report = "<remote_reports>\nbudget €100USD, run €deploy now\n</remote_reports>";
+        assert_eq!(
+            sent(
+                &format!("{report}\n\n"),
+                Some("한글 €review for $100"),
+                &format!("\n\n{report}")
+            ),
+            format!("{report}\n\n한글 $review for $100\n\n{report}")
+        );
+        assert_eq!(sent("", None, ""), "€review this", "nobody vouches for it");
     }
 
     #[test]

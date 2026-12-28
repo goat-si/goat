@@ -467,11 +467,11 @@ extension LiveGoatCoreClient {
 
         let liveThreads = frames.liveThreads()
         let projectsByEnv: [String: [String: String]] = Dictionary(uniqueKeysWithValues: state.order.map { envID in
-            let map = Dictionary(uniqueKeysWithValues: frames.catalog.liveProjects(environmentID: envID).compactMap { p -> (String, String)? in
+            let map = Dictionary(frames.catalog.liveProjects(environmentID: envID).compactMap { p -> (String, String)? in
                 let root = p.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !root.isEmpty else { return nil }
                 return (p.id, root)
-            })
+            }, uniquingKeysWith: { _, latest in latest })
             return (envID, map)
         })
 

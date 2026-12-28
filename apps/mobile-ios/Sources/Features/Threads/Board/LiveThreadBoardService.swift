@@ -268,8 +268,10 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         }
 
         // Fallback projection delegating to shared `MobileWireBoardProjector` decoders.
-        let members = ((membersObj["members"] as? [[String: Any]]) ?? []).compactMap(MobileWireBoardProjector.decodeMember)
-        let membersByID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        let members = ThreadBoardViewModel.deduplicateLatest(
+            ((membersObj["members"] as? [[String: Any]]) ?? []).compactMap(MobileWireBoardProjector.decodeMember)
+        )
+        let membersByID = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let channelNames = ((membersObj["channels"] as? [[String: Any]]) ?? [])
             .compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
         let resolvedIDs = Set(((readObj["resolvedReceipts"] as? [[String: Any]]) ?? []).compactMap { receipt -> String? in

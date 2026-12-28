@@ -81,6 +81,8 @@ fn a_followed_program_ends_with_the_hosts_runtime() {
         folder: Scratch::new().unwrap(),
         account: "windows-tree".into(),
         reserved: None,
+        record: None,
+        read_only: false,
     };
     let starting = runtime.spawn(follow::start(start));
     let pid = held.started();

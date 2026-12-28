@@ -2,6 +2,14 @@
   "description": "Logic that the web and desktop client (packages/goat2-client, packages/bot-face) and the native mobile client (crates/goat2-client-core, crates/goat2-client-markdown, crates/goat2-bot-face) each implement. scripts/check-client-parity-pairs.ts, part of pnpm check:parity, holds both files to a Parity-Pair marker and every goldenFixture to a Rust and a TypeScript test. A pair without a fixture says why. An entry of intentionalDiffs that starts with Drift: is a difference nobody chose: settle it, then drop the entry.",
   "pairs": [
     {
+      "tsPath": "packages/goat2-client/src/cloudThread.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/cloud_agents/thread.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/cloud-threads.json",
+      "intentionalDiffs": [
+        "Rust reads times in UTC as hosts and apps write them; TypeScript also reads one with an offset, which no host sends."
+      ]
+    },
+    {
       "tsPath": "packages/goat2-client/src/threadSync.ts",
       "rustPath": "crates/goat2-client-core/src/stream.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/thread-stream.json"

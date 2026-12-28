@@ -8,7 +8,7 @@ use crate::store::write_exclusive;
 use goat2_engine_api::private_fs;
 use sha2::{Digest, Sha256};
 
-const TURN_FILES_FOLDER: &str = "secret-files";
+pub(crate) const TURN_FILES_FOLDER: &str = "secret-files";
 const PARTIAL_SUFFIX: &str = ".partial";
 /// How often a waiting timer looks at the wall clock.
 const FILE_AGE_CHECK: std::time::Duration = std::time::Duration::from_secs(60);

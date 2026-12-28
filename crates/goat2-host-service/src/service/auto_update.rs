@@ -558,7 +558,8 @@ pub fn start_detached_command(
     }
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let bus_env = user_bus_env();
-    let placement = placement_here(bus_env.as_ref());
+    // Where neither leaving the job nor a task is proven, a direct start is still the best chance to finish.
+    let placement = placement_here(bus_env.as_ref()).unwrap_or(UpdaterPlacement::ProcessGroup);
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start a process that outlives this service: no reachable systemd user manager or systemd-run, and a process left in the service would be killed when it stops".into());
     }

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import androidx.compose.foundation.BorderStroke
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -152,7 +152,7 @@ internal fun PullRequestIdentitySection(
             )
         }
 
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = pr.title,
                 style = MaterialTheme.typography.headlineSmall,

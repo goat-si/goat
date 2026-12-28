@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">Aprobaciones de agentes</string>
+    <string name="agent_approvals_description">Solicitudes que esperan tu respuesta y acciones de apps conectadas que siempre permites.</string>
+    <string name="agent_approvals_waiting">Solicitudes que esperan tu respuesta: %1$d</string>
+    <string name="agent_approvals_open_inbox">Abrir bandeja de entrada</string>
+    <string name="agent_approvals_leases_title">Aprobado por tiempo limitado</string>
+    <string name="agent_approvals_standing_title">Siempre permitido</string>
+    <string name="agent_approvals_standing_description">Estas acciones de apps conectadas se ejecutan sin preguntarte. Siguen permitidas hasta que las revoques.</string>
+    <string name="agent_approvals_remote_note">Estas acciones se ejecutan en ese equipo sin preguntar. Abre los ajustes en ese equipo para revocarlas.</string>
+    <string name="agent_approvals_receipts_title">Decisiones recientes</string>
+    <string name="agent_approvals_loading">Leyendo aprobaciones…</string>
+    <string name="agent_approvals_load_failed">No se pudieron leer las aprobaciones.</string>
+    <string name="agent_approvals_retry">Reintentar</string>
+    <string name="agent_approvals_empty_title">No hay aprobaciones activas</string>
+    <string name="agent_approvals_empty_detail">Cuando permitas siempre una solicitud de una app conectada, aparecerá aquí. Las reglas de cada herramienta están en Conectores.</string>
+    <string name="agent_approvals_revoke">Revocar</string>
+    <string name="agent_approvals_revoking">Revocando…</string>
+    <string name="agent_approvals_revoke_failed">No se pudo revocar y puede que siga activa. Inténtalo de nuevo.</string>
+    <string name="agent_approvals_revoke_for">Revocar aprobación: %1$s</string>
+    <string name="agent_approvals_undo">Deshacer</string>
+    <string name="agent_approvals_undoing">Deshaciendo…</string>
+    <string name="agent_approvals_undo_for">Deshacer en %1$s</string>
+    <string name="agent_approvals_undo_failed">No se pudo deshacer. Comprueba %1$s antes de volver a intentarlo.</string>
+    <string name="agent_approvals_details">Detalles</string>
+    <string name="agent_approvals_lease_id">ID de aprobación</string>
+    <string name="agent_approvals_plan_hash">Hash del plan</string>
+    <string name="agent_approvals_unverified">Escrito por el agente, sin verificar</string>
+    <string name="agent_approvals_risk_r1">Riesgo bajo</string>
+    <string name="agent_approvals_risk_r2">Riesgo medio</string>
+    <string name="agent_approvals_risk_r3">Riesgo alto</string>
+    <string name="agent_approvals_risk_r4">Riesgo crítico</string>
+    <string name="agent_approvals_time_left">Quedan %1$s</string>
+    <string name="agent_approvals_only_bot">Solo para %1$s</string>
+    <string name="agent_approvals_since">Permitido desde el %1$s</string>
+    <string name="agent_approvals_status_accepted">Aceptado</string>
+    <string name="agent_approvals_status_rejected">Rechazado</string>
+    <string name="agent_approvals_status_unknown">Resultado desconocido</string>
+    <string name="agent_approvals_status_undone">Deshecho</string>
+    <string name="agent_approvals_unknown_hint">%1$s no confirmó el resultado. Compruébalo allí antes de volver a intentarlo.</string>
+    <string name="agent_approvals_show_all">Mostrar los %1$d</string>
+    <string name="agent_approvals_target_label">Destino</string>
+    <string name="agent_approvals_scope_label">Ámbito</string>
+    <string name="agent_approvals_origin_label">Origen</string>
+    <string name="agent_approvals_lease_duration_label">Duración del permiso</string>
+</resources>

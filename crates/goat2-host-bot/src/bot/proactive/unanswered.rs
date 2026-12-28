@@ -2,6 +2,7 @@
 //! A restart or a lost card stream rebuilds the timers from the local card index.
 //! No harvesting, channel drafts, transcript reads, or side effects on the request.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{BTreeSet, HashMap};
 
 use goat2_contracts::{
@@ -220,7 +221,7 @@ fn scan(
     if !eligible(&card)
         || s.muted_projects.iter().any(|m| m == source)
         || watchdog::worker_bot(host, &card).is_some()
-        || host.may_hold_workspace_data(id)
+        || host.keeps_workspace_data(id)
     {
         return Ok(items);
     }

@@ -4,6 +4,7 @@ pub use goat2_host_core::mcp::*;
 
 pub mod artifacts;
 pub mod control_extended;
+pub(crate) mod control_plane;
 pub mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;

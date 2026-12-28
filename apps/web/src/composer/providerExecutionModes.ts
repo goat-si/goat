@@ -69,15 +69,21 @@ export interface ResolveProviderSupportedRuntimeModesInput {
 /**
  * Resolves the supported runtime modes for the active composer provider in priority order:
  * 1. Explicit non-empty `supportedRuntimeModes` prop (filtered to valid `RuntimeMode` strings)
- * 2. Forward-compatible `supportedRuntimeModes` array on `providerEntry` or `providerEntry.probe`
- * 3. Driver capability matrix for `providerDriver ?? providerEntry?.driver`
- * 4. `undefined` (all 4 modes via `resolveCompatibleRuntimeMode`)
+ * 2. Host-advertised `providerEntry.capabilityManifest.supportedRuntimeModes`
+ * 3. Legacy/forward-compatible `supportedRuntimeModes` array on `providerEntry` or `providerEntry.probe`
+ * 4. Driver capability matrix for `providerDriver ?? providerEntry?.driver`
+ * 5. `undefined` (all 4 modes via `resolveCompatibleRuntimeMode`)
  */
 export function resolveProviderSupportedRuntimeModes(
   input: ResolveProviderSupportedRuntimeModesInput,
 ): ReadonlyArray<RuntimeMode> | undefined {
   const explicitProp = normalizeSupportedRuntimeModes(input.supportedRuntimeModes);
   if (explicitProp) return explicitProp;
+
+  const manifestModes = normalizeSupportedRuntimeModes(
+    input.providerEntry?.capabilityManifest?.supportedRuntimeModes,
+  );
+  if (manifestModes) return manifestModes;
 
   const entryModes = normalizeSupportedRuntimeModes(
     readObjectProperty(input.providerEntry, "supportedRuntimeModes"),

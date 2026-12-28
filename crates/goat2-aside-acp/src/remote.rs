@@ -4,7 +4,9 @@
 //! - `GET /remote/hosts`
 //! - `GET /billing/v2/subscription`
 //! - `POST /remote/hosts/:hostId/trpc/<allowlistedProcedure>`
-//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId?token=...` (in `remote_stream.rs`)
+//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId` (in `remote_stream.rs`)
+//!
+//! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +15,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use url::Url;
 
 use crate::catalog::{
@@ -89,6 +94,8 @@ pub struct RemoteTurnRequest<'a> {
     pub aside_session_id: &'a str,
     pub prompt: &'a str,
     pub(crate) images: &'a [Image],
+    /// The context window of the model in tokens, when Aside named it.
+    pub context_window: Option<u64>,
     pub cancel_rx: watch::Receiver<bool>,
     pub updates_tx: mpsc::UnboundedSender<Value>,
     pub suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,
@@ -490,11 +497,13 @@ impl RemoteControlClient {
             .map(|_| ())
     }
 
-    pub(crate) fn bayside_ws_url(
+    /// The upgrade request of a session's stream. The token stays out of its address, which proxies and
+    /// errors can repeat.
+    pub(crate) fn bayside_ws_request(
         &self,
         host_id: &str,
         session_id: &str,
-    ) -> Result<String, AsideError> {
+    ) -> Result<Request, AsideError> {
         let mut parsed = Url::parse(&self.api_url)
             .map_err(|e| AsideError::internal(format!("invalid ASIDE_API_URL: {e}")))?;
         let ws_scheme = match parsed.scheme() {
@@ -509,10 +518,19 @@ impl RemoteControlClient {
         parsed.set_path(&format!(
             "/remote/hosts/{host_id}/bayside/sessions/{session_id}"
         ));
-        parsed
-            .query_pairs_mut()
-            .append_pair("token", self.token.as_str());
-        Ok(parsed.to_string())
+        let mut request = parsed
+            .as_str()
+            .into_client_request()
+            .map_err(|e| AsideError::internal(format!("invalid Aside stream address: {e}")))?;
+        let mut bearer = HeaderValue::try_from(format!("Bearer {}", self.token))
+            .ok()
+            .filter(|bearer| bearer.to_str().is_ok())
+            .ok_or_else(|| {
+                AsideError::auth("The Aside API token has characters no header can carry.")
+            })?;
+        bearer.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        Ok(request)
     }
 }
 

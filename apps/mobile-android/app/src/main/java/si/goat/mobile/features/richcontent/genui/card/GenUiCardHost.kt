@@ -7,8 +7,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.richcontent.LocalRichContentScope
-import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.genui.GenUiResolvedIntent
 import si.goat.mobile.features.richcontent.markdown.canOpenMarkdownFileLinks
 import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
@@ -110,9 +110,7 @@ fun GenUiCardHost(
                 }
             }
             is GenUiResolvedIntent.CopyText -> {
-                RichContentSharing.copyText(context, intent.text, label = "GenUI card")
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                true
+                context.copyText("GenUI card", intent.text).also { if (it) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             }
             is GenUiResolvedIntent.OpenFile -> {
                 val relativePath = genUiWorkspaceRelativePathOrNull(intent.relativePath)

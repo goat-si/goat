@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -54,6 +53,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -355,7 +355,7 @@ fun WorktreeSetupDetailsSheet(
                     }
                 }
             if (snapshot.phase == WorktreeSetupPhase.FAILED && !snapshot.error.isNullOrBlank()) {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = snapshot.error,
                         style = PendingNoteStyle,
@@ -506,7 +506,7 @@ private fun WorktreeOutputTail(lines: List<String>, failed: Boolean) {
             .padding(start = 32.dp, bottom = 6.dp)
             .semantics { contentDescription = outputDescription },
     ) {
-        SelectionContainer {
+        GoatSelectionContainer {
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                 slots.forEach { line ->
                     Text(

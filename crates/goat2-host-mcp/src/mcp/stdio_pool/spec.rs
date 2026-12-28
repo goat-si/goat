@@ -17,8 +17,10 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Default idle TTL before an unleased pooled stdio subprocess is stopped cleanly.
 pub const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(120);
-/// Default grace window between closing stdin and forcefully killing a stopping subprocess.
-pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// Default time a stopping subprocess gets to react to each of the two stop requests before it is killed.
+pub const DEFAULT_SHUTDOWN_GRACE: Duration = MAX_SHUTDOWN_GRACE;
+/// Upper bound of `shutdown_grace`: a subprocess that ignores both requests is killed after at most 10 s.
+pub const MAX_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Default per-request JSON-RPC timeout.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default maximum concurrent live pooled subprocesses per [`super::SharedMcpStdioPool`].
@@ -134,6 +136,7 @@ impl std::fmt::Debug for StdioPoolKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StdioPoolConfig {
     pub idle_ttl: Duration,
+    /// Time to react to each stop request, at most [MAX_SHUTDOWN_GRACE].
     pub shutdown_grace: Duration,
     pub request_timeout: Duration,
     pub max_pooled_servers: usize,
@@ -158,6 +161,11 @@ impl StdioPoolConfig {
     pub fn validate(&self) -> Result<(), StdioPoolError> {
         if self.shutdown_grace.is_zero() {
             return Err(StdioPoolError::InvalidConfig("shutdown_grace must be > 0"));
+        }
+        if self.shutdown_grace > MAX_SHUTDOWN_GRACE {
+            return Err(StdioPoolError::InvalidConfig(
+                "shutdown_grace must be <= 5 s",
+            ));
         }
         if self.request_timeout.is_zero() {
             return Err(StdioPoolError::InvalidConfig("request_timeout must be > 0"));

@@ -32,7 +32,7 @@ struct SettingsHubModelTests {
         #expect(titles(sections) == [
             ["Connections", "Paired hosts", "Notifications"],
             ["Interface", "Appearance", "Language", "Keyboard", "Microphone"],
-            ["Automations", "Decision inbox"],
+            ["Automations", "Agent approvals", "Decision inbox"],
             ["Projects & threads", "Project grouping", "Thread behavior", "Follow-ups", "Archived threads"],
             ["App", "About GOAT2"],
         ])
@@ -63,10 +63,10 @@ struct SettingsHubModelTests {
     @Test func goatBotChannelsConnectorsOnlyWhenHomeIsSupported() {
         var capabilities = SettingsHostCapabilities.notExposed
         capabilities.goatBotHomeSupported = false
-        #expect(SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: capabilities))[2].rows.map(\.title) == ["Decision inbox"])
+        #expect(SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: capabilities))[2].rows.map(\.title) == ["Agent approvals", "Decision inbox"])
         capabilities.goatBotHomeSupported = true
         #expect(SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: capabilities))[2].rows.map(\.title)
-            == ["GOAT Bot", "Channels", "Connectors", "Decision inbox"])
+            == ["GOAT Bot", "Channels", "Connectors", "Agent approvals", "Decision inbox"])
     }
 
     @Test func overviewLeadsProjectsOnlyWhenAProjectIsSelected() {

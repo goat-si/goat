@@ -1,5 +1,8 @@
 package si.goat.mobile.features.richcontent.code
 
+import si.goat.mobile.designsystem.components.CLIPBOARD_WHOLE_FILE
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -7,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -26,7 +28,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -102,12 +103,10 @@ fun HighlightedCodeBlock(
                     icon = Icons.Outlined.ContentCopy,
                     label = stringResource(R.string.rich_code_copy),
                     onClick = {
-                        RichContentSharing.copyText(
-                            context,
-                            code,
-                            label = context.getString(R.string.artifacts_kind_code),
-                        )
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        // Also draws whole files.
+                        if (context.copyText(context.getString(R.string.artifacts_kind_code), code, maxBytes = CLIPBOARD_WHOLE_FILE)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                     },
                 )
             }
@@ -122,7 +121,7 @@ fun HighlightedCodeBlock(
                     modifier = Modifier.padding(CodePadding),
                 )
             } else {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = highlighted,
                         style = GoatTokens.MonoStyle.copy(color = colors.foreground),

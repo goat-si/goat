@@ -211,3 +211,19 @@ fn the_gate_passes_on_what_the_driver_says_about_the_vault_fence() {
     let silent = FakeEngine::new(FakeScript::default()).account_files(&own);
     assert_eq!(silent, Err(FILES_UNKNOWN.to_owned()));
 }
+
+/// The launch check answers for Plan mode as the factory it wraps does, for the same account.
+#[test]
+fn the_launch_check_forwards_plan_mode_of_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = ApiGateFactory {
+        inner: Arc::new(super::super::model_elsewhere_tests::PlanInOneAccount(
+            FakeEngine::new(FakeScript::default()),
+        )),
+        data_dir: dir.path().to_path_buf(),
+        card: stamped_card(dir.path(), true),
+    };
+    let probe = super::super::model_elsewhere_tests::entry("with-plan", "codex", None, &[]).probe;
+    assert!(gate.supports_plan_mode("with-plan", &probe));
+    assert!(!gate.supports_plan_mode("without-plan", &probe));
+}

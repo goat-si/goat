@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.designsystem.components.uniqueListKeys
 import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
 import si.goat.mobile.features.prs.ui.rememberRetained
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -321,10 +323,12 @@ internal fun PullRequestGuideStopContent(
                             )
                         }
                     } else {
-                        items(
+                        // One range can carry two captions.
+                        val excerptKeys = stop.excerpts.uniqueListKeys { "excerpt:${it.path}:${it.side}:${it.start}:${it.end}" }
+                        itemsIndexed(
                             items = stop.excerpts,
-                            key = { "excerpt:${it.path}:${it.side}:${it.start}:${it.end}" },
-                        ) { excerpt ->
+                            key = { index, _ -> excerptKeys[index] },
+                        ) { _, excerpt ->
                             val fileRoute = remember(target, excerpt.path, excerpt.start) {
                                 PullRequestRoutes.file(target = target, path = excerpt.path, line = excerpt.start)
                             }

@@ -1,21 +1,22 @@
-//! Subprocess spawn, dedicated stdin writer, bounded stdout line reader, and reaping tasks for
-//! [`super::SharedMcpStdioPool`].
+//! Subprocess spawn, dedicated stdin writer, bounded stdout line reader, and the task that owns the
+//! subprocess and ends it, for [`super::SharedMcpStdioPool`].
 
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
-use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use goat2_engine_api::spawn_guard::NoConsoleWindow;
 use goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use super::secret_env::resolve_spawn_secret_env;
 use super::spec::{StdioPoolError, StdioServerSpec};
+use super::teardown::{ServerProcess, StopHandle, StopRequests};
 use super::{PooledServerSlot, SharedMcpStdioPool};
 
 const MINIMAL_SAFE_ENV_KEYS: &[&str] = &[
@@ -34,7 +35,7 @@ pub(super) fn spawn_stdio_child(
     canon_cwd: &Path,
     secret_resolver: Option<&dyn McpEnvSecretResolver>,
     now_ms: i64,
-) -> Result<(Child, ChildStdin, ChildStdout), StdioPoolError> {
+) -> Result<(ServerProcess, ChildStdin, ChildStdout), StdioPoolError> {
     goat2_engine_api::vault_fence::refuse_unasked().map_err(|err| StdioPoolError::SpawnFailed {
         server_name: spec.server_name.clone(),
         message: err.to_string(),
@@ -52,8 +53,7 @@ pub(super) fn spawn_stdio_child(
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .stderr(Stdio::null());
     if spec.inherit_minimal_env {
         for key in MINIMAL_SAFE_ENV_KEYS {
             if let Some(val) = std::env::var_os(key) {
@@ -68,61 +68,47 @@ pub(super) fn spawn_stdio_child(
         cmd.env(key, value.as_str());
     }
 
-    let spawn_result = spawn_locked(|| cmd.spawn());
+    // A failure below drops the process, which kills it.
+    let spawn_result = ServerProcess::start(&mut cmd);
     // Wipe temporary ZeroizingString buffers immediately after spawn; `cmd` drops at function exit.
     drop(secret_env_pairs);
-    let mut child = spawn_result.map_err(|err| StdioPoolError::SpawnFailed {
+    let mut process = spawn_result.map_err(|err| StdioPoolError::SpawnFailed {
         server_name: spec.server_name.clone(),
-        message: err.kind().to_string(),
+        message: err,
     })?;
-    let Some(stdin) = child.stdin.take() else {
-        let _ = child.start_kill();
+    let Some(stdin) = process.child.stdin.take() else {
         return Err(StdioPoolError::SpawnFailed {
             server_name: spec.server_name.clone(),
             message: "child stdin pipe unavailable".to_owned(),
         });
     };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.start_kill();
+    let Some(stdout) = process.child.stdout.take() else {
         return Err(StdioPoolError::SpawnFailed {
             server_name: spec.server_name.clone(),
             message: "child stdout pipe unavailable".to_owned(),
         });
     };
-    Ok((child, stdin, stdout))
+    Ok((process, stdin, stdout))
 }
 
 pub(super) fn spawn_writer_task(
-    pool: SharedMcpStdioPool,
-    slot: Arc<PooledServerSlot>,
+    stop: StopHandle,
     mut stdin: ChildStdin,
     mut rx: mpsc::Receiver<Vec<u8>>,
     handle: &tokio::runtime::Handle,
-) {
-    let shutdown_grace = pool.shutdown_grace();
+) -> JoinHandle<()> {
     handle.spawn(async move {
         while let Some(frame) = rx.recv().await {
             if let Err(err) = stdin.write_all(&frame).await {
-                let reason = format!("stdin write error: {}", err.kind());
-                let child_opt = slot.mark_dead(&reason).await;
-                pool.evict_slot(&slot, &reason, true);
-                if let Some(child_arc) = child_opt {
-                    reap_child(&child_arc, shutdown_grace).await;
-                }
+                stop.request(&format!("stdin write error: {}", err.kind()));
                 break;
             }
             if let Err(err) = stdin.flush().await {
-                let reason = format!("stdin flush error: {}", err.kind());
-                let child_opt = slot.mark_dead(&reason).await;
-                pool.evict_slot(&slot, &reason, true);
-                if let Some(child_arc) = child_opt {
-                    reap_child(&child_arc, shutdown_grace).await;
-                }
+                stop.request(&format!("stdin flush error: {}", err.kind()));
                 break;
             }
         }
-        let _ = stdin.shutdown().await;
-    });
+    })
 }
 
 enum BoundedLine {
@@ -177,14 +163,12 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 }
 
 pub(super) fn spawn_reader_task(
-    pool: SharedMcpStdioPool,
     slot: Arc<PooledServerSlot>,
+    stop: StopHandle,
     stdout: ChildStdout,
-    child_arc: Arc<AsyncMutex<Option<Child>>>,
     max_line_bytes: usize,
     handle: &tokio::runtime::Handle,
-) {
-    let shutdown_grace = pool.shutdown_grace();
+) -> JoinHandle<()> {
     handle.spawn(async move {
         let mut reader = BufReader::new(stdout);
         let exit_reason = loop {
@@ -219,22 +203,51 @@ pub(super) fn spawn_reader_task(
                 Err(err) => break format!("stdout read error: {}", err.kind()),
             }
         };
-
-        let was_active = pool.slot_is_active(slot.slot_id);
-        let _ = slot.mark_dead(&exit_reason).await;
-        if was_active {
-            pool.evict_slot(&slot, &exit_reason, true);
-        }
-        reap_child(&child_arc, shutdown_grace).await;
-    });
+        stop.request(&exit_reason);
+    })
 }
 
-pub(super) async fn reap_child(child_arc: &Arc<AsyncMutex<Option<Child>>>, grace: Duration) {
-    let mut guard = child_arc.lock().await;
-    if let Some(mut child) = guard.take()
-        && tokio::time::timeout(grace, child.wait()).await.is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
+/// Owns the server until it and its helpers have ended, whatever ends it: a stop request, its own exit, or this task
+/// being dropped with the runtime.
+pub(super) fn spawn_owner_task(
+    pool: SharedMcpStdioPool,
+    slot: Arc<PooledServerSlot>,
+    mut process: ServerProcess,
+    mut stop: StopRequests,
+    writer: JoinHandle<()>,
+    mut reader: JoinHandle<()>,
+    handle: &tokio::runtime::Handle,
+) {
+    let grace = pool.shutdown_grace();
+    handle.spawn(async move {
+        let reason = tokio::select! {
+            biased;
+            reason = stop.requested() => reason,
+            () = process.exited() => "subprocess exited".to_owned(),
+        };
+        // From here on calls go to a new server. False: the pool itself is stopping this one.
+        let unexpected = pool.retire_slot(&slot, true);
+        // Closes stdin, on Unix also when a write is stuck because the server does not read. On Windows such a write keeps
+        // it open until the job is killed.
+        writer.abort();
+        let fail_open_calls = async {
+            if unexpected {
+                // Replies written before the end are still in the pipe. The limit is for a process that left the group
+                // and holds stdout open.
+                let _ = tokio::time::timeout(grace, &mut reader).await;
+            }
+            slot.mark_dead(&reason).await;
+        };
+        let (killed, ()) = tokio::join!(process.stop(grace), fail_open_calls);
+        if killed {
+            tracing::warn!(
+                server = %slot.server_name,
+                "killed a pooled stdio MCP server that did not stop when asked"
+            );
+        }
+        // A process that left the group can still hold stdout.
+        reader.abort();
+        pool.forget_process(slot.slot_id);
+        drop(stop);
+    });
 }

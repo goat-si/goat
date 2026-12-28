@@ -436,7 +436,7 @@ public enum GoatMultiWindowLauncher {
         }
         let activity = snapshot.makeUserActivity()
         let request = UISceneSessionActivationRequest(userActivity: activity)
-        UIApplication.shared.activateSceneSession(for: request) { error in
+        UIApplication.shared.activateSceneSession(for: request) { @Sendable error in
             Task { @MainActor in onError?(error) }
         }
         return true

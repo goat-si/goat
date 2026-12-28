@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">Agent approvals</string>
+    <string name="agent_approvals_description">Requests that wait for you, and actions of connected apps that you always allow.</string>
+    <string name="agent_approvals_waiting">Requests waiting for you: %1$d</string>
+    <string name="agent_approvals_open_inbox">Open Inbox</string>
+    <string name="agent_approvals_leases_title">Approved for a limited time</string>
+    <string name="agent_approvals_standing_title">Always allowed</string>
+    <string name="agent_approvals_standing_description">These actions of connected apps run without asking you. They stay allowed until you revoke them.</string>
+    <string name="agent_approvals_remote_note">These actions run on that machine without asking. Open Settings on that machine to revoke them.</string>
+    <string name="agent_approvals_receipts_title">Recent decisions</string>
+    <string name="agent_approvals_loading">Reading approvals…</string>
+    <string name="agent_approvals_load_failed">The approvals could not be read.</string>
+    <string name="agent_approvals_retry">Retry</string>
+    <string name="agent_approvals_empty_title">No active approvals</string>
+    <string name="agent_approvals_empty_detail">When you always allow a request of a connected app, it appears here. Rules for single tools are in Connectors.</string>
+    <string name="agent_approvals_revoke">Revoke</string>
+    <string name="agent_approvals_revoking">Revoking…</string>
+    <string name="agent_approvals_revoke_failed">This could not be revoked and may still be active. Try again.</string>
+    <string name="agent_approvals_revoke_for">Revoke approval: %1$s</string>
+    <string name="agent_approvals_undo">Undo</string>
+    <string name="agent_approvals_undoing">Undoing…</string>
+    <string name="agent_approvals_undo_for">Undo on %1$s</string>
+    <string name="agent_approvals_undo_failed">This could not be undone. Check %1$s before you try again.</string>
+    <string name="agent_approvals_details">Details</string>
+    <string name="agent_approvals_lease_id">Approval ID</string>
+    <string name="agent_approvals_plan_hash">Plan hash</string>
+    <string name="agent_approvals_unverified">Written by the agent, not verified</string>
+    <string name="agent_approvals_risk_r1">Low risk</string>
+    <string name="agent_approvals_risk_r2">Medium risk</string>
+    <string name="agent_approvals_risk_r3">High risk</string>
+    <string name="agent_approvals_risk_r4">Critical risk</string>
+    <string name="agent_approvals_time_left">%1$s left</string>
+    <string name="agent_approvals_only_bot">Only for %1$s</string>
+    <string name="agent_approvals_since">Allowed since %1$s</string>
+    <string name="agent_approvals_status_accepted">Accepted</string>
+    <string name="agent_approvals_status_rejected">Rejected</string>
+    <string name="agent_approvals_status_unknown">Outcome unknown</string>
+    <string name="agent_approvals_status_undone">Undone</string>
+    <string name="agent_approvals_unknown_hint">%1$s did not confirm the result. Check it there before you try again.</string>
+    <string name="agent_approvals_show_all">Show all %1$d</string>
+    <string name="agent_approvals_target_label">Target</string>
+    <string name="agent_approvals_scope_label">Scope</string>
+    <string name="agent_approvals_origin_label">Origin</string>
+    <string name="agent_approvals_lease_duration_label">Lease duration</string>
+</resources>

@@ -51,7 +51,7 @@ mod slack_ping;
 #[path = "unified_manager_tests.rs"]
 mod tests;
 
-const SLACK_LINK_CODE_TTL_MS: u64 = 15 * 60 * 1000;
+const SLACK_LINK_CODE_TTL_MS: u64 = crate::link_revocation::MAX_LINK_CODE_TTL_MS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UnifiedChannelError {
@@ -1770,14 +1770,16 @@ fn auto_link_slack_oauth_installer(
         .lookup_linked_account(connection_id, team_id, uid)?
         .is_none()
     {
-        slack.auth().link_user_with_ceiling(
+        if !slack.auth().link_user_with_ceiling(
             connection_id,
             team_id,
             uid,
             SLACK_OWNER_ACCOUNT_ID,
             RuntimeMode::FullAccess,
             now_ms,
-        )?;
+        )? {
+            return Ok(());
+        }
         tracing::info!(
             connection_id = %connection_id,
             team_id = %team_id,

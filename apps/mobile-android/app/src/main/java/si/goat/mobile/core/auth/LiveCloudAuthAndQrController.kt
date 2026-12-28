@@ -17,6 +17,7 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.PenPairingDialRequest
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.storage.HostStorageFailure
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
@@ -319,12 +320,13 @@ internal class LiveCloudAuthAndQrController(
                 memberMetaByNodeId.clear(); memberMetas.forEach { memberMetaByNodeId[it.nodeId] = it }
             }
             runCatching { secretStore?.remove(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }
-            secretStore?.putString(
+            val isStored = secretStore?.putString(
                 MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY,
                 JSONObject().put("accountId", accountId).put("assertionJson", assertionJson).put("updatedAtMs", nowMs).apply {
                     entitlement?.let { put("entitlement", it) }; dpopJkt?.let { put("dpopThumbprint", it) }
                 }.toString(),
             )
+            if (isStored == false) throw HostStorageFailure()
             _accountSession.value = AccountSessionSnapshot(
                 status = AccountSessionStatus.SIGNED_IN, accountId = accountId, email = email, machines = machines,
                 roomState = if (machines.any { it.online }) AccountRoomState.CONNECTED else AccountRoomState.DISCONNECTED,

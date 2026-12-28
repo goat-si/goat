@@ -24,7 +24,7 @@ import {
   type PrepareUpdateOutcome,
 } from "./prepareInPlaceUpdate.ts";
 import { helperEnvironment, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
-import { startIndependentWindowsHelper } from "./windowsUpdateInstaller.ts";
+import { startIndependentWindowsHelper, startWindowsHelperOutsideJob } from "./windowsUpdateInstaller.ts";
 
 export {
   assertLinuxElfArch,
@@ -101,6 +101,9 @@ export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
         });
       });
     },
+    ...(process.platform === "win32"
+      ? { spawnOutsideJob: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => startWindowsHelperOutsideJob(file, args, env) }
+      : {}),
     isProcessAlive: (pid) => {
       try {
         process.kill(pid, 0);

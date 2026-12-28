@@ -22,7 +22,11 @@ pub(super) fn parse_launch_args(args: &[String]) -> Vec<(String, Option<String>,
             continue;
         }
         let takes_value = index < args.len() && !args[index].starts_with("--");
-        if takes_value && flag != "dangerously-skip-permissions" {
+        let is_switch = matches!(
+            flag,
+            "dangerously-skip-permissions" | "allow-dangerously-skip-permissions"
+        );
+        if takes_value && !is_switch {
             let value = args[index].clone();
             index += 1;
             out.push((
@@ -84,6 +88,8 @@ pub fn build_launch(
                         .or(Some(PermissionMode::BypassPermissions));
                 }
             }
+            // Added below for a session that may use it.
+            "allow-dangerously-skip-permissions" => {}
             "append-system-prompt" => match value {
                 Some(text) => launch_append = Some(text),
                 None => {
@@ -147,13 +153,9 @@ pub fn build_launch(
     }
     folds.append_system_prompt.retain(|text| !text.is_empty());
 
-    // Plan mode is always fail-closed: configured launchArgs (such as --dangerously-skip-permissions)
-    // must never widen a read-only Plan session or cause permission_mode mismatch relaunch loops.
-    let permission_mode = if request.permission_mode == PermissionMode::Plan {
-        PermissionMode::Plan
-    } else {
-        folds.permission_mode.unwrap_or(request.permission_mode)
-    };
+    // Configured launchArgs (such as --dangerously-skip-permissions) never widen the thread's mode
+    // or cause permission_mode mismatch relaunch loops.
+    let permission_mode = request.permission_mode.narrowed_to(folds.permission_mode);
     // When `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is valid in the instance launch environment, fold
     // `{ autoCompactWindow: N, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "N" } }` into `--settings`
     // (preserving existing user `--settings` JSON keys), matching GOAT v1

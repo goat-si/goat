@@ -269,6 +269,9 @@ public struct ThreadWorkActivityRowView: View {
                         .lineLimit(1)
                         .padding(.trailing, 4)
                 }
+                if let autoReview = activity.autoReview, !isCopied {
+                    ThreadAutoReviewBadgeView(decision: autoReview).padding(.trailing, 4)
+                }
                 if let counts = activity.lineCounts {
                     ThreadLineCountsView(counts: counts).padding(.trailing, 4)
                 }
@@ -334,6 +337,7 @@ public struct ThreadWorkActivityRowView: View {
         }
         if activity.outcome == .failure { value += ", " + ThreadWorkLogCopy.toolCallFailed(GoatL10n.activeLocale) }
         if let calls = activity.extras?.codeCalls { value += ", " + calls.summary(GoatL10n.activeLocale) }
+        if let autoReview = activity.autoReview { value += ", " + autoReview.localizedLabel(locale: GoatL10n.activeLocale) }
         return value
     }
 
@@ -441,6 +445,8 @@ public struct ThreadWorkActivityRowView: View {
                 inlineDiffContent
             } else if let sc = effectiveScreenCell {
                 screenCellDetails(sc)
+            } else if let taskList = activity.taskList {
+                ThreadPlanChecklistView(taskList: taskList)
             } else {
                 standardExpandedDetails(isReasoning: isReasoning)
             }

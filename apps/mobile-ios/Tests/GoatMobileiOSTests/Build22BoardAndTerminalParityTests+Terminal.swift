@@ -95,13 +95,9 @@ extension Build22BoardAndTerminalParityTests {
     }
 
     #if canImport(UIKit)
-    /// Kept for the whole run: releasing the view outside a task aborts in its isolated deinit on iOS 26.0.
-    private static var keptTerminal: GoatTerminalCoreView?
-
     /// Runs only on iOS, where Ghostty draws the terminal and finds its links.
     func testATapFindsPlainAndLabelledLinksInTheTerminal() async throws {
         let view = GoatTerminalCoreView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
-        Self.keptTerminal = view
         view.autoFocus = false
         let window = UIWindow(frame: view.frame)
         let controller = UIViewController()

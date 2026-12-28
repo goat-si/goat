@@ -146,6 +146,7 @@ pub(crate) fn seal_plaintext(vault: &mut Unlocked<'_>) -> Result<(), VaultError>
     vault.write_state()?;
     crash_point("migration-complete")?;
     remove_if_present(&dir.join(JOURNAL_FILE))?;
+    vault.commit_generation()?;
     tracing::info!(records = names.len(), "plaintext secrets were sealed");
     Ok(())
 }
@@ -254,7 +255,7 @@ pub(crate) fn crash_point(_name: &'static str) -> Result<(), VaultError> {
 }
 
 #[cfg(test)]
-pub(crate) use tests::crash_point;
+pub(crate) use tests::{crash_point, stop_at};
 
 #[cfg(test)]
 #[path = "migration_tests.rs"]

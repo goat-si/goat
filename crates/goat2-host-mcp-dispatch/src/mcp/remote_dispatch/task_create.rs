@@ -274,8 +274,8 @@ pub async fn task_create(
         } else {
             args.runtime_mode
         };
-        // A bot's own delegation to another machine: its work ledger decides first (maxLanes
-        // FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause), and the lane it holds is settled by
+        // A bot's own delegation to another machine: its work ledger decides first
+        // (STOPPED_AGAIN, JOINED_NOTE, fan-out pause), and the lane it holds is settled by
         // the launch's answer and then by the peer's reports (bot::work_ledger::RemoteLaneHold).
         let lane = match crate::bot::work_ledger::admit_remote_start(
             host,

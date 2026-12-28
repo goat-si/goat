@@ -54,14 +54,15 @@ internal object LivePullRequestWorkflowParsers {
                     event = run.optString("event"),
                     url = run.optStrOrNull("url"),
                 ).takeIf { it.id > 0L }
-            },
+            }.distinctBy { it.id },
             jobs = payload.optJSONArray("jobs").mapObjects { job ->
                 PullRequestWorkflowJob(job.optLong("id"), job.optString("name"), job.optString("status"), job.optStrOrNull("conclusion"))
-            },
-            workflows = payload.optJSONArray("workflows")?.mapObjects { flow ->
-                PullRequestDispatchWorkflow(flow.optLong("id"), flow.optString("name"), flow.optJSONArray("inputs").mapObjects(::input))
                     .takeIf { it.id > 0L }
-            },
+            }.distinctBy { it.id },
+            workflows = payload.optJSONArray("workflows")?.mapObjects { flow ->
+                PullRequestDispatchWorkflow(flow.optLong("id"), flow.optString("name"), flow.optJSONArray("inputs").mapObjects(::input).distinctBy { it.name })
+                    .takeIf { it.id > 0L }
+            }?.distinctBy { it.id },
             truncated = payload.optBoolean("truncated", false),
         )
     }
@@ -85,7 +86,8 @@ internal object LivePullRequestWorkflowParsers {
             headSha = payload.optString("headSha"),
             deployments = payload.optJSONArray("deployments").mapObjects {
                 PullRequestDeployment(it.optLong("id"), it.optString("environment"), it.optStrOrNull("state"), it.optStrOrNull("environmentUrl"))
-            },
+                    .takeIf { deployment -> deployment.id > 0L }
+            }.distinctBy { it.id },
             pending = payload.optJSONArray("pendingReviews").mapObjects { review ->
                 review.optJSONArray("environments").mapObjects { environment ->
                     PullRequestPendingDeployment(
@@ -95,7 +97,7 @@ internal object LivePullRequestWorkflowParsers {
                         canApprove = review.optBoolean("canApprove", false),
                     )
                 }
-            }.flatten(),
+            }.flatten().distinctBy { it.runId to it.environmentId },
             truncated = payload.optBoolean("truncated", false),
         )
     }

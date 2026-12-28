@@ -5,7 +5,7 @@ import type { ProactiveSourcesSettings } from "./ProactiveSourcesSettings.ts";
 
 /**
  * Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).
- * Classified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.
+ * Classified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].
  */
 export type ProactiveBotSettings = {
 /**

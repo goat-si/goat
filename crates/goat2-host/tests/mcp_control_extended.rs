@@ -1,5 +1,5 @@
 //! End-to-end HTTP MCP integration tests for the extended host control-plane surface:
-//! - `goat_describe` discovery across all 13 extended paths, resources, and queries
+//! - `goat_describe` discovery across all 19 extended paths, resources, and queries
 //! - `environment.settings_schema`
 //! - `mcp_server.list` & `mcp_server.status` (including secret canary redaction)
 //! - `secret.list` (including MCP & provider secret canary redaction)
@@ -34,7 +34,7 @@ use goat2_host::store::LaneAStore;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-const EXTENDED_PATHS: [&str; 14] = [
+const EXTENDED_PATHS: [&str; 19] = [
     "environment.settings_schema",
     "bot.list",
     "bot.read",
@@ -49,6 +49,11 @@ const EXTENDED_PATHS: [&str; 14] = [
     "secret.locate_peer_vault",
     "channel.list",
     "channel.status",
+    "control.find",
+    "control.plan",
+    "control.run",
+    "control.status",
+    "control.undo",
 ];
 
 // Security-critical keys pinned explicitly; full expected lists & counts are derived from
@@ -67,6 +72,7 @@ const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "cuaStrictInputGuards",
     "finalConfirm",
     "vaultFenceEnabled",
+    "enforceWorkspaceTransferInFullAccess",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "memoryEnabled",
@@ -582,6 +588,16 @@ async fn describe_discovers_all_twelve_extended_control_paths() {
         ),
         ("channel", vec!["channel.list", "channel.status"]),
         ("environment", vec!["environment.settings_schema"]),
+        (
+            "control",
+            vec![
+                "control.find",
+                "control.plan",
+                "control.run",
+                "control.status",
+                "control.undo",
+            ],
+        ),
     ] {
         let res = goat_describe(&env.mcp_url, &token, json!({ "path": resource })).await;
         assert_eq!(

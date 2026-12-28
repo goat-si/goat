@@ -27,6 +27,9 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.botPlainLine
 import si.goat.mobile.features.bots.RoutedMarkdown
 import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore
+import si.goat.mobile.features.settings.agentapprovals.UnverifiedAgentReasonBox
+import si.goat.mobile.features.settings.agentapprovals.rememberAgentApprovalsStrings
 
 /** RN InboxTabScreen.tsx:1115-1200, 1375-1584. */
 @Composable
@@ -55,8 +58,18 @@ fun InboxRequestBody(
                     Text(tr.phrase(badge), style = MaterialTheme.typography.labelMedium, color = colors.attention)
                     Text(tr.phrase(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 }
-                item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
-                item.approvalReason?.takeIf { it != heading?.second }?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
+                if (item.humanApproval != null) {
+                    HumanApprovalCardSection(item.humanApproval)
+                    if (item.humanApproval.actionSummary.isBlank()) {
+                        val fallbackDetail = item.detail?.let(AgentApprovalsCore::sanitizeUnverifiedReason)
+                        if (fallbackDetail != null) {
+                            UnverifiedAgentReasonBox(fallbackDetail, rememberAgentApprovalsStrings().unverified)
+                        }
+                    }
+                } else {
+                    item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
+                    item.approvalReason?.takeIf { it != heading?.second }?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
+                }
                 if (focus) item.approvalFullAccessOverride?.let { reason ->
                     var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
                     GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }

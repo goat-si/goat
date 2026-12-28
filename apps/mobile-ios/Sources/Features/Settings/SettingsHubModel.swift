@@ -58,6 +58,7 @@ public enum SettingsHubModel {
                 case .settingsMicrophone: "microphone voice 마이크 음성"
                 case .settingsArchive: "archived 보관"
                 case .settingsMemory: "memory 메모리"
+                case .settingsAgentApprovals: "approvals leases grants revoke permissions 승인 권한 허가"
                 default: ""
                 }
                 let label = [section.title, row.title, row.value, aliases].compactMap { $0 }.joined(separator: " ")
@@ -109,6 +110,7 @@ public enum SettingsHubModel {
             automations.append(page(.settingsChannels, "bubble.left.and.bubble.right", copy(en: "Channels", ko: "채널")))
             automations.append(page(.settingsConnectors, "square.grid.2x2", copy(en: "Connectors", ko: "커넥터")))
         }
+        automations.append(page(.settingsAgentApprovals, "checkmark.shield", copy(en: "Agent approvals", ko: "에이전트 승인")))
         automations.append(page(.settingsDecisionInbox, "questionmark.bubble", copy(en: "Decision inbox", ko: "결정 요청함")))
 
         // Projects & threads (SettingsRouteScreen.tsx:341-355).

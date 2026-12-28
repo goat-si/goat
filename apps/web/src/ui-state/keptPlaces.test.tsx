@@ -6,8 +6,9 @@ import type { BotProfile, ProactiveDraft, Project } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProactiveDraftModal } from "../bot-home/ProactiveDraftModal.tsx";
 import { CloudHandoffDialog } from "../cloud-agents/CloudHandoffDialog.tsx";
-import { CloudSessionDialog } from "../cloud-agents/CloudSessionDialog.tsx";
-import type { HandoffRequest } from "../cloud-agents/cloudDialogs.ts";
+import type { HandoffRequest } from "../cloud-agents/cloudHandoffState.ts";
+import { CloudThreadView } from "../cloud-agents/CloudThreadView.tsx";
+import { V1StartedThreadDetailsProvider } from "../details/V1ThreadDetailsPopover.tsx";
 import { ReportProblemDialog } from "../help/ReportProblemDialog.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -198,16 +199,16 @@ it("the task of a handoff to the cloud", async () => {
 it("a message to a cloud session", async () => {
   const { fake, client, show } = app();
   fake.serveCloudAgents();
-  const dialog = (id: string) => <CloudSessionDialog key={id} client={client} id={id} machine={null} />;
-  const message = () => field("[data-cloud-message]");
+  const dialog = (id: string) => <V1StartedThreadDetailsProvider><CloudThreadView key={id} client={client} sessionRef={{ id, machine: null }} onStartNew={() => {}} /></V1StartedThreadDetailsProvider>;
+  const editor = () => document.body.querySelector<HTMLElement & { editor?: { commands: { insertContent: (text: string) => void } } }>("[data-chat-composer-area] [data-goat2-composer-editor]");
   await show(dialog("s-wait"));
-  await vi.waitFor(() => expect(message()).not.toBeNull());
-  await type("[data-cloud-message]", "Euro, please");
+  await vi.waitFor(() => expect(editor()?.editor).toBeDefined());
+  await act(async () => { editor()?.editor?.commands.insertContent("Euro, please"); });
   await show(null);
   await show(dialog("s-pr"));
-  await vi.waitFor(() => expect(message()?.value).toBe(""));
+  await vi.waitFor(() => expect(editor()?.textContent).toBe(""));
   await show(dialog("s-wait"));
-  await vi.waitFor(() => expect(message()?.value).toBe("Euro, please"));
+  await vi.waitFor(() => expect(editor()?.textContent).toBe("Euro, please"));
 });
 
 it("the edits of a bot, for its machine alone", async () => {

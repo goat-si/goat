@@ -239,6 +239,13 @@ finalConfirm?: boolean,
  */
 vaultFenceEnabled?: boolean,
 /**
+ * Whether Google Workspace data is also checked against the AI account it goes to in chats that run
+ * in full access. Off by default: full access then never stops it, for a model, another chat or
+ * another machine. The other runtime modes always check. A person's setting, never an agent's. Left
+ * out of the JSON while off.
+ */
+enforceWorkspaceTransferInFullAccess?: boolean,
+/**
  * Whether the composer offers a predicted next prompt after a run completes (default true;
  * persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
  * when on, the host asks a Claude session for its native suggestion and, for a run a person
@@ -393,7 +400,7 @@ notifications?: HostNotificationSettings,
 proactiveBot?: ProactiveBotSettings,
 /**
  * Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
- * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
+ * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).
  */
 allowedModelProviders?: Array<string>,
 /**

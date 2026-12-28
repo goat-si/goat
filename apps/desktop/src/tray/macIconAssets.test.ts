@@ -1,5 +1,6 @@
 // macOS icon geometry (#4759): the menu bar template and the Dock icon must not read smaller than their neighbours.
 import { it } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
@@ -78,11 +79,28 @@ it('keeps the Windows and Linux tray icons at their own sizes', () => {
   assert.deepEqual([fromDataUrl(assets.normal).width, fromDataUrl(assets.normal2x).width, fromDataUrl(assets.linux).width], [16, 32, 32]);
 });
 
-it('draws the Dock icon glyph large inside the Apple grid tile at every size', () => {
-  const icns = readFileSync(new URL('../../../../assets/goat2/goat2.icns', import.meta.url));
+const repoFile = (path: string) => readFileSync(new URL('../../../../' + path, import.meta.url));
+
+/** The 16 and 32 px .icns entries: alpha, red, green and blue, each run-length coded. */
+function decodeArgb(body: Buffer, size: number): Rgba {
+  assert.equal(body.subarray(0, 4).toString('latin1'), 'ARGB');
+  const pixels = new Uint8Array(size * size * 4);
+  let offset = 4;
+  for (const channel of [3, 0, 1, 2]) {
+    for (let pixel = 0; pixel < size * size;) {
+      const code = byteAt(body, offset++);
+      const run = code < 128 ? code + 1 : code - 125;
+      for (let k = 0; k < run; k++) pixels[pixel++ * 4 + channel] = byteAt(body, code < 128 ? offset + k : offset);
+      offset += code < 128 ? run : 1;
+    }
+  }
+  return { width: size, height: size, pixels };
+}
+
+/** The images of an .icns, after checking its container and that every iconutil representation is there. */
+function icnsImages(icns: Buffer): Map<string, Rgba> {
   assert.equal(icns.subarray(0, 4).toString('latin1'), 'icns');
   assert.equal(icns.readUInt32BE(4), icns.length, 'icns header length');
-  const types = new Set<string>();
   const images = new Map<string, Rgba>();
   for (let offset = 8; offset < icns.length;) {
     assert.ok(offset + 8 <= icns.length, 'truncated icns chunk header at byte ' + offset);
@@ -90,15 +108,18 @@ it('draws the Dock icon glyph large inside the Apple grid tile at every size', (
     const length = icns.readUInt32BE(offset + 4);
     assert.ok(length >= 8 && offset + length <= icns.length, 'bad icns chunk length ' + length + ' for ' + type);
     const body = icns.subarray(offset + 8, offset + length);
-    types.add(type);
     if (body.subarray(1, 4).toString('latin1') === 'PNG') images.set(type, decodePng(body));
+    else if (type === 'ic04' || type === 'ic05') images.set(type, decodeArgb(body, type === 'ic04' ? 16 : 32));
     offset += length;
   }
   // Every iconutil representation is present: 16 and 32 px as ARGB (ic04, ic05), the rest as PNG.
-  for (const type of ['ic04', 'ic05']) assert.ok(types.has(type), 'goat2.icns has no ' + type + ' representation');
   const sizes = Object.fromEntries([...images].map(([type, image]) => [type, image.width] as const).sort());
-  assert.deepEqual(sizes, { ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 });
-  for (const [type, image] of images) {
+  assert.deepEqual(sizes, { ic04: 16, ic05: 32, ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 });
+  return images;
+}
+
+it('draws the Dock icon glyph large inside the Apple grid tile at every size', () => {
+  for (const [type, image] of icnsImages(repoFile('assets/goat2/goat2.icns'))) {
     // The tile stays on Apple's macOS grid: 824 px with 100 px margins on the 1024 canvas, scaled (+-1 px).
     const tile = bbox(image, (_r, _g, _b, a) => a > 128);
     const expected = (image.width * 824) / 1024;
@@ -110,4 +131,54 @@ it('draws the Dock icon glyph large inside the Apple grid tile at every size', (
     assert.ok(glyph.height >= 0.66 * tile.height, type + ' glyph is ' + glyph.height + ' of ' + tile.height + ' px tall');
     assert.ok(Math.abs(glyph.left + glyph.width / 2 - image.width / 2) <= Math.max(1, image.width / 256), type + ' glyph is centred');
   }
+});
+
+/** The frames of an .ico whose images are all PNG. */
+function icoImages(ico: Buffer): Map<string, Rgba> {
+  return new Map(Array.from({ length: ico.readUInt16LE(4) }, (_, index) => {
+    const entry = 6 + 16 * index;
+    const start = ico.readUInt32LE(entry + 12);
+    const image = decodePng(ico.subarray(start, start + ico.readUInt32LE(entry + 8)));
+    return ['ico ' + image.width, image] as const;
+  }));
+}
+
+/** Head coverage of a pixel (0 tile, 1 head) from its red channel. */
+const coverage = (red: number, tile: number, head: number) => Math.min(1, Math.max(0, (red - tile) / (head - tile)));
+
+it('gives Nightly the Stable silhouette on its own tile colour', () => {
+  const icons = (dir: string) => new Map([
+    ...icnsImages(repoFile(dir + 'goat2.icns')),
+    ...icoImages(repoFile(dir + 'goat2-windows.ico')),
+    ['png 512', decodePng(repoFile(dir + 'goat2-512.png'))] as const,
+  ]);
+  const stable = icons('assets/goat2/');
+  const nightly = icons('assets/goat2/nightly/');
+  assert.equal(stable.size, 18);
+  assert.deepEqual([...nightly.keys()].sort(), [...stable.keys()].sort());
+  for (const [type, before] of stable) {
+    const after = nightly.get(type);
+    assert.ok(after, 'nightly has no ' + type);
+    for (let i = 0; i < before.pixels.length; i += 4) {
+      const alpha = byteAt(before.pixels, i + 3);
+      assert.equal(byteAt(after.pixels, i + 3), alpha, type + ' transparency at byte ' + i);
+      if (alpha === 0) continue;
+      // Weighted by alpha: the colour of a nearly transparent pixel is coarse and does not show.
+      const drift = (alpha / 255) * Math.abs(coverage(byteAt(after.pixels, i), 0x4c, 0xf4) - coverage(byteAt(before.pixels, i), 0x18, 0xf4));
+      assert.ok(drift < 0.02, type + ' edge moved at byte ' + i);
+      const color = (image: Rgba) => Buffer.from(image.pixels.subarray(i, i + 3)).toString('hex');
+      if (alpha === 255 && color(before) === '18181b') assert.equal(color(after), '4c35b5', type + ' tile at byte ' + i);
+    }
+  }
+});
+
+it('packages the Nightly icon for Nightly only', () => {
+  const script = repoFile('scripts/build-dev-app.sh').toString('utf8');
+  const start = script.indexOf('ICON_DIR=');
+  const identity = script.slice(start, script.indexOf('\nesac\n', start) + 6);
+  const iconDir = (channel: string) =>
+    execFileSync('bash', ['--norc', '-euc', identity + 'printf %s "$ICON_DIR"'], { env: { CHANNEL: channel, SIGN_IDENTITY_ARG: '' }, encoding: 'utf8' });
+  assert.deepEqual(['dev', 'nightly', 'stable'].map(iconDir), ['assets/goat2', 'assets/goat2/nightly', 'assets/goat2']);
+  assert.match(script, /^cp "\$ICON_DIR\/goat2\.icns" "\$RES\/goat2\.icns"$/mu);
+  assert.match(script, /^cp "\$ICON_DIR\/goat2-512\.png" "\$APP_STAGE\/icon\.png"$/mu);
 });

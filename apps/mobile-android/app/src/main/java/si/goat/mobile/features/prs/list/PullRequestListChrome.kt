@@ -3,8 +3,6 @@ package si.goat.mobile.features.prs.list
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
@@ -38,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -166,8 +165,7 @@ internal fun PullRequestListPaginationFooter(
 }
 
 internal fun copyPullRequestUrl(context: Context, url: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText("Pull request link", url))
+    context.copyText("Pull request link", url)
 }
 
 internal fun sharePullRequestUrl(context: Context, url: String, title: String) {

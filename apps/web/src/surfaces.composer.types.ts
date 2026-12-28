@@ -488,6 +488,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly interactionModeEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: "default" | "plan") => void) | undefined;
   readonly suspended?: boolean;
+  readonly modelCommandOnly?: boolean;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly onOpenModelPicker?: () => void;
   readonly onForkThread?: () => void;

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.threads.detail.ThreadAutoReviewDecision
 
 internal enum class FeedPlanStepStatus { PENDING, RUNNING, COMPLETED }
 
@@ -31,17 +32,32 @@ internal data class FeedPreparationFailure(val runId: String?, val canRetry: Boo
 internal enum class FeedRunEnd { FAILED, INTERRUPTED, UNKNOWN }
 
 /** What a provider's own subagent was asked and answered. Its steps come with `get_turn_item`. */
-internal data class FeedSubagentFacts(val itemId: String, val runId: String?, val prompt: String, val result: String)
+internal data class FeedSubagentFacts(
+    val itemId: String,
+    val runId: String?,
+    val prompt: String,
+    val result: String,
+)
 
 /** What a turn item says beyond the fields every feed row has. */
 internal data class FeedRowFacts(
     val itemId: String,
     val toolLabel: String? = null,
     val planSteps: List<FeedPlanStep> = emptyList(),
+    val planExplanation: String? = null,
+    val autoReview: ThreadAutoReviewDecision? = null,
     val innerCalls: FeedInnerCalls? = null,
     val preparation: FeedPreparationFailure? = null,
     val runEnd: FeedRunEnd? = null,
     val isRetrying: Boolean = false,
+    /** Set on the input of a turn that the end of background work started. */
+    val wake: ThreadWakeTrigger? = null,
+)
+
+private data class SequencedPlanFacts(
+    val seq: Long?,
+    val steps: List<FeedPlanStep>,
+    val explanation: String?,
 )
 
 /** The facts of the items in memory, newest kept, beside [TurnItemRichMetadataStore]. */
@@ -52,21 +68,52 @@ internal object FeedRowFactsStore {
     private val _revisionFlow = MutableStateFlow(0L)
     val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
     private val byItemId = LinkedHashMap<String, FeedRowFacts>()
+    private val planByItemId = LinkedHashMap<String, SequencedPlanFacts>()
+    private val autoReviewByItemId = LinkedHashMap<String, ThreadAutoReviewDecision>()
     private val subagentById = LinkedHashMap<String, FeedSubagentFacts>()
 
     fun record(facts: FeedRowFacts) = synchronized(lock) {
-        // Most items say nothing extra, and they take no place.
-        if (facts == FeedRowFacts(facts.itemId)) { if (byItemId.remove(facts.itemId) != null) _revisionFlow.value += 1L } else put(byItemId, facts.itemId, facts)
+        // Most items say nothing extra, and they take no place; replacing with empty clears prior state (e.g., retry recovery).
+        if (facts == FeedRowFacts(facts.itemId)) {
+            if (byItemId.remove(facts.itemId) != null) _revisionFlow.value += 1L
+        } else {
+            put(byItemId, facts.itemId, facts)
+        }
+    }
+
+    fun recordAutoReview(itemId: String, decision: ThreadAutoReviewDecision) = synchronized(lock) {
+        put(autoReviewByItemId, itemId, decision)
+    }
+
+    fun recordPlanSteps(itemId: String, steps: List<FeedPlanStep>, explanation: String?, seq: Long?) = synchronized(lock) {
+        if (steps.isEmpty()) return@synchronized
+        val prev = planByItemId[itemId]
+        if (prev != null && prev.seq != null && seq != null && seq < prev.seq) return@synchronized
+        put(planByItemId, itemId, SequencedPlanFacts(seq = seq ?: prev?.seq, steps = steps, explanation = explanation ?: prev?.explanation))
     }
 
     fun recordSubagent(subagentId: String, facts: FeedSubagentFacts) = synchronized(lock) { put(subagentById, subagentId, facts) }
 
-    fun of(rowId: String): FeedRowFacts? = synchronized(lock) { byItemId[rowId] ?: byItemId[itemIdOf(rowId)] }
+    fun of(rowId: String): FeedRowFacts? = synchronized(lock) {
+        val canonical = itemIdOf(rowId)
+        val base = byItemId[rowId] ?: byItemId[canonical]
+        val plan = planByItemId[rowId] ?: planByItemId[canonical]
+        val autoReview = autoReviewByItemId[rowId] ?: autoReviewByItemId[canonical]
+        if (base == null && plan == null && autoReview == null) return@synchronized null
+        val resolved = base ?: FeedRowFacts(canonical)
+        resolved.copy(
+            planSteps = if (plan != null) plan.steps else resolved.planSteps,
+            planExplanation = plan?.explanation ?: resolved.planExplanation,
+            autoReview = autoReview ?: resolved.autoReview,
+        )
+    }
 
     fun subagent(subagentId: String): FeedSubagentFacts? = synchronized(lock) { subagentById[subagentId] }
 
     fun clearForTests() = synchronized(lock) {
         byItemId.clear()
+        planByItemId.clear()
+        autoReviewByItemId.clear()
         subagentById.clear()
         _revisionFlow.value += 1L
     }

@@ -24,6 +24,7 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+mod control_plane;
 mod secret_fetch;
 #[cfg(unix)]
 mod vault_fence_sessions;
@@ -2173,6 +2174,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "enableAgentBrowserAccess",
         "showAgentCursor",
         "vaultFenceEnabled",
+        "enforceWorkspaceTransferInFullAccess",
         "browserCaptureRedaction",
         "cursorNameLabel",
         "cursorWindowBorder",
@@ -2246,7 +2248,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + vaultFenceEnabled (SV-6B, person only).
     // + browserCaptureRedaction (person only).
     // + the four limits of project servers (person only).
-    assert_eq!(descriptors.len(), 77);
+    // + enforceWorkspaceTransferInFullAccess (person only).
+    assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2290,6 +2293,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         // Left out of the JSON while false (their default).
         keep_awake_display: true,
         vault_fence_enabled: true,
+        enforce_workspace_transfer_in_full_access: true,
         artifact_storage_limit_gib: 20,
         project_server_idle_minutes: 45,
         project_server_max_per_project: 2,
@@ -2356,7 +2360,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // publicWebhookBaseUrl (#6402) made 48, automaticUpdateWindow (#7237) 49 and artifactStorageLimitGiB 50.
     // vaultFenceEnabled (SV-6B) made 51.
     // browserCaptureRedaction made 52, the four limits of project servers 56.
-    assert_eq!(person_count, 56);
+    // enforceWorkspaceTransferInFullAccess made 57.
+    assert_eq!(person_count, 57);
 }
 
 #[test]
@@ -2453,6 +2458,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
     patch.insert("vaultFenceEnabled".to_owned(), json!(true));
+    patch.insert(
+        "enforceWorkspaceTransferInFullAccess".to_owned(),
+        json!(true),
+    );
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2512,6 +2521,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             enable_computer_screen_capture,
             final_confirm: _,
             vault_fence_enabled,
+            enforce_workspace_transfer_in_full_access,
             default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2628,6 +2638,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
             assert_eq!(vault_fence_enabled, Some(true));
+            assert_eq!(enforce_workspace_transfer_in_full_access, Some(true));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
@@ -2686,6 +2697,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("cursorNameLabel", json!(secret_payload)),
         ("browserCaptureRedaction", json!(secret_payload)),
         ("vaultFenceEnabled", json!(secret_payload)),
+        (
+            "enforceWorkspaceTransferInFullAccess",
+            json!(secret_payload),
+        ),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
         ("memoryDreamEnabled", json!(secret_payload)),

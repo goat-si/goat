@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.agentapprovals.SettingsAgentApprovalsScreen
 import si.goat.mobile.features.settings.archive.SettingsArchiveScreen
 import si.goat.mobile.features.settings.projectoverview.SettingsProjectOverviewScreen
 import si.goat.mobile.features.settings.SettingsRoute
@@ -40,6 +41,7 @@ internal fun isCustomAutomationOrProjectRoute(route: SettingsRoute): Boolean = w
     SettingsRoute.GOAT_BOT,
     SettingsRoute.CHANNELS,
     SettingsRoute.CONNECTORS,
+    SettingsRoute.AGENT_APPROVALS,
     SettingsRoute.ARCHIVED_THREADS,
     SettingsRoute.PROJECT_OVERVIEW,
     -> true
@@ -52,12 +54,14 @@ internal fun SettingsAutomationOrProjectBody(
     viewModel: SettingsSuiteViewModel,
     state: SettingsSuiteUiState,
     actions: SettingsActions,
+    waitingCount: Int = 0,
 ) {
     val snapshot = state.snapshotFor(route) ?: return
     when (route) {
         SettingsRoute.GOAT_BOT -> SettingsGoatBotScreen(snapshot, state, viewModel)
         SettingsRoute.CHANNELS -> SettingsChannelsScreen(snapshot, state, viewModel)
         SettingsRoute.CONNECTORS -> SettingsConnectorsScreen(snapshot, state, viewModel, actions)
+        SettingsRoute.AGENT_APPROVALS -> SettingsAgentApprovalsScreen(snapshot, state, viewModel, actions, waitingCount = waitingCount)
         SettingsRoute.ARCHIVED_THREADS -> SettingsArchiveScreen(snapshot, state, viewModel)
         SettingsRoute.PROJECT_OVERVIEW -> SettingsProjectOverviewScreen(snapshot, state, viewModel)
         else -> Unit

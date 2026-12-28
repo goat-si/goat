@@ -153,7 +153,7 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
             .modifier(ChatKeyboardDismissModifier(scope: .anyInput) {
                 ChatComposerActivity(focusRequest: UInt64(viewModel.composerFocusRequestRevision), draft: viewModel.composerText)
             })
-            .onScrollGeometryChange(for: Bool.self) { geometry in
+            .onScrollGeometryChange(for: Bool.self) { @Sendable geometry in
                 ChatFeedEnd.isPastEnd(
                     offsetY: geometry.contentOffset.y, contentHeight: geometry.contentSize.height,
                     containerHeight: geometry.containerSize.height,

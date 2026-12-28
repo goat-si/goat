@@ -141,6 +141,17 @@ struct ComposerModelStageView: View {
             if let account = state.headerAccount {
                 ComposerAccountMenu(account: account, siblings: state.siblings(of: account)) { state.switchAccount(to: $0) }
             }
+            if state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let activeSource = state.activeProviderSource,
+               !state.activeProviderSources.isEmpty {
+                ComposerProviderSourceMenu(
+                    providerName: state.account(for: state.activeTab)?.name ?? "",
+                    active: activeSource,
+                    sources: state.activeProviderSources
+                ) { source in
+                    state.selectProviderSource(source)
+                }
+            }
             searchLine
             if rows.isEmpty {
                 Text(state.emptyStateText(locale: copyLocale))
@@ -241,6 +252,7 @@ struct ComposerModelStageView: View {
         let selected = state.isSelected(model)
         let favorite = isFavorite(model)
         let hidden = state.isHidden(model)
+        let unavailable = model.isUnavailable || state.isSourceUnavailable(model)
         let inert = state.isInert(model)
         let account = state.rowAccount(for: model)
         return HStack(spacing: 0) {
@@ -277,7 +289,7 @@ struct ComposerModelStageView: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.iconMuted.color)
                             }
-                            if model.isUnavailable {
+                            if unavailable {
                                 Text(ComposerPickerL10n.unavailableTag(copyLocale))
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.foregroundMuted.color)
@@ -306,7 +318,7 @@ struct ComposerModelStageView: View {
                     state.isDefaultModel(model) ? ComposerPickerL10n.defaultTag(copyLocale) : nil,
                     model.isLegacy ? ComposerPickerL10n.legacyTag(copyLocale) : nil,
                     hidden ? ComposerPickerL10n.hiddenTag(copyLocale) : nil,
-                    model.isUnavailable ? ComposerPickerL10n.unavailableTag(copyLocale) : nil,
+                    unavailable ? ComposerPickerL10n.unavailableTag(copyLocale) : nil,
                 ]
                 .compactMap { $0 }
                 .joined(separator: ", ")

@@ -16,6 +16,7 @@ import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.features.secrets.ComposerSecretScanner
 
 /** What is wrong with a response. [wire] is its name on the server and in the iOS app. */
@@ -76,7 +77,7 @@ internal data class AiOutputReport(
             note = reportNote(details),
             provider = provider.orEmpty(),
             appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-            locale = resources.configuration.locales[0].stripExtensions().toLanguageTag(),
+            locale = resources.configuration.firstLocale.stripExtensions().toLanguageTag(),
             clientReportId = id,
         )
     }

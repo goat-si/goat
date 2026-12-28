@@ -9,7 +9,10 @@ mod store;
 mod tests;
 
 pub use classify::{Classification, GeminiKeyUse, TransferSubject, classify};
-pub use history::{KnownServers, connectors_in_line, unchecked_connectors_in_item};
+pub use history::{
+    KnownServers, ThreadsRead, connectors_in_line, threads_read_by_item,
+    unchecked_connectors_in_item,
+};
 pub use servers::{
     WORKSPACE_CONNECTORS, workspace_connectors_of, workspace_connectors_of_config,
     workspace_connectors_of_input,

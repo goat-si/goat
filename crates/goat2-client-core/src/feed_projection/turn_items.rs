@@ -1,6 +1,7 @@
 //! Exhaustive 21-variant `TurnItemBody` projection + `DynamicTool.outputMeta` extraction (`P0-09`, `P1-10`).
 
 use super::FeedProjectionError;
+use super::approval_options::{project_thread_approval_options, supports_accept_always};
 use super::requests::{
     ProjectedApprovalOption, ProjectedProviderRequestKind, ProjectedQuestion,
     parse_approval_options, parse_questions,
@@ -8,7 +9,109 @@ use super::requests::{
 use crate::indexes::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// Provider-reported auto-review decision for display only (`goat2_contracts::AutoReviewDecision`).
+/// Never grants permission to execute a tool; unknown values deserialize as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectedAutoReviewDecision {
+    Approved,
+    Escalated,
+    Denied,
+}
+
+/// Normalized status of one step in a `todo_list` turn item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectedPlanStepStatus {
+    Pending,
+    Running,
+    Completed,
+}
+
+/// One persisted checklist step inside `ProjectedTurnItem::TodoList`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedPlanStep {
+    pub id: String,
+    pub text: String,
+    pub status: ProjectedPlanStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// Extracts `item.nativeItemRef.autoReview` (`"approved" | "escalated" | "denied"` only).
+pub(crate) fn parse_auto_review_decision(
+    item: &serde_json::Map<String, Value>,
+) -> Option<ProjectedAutoReviewDecision> {
+    let raw = item
+        .get("nativeItemRef")
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("autoReview"))
+        .and_then(Value::as_str)?;
+    match js_trim(raw) {
+        "approved" => Some(ProjectedAutoReviewDecision::Approved),
+        "escalated" => Some(ProjectedAutoReviewDecision::Escalated),
+        "denied" => Some(ProjectedAutoReviewDecision::Denied),
+        _ => None,
+    }
+}
+
+fn parse_plan_steps(val: Option<&Value>) -> Vec<ProjectedPlanStep> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(arr.len());
+    for (index, raw) in arr.iter().enumerate() {
+        let Some(obj) = raw.as_object() else {
+            continue;
+        };
+        let raw_text = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("step").and_then(Value::as_str))
+            .unwrap_or_default();
+        let text = js_trim(raw_text);
+        if text.is_empty() {
+            continue;
+        }
+        let base_id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{text}:{index}"));
+        let count = seen.entry(base_id.clone()).or_insert(0);
+        let id = if *count == 0 {
+            base_id
+        } else {
+            format!("{base_id}:{}", *count)
+        };
+        *count += 1;
+        let status_raw = obj
+            .get("status")
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let status = match status_raw.as_str() {
+            "completed" | "done" => ProjectedPlanStepStatus::Completed,
+            "running" | "in_progress" | "inprogress" => ProjectedPlanStepStatus::Running,
+            _ => ProjectedPlanStepStatus::Pending,
+        };
+        let duration_ms = obj.get("durationMs").and_then(Value::as_u64);
+        out.push(ProjectedPlanStep {
+            id,
+            text: text.to_owned(),
+            status,
+            duration_ms,
+        });
+    }
+    out
+}
 
 /// Normalized author role for chat/feed items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +237,8 @@ pub enum ProjectedTurnItem {
         step_count: u32,
         completed_count: u32,
         explanation: Option<String>,
+        #[serde(default)]
+        steps: Vec<ProjectedPlanStep>,
     },
     UserInputRequest {
         request_id: String,
@@ -496,20 +601,17 @@ pub(crate) fn project_turn_item(
             streaming: o.get("streaming").and_then(Value::as_bool).unwrap_or(false),
         },
         "todo_list" => {
-            let steps = o.get("steps").and_then(Value::as_array);
+            let steps = parse_plan_steps(o.get("steps"));
+            let completed_count = steps
+                .iter()
+                .filter(|st| st.status == ProjectedPlanStepStatus::Completed)
+                .count() as u32;
             ProjectedTurnItem::TodoList {
                 plan_id: req_str_or_empty(o, "planId"),
-                step_count: steps.map(|s| s.len() as u32).unwrap_or(0),
-                completed_count: steps
-                    .map(|s| {
-                        s.iter()
-                            .filter(|st| {
-                                st.get("status").and_then(Value::as_str) == Some("completed")
-                            })
-                            .count() as u32
-                    })
-                    .unwrap_or(0),
+                step_count: steps.len() as u32,
+                completed_count,
                 explanation: opt_str(o, "explanation"),
+                steps,
             }
         }
         "user_input_request" => ProjectedTurnItem::UserInputRequest {
@@ -526,12 +628,13 @@ pub(crate) fn project_turn_item(
                     .and_then(Value::as_str)
                     .unwrap_or("unknown"),
             );
-            let options = parse_approval_options(o.get("options"));
+            let raw_options = parse_approval_options(o.get("options"));
+            let options = project_thread_approval_options(&raw_options, false);
             ProjectedTurnItem::ApprovalRequest {
                 request_id: req_str_or_empty(o, "requestId"),
                 approvable: rk.is_approvable(),
                 request_kind: rk,
-                supports_accept_always: options.iter().any(|opt| opt.decision == "acceptAlways"),
+                supports_accept_always: supports_accept_always(&options, false),
                 prompt: opt_str(o, "prompt"),
                 reason: opt_str(o, "reason"),
                 options,

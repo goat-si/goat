@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.components.GoatProviderInstanceBadgeGlyph
 import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.hairline
@@ -343,11 +343,14 @@ private fun ProviderAccountCardRow(
     val emailRevealed = key in authState.revealedEmailKeys
     val signedIn = provider.isSignedIn
     val active = flow.isActive
+    val isAsideSetupCopyState = provider.driver == "aside" && !active && !signedIn &&
+        (!provider.canAuthenticate || provider.authStatus.equals("unauthenticated", ignoreCase = true) || provider.authStatus.equals("unknown", ignoreCase = true))
     val needsExternalSetup = !active && !signedIn && (!provider.canAuthenticate || (provider.driver == "acpRegistry" && flow.methods?.isEmpty() == true))
     val statusText = when {
         active || flow.phase == ProviderAuthPhase.FAILED || flow.phase == ProviderAuthPhase.CANCELLED ->
             flow.message?.takeIf { it.isNotBlank() } ?: flow.phase.wire.replaceFirstChar { it.uppercaseChar() }
         signedIn -> "Signed in"
+        isAsideSetupCopyState -> "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings."
         !provider.installed -> "Not installed on $environmentLabel"
         needsExternalSetup -> "Follow the provider's docs to finish setup."
         else -> "Not signed in"
@@ -378,6 +381,13 @@ private fun ProviderAccountCardRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (flow.phase == ProviderAuthPhase.FAILED) colors.danger else colors.foregroundMuted,
                 )
+                if (isAsideSetupCopyState && !provider.message.isNullOrBlank()) {
+                    Text(
+                        text = provider.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                }
             }
             if (canManage && !active && provider.isAccountEditable) {
                 AccountActionButton("Edit", provider.displayName, colors.foregroundMuted, enabled = !busy) {
@@ -517,7 +527,7 @@ private fun ProviderInteractionBody(
 
     when (interaction) {
         is ProviderAuthInteraction.DeviceCode -> {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = localizedSettingsText("Enter code ${interaction.userCode} on the sign-in page."),
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -533,7 +543,7 @@ private fun ProviderInteractionBody(
                 border = BorderStroke(0.5.dp, colors.hairline),
                 modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
             ) {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = cleanOutput,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

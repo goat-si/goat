@@ -22,6 +22,7 @@
   "thread.cancel": "Cancel",
   "thread.cancelEditing": "Cancel editing",
   "thread.clearSessionFailed": "Could not clear the session.",
+  "thread.cloudComposerPlaceholder": "Describe a task for the cloud agent",
   "thread.composerAria": "Message",
   "thread.composerPlaceholder": "Ask anything. @ files, $ skills, / commands",
   "thread.confirm.archive": "Archive thread \"{title}\"?",

@@ -626,6 +626,7 @@ impl CuaAppEngine {
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
             self.live_control_state.revoke_all();
+            self.self_ui_leases.revoke_all();
             self.live_frames_signal.bump();
         }
         for (thread, revoked) in self.desk.take_revocations() {

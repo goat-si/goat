@@ -2,11 +2,10 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import si.goat.mobile.R
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -91,7 +90,7 @@ internal val LocalOpenPeerBot = compositionLocalOf<((bot: CrossThreadBot) -> Uni
 
 @Composable
 internal fun GoatBotPeerMessageRow(entry: GoatBotEntry.PeerMessage, isFound: Boolean = false) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val open = LocalOpenPeerBot.current
     val files = entry.updates.sumOf { it.attachments.size }
     CrossThreadRow(
@@ -108,7 +107,7 @@ internal fun GoatBotPeerMessageRow(entry: GoatBotEntry.PeerMessage, isFound: Boo
     ) {
         for (update in entry.updates) {
             if (update.text.isNotBlank()) {
-                MarkdownMessageBody(update.text, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, inCardContainer = true)
+                MarkdownMessageBody(update.text, onCopyCode = { clipboard.copy(it) }, inCardContainer = true)
             }
             if (update.attachments.isNotEmpty()) ThreadAttachmentStrip(update.attachments)
         }

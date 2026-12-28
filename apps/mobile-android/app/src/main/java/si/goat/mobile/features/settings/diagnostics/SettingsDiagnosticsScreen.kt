@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Check
@@ -41,10 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +50,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -92,7 +91,7 @@ fun SettingsDiagnosticsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(viewModel) { viewModel.load() }
 
@@ -171,7 +170,7 @@ fun SettingsDiagnosticsScreen(
                     } else {
                         state.streamLines.forEachIndexed { index, line ->
                             if (index > 0) HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
-                            SelectionContainer {
+                            GoatSelectionContainer {
                                 Text(
                                     text = line,
                                     style = GoatTokens.MonoStyle,
@@ -197,7 +196,7 @@ fun SettingsDiagnosticsScreen(
                         enabled = state.canCopyCrashReport,
                         onClick = {
                             if (viewModel.copyCrashReport { text ->
-                                runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess
+                                clipboard.copy(text)
                             }) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -210,7 +209,7 @@ fun SettingsDiagnosticsScreen(
                             enabled = state.canCopyStreamReport,
                             onClick = {
                                 if (viewModel.copyStreamReport { text ->
-                                    runCatching { clipboard.setText(AnnotatedString(text)) }.isSuccess
+                                    clipboard.copy(text)
                                 }) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
@@ -322,7 +321,7 @@ private fun CrashRecordRow(record: SettingsCrashRecord) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
         )
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = if (record.description in CRASH_KIND_LABELS) localizedSettingsText(record.description) else record.description,
                 style = MaterialTheme.typography.bodyLarge,
@@ -330,7 +329,7 @@ private fun CrashRecordRow(record: SettingsCrashRecord) {
             )
         }
         if (record.frames.isNotEmpty()) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = record.frames.take(4).joinToString("\n"),
                     style = GoatTokens.MonoStyle,

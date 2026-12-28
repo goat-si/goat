@@ -235,7 +235,7 @@ impl McpServerStore {
                 continue;
             }
             let via_gateway = transport_kind == McpTransportKind::Http && gateway.contains(name);
-            if !supported.contains(&transport_kind) && !via_gateway {
+            if supported.is_empty() || (!supported.contains(&transport_kind) && !via_gateway) {
                 skipped.push(SkippedExternalMcpServer {
                     name: name.clone(),
                     reason: SkipReason::UnsupportedTransport,

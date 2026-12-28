@@ -1,5 +1,6 @@
 //! The console that turns on at the first read, against a real browser.
 
+use super::{LogBuffer, MAX_STORED_TEXT_BYTES};
 use crate::direct_cdp::test_support::*;
 use serde_json::{Value, json};
 
@@ -578,4 +579,23 @@ async fn lines_older_than_the_history_are_withheld_and_counted() {
     // What it logs from now on is shown.
     assert!(eventually(|| async { texts(&logs(&port, &tab).await) == ["later"] }).await);
     port.shutdown().await;
+}
+
+/// The ring keeps 16 KiB of an entry's text, and not the memory of the line it was cut from.
+#[test]
+fn a_long_line_leaves_no_memory_behind_in_the_ring() {
+    let mut buffer = LogBuffer::default();
+    let long = "x".repeat(2 * MAX_STORED_TEXT_BYTES);
+    let args = json!([{"type": "string", "value": long}, {"type": "string", "value": long}]);
+    buffer.record(
+        "Runtime.consoleAPICalled",
+        &json!({"type": "log", "args": args}),
+    );
+    let text = &buffer.entries[0].text;
+    assert_eq!(text.len(), MAX_STORED_TEXT_BYTES);
+    assert!(
+        text.capacity() < 2 * MAX_STORED_TEXT_BYTES,
+        "{}",
+        text.capacity()
+    );
 }

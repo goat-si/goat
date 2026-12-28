@@ -215,6 +215,7 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(tid, _, _), _| tid != thread);
         self.live_control_state.revoke_thread(thread);
+        self.self_ui_leases.revoke_thread(thread);
         if removed_target || removed_approved || removed_denied || removed_person {
             self.live_frames_signal.bump();
         }

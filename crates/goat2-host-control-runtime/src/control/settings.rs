@@ -49,7 +49,7 @@ pub async fn read(
                 .filter(|k| seen.insert(k.clone()))
                 .collect()
         }
-        None => ALL_KNOWN_KEYS.iter().map(|k| (*k).to_owned()).collect(),
+        None => known_setting_keys().map(str::to_owned).collect(),
     };
 
     let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {

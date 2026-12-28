@@ -94,10 +94,16 @@ export {
 export {
   PROVIDER_REASONING_OPTION_IDS,
   formatContextWindowTokens,
+  isCloudProviderEntry,
   isProviderReadyForSelection,
+  knownProviderDisplayLabel,
   resolveCatalogFreshness,
   resolveProviderLoginState,
   summarizeModelCapabilities,
+  supportsAdditionalWorkspaceFolders,
+  supportsAutoCompactWindow,
+  supportsProviderFork,
+  supportsProviderPlanMode,
   type ModelCapabilitySummary,
 } from "../providerManifest.ts";
 export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";

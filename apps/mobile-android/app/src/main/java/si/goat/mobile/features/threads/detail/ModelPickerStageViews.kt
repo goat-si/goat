@@ -70,6 +70,7 @@ import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerProviderModelSource
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.providerTabKey
 
@@ -86,6 +87,7 @@ internal fun PickerModelStage(
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
     onSelectAccount: (ComposerModelOption) -> Unit,
+    onSelectProviderSource: (String, ComposerProviderModelSource) -> Unit = { _, _ -> },
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit,
@@ -106,10 +108,12 @@ internal fun PickerModelStage(
     val tabs = ModelPickerState.dockTabs(models)
     val activeTab = picker.activeTab(models)
     val activeAccount = (activeTab as? ModelPickerProviderTab.Provider)?.let { picker.activeAccount(models, it.key) }
+    val activeProviderSources = picker.activeProviderSources(models)
+    val activeProviderSource = picker.activeProviderSource(models)
     val visibleModels = picker.visibleModels(models)
     val steps = ModelPickerState.effortSteps(activeModel)
     val listState = rememberLazyListState()
-    LaunchedEffect(activeTab, activeAccount?.providerInstanceKey, picker.draft.modelId, picker.draft.providerInstanceId) {
+    LaunchedEffect(activeTab, activeAccount?.providerInstanceKey, activeProviderSource?.id, picker.draft.modelId, picker.draft.providerInstanceId) {
         val selectedIndex = visibleModels.indexOfFirst { ModelPickerState.rowMarking(it, picker.draft).selectedFill }
         listState.scrollToItem(selectedIndex.coerceAtLeast(0))
     }
@@ -178,6 +182,14 @@ internal fun PickerModelStage(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 activeAccount?.let { ModelPickerAccountMenu(ModelPickerState.tabAccounts(models, it.providerTabKey), it, onSelectAccount) }
+                if (picker.query.isBlank() && activeAccount != null && activeProviderSource != null && activeProviderSources.isNotEmpty()) {
+                    ModelPickerProviderSourceMenu(
+                        providerName = activeAccount.provider,
+                        active = activeProviderSource,
+                        sources = activeProviderSources,
+                        onSelectSource = { source -> onSelectProviderSource(activeAccount.providerInstanceKey, source) },
+                    )
+                }
                 ModelSearchFilterLine(
                     query = picker.query,
                     placeholder = tr(picker.searchPlaceholder(models)),
@@ -218,8 +230,13 @@ internal fun PickerModelStage(
                         }
                     }
                     items(visibleModels, key = { "model:${it.selectionKey}:${it.provider}" }) { option ->
+                        val effectiveOption = if (!option.isUnavailable && picker.isSourceUnavailable(option)) {
+                            option.copy(isUnavailable = true)
+                        } else {
+                            option
+                        }
                         ModelPickerListRow(
-                            option = option,
+                            option = effectiveOption,
                             marking = ModelPickerState.rowMarking(option, picker.draft),
                             showProviderIcon = activeTab == ModelPickerProviderTab.Favorites,
                             isFavorite = picker.isFavorite(option),
@@ -509,6 +526,7 @@ internal fun PickerModelStage(
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
     onSelectAccount: (ComposerModelOption) -> Unit,
+    onSelectProviderSource: (String, ComposerProviderModelSource) -> Unit = { _, _ -> },
     onQueryChange: (String) -> Unit,
     onBack: () -> Unit,
     onChoose: (ComposerModelOption) -> Unit,
@@ -534,6 +552,7 @@ internal fun PickerModelStage(
         picker = picker,
         onSelectTab = onSelectTab,
         onSelectAccount = onSelectAccount,
+        onSelectProviderSource = onSelectProviderSource,
         onQueryChange = onQueryChange,
         onBack = onBack,
         onClose = onBack,

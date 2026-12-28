@@ -1171,4 +1171,5 @@
     <string name="b23_pair_server_unreachable">Не удалось связаться с компьютером для сопряжения. Проверьте, что телефон в сети и GOAT Desktop активен, и повторите попытку.</string>
     <string name="b23_pair_connection_dropped">Соединение прервалось до ответа компьютера. Если сменилась сеть, отсканируйте или вставьте код ещё раз.</string>
     <string name="b23_state_open">Ожидает ответа</string>
+    <string name="b23_prov_aside_uses_cli_or_token">Использует вход через Aside CLI (aside login) или API-токен Remote Control в настройках на компьютере.</string>
 </resources>

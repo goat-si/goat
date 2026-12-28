@@ -74,6 +74,8 @@ export interface UseComposerTriggersInput {
   readonly onInteractionModeChange?: ((mode: "plan" | "default") => void) | undefined;
   /** Suspended while editing a queued message, answering a dock question, or when input is disabled. */
   readonly suspended?: boolean | undefined;
+  /** The draft goes where no file, skill or command of this machine is: only GOAT's own /model is offered. */
+  readonly modelCommandOnly?: boolean | undefined;
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
@@ -139,6 +141,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     interactionModeEnabled,
     onInteractionModeChange,
     suspended = false,
+    modelCommandOnly = false,
     editorRef,
     onOpenModelPicker,
     onForkThread,
@@ -174,7 +177,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable, pinnedSkills } = useComposerTriggerSources({
+  const { items: sourceItems, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable, pinnedSkills } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     pullRequestCwd,
@@ -204,6 +207,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(disabledBuiltInSkillsOverride !== undefined ? { disabledBuiltInSkillsOverride } : {}),
     ...(showSkillsInSlashMenuOverride !== undefined ? { showSkillsInSlashMenuOverride } : {}),
   });
+
+  const items = modelCommandOnly ? sourceItems.filter((item) => item.kind === "slash-command" && item.command === "model") : sourceItems;
 
   const triggerKey = activeTrigger
     ? `${activeTrigger.kind}:${activeTrigger.pmFrom}:${activeTrigger.query}`
@@ -550,12 +555,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       triggerState.resetTrigger(null);
       return;
     }
+    const { trigger } = event;
+    const offered = !modelCommandOnly || (trigger?.kind === "slash-command" && "model".startsWith(trigger.query.toLowerCase())) ? trigger : null;
     if (event.type === "edit") {
-      triggerState.onEdit(event.trigger);
+      triggerState.onEdit(offered);
     } else if (event.type === "caret") {
-      triggerState.onCaretMove(event.trigger);
+      triggerState.onCaretMove(offered);
     } else {
-      triggerState.resetTrigger(event.trigger);
+      triggerState.resetTrigger(offered);
     }
   };
 

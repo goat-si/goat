@@ -5,6 +5,8 @@ import type { AgentSurfacePath } from "./registry.ts";
  * Who may change each server setting through the agent surface: agent (environment.settings_update),
  * path (a dedicated path whose write does more than store the value) or person (with the reason).
  * Classifying a new setting makes it reachable without a new tool (agent-surface.md#settings).
+ * Settings GOAT 2 also has must agree with its control registry (goat2SettingsAccess.json, written by
+ * crates/goat2-contracts/tests/control_registry.rs); settingsAccess.test.ts compares them.
  */
 export type SettingsAccess =
   | { readonly access: "agent" }
@@ -93,7 +95,7 @@ export const SETTINGS_ACCESS = {
   continueThreadsAfterServerUpdate: agent,
   codexTurnsSurviveServerStop: agent,
   codexAppServerIsolation: agent,
-  automaticServerUpdates: agent,
+  automaticServerUpdates: person("A person decides whether this machine updates GOAT on its own."),
   penHubNodes: person("It decides which machines this server reaches; a person decides."),
   enableAgentBrowserAccess: person(GRANTS_AGENTS),
   blockedBrowserHosts: person("It controls which browser hosts agents may use; a person decides."),
@@ -128,6 +130,9 @@ export const SETTINGS_ACCESS = {
     "A person chooses whether agents pause for final confirmation before external actions.",
   ),
   vaultFenceEnabled: person("A person chooses whether agents run behind the Vault fence."),
+  enforceWorkspaceTransferInFullAccess: person(
+    "A person decides whether Google Workspace data is checked before it reaches an AI account in full access.",
+  ),
   promptSuggestions: agent,
   defaultExecutionMachine: person("It decides where the person's new work runs; a person chooses it."),
   projectSettingsOverrides: person(
@@ -185,7 +190,7 @@ export const SETTINGS_ACCESS = {
   removeAgentCreditsOnMerge: agent,
   sourceControlWritingStyle: agent,
   offeredSourceControlProviders: agent,
-  pullRequestWatchPolicy: agent,
+  pullRequestWatchPolicy: person("A person decides how agents react to pull request events."),
   sourceControlWriterModelSelection: agent,
   reviewGuidesEnabled: agent,
   reviewGuideModelSelection: agent,
