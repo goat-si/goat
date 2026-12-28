@@ -1,7 +1,7 @@
 //! The interactive CLI for a session GOAT's SDK or RPC engine owns
 //! ([goat2_engine_api::EngineFactory::terminal_resume]), for the engines whose CLI reopens the
-//! same native session: Pi (`pi --session <file>`) and Muse (`muse resume <uuid>`). Cursor and
-//! OpenCode keep refusing: their CLIs' resume of an SDK-created session could not be checked.
+//! same native session: Pi (`pi --session <file>`) and Muse (`muse resume <uuid>`).
+//! OpenCode keeps refusing: its CLI's resume of an SDK-created session could not be checked.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

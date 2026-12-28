@@ -204,6 +204,7 @@ impl AvailableCommands {
                 short_description: None,
                 user_invocation_only: None,
                 user_invocable: None,
+                ..Default::default()
             })
             .collect();
         (commands, skills)
@@ -640,6 +641,9 @@ fn base_snapshot(
             ServerProviderState::Disabled
         },
         auth,
+        provider_sources: probe
+            .map(|p| p.live.provider_sources.clone())
+            .filter(|s| !s.is_empty()),
         models,
         catalog_freshness: None,
         catalog_fetched_at: None,

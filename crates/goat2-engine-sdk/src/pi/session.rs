@@ -35,6 +35,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 mod engine;
 mod factory;
 mod image_retry;
+mod lifecycle;
 mod omo;
 mod program;
 mod prompt;
@@ -47,6 +48,7 @@ mod turn_control;
 mod dialog_lifecycle_tests;
 
 pub(super) use factory::{base_launch, exit_when_idle};
+use lifecycle::{AskError, EngineState, OwedWork, StateReply, ask_state, read_within};
 pub(super) use omo::{MODEL_SCOPE, capabilities, model_scope_missing};
 use program::SpawnedProgram;
 use prompt::*;
@@ -56,6 +58,8 @@ use state_lock::{SessionFlags, StateGuard, StateLock};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The wait for a state answer before an unanswered prompt ends the engine.
+const ACK_READ: Duration = Duration::from_secs(10);
 const PROBE_RETRY_DELAY: Duration = Duration::from_millis(100);
 const PROBE_ATTEMPTS: u8 = 3;
 static CUSTOM_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -396,15 +400,17 @@ struct Shared {
     deferred_failure: Option<String>,
     abort_pending: bool,
     abort_generation: u64,
-    barriers: HashMap<String, oneshot::Sender<bool>>,
+    barriers: HashMap<String, oneshot::Sender<StateReply>>,
     /// GOAT's extension reports its approval gate running in this session.
     goat_gate: bool,
     /// Tool calls whose native prompt was approved, until GOAT's own gate asks about them.
     approved_calls: HashSet<String>,
     /// Denied prompts whose reply is still to come; it settles the prompts the denial refused.
     denied: HashSet<String>,
-    /// The engine lists work that runs past its turn (its latest background_set).
-    background_items: bool,
+    /// How much work the engine lists that runs past its turn (its latest background_set).
+    background_items: u64,
+    /// What the engine last said its session still waits for.
+    owed: OwedWork,
     flags: SessionFlags,
     translator: Translator,
 }
@@ -455,6 +461,9 @@ impl Shared {
         self.custom.clear();
         self.barriers.clear();
         self.turn = None;
+        for event in self.translator.end_omo_work() {
+            let _ = tx.send(event);
+        }
         let _ = tx.send(EngineEvent::Exited {
             reason: reason.into(),
         });
@@ -533,6 +542,10 @@ struct PiSession {
     flags: SessionFlags,
     /// Set by a forced stop: an ordinary one under way lets go of the process.
     forced: tokio::sync::watch::Sender<bool>,
+    /// Idle checks in a row that got no answer ([PiSession::needed_now]).
+    unanswered_reads: AtomicU64,
+    /// [PiSession::dropped_work] was answered.
+    told_dropped_work: std::sync::atomic::AtomicBool,
     program: SpawnedProgram,
     redaction: crate::event_redaction::EngineRedaction,
     events: mpsc::UnboundedSender<EngineEvent>,

@@ -1,6 +1,15 @@
 //! Agent-to-client requests: terminals, client execution and permission prompts.
 
+use super::held_requests::{Filed, HeldRequest};
 use super::*;
+use crate::computer_use::{self, ComputerUseArbitration};
+
+impl State {
+    pub(super) fn in_plan_mode(&self) -> bool {
+        is_plan_session_mode(self.modes.as_ref(), &self.config_options)
+            || self.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan)
+    }
+}
 
 impl Shared {
     pub(super) fn on_request(
@@ -199,6 +208,8 @@ impl Shared {
                 ),
             },
         }
+        self.answer_repeated_requests();
+        self.journal_requests();
         self.rearm_idle_settlement();
         self.rearm_transcript_settlement();
     }
@@ -319,7 +330,16 @@ impl Shared {
         policy
     }
 
+    /// What to do with an agent's own computer use now: None while nothing stands against it.
+    fn desktop_conflict(&self) -> Option<ComputerUseArbitration> {
+        let arbitration = self.flavor.computer_use_arbitration();
+        (arbitration != ComputerUseArbitration::Off
+            && self.desktop_control.as_ref().is_some_and(|active| active()))
+        .then_some(arbitration)
+    }
+
     pub(super) fn on_permission(&self, params: Value, responder: ValueResponder) {
+        let params = crate::normalize::normalize_permission_request(params);
         let options: Vec<Value> = self.flavor.answerable_permission_options(
             params
                 .get("options")
@@ -429,6 +449,29 @@ impl Shared {
             }
             IdentityStep::Continue(identity) => identity,
         };
+        // An identified call is a tool of an MCP server: only the agent's own `computer` is arbitrated.
+        let computer = match identity {
+            None => computer_use::computer_call(&approval_prompt::local_tool_state(
+                &tool_call,
+                self.flavor.as_ref(),
+            ))
+            .or_else(|| {
+                let state = self.state();
+                let turn = state.turn.as_ref().filter(|_| root_session)?;
+                let tracked = turn
+                    .projector
+                    .tool(&text_field(&tool_call, "toolCallId")?)?;
+                computer_use::computer_call(&self.flavor.normalize_tool_call(tracked.clone()))
+            }),
+            Some(_) => None,
+        };
+        let conflict = computer.as_ref().and_then(|_| self.desktop_conflict());
+        if conflict == Some(ComputerUseArbitration::Deny) {
+            let events =
+                record_refusal_locked(&mut self.state(), computer_use::DESKTOP_BUSY_REASON);
+            self.finish_refusal(events, &options, responder);
+            return;
+        }
         let auto_shell = self.flavor.driver() == "antigravity"
             && policy.runtime_mode == goat2_contracts::RuntimeMode::Auto
             && tool_call
@@ -464,8 +507,7 @@ impl Shared {
                     .unread_tool_calls
                     .has(session.as_deref().unwrap_or_default(), id)
             });
-            let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options)
-                || state.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan);
+            let plan = state.in_plan_mode();
             let policy_request =
                 auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread);
             let in_plan_mode = plan
@@ -551,8 +593,11 @@ impl Shared {
                         })?
                     })
                 {
-                    let _ = responder.respond(selected(&option_id));
-                    return;
+                    // A conflict nobody can be told of goes to the person instead.
+                    if conflict.is_none() || self.note_shared_desktop() {
+                        let _ = responder.respond(selected(&option_id));
+                        return;
+                    }
                 }
             }
             Disposition::Deny => {
@@ -587,6 +632,23 @@ impl Shared {
             } else {
                 None
             };
+            let fingerprint = held_requests::permission_fingerprint(&params, &options);
+            if let Some(fingerprint) = &fingerprint {
+                let mode = self.approval_mode(&state);
+                state.drop_outdated_approval(fingerprint, &mode);
+            }
+            let Some(Filed {
+                key,
+                responder,
+                held,
+            }) = state.file_request(fingerprint.as_deref(), responder, |state| {
+                state.request_counter += 1;
+                format!("permission:{}", state.request_counter)
+            })
+            else {
+                return;
+            };
+            let closes_held = held.as_ref().and_then(HeldRequest::closing);
             let mut turn = state.turn.as_mut();
             // Permission tool calls do not pass through session-update normalization. Classify
             // their original input before a flavor can bound it or drop a proxy's routing path,
@@ -620,11 +682,12 @@ impl Shared {
             let code_run = identity.as_ref().is_some_and(|i| i.is_code_run());
             if signal && !(screen || code_run) {
                 // Recorded under the lock that decided the refusal (STEER-01).
-                let events = turn
+                let mut events = turn
                     .map(|turn| {
                         record_refusal_on(turn, "a screen call without a complete tool identity")
                     })
                     .unwrap_or_default();
+                events.extend(closes_held);
                 drop(state);
                 self.finish_refusal(events, &options, responder);
                 return;
@@ -696,7 +759,7 @@ impl Shared {
                     )
                 });
             }
-            let presentation =
+            let mut presentation =
                 match approval_prompt::build_approval_presentation(approval_prompt::ApprovalInput {
                     screen,
                     code_run,
@@ -711,15 +774,19 @@ impl Shared {
                     redaction: &self.tool_redaction,
                 }) {
                     approval_prompt::ApprovalBuild::Refused(reason) => {
-                        let events = turn
+                        let mut events = turn
                             .map(|turn| record_refusal_on(turn, reason))
                             .unwrap_or_default();
+                        events.extend(closes_held);
                         drop(state);
                         self.finish_refusal(events, &options, responder);
                         return;
                     }
                     approval_prompt::ApprovalBuild::Ready(presentation) => presentation,
                 };
+            if let Some(call) = &computer {
+                presentation.name_computer_call(call, conflict.is_some(), &self.tool_redaction);
+            }
             // A request between turns names the turn that started its subagent.
             let turn_id = match turn {
                 Some(turn) => {
@@ -728,8 +795,6 @@ impl Shared {
                 }
                 None => background.clone().unwrap_or_default(),
             };
-            state.request_counter += 1;
-            let key = format!("permission:{}", state.request_counter);
             let suppress_session = suppress_session || presentation.suppress_session;
             let shown_command = if presentation.track_command_toctou {
                 call_id.clone().map(|cid| PendingCommand {
@@ -768,7 +833,7 @@ impl Shared {
             state.pending.insert(
                 key.clone(),
                 Pending::Permission {
-                    responder,
+                    responder: responder.into(),
                     options,
                     identity: identity.map(|identity| PermissionIdentity {
                         session: call_session,
@@ -780,6 +845,7 @@ impl Shared {
                     // An approval between turns opens no client terminals for a turn.
                     execute_turn: (kind.as_deref() == Some("execute") && background.is_none())
                         .then(|| turn_id.clone()),
+                    computer: computer.is_some().then_some(conflict.is_some()),
                 },
             );
             let (kind, summary, item) = (
@@ -787,7 +853,18 @@ impl Shared {
                 presentation.summary,
                 Some(Box::new(item)),
             );
-            out.push(if background.is_some() {
+            let now = HeldRequest {
+                key: key.clone(),
+                sequence: state.request_counter,
+                fingerprint: String::new(),
+                kind: kind.clone(),
+                summary: summary.clone(),
+                item: item.clone(),
+                answer: None,
+                answered_in: None,
+            };
+            let known = state.note_asked(fingerprint, held, now);
+            let opened = if background.is_some() {
                 EngineEvent::SessionRequestOpened {
                     key,
                     item_id: None,
@@ -804,11 +881,41 @@ impl Shared {
                     summary,
                     item,
                 }
-            });
+            };
+            // The person has it from before a restart.
+            if !known {
+                out.push(opened);
+            }
         }
         for event in out {
             emit(self, event);
         }
+    }
+
+    /// Say once in a turn that the agent and GOAT act on the desktop at the same time. False between turns,
+    /// where the thread takes no notice.
+    fn note_shared_desktop(&self) -> bool {
+        let mut out = Vec::new();
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let Some(turn) = state.turn.as_mut() else {
+                return false;
+            };
+            if state.desktop_notice_turn.as_deref() == Some(&turn.turn_id) {
+                return true;
+            }
+            state.desktop_notice_turn = Some(turn.turn_id.clone());
+            turn.projector.notice(
+                computer_use::DESKTOP_SHARED_NOTICE.to_owned(),
+                true,
+                &mut out,
+            );
+        }
+        for event in out {
+            emit(self, event);
+        }
+        true
     }
 
     /// The strict MCP sandbox's answer to a permission for `identity`, decided under the state
@@ -886,6 +993,7 @@ impl Shared {
             identity,
             shown_command,
             suppress_session,
+            computer,
         } = pending;
         let choice = match outcome {
             RequestOutcome::Accept => Some(PermissionChoice::Accept),
@@ -923,6 +1031,15 @@ impl Shared {
             )
         });
         let option = choice.and_then(|c| self.flavor.permission_option_id(options, c));
+        // GOAT may have taken the desktop while the approval waited.
+        let conflict = computer
+            .filter(|_| {
+                matches!(
+                    choice,
+                    Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
+                )
+            })
+            .and_then(|warned| Some((self.desktop_conflict()?, warned)));
         let refusal = if changed
             && matches!(
                 choice,
@@ -936,6 +1053,8 @@ impl Shared {
             )
         {
             Some("the command changed after the approval was shown")
+        } else if matches!(conflict, Some((ComputerUseArbitration::Deny, _))) {
+            Some(computer_use::DESKTOP_BUSY_REASON)
         } else if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none() {
             Some(
                 "this tool cannot be allowed for the session and the agent offered no allow-once option",
@@ -965,6 +1084,10 @@ impl Shared {
                     | RequestOutcome::AcceptForSession
                     | RequestOutcome::AcceptAlways
             ) {
+                if matches!(conflict, Some((ComputerUseArbitration::Warn, false))) {
+                    let notice = computer_use::DESKTOP_SHARED_NOTICE.to_owned();
+                    turn.projector.notice(notice, true, out);
+                }
                 turn.permission_decline = None;
             }
         }
@@ -982,6 +1105,7 @@ pub(in crate::engine) struct PendingPermissionRef<'a> {
     pub(in crate::engine) identity: Option<&'a PermissionIdentity>,
     pub(in crate::engine) shown_command: Option<&'a PendingCommand>,
     pub(in crate::engine) suppress_session: bool,
+    pub(in crate::engine) computer: Option<bool>,
 }
 
 /// [Shared::resolve_permission_answer]: the choice the person made, the agent's option for it,
@@ -1024,13 +1148,14 @@ fn record_refusal_on(turn: &mut ActiveTurn, reason: &str) -> Vec<EngineEvent> {
 }
 
 fn push_identity_notice(turn: &mut ActiveTurn, reason: &str, out: &mut Vec<EngineEvent>) {
-    turn.projector.notice(
+    let message = if reason == computer_use::DESKTOP_BUSY_REASON {
+        format!("GOAT refused the agent's own computer use: {reason}.")
+    } else {
         format!(
             "GOAT refused a tool approval because it could not confirm which tool it was for: {reason}."
-        ),
-        true,
-        out,
-    );
+        )
+    };
+    turn.projector.notice(message, true, out);
 }
 
 /// Reply sent to agent-to-client interactive requests during tool-free `text_generation` turns.
@@ -1051,6 +1176,75 @@ mod tests {
     use super::*;
     use crate::flavor::SubagentUpdate;
 
+    /// The subagent `child-1` of turn 1 still works after that turn ended.
+    fn with_background_child(shared: &Shared) {
+        let turn_id = turn_id_of(&shared.session_id(), &shared.launch_nonce, 1);
+        let mut guard = shared.state();
+        let state = &mut *guard;
+        state.turn_counter = 1;
+        state.subagents.set_session("sess-1");
+        let mut first = active_turn(1, "go");
+        first.turn_id = turn_id;
+        let launch = SubagentUpdate {
+            native_task_id: "task-1".into(),
+            child_session_id: Some("child-1".into()),
+            prompt: "look around".into(),
+            title: None,
+            model: None,
+            status: TurnItemStatus::Running,
+            result: None,
+        };
+        let mut owner = Some(TurnRef {
+            turn_id: &first.turn_id,
+            projector: &mut first.projector,
+        });
+        let flavor = Arc::clone(&shared.flavor);
+        state
+            .subagents
+            .apply(flavor.as_ref(), launch, &mut owner, &mut Vec::new());
+    }
+
+    /// Between turns no notice can reach the thread, so not even full access lets a subagent use the desktop
+    /// beside GOAT without a word: the person gets the approval with its warning.
+    #[tokio::test]
+    async fn a_background_subagent_never_shares_the_desktop_unnoticed() {
+        let (mut shared, mut events) = test_shared();
+        let fields = Arc::get_mut(&mut shared).unwrap();
+        fields.flavor = Arc::new(
+            crate::registry::RegistryAgentFlavor::new(
+                "devin",
+                crate::LaunchCommand::new("devin", [] as [&str; 0]),
+                false,
+            )
+            .with_computer_use_arbitration(ComputerUseArbitration::Warn),
+        );
+        fields.desktop_control = Some(Arc::new(|| true));
+        fields.policy.get_mut().unwrap().runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
+        with_background_child(&shared);
+        let params = json!({
+            "sessionId": "child-1",
+            "toolCall": {"toolCallId": "c-1", "title": "Tool", "kind": "other",
+                "_meta": {"cognition.ai/inferenceToolName": "computer"},
+                "rawInput": {"action": "left_click"}},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+            ]
+        });
+        let (responder, _lines) =
+            test_responder("session/request_permission", params.clone()).await;
+        shared.on_permission(params, responder);
+        let card = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            EngineEvent::SessionRequestOpened { item, .. } => serde_json::to_string(&item).ok(),
+            _ => None,
+        });
+        let card = card.expect("the person is asked");
+        assert!(
+            card.contains(computer_use::DESKTOP_SHARED_WARNING),
+            "{card}"
+        );
+    }
+
     /// The person answers a background subagent's request while a later turn runs: that turn did
     /// nothing they declined, whatever the request was for.
     #[tokio::test]
@@ -1063,31 +1257,7 @@ mod tests {
             shared.policy.lock().unwrap().runtime_mode =
                 goat2_contracts::RuntimeMode::ApprovalRequired;
             let turn = |counter| turn_id_of(&shared.session_id(), &shared.launch_nonce, counter);
-            {
-                let mut guard = shared.state();
-                let state = &mut *guard;
-                state.turn_counter = 1;
-                state.subagents.set_session("sess-1");
-                let mut first = active_turn(1, "go");
-                first.turn_id = turn(1);
-                let launch = SubagentUpdate {
-                    native_task_id: "task-1".into(),
-                    child_session_id: Some("child-1".into()),
-                    prompt: "look around".into(),
-                    title: None,
-                    model: None,
-                    status: TurnItemStatus::Running,
-                    result: None,
-                };
-                let mut owner = Some(TurnRef {
-                    turn_id: &first.turn_id,
-                    projector: &mut first.projector,
-                });
-                let flavor = Arc::clone(&shared.flavor);
-                state
-                    .subagents
-                    .apply(flavor.as_ref(), launch, &mut owner, &mut Vec::new());
-            }
+            with_background_child(&shared);
             let params = json!({
                 "sessionId": "child-1",
                 "toolCall": {"toolCallId": "c-1", "title": "Change it", "kind": kind,

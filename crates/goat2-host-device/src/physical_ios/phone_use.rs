@@ -512,22 +512,6 @@ pub fn resolve_action_command(
     }
     Ok(command)
 }
-pub fn annotate_installed_apps(
-    apps: Vec<InstalledAppInfo>,
-    extra_blocked: &[String],
-) -> Vec<InstalledAppInfo> {
-    annotate_installed_apps_with_policy(apps, extra_blocked, true)
-}
-pub fn annotate_installed_apps_with_policy(
-    mut apps: Vec<InstalledAppInfo>,
-    extra_blocked: &[String],
-    block_sensitive_apps: bool,
-) -> Vec<InstalledAppInfo> {
-    for app in &mut apps {
-        app.blocked = block_sensitive_apps && is_bundle_blocked(&app.bundle_id, extra_blocked);
-    }
-    apps
-}
 
 #[cfg(test)]
 mod tests {

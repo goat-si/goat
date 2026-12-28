@@ -93,6 +93,7 @@ pub fn start(
         let watch = watch.arm()?;
         serve_proxy(&server, listeners)?;
         watch.wait();
+        server.revoke();
         drain(&|| server.active());
         Ok(())
     })?;
@@ -197,6 +198,9 @@ fn fork_linux(
         }
         drop(helper_end);
         watch.wait();
+        if let Some(egress) = &egress {
+            egress.server.revoke();
+        }
         drain(&|| forwarder.active() + egress.as_ref().map_or(0, |egress| egress.server.active()));
         Ok(())
     })?;

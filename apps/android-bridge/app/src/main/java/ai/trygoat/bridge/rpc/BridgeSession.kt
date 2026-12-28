@@ -42,7 +42,7 @@ class BridgeSession(
                 link.send(dispatcher.dispatch(request))
                 if (request.op == "control_state") onControlAnswered()
             }
-        } else if (!queue.trySend(request).isSuccess) {
+        } else if (!queue.trySend(dispatcher.onArrival(request)).isSuccess) {
             link.send(BridgeWire.failure(request.id, BridgeException(ErrorCode.BUSY, "Too many requests are waiting.")))
         }
     }

@@ -9,7 +9,7 @@ import { useUi } from "../ui-state/uiState.ts";
 import { useReadBaselines } from "../threads/useReadBaselines.ts";
 import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "../desktop/useDesktopBridges.ts";
 import { useWebT } from "../i18n/index.ts";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
 import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";

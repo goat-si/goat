@@ -5,10 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ProviderDriverKind } from "@goat2/contracts";
 import { goatVizBootstrapHtml } from "@goat2/client/runtime/shared/htmlRender";
 import { goatVizThemeMessage, htmlRenderTheme } from "@goat2/client/html-render";
-import {
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-} from "~/lib/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 import { GOAT_CONNECT_COMING_SOON } from "@goat2/client/goat-connect";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering";
 import { READABLE_LIGHT_THEME_NAME } from "../../lib/readableSyntaxTheme";

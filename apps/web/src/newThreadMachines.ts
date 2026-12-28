@@ -7,7 +7,7 @@
 // (apps/mobile/src/features/fleet/fleetModel.ts: search on name and id, Recent capped at 5, a list sorted by reachability).
 // Status comes from the host's fleet feed only (FleetMachine: state, the host's work counters, its HostSample).
 import type { FleetMachine, FleetSnapshot, MachineRef, Project as WireProject } from "@goat2/contracts-rs";
-import { fleetMachineState, type FleetMachineState } from "./fleet/machineState.ts";
+import { fleetMachineState, type FleetMachineState } from "@goat2/client";
 
 /** The phone's Recent cap (fleetModel.ts MAX_RECENT_MACHINES). */
 export const MAX_RECENT_NEW_THREAD_MACHINES = 5;

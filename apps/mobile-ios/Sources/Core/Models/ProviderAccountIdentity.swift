@@ -4,13 +4,13 @@ import Foundation
 /// built-in account, and its masked sign-in. Mirrors `providerInstanceDisplay.ts` and `apps/web/src/providers/view.ts`.
 public enum ProviderAccountIdentity {
     /// Drivers whose accounts keep separate sign-ins (`SEPARATE_ACCOUNT_DRIVERS`, view.ts).
-    public static let separateAccountDrivers = ["codex", "claudeAgent", "antigravity", "grok", "cursor"]
+    public static let separateAccountDrivers = ["codex", "claudeAgent", "antigravity", "grok"]
     /// Every registry agent shares this driver, so two of them are two agents and never two accounts.
     static let registryDriver = "acpRegistry"
 
     private static let builtInInstanceIDs: Set<String> = [
         "codex", "claudeagent", "claude", "claudecloud", "antigravity", "grok", "cursor", "cursorcloud", "pi", "opencode",
-        "muse", "fx", "omo", "mhc", "devincloud", "gemini", "acpregistry", "openai", "anthropic",
+        "muse", "fx", "omo", "mhc", "devincloud", "aside", "gemini", "acpregistry", "openai", "anthropic",
     ]
 
     static func trimmed(_ raw: String?) -> String? {
@@ -41,8 +41,12 @@ public enum ProviderAccountIdentity {
     /// The brand mark: the driver decides, so a Codex account named "work" is always drawn as Codex. The id and then the label
     /// are read only when the driver is missing or unknown. A registry agent may use the brand its name says.
     public static func kind(driver: String?, instanceID: String?, label: String?) -> GoatProviderKind {
+        let compact = { (value: String?) in (value ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        if ["cursor", "cursorcloud", "cursoragent", "geminicli"].contains(compact(driver)) ||
+            (driver == registryDriver && (["gemini", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli")) { return .generic }
         let byDriver = GoatProviderKind.resolve(driver)
         if byDriver != .generic, byDriver != .acp { return byDriver }
+        if ["cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli" { return .generic }
         for raw in [instanceID, label] {
             let kind = GoatProviderKind.resolve(raw)
             if kind != .generic, kind != .acp { return kind }
@@ -64,10 +68,19 @@ public enum ProviderAccountIdentity {
         return masked(candidates.first { $0.contains("@") } ?? trimmed(auth?["label"] as? String) ?? candidates.first)
     }
 
-    /// Hides an address ("b•••@gmail.com"); anything without "@" is returned as it is.
+    /// Hides every address in a text and keeps the rest, such as the slot in "b•••@gmail.com (codex-2)" that tells two accounts
+    /// apart. An address that cannot be hidden hides the whole text.
     static func masked(_ label: String?) -> String? {
         guard let label = trimmed(label) else { return nil }
-        return label.contains("@") ? UsageFormatting.maskedAccount(label) : label
+        return maskedText(label) ?? "••••••@••••••"
+    }
+
+    /// [masked], or nil when the text holds an address that cannot be hidden.
+    static func maskedText(_ label: String?) -> String? {
+        guard let label = trimmed(label) else { return nil }
+        let shown = label.replacing(/[^\s@<>()]+@[^\s@<>()]+/) { UsageFormatting.maskedAccount(String($0.output)) }
+        let left = shown.replacing("•••@", with: "")
+        return left.contains("@") || left.contains("＠") ? nil : shown
     }
 }
 

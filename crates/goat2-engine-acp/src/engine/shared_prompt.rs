@@ -432,6 +432,15 @@ impl Shared {
                 Some(answer) => answer,
                 None => response.await,
             };
+            let dropped = match &answer {
+                Ok(response) => {
+                    response.get("stopReason").and_then(Value::as_str) == Some("cancelled")
+                }
+                Err(error) => error.code == agent_client_protocol::ErrorCode::REQUEST_CANCELLED,
+            };
+            if shared.finish_withdrawal(&task_turn_id, prompt_seq, dropped) {
+                return;
+            }
             match answer {
                 Ok(response) => {
                     let failure = match watch {
@@ -821,6 +830,11 @@ impl Shared {
                 }
                 ModelWrite::ConfigOptions(writes) => {
                     for write in &writes {
+                        // The runtime mode is written before the model, and an earlier write can
+                        // bring a mode option the flavor did not see when it chose these writes.
+                        if write.optional && self.is_mode_option(&write.config_id) {
+                            continue;
+                        }
                         self.write_config(write).await?;
                     }
                 }
@@ -863,6 +877,14 @@ impl Shared {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Whether the session offers this option as its mode, which only the runtime mode decides.
+    fn is_mode_option(&self, id: &str) -> bool {
+        self.state().config_options.iter().any(|option| {
+            crate::wire::config_option_id(option) == Some(id)
+                && str_field(option, "category") == Some("mode")
         })
     }
 

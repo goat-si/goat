@@ -225,12 +225,6 @@ export class UiStore {
   };
 }
 
-export function pin(s: UiState, botId: string, index?: number): Partial<UiState> {
-  const rest = s.pinned.filter((id) => id !== botId);
-  const at = index === undefined ? rest.length : Math.max(0, Math.min(index, rest.length));
-  return { pinned: [...rest.slice(0, at), botId, ...rest.slice(at)] };
-}
-export const unpin = (s: UiState, botId: string): Partial<UiState> => ({ pinned: s.pinned.filter((id) => id !== botId) });
 export const addToRail = (s: UiState, botId: string): Partial<UiState> => (s.railBots.includes(botId) ? {} : { railBots: [...s.railBots, botId] });
 export const removeFromRail = (s: UiState, botId: string): Partial<UiState> => ({ railBots: s.railBots.filter((id) => id !== botId) });
 export const setRailItemShown = (s: UiState, id: Goat2RailDestinationId, shown: boolean): Partial<UiState> => ({

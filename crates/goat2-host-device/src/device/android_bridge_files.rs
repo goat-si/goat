@@ -122,11 +122,12 @@ impl AndroidBridgeSession {
         if !is_hex(id, 32) {
             return Err(BridgeError::refused("file_not_found"));
         }
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
         self.client
             .call_raw(
                 BridgeCommand::FileRemove { id: id.to_owned() },
-                Some(epoch),
+                Some(pass),
                 PART_DEADLINE,
             )
             .await
@@ -144,6 +145,8 @@ impl AndroidBridgeSession {
         if bytes.len() as u64 > MAX_PHONE_FILE_BYTES {
             return Err(BridgeError::refused("file_too_large"));
         }
+        // One pass for all parts: a pause in between ends the transfer, also when it was lifted.
+        let pass = self.client.admit(epoch)?;
         let _one = self.input.lock().await;
         let transfer_id = uuid::Uuid::new_v4().simple().to_string();
         let sha256 = hex(&Sha256::digest(bytes));
@@ -164,7 +167,7 @@ impl AndroidBridgeSession {
                         data_base64: base64::engine::general_purpose::STANDARD
                             .encode(&bytes[sent..end]),
                     },
-                    Some(epoch),
+                    Some(pass),
                     PART_DEADLINE,
                 )
                 .await

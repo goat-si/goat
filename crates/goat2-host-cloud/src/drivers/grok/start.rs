@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use goat2_contracts::CloudAgentSpawnRequest;
+use goat2_contracts::{CloudAgentModel, CloudAgentSpawnRequest};
 use serde_json::{Value, json};
 use url::form_urlencoded::byte_serialize;
 
@@ -130,6 +130,32 @@ async fn environment(
     )))
 }
 
+/// The parameter of a model that sets its effort, and the values it takes. Each model names it for itself.
+fn levels(model: &Value) -> Option<(&Value, Vec<&str>)> {
+    let mut parameters = model["parameters"].as_array()?.iter();
+    let found = parameters.find(|parameter| {
+        let id = parameter["id"].as_str().unwrap_or_default().to_lowercase();
+        id.contains("effort") || id.contains("reasoning")
+    })?;
+    let values = found["values"].as_array().into_iter().flatten();
+    let values = values.filter_map(|value| value["value"].as_str());
+    Some((&found["id"], values.collect()))
+}
+
+/// The models of the API's list, as a start can name them.
+pub(super) fn models(list: &Value) -> Vec<CloudAgentModel> {
+    let named = items(list).filter_map(|model| {
+        let id = model["id"].as_str().filter(|id| !id.is_empty())?;
+        let efforts = levels(model).map(|(_, values)| values).unwrap_or_default();
+        Some(CloudAgentModel {
+            id: id.to_owned(),
+            label: model["displayName"].as_str().map(str::to_owned),
+            efforts: efforts.into_iter().map(str::to_owned).collect(),
+        })
+    });
+    named.collect()
+}
+
 /// A model with the asked effort, which the API takes as a parameter that each model names for itself.
 async fn model(
     api: &dyn Api,
@@ -149,24 +175,16 @@ async fn model(
         let mut aliases = model["aliases"].as_array().into_iter().flatten();
         model["id"] == json!(id) || aliases.any(|alias| alias == &json!(id))
     });
-    let parameters = found.and_then(|model| model["parameters"].as_array());
-    let levels = parameters.into_iter().flatten().find(|parameter| {
-        let id = parameter["id"].as_str().unwrap_or_default().to_lowercase();
-        id.contains("effort") || id.contains("reasoning")
-    });
-    let offered: Vec<&str> = (levels.and_then(|levels| levels["values"].as_array()))
-        .into_iter()
-        .flatten()
-        .filter_map(|value| value["value"].as_str())
-        .collect();
-    match (levels, offered.contains(&effort.as_str())) {
-        (Some(levels), true) => Ok(Some(
-            json!({ "id": id, "params": [{ "id": levels["id"], "value": effort }] }),
+    call.learn_models(self::models(&list));
+    let (parameter, offered) = found.and_then(levels).unwrap_or((&Value::Null, Vec::new()));
+    match offered.contains(&effort.as_str()) {
+        true => Ok(Some(
+            json!({ "id": id, "params": [{ "id": parameter, "value": effort }] }),
         )),
-        _ if offered.is_empty() => Err(refused(format!(
+        false if offered.is_empty() => Err(refused(format!(
             "Grok offers no effort levels for {id}, so nothing was started."
         ))),
-        _ => Err(refused(format!(
+        false => Err(refused(format!(
             "Grok offers {} for {id}, so nothing was started.",
             offered.join(", ")
         ))),

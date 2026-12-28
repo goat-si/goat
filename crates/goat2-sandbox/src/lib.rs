@@ -49,8 +49,8 @@ pub use container_mounts::{
 };
 pub use credentials::{
     CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_env_key,
-    unix_credential_targets_for_home, unix_credential_targets_for_home_os,
-    windows_credential_targets_for_profile,
+    is_sensitive_credential_file_name, unix_credential_targets_for_home,
+    unix_credential_targets_for_home_os, windows_credential_targets_for_profile,
 };
 pub use egress_fence::{
     MANAGED_EGRESS_NO_PROXY_KEYS, MANAGED_EGRESS_PROXY_KEYS, apply_managed_egress_env_fence,

@@ -490,3 +490,46 @@ async fn a_path_secret_is_checked_and_not_stored() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].path, "/v1/hooks/wh-token");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_percent_encoding_in_webhook_path_or_query_returns_400() {
+    const TOKEN: &str = "listener-url-token-0001";
+    let running = start(MAX_PAYLOAD_BYTES_CAP as usize).await;
+    running
+        .gateway
+        .register_endpoint(WebhookEndpoint::bearer_or_path_secret(
+            "wh-pct",
+            WebhookSecret::new(TOKEN.as_bytes().to_vec()).unwrap(),
+        ))
+        .unwrap();
+    let addr = running.addr;
+    let post = move |uri: String| {
+        tokio::task::spawn_blocking(move || {
+            let request = http_request(
+                &format!("POST {uri} HTTP/1.1"),
+                &[
+                    ("Host", "localhost"),
+                    ("Content-Length", "2"),
+                    ("Connection", "close"),
+                ],
+                b"{}",
+            );
+            status_of(&exchange(addr, &request))
+        })
+    };
+    for bad in [
+        "/v1/hooks/wh%ZZ".to_owned(),
+        format!("/v1/hooks/wh-pct/{TOKEN}%2"),
+        format!("/v1/hooks/wh-pct/{TOKEN}?x=%ZZ"),
+        format!("/v1/hooks/wh-pct/{TOKEN}?%G0=1"),
+        format!("/v1/hooks/wh-pct/{TOKEN}?tail=%"),
+    ] {
+        assert_eq!(post(bad.clone()).await.unwrap(), 400, "uri={bad}");
+    }
+    assert_eq!(
+        post(format!("/v1/hooks/wh-pct/{TOKEN}?ok=hello%20world"))
+            .await
+            .unwrap(),
+        200
+    );
+}

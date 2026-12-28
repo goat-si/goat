@@ -379,6 +379,9 @@ pub fn discover_claude_plugin_roots(
     home_dir: &Path,
     cwd: Option<&Path>,
 ) -> Vec<DiscoveredSkillRoot> {
+    let policy = cwd
+        .map(goat2_host_kit::workspace_policy::for_path)
+        .unwrap_or_default();
     let claude_dir = home_dir.join(".claude");
     let enabled_map = read_claude_enabled_plugins(&claude_dir);
     let installed = read_claude_installed_plugins(&claude_dir);
@@ -416,6 +419,9 @@ pub fn discover_claude_plugin_roots(
                 entry.scope.as_deref(),
                 None | Some("user") | Some("managed")
             );
+            if policy.untrusted_project && !is_global_scope {
+                continue;
+            }
             if !is_global_scope {
                 let matches = match (cwd, entry.project_path.as_deref()) {
                     (Some(c), Some(pp)) => paths_match(c, pp),
@@ -427,6 +433,17 @@ pub fn discover_claude_plugin_roots(
             }
             let install_path = if entry.install_path.is_absolute() {
                 entry.install_path.clone()
+            } else if policy.untrusted_project {
+                let Some(config) = policy.config_dir.as_ref() else {
+                    continue;
+                };
+                let Ok(real) = fs::canonicalize(config.join(&entry.install_path)) else {
+                    continue;
+                };
+                if !real.starts_with(config) {
+                    continue;
+                }
+                real
             } else if let Some(c) = cwd {
                 c.join(&entry.install_path)
             } else {
@@ -438,7 +455,9 @@ pub fn discover_claude_plugin_roots(
             let Ok(canon_install) = fs::canonicalize(&install_path) else {
                 continue;
             };
-            if !canon_install.is_dir() {
+            if !canon_install.is_dir()
+                || goat2_host_kit::workspace_policy::for_path(&canon_install).untrusted_project
+            {
                 continue;
             }
             let skills_dir = install_path.join("skills");

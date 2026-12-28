@@ -6,6 +6,7 @@
     <string name="b29_composer_connect_host">Verbinde einen Host, um zu schreiben</string>
     <string name="b29_account_add_another">Weiteres Konto hinzufügen</string>
     <string name="b29_account_edit">Konto bearbeiten</string>
+    <string name="b29_account_name_after_signin">Der Name ist optional. Der Kontoname erscheint nach der Anmeldung.</string>
     <string name="b29_account_automatic_color">Automatische Farbe</string>
     <string name="b29_account_color_on_phone">Die Farbe wird auf diesem Telefon gespeichert.</string>
     <string name="b29_account_name_taken">Ein anderes Konto hat bereits diesen Namen.</string>

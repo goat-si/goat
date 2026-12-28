@@ -283,6 +283,7 @@ async fn discover_skills(
                     short_description: None,
                     user_invocation_only: skill.user_invocation_only.then_some(true),
                     user_invocable: (!skill.user_invocable).then_some(false),
+                    ..Default::default()
                 })
             })
             .collect()
@@ -317,6 +318,7 @@ fn version_error_probe(
         binary_path: binary_path_display(options),
         status: ServerProviderState::Error,
         auth: auth(ServerProviderAuthStatus::Unknown),
+        provider_sources: None,
         models: Vec::new(),
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -379,6 +381,7 @@ fn build_probe_after_version(
             slash_commands: Some(parse_initialization_commands(&Value::Null)),
             skills,
             installed: true,
+            provider_sources: None,
             models: manifest_models(version.as_deref()),
             catalog_freshness: Some(goat2_contracts::CatalogFreshness::CuratedFallback),
             catalog_fetched_at: None,

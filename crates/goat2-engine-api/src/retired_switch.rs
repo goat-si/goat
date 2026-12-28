@@ -1,8 +1,8 @@
 //! The engine helper's retired escape hatches (Node Exit EH-2), refused as forge Step 6B refuses
 //! `GOAT2_FORGE_NATIVE=0` (`goat2-host-forge` `forge::native::selection`).
 //!
-//! `GOAT2_SLACK_NATIVE`, `GOAT2_CURSOR_NATIVE`, `GOAT2_MUSE_NATIVE` and `GOAT2_OPENCODE_NATIVE` once moved
-//! Slack, Cursor, Muse or OpenCode back onto the Node process `apps/engine-helper`. EH-2 deleted that
+//! `GOAT2_SLACK_NATIVE`, `GOAT2_MUSE_NATIVE` and `GOAT2_OPENCODE_NATIVE` once moved
+//! Slack, Muse or OpenCode back onto the Node process `apps/engine-helper`. EH-2 deleted that
 //! process. Unset, blank, `1`, `on`, `true`, `yes` and `all` keep the native driver. `0`, `off`,
 //! `false`, `no`, `helper` and `none` asked for the removed helper, and anything else is a value GOAT
 //! does not read: both are refused loudly with a migration message instead of being ignored. The host
@@ -13,16 +13,14 @@ use std::ffi::OsStr;
 
 /// The Slack transport's retired switch.
 pub const SLACK: &str = "GOAT2_SLACK_NATIVE";
-/// Cursor's retired switch.
-pub const CURSOR: &str = "GOAT2_CURSOR_NATIVE";
 /// Muse's retired switch.
 pub const MUSE: &str = "GOAT2_MUSE_NATIVE";
 /// OpenCode's retired switch.
 pub const OPENCODE: &str = "GOAT2_OPENCODE_NATIVE";
 /// Every retired switch.
-pub const RETIRED_NATIVE_SWITCHES: [&str; 4] = [SLACK, CURSOR, MUSE, OPENCODE];
+pub const RETIRED_NATIVE_SWITCHES: [&str; 3] = [SLACK, MUSE, OPENCODE];
 
-const NATIVE: &str = "Slack, Cursor, Muse and OpenCode always run on their native drivers";
+const NATIVE: &str = "Slack, Muse and OpenCode always run on their native drivers";
 const MAX_VALUE_BYTES: usize = 64;
 
 /// Whether switch `name`'s value keeps the native driver (Ok) or must be refused (Err, the
@@ -66,23 +64,25 @@ pub fn refusals_from_env() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CURSOR, check};
+    use super::{MUSE, check};
     use std::ffi::OsStr;
 
     #[test]
     fn unset_and_on_values_keep_the_native_driver() {
-        assert_eq!(check(CURSOR, None), Ok(()));
+        assert_eq!(check(MUSE, None), Ok(()));
         for value in ["", "  ", "1", "on", "TRUE", " yes ", "all"] {
-            assert_eq!(check(CURSOR, Some(OsStr::new(value))), Ok(()), "{value:?}");
+            assert_eq!(check(MUSE, Some(OsStr::new(value))), Ok(()), "{value:?}");
         }
     }
 
     #[test]
     fn values_that_asked_for_the_helper_are_refused_with_a_migration_message() {
         for value in ["0", " OFF ", "false", "no", "helper", "None"] {
-            let message = check(CURSOR, Some(OsStr::new(value))).unwrap_err();
+            let message = check(MUSE, Some(OsStr::new(value))).unwrap_err();
             assert!(
-                message.starts_with("GOAT2_CURSOR_NATIVE asks for the Node engine helper, which was removed; unset it"),
+                message.starts_with(
+                    "GOAT2_MUSE_NATIVE asks for the Node engine helper, which was removed; unset it"
+                ),
                 "{value:?}: {message}"
             );
         }
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn other_values_are_refused_without_echoing_them() {
         for value in ["maybe", "7", "secret-looking-value", &"x".repeat(100)] {
-            let message = check(CURSOR, Some(OsStr::new(value))).unwrap_err();
+            let message = check(MUSE, Some(OsStr::new(value))).unwrap_err();
             assert!(
                 message.contains("has a value GOAT does not read"),
                 "{message}"
@@ -104,6 +104,6 @@ mod tests {
     #[test]
     fn a_value_that_is_not_utf8_is_refused() {
         use std::os::unix::ffi::OsStrExt;
-        assert!(check(CURSOR, Some(OsStr::from_bytes(b"\xff"))).is_err());
+        assert!(check(MUSE, Some(OsStr::from_bytes(b"\xff"))).is_err());
     }
 }

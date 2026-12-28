@@ -66,7 +66,7 @@ impl Host {
             .collect()
     }
 
-    pub(crate) async fn thread_list_with_peer_scope(
+    pub async fn thread_list_with_peer_scope(
         &self,
         tools: Option<&dyn crate::api::McpHost>,
         caller: &Caller,

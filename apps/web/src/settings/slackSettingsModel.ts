@@ -27,8 +27,6 @@ export type {
   SlackLeaseState,
 };
 
-export type SlackUnlinkedRuntimeMode = RuntimeMode;
-
 export const SETTINGS_SLACK_PATH = "/settings/slack";
 export const SLACK_BOT_BINDING_LIMIT = 100;
 export const DEFAULT_SLACK_AUTH_MODE: SlackAuthMode = "linked";

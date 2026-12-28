@@ -3,14 +3,13 @@
 //! A refresh that fails says something about the sign-in only when the authorization server refuses it by name. Anything
 //! else (no connection, an overloaded server, another process holding the record) leaves the record as it is.
 
-use goat2_contracts::{McpHttpAuthMode, McpOAuthErrorCode};
+use goat2_contracts::{McpHttpAuthMode, McpOAuthClientKind, McpOAuthErrorCode};
 use goat2_host_secrets::mcp_oauth_store::McpOAuthRecord;
 use goat2_host_secrets::store::StoreError;
-use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use super::fetch::{self, Body, FetchError, Fetched};
-use super::flow::{TokenSet, map_store_error, parse_token_response, policy_of};
+use super::flow::{TokenSet, client_unknown, map_store_error, parse_token_response, policy_of};
 use super::net_guard::GuardRefusal;
 use super::{McpOAuthBroker, now_ms};
 
@@ -72,6 +71,8 @@ enum RefreshAnswer {
     Final {
         spent: bool,
     },
+    /// The server does not know GOAT's client.
+    UnknownClient,
     /// Trying again may work.
     Transient,
     /// Trying again will not work, but nothing says the sign-in is over.
@@ -96,10 +97,13 @@ fn read_answer(answer: Result<Fetched, FetchError>) -> RefreshAnswer {
     if let Some(tokens) = parse_token_response(&resp) {
         return RefreshAnswer::Tokens(tokens);
     }
+    if client_unknown(&resp) {
+        return RefreshAnswer::UnknownClient;
+    }
     match (resp.status, oauth_error(&resp).as_deref()) {
         // A proxy or an overloaded server may repeat any text, so its body decides nothing.
         (408 | 429 | 500.., _) => RefreshAnswer::Transient,
-        (400 | 401, Some("invalid_grant" | "invalid_client" | "unauthorized_client")) => {
+        (400 | 401, Some("invalid_grant" | "unauthorized_client")) => {
             RefreshAnswer::Final { spent: true }
         }
         (400 | 401, Some("invalid_scope")) => RefreshAnswer::Final { spent: false },
@@ -251,6 +255,32 @@ impl McpOAuthBroker {
         .unwrap_or(Err(TokenFailure::Transient))
     }
 
+    async fn send_refresh(&self, rec: &McpOAuthRecord, refresh_token: &str) -> RefreshAnswer {
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("resource", rec.resource.as_str()),
+        ];
+        super::entra::drop_resource(&mut form, &rec.issuer);
+        let basic = Self::client_auth(
+            &rec.client_id,
+            rec.client_secret.as_deref(),
+            rec.token_endpoint_auth,
+            &mut form,
+        );
+        let answer = fetch::send(
+            &self.guard,
+            policy_of(rec),
+            reqwest::Method::POST,
+            &rec.token_endpoint,
+            Body::Form(&form),
+            basic,
+            &self.server_headers(&rec.server),
+        )
+        .await;
+        read_answer(answer)
+    }
+
     async fn refresh_token_here(
         &self,
         server: &str,
@@ -285,30 +315,25 @@ impl McpOAuthBroker {
             self.mark_needs_sign_in(&mut rec);
             return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
         };
-        let mut form = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token.as_str()),
-            ("resource", rec.resource.as_str()),
-        ];
-        super::entra::drop_resource(&mut form, &rec.issuer);
-        let basic = Self::client_auth(
-            &rec.client_id,
-            rec.client_secret.as_deref(),
-            rec.token_endpoint_auth,
-            &mut form,
-        );
-        let answer = fetch::send(
-            &self.guard,
-            policy_of(&rec),
-            reqwest::Method::POST,
-            &rec.token_endpoint,
-            Body::Form(&form),
-            basic,
-            HeaderMap::new(),
-        )
-        .await;
-        let tokens = match read_answer(answer) {
+        let mut answer = self.send_refresh(&rec, &refresh_token).await;
+        if matches!(answer, RefreshAnswer::UnknownClient)
+            && rec.client_kind == McpOAuthClientKind::Dynamic
+        {
+            // Once: a server that lost its clients often still takes the refresh token.
+            if self.register_again(&mut rec).await {
+                answer = self.send_refresh(&rec, &refresh_token).await;
+            }
+            if matches!(answer, RefreshAnswer::UnknownClient) {
+                Self::forget_registration(&mut rec);
+            }
+        }
+        let tokens = match answer {
             RefreshAnswer::Tokens(tokens) => tokens,
+            RefreshAnswer::UnknownClient => {
+                rec.spent_refresh = true;
+                self.mark_needs_sign_in(&mut rec);
+                return Err(TokenFailure::Refused(McpOAuthErrorCode::Refresh));
+            }
             RefreshAnswer::Final { spent } => {
                 rec.spent_refresh = spent;
                 self.mark_needs_sign_in(&mut rec);

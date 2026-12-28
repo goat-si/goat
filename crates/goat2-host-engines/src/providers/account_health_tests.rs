@@ -219,18 +219,18 @@ fn errors_of_every_provider_are_classified() {
             Some((R::NeedsReauth, terminal)),
         ),
         (
-            "cursor",
+            "grok",
             Some(429),
             "RateLimitError",
             Some((R::RateLimited, false)),
         ),
         (
-            "cursor",
+            "grok",
             None,
             "ACCESS_REFUSED",
             Some((R::NeedsReauth, terminal)),
         ),
-        ("cursor", Some(401), "", Some((R::NeedsReauth, terminal))),
+        ("grok", Some(401), "", Some((R::NeedsReauth, terminal))),
         ("opencode", Some(429), "", Some((R::RateLimited, false))),
         (
             "opencode",
@@ -596,7 +596,7 @@ fn codex_credits_are_kept_unless_the_person_allows_them() {
 fn percentages_close_only_providers_that_stop_at_them() {
     let mut usage = codex_usage(100.0, json!(null));
     assert_eq!(
-        evaluate(&CooldownBook::default(), &facts("cursor", Some(&usage))).status,
+        evaluate(&CooldownBook::default(), &facts("grok", Some(&usage))).status,
         S::Open
     );
     assert!(!shows_no_spent_window("codex", &usage, NOW));

@@ -151,6 +151,37 @@ fn enforces_strict_per_bot_isolation_and_partition_removal() {
 }
 
 #[test]
+fn short_token_search_recalls_ascii_and_korean_terms_without_cross_bot_leaks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    let alpha = format!(
+        "{NOTES_HEADER}\
+         - 2026-12-01: EU and UK release rules.\n\
+         - 2026-12-02: AI review is required before 결제 approval.\n"
+    );
+    let beta = format!("{NOTES_HEADER}- 2026-12-01: EU belongs only to beta.\n");
+    store
+        .write_bot_notes("short-alpha", &alpha, None)
+        .expect("write alpha");
+    store
+        .write_bot_notes("short-beta", &beta, None)
+        .expect("write beta");
+
+    for query in ["EU", "UK", "AI", "결제"] {
+        let result = store
+            .search_bot_notes("short-alpha", query, 10)
+            .expect("short-token search");
+        assert!(!result.hits.is_empty(), "expected a hit for {query}");
+        assert!(result.hits.iter().all(|hit| hit.bot_id == "short-alpha"));
+        assert!(result.hits.iter().all(|hit| hit.scope == "bot:short-alpha"));
+    }
+    let cross_bot = store
+        .search_bot_notes("short-beta", "UK", 10)
+        .expect("cross-bot short-token search");
+    assert!(cross_bot.hits.is_empty());
+}
+
+#[test]
 fn cjk_tokenization_and_multilingual_bm25_search() {
     let ko_tokens = tokenize_cjk_aware("배포에서 서버를 김철수님께 전달");
     assert!(ko_tokens.contains(&"배포".to_owned()));

@@ -288,13 +288,9 @@ fn kv_octet_length_counts_utf8_bytes_accurately_for_multibyte_text() {
     assert_eq!(st.durable_bytes, expected_durable);
     assert_eq!(st.volatile_bytes, expected_volatile);
     assert_eq!(st.total_bytes, expected_durable + expected_volatile);
-    assert_eq!(
-        kv::namespace_bytes_octet_length(&conn, ns, 50).expect("ns bytes"),
-        expected_durable + expected_volatile
-    );
     // After expiry at now=100, volatile entry no longer counts.
     assert_eq!(
-        kv::total_bytes_octet_length(&conn, 100).expect("total bytes"),
+        kv::stats(&conn, None, 100).expect("stats").total_bytes,
         expected_durable
     );
 

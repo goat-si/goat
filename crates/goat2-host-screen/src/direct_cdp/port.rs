@@ -17,6 +17,7 @@ use crate::screen::headless_browser::HeadlessReadiness;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabRequest};
 use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,63 @@ use tokio::time::Instant;
 mod receipts;
 pub use receipts::DirectCdpConfig;
 use receipts::{Receipts, agent_policy, open_tab_request};
+
+const MAX_FILL_DIAGNOSTICS_ENTRIES: usize = 128;
+
+#[derive(Default)]
+struct FillDiagnosticsCache {
+    by_tab: HashMap<
+        (String, String),
+        (
+            Option<crate::screen::auth_diagnostics::LocatorError>,
+            Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+        ),
+    >,
+    order: VecDeque<(String, String)>,
+}
+
+impl FillDiagnosticsCache {
+    fn record(
+        &mut self,
+        thread: &str,
+        tab_id: &str,
+        locator_error: Option<crate::screen::auth_diagnostics::LocatorError>,
+        diagnostics: Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    ) {
+        if locator_error.is_none() && diagnostics.is_none() {
+            return;
+        }
+        let key = (thread.to_owned(), tab_id.to_owned());
+        if !self.by_tab.contains_key(&key) {
+            while self.by_tab.len() >= MAX_FILL_DIAGNOSTICS_ENTRIES {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.by_tab.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.by_tab.insert(key, (locator_error, diagnostics));
+    }
+
+    fn take(
+        &mut self,
+        thread: &str,
+        tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        let key = (thread.to_owned(), tab_id.to_owned());
+        let found = self.by_tab.remove(&key);
+        if found.is_some()
+            && let Some(pos) = self.order.iter().position(|k| k == &key)
+        {
+            self.order.remove(pos);
+        }
+        found
+    }
+}
 
 struct PortInner {
     config: DirectCdpConfig,
@@ -40,6 +98,10 @@ struct PortInner {
     next_seq: AtomicU64,
     receipts: Mutex<Receipts>,
     presence_leases: BrowserPresenceLeaseRegistry,
+    origin_grants: super::origin_grants::OriginGrantTable,
+    state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+    state_consents: super::state_handoff::StateHandoffConsentRegistry,
+    fill_diagnostics: Mutex<FillDiagnosticsCache>,
 }
 
 /// The direct CDP tab backend (see the module docs).
@@ -82,6 +144,19 @@ impl DirectCdpTabPort {
                 next_seq: AtomicU64::new(1),
                 receipts: Mutex::new(Receipts::default()),
                 presence_leases: BrowserPresenceLeaseRegistry::default(),
+                origin_grants: super::origin_grants::OriginGrantTable::new(),
+                state_seal_key: match goat2_host_secrets::state_seal::StateSealKey::generate() {
+                    Ok(key) => Some(Arc::new(key)),
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "could not generate browser state handoff sealing key; state handoff disabled"
+                        );
+                        None
+                    }
+                },
+                state_consents: super::state_handoff::StateHandoffConsentRegistry::new(),
+                fill_diagnostics: Mutex::new(FillDiagnosticsCache::default()),
             }),
         }
     }
@@ -94,10 +169,30 @@ impl DirectCdpTabPort {
         config: DirectCdpConfig,
         policy: ScreenBrowserPolicy,
     ) -> Self {
-        let port = Self::new_with_ownership(config, BrowserOwnership::External);
-        *port.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
-        *port.inner.browser.lock().await = Some(browser);
-        port
+        use rand::RngCore;
+        let mut rng = rand::rng();
+        let origin_grants = browser.origin_grants.clone();
+        let state_seal_key = browser.state_seal_key.clone();
+        let state_consents = browser.state_consents.clone();
+        Self {
+            inner: Arc::new(PortInner {
+                config,
+                ownership: BrowserOwnership::External,
+                ws_guard: WsInstanceGuard::new(),
+                policy: Arc::new(Mutex::new(policy)),
+                browser: tokio::sync::Mutex::new(Some(browser)),
+                closed: AtomicBool::new(false),
+                epoch: format!("{:016x}{:016x}", rng.next_u64(), rng.next_u64()),
+                start: format!("{:016x}", rng.next_u64()),
+                next_seq: AtomicU64::new(1),
+                receipts: Mutex::new(Receipts::default()),
+                presence_leases: BrowserPresenceLeaseRegistry::default(),
+                origin_grants,
+                state_seal_key,
+                state_consents,
+                fill_diagnostics: Mutex::new(FillDiagnosticsCache::default()),
+            }),
+        }
     }
 
     fn executable(&self) -> Option<PathBuf> {
@@ -156,6 +251,142 @@ impl DirectCdpTabPort {
     /// Bounded presence lease registry gating interactive control per `(thread_id, tab_id)`.
     pub fn presence_leases(&self) -> &BrowserPresenceLeaseRegistry {
         &self.inner.presence_leases
+    }
+
+    /// Live per-session origin grant table checked on CDP navigation, fetch, observe, and reads.
+    pub fn origin_grants(&self) -> &super::origin_grants::OriginGrantTable {
+        &self.inner.origin_grants
+    }
+
+    /// Grants `origin` for `session` live (no browser restart).
+    pub fn grant_origin(
+        &self,
+        session: &str,
+        origin: &str,
+    ) -> Result<String, super::origin_grants::OriginGrantError> {
+        self.inner.origin_grants.grant_origin(session, origin)
+    }
+
+    /// Revokes `origin` for `session` live, immediately aborting in-flight reads on matching tabs.
+    pub fn revoke_origin(
+        &self,
+        session: &str,
+        origin: &str,
+    ) -> Result<bool, super::origin_grants::OriginGrantError> {
+        self.inner.origin_grants.revoke_origin(session, origin)
+    }
+
+    /// Trusted host-owned registry of explicit browser state handoff consents.
+    pub fn state_consents(&self) -> &super::state_handoff::StateHandoffConsentRegistry {
+        &self.inner.state_consents
+    }
+
+    /// AEAD sealing key for consent-gated browser state export/import (`None` if key generation failed).
+    pub fn state_seal_key(&self) -> Option<&goat2_host_secrets::state_seal::StateSealKey> {
+        self.inner.state_seal_key.as_deref()
+    }
+
+    /// Consumes the granular non-secret `locator_error` and `submission_diagnostics` captured from
+    /// the last credential fill refusal/completion on `(thread_key, tab_id)`.
+    pub fn take_last_fill_diagnostics(
+        &self,
+        thread_key: &str,
+        tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        self.inner
+            .fill_diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(thread_key, tab_id)
+    }
+
+    /// Consent-gated AEAD browser state export (`browser.export_state`) on a direct-CDP tab.
+    pub async fn export_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: goat2_contracts::screen_relay::ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        if self.is_closed() {
+            return TabSend::Unavailable;
+        }
+        if Instant::now() >= deadline {
+            return TabSend::NotSent;
+        }
+        let Ok(tab_ref_val) = serde_json::to_value(&tab_ref) else {
+            return TabSend::Answered(outcome::to_outcome(refused("params_not_allowed"), false));
+        };
+        let mut wire = serde_json::Map::new();
+        wire.insert("op".into(), json!("browser.export_state"));
+        wire.insert("tabRef".into(), tab_ref_val);
+        wire.insert("consentId".into(), json!(consent_id));
+        let request_id = self.next_request_id();
+        let thread = thread_key.as_str().to_owned();
+        let result = self
+            .dispatch(
+                &thread,
+                "browser.export_state",
+                &request_id,
+                &wire,
+                deadline,
+                &[],
+            )
+            .await;
+        TabSend::Answered(outcome::to_outcome(result, false))
+    }
+
+    /// Consent-gated AEAD browser state import (`browser.import_state`) on a direct-CDP tab.
+    pub async fn import_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: goat2_contracts::screen_relay::ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        if self.is_closed() {
+            return TabSend::Unavailable;
+        }
+        if Instant::now() >= deadline {
+            return TabSend::NotSent;
+        }
+        let (Ok(tab_ref_val), Ok(sealed_val)) = (
+            serde_json::to_value(&tab_ref),
+            serde_json::to_value(&sealed_state),
+        ) else {
+            return TabSend::Answered(outcome::to_outcome(refused("params_not_allowed"), true));
+        };
+        let mut wire = serde_json::Map::new();
+        wire.insert("op".into(), json!("browser.import_state"));
+        wire.insert("tabRef".into(), tab_ref_val);
+        wire.insert("consentId".into(), json!(consent_id));
+        wire.insert("sealedState".into(), sealed_val);
+        if let Some(url) = navigate_url {
+            wire.insert("navigateUrl".into(), json!(url));
+        }
+        let request_id = self.next_request_id();
+        let thread = thread_key.as_str().to_owned();
+        let result = self
+            .dispatch(
+                &thread,
+                "browser.import_state",
+                &request_id,
+                &wire,
+                deadline,
+                &[],
+            )
+            .await;
+        self.inner
+            .receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(&thread, &request_id, &result);
+        TabSend::Answered(outcome::to_outcome(result, true))
     }
 
     /// Closes the port for good and ends the browser.
@@ -220,6 +451,9 @@ impl DirectCdpTabPort {
             max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
             max_tabs_total: self.inner.config.max_tabs_total,
             ws_guard: self.inner.ws_guard.clone(),
+            origin_grants: self.inner.origin_grants.clone(),
+            state_seal_key: self.inner.state_seal_key.clone(),
+            state_consents: self.inner.state_consents.clone(),
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {
@@ -271,6 +505,25 @@ impl DirectCdpTabPort {
         let result = self
             .dispatch(&thread, &op, &request_id, &wire, deadline, upload_roots)
             .await;
+        if matches!(op.as_str(), "fill_secret" | "fill_login" | "fill_card")
+            && let Some(tab_id) = wire
+                .get("tabRef")
+                .and_then(|r| r.get("tabId"))
+                .and_then(Value::as_str)
+        {
+            let le = result
+                .get("locator_error")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let sd = result
+                .get("submission_diagnostics")
+                .or_else(|| result.pointer("/value/submission_diagnostics"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            self.inner
+                .fill_diagnostics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(&thread, tab_id, le, sd);
+        }
         if effecting {
             self.inner
                 .receipts

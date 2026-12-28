@@ -354,8 +354,9 @@ fn exit_code_within(mut child: Child, tree: &ProcessTree, limit: Duration) -> Op
 /// How long a launch waits for the `settings.local.json` tracking check.
 const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
-/// might still read that GOAT cannot read as a list of names: `Err`.
+/// The server names one `.mcp.json` declares. Missing or a directory: none. Special files
+/// (FIFOs, named pipes, sockets, devices) and anything Claude might still read that GOAT cannot
+/// read as a list of names fail closed (`Err`) without ever blocking.
 fn servers_in(path: &Path, disabled: &mut BTreeSet<String>) -> Result<Vec<String>, ()> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -369,8 +370,11 @@ fn servers_in(path: &Path, disabled: &mut BTreeSet<String>) -> Result<Vec<String
         }
         Err(_) => return Err(()),
     };
-    if !meta.is_file() {
+    if meta.is_dir() {
         return Ok(Vec::new());
+    }
+    if !meta.is_file() {
+        return Err(());
     }
     let text = read_capped(path, MAX_MCP_JSON_BYTES).ok_or(())?;
     let value: Value = serde_json::from_str(&text).map_err(|_| ())?;
@@ -452,19 +456,152 @@ pub(crate) fn gate_for_launch(
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    if !path.is_file() {
-        return None;
-    }
     serde_json::from_str(&read_capped(path, MAX_APPROVAL_FILE_BYTES)?).ok()
 }
 
-fn read_capped(path: &Path, cap: u64) -> Option<String> {
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(cap + 1)
-        .read_to_string(&mut text)
+/// Opens `path` without blocking on FIFOs/named pipes and verifies via `fstat` on the opened file
+/// descriptor that it is strictly a regular file (eliminating TOCTOU races with special files).
+#[cfg(unix)]
+fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
         .ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    Some(file)
+}
+
+#[cfg(windows)]
+fn is_windows_device_or_pipe_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with(r"\\.\")
+        || lower.starts_with(r"\\?\pipe\")
+        || lower.starts_with("//./")
+        || lower.starts_with("//?/pipe/")
+    {
+        return true;
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            matches!(
+                stem.to_ascii_uppercase().as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+        })
+}
+
+/// Opens `path` on Windows without following reparse points into named pipes or devices:
+/// - Rejects device/pipe prefixes (`\\.\`, `\\?\pipe\`) and reserved DOS device stems.
+/// - Opens with `FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT` (anonymous SQOS, never
+///   impersonates a pipe server and never traverses a swapped reparse point implicitly).
+/// - Follows regular symlinks explicitly with bounded depth (<= 8), re-checking each target.
+/// - Verifies the final opened handle via `file.metadata()` (`GetFileInformationByHandle`, which
+///   fails closed on `FILE_TYPE_PIPE`/`FILE_TYPE_CHAR`) before any `ReadFile` call.
+#[cfg(windows)]
+fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+    const MAX_SYMLINK_HOPS: usize = 8;
+
+    let mut current = path.to_path_buf();
+    for _ in 0..=MAX_SYMLINK_HOPS {
+        if is_windows_device_or_pipe_path(&current) {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT)
+            .open(&current)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            let target = std::fs::read_link(&current).ok()?;
+            current = if target.is_absolute() {
+                target
+            } else {
+                current.parent()?.join(target)
+            };
+            continue;
+        }
+        return ft.is_file().then_some(file);
+    }
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_nonblocking(_path: &Path) -> Option<std::fs::File> {
+    None
+}
+
+/// Reads up to `cap` UTF-8 bytes from a regular file without blocking on FIFOs/special files.
+pub(crate) fn read_regular_file_capped(path: &Path, cap: u64) -> Option<String> {
+    read_capped(path, cap)
+}
+
+/// Validates a single `--mcp-config` argument (inline JSON object or file path) without blocking
+/// on FIFOs/special files, returning an inline JSON string so the spawned Claude CLI never
+/// re-opens a filesystem path (eliminating stat-then-spawn TOCTOU races).
+pub(crate) fn snapshot_mcp_config_arg(cwd: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("The --mcp-config launch argument is empty. Fix it in the Claude launch arguments, then send the message again.".to_string());
+    }
+    if trimmed.starts_with('{') {
+        return match serde_json::from_str::<Value>(trimmed) {
+            Ok(Value::Object(_)) => Ok(trimmed.to_string()),
+            _ => Err("Claude could not parse the inline --mcp-config launch argument as a JSON object. Fix it in the Claude launch arguments, then send the message again.".to_string()),
+        };
+    }
+    let resolved = crate::launch::parse::resolve_path(cwd, trimmed);
+    let parsed = read_regular_file_capped(&resolved, MAX_APPROVAL_FILE_BYTES)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    match parsed {
+        Some(val @ Value::Object(_)) => serde_json::to_string(&val).map_err(|_| {
+            "Claude could not serialize the --mcp-config launch argument.".to_string()
+        }),
+        _ => Err(format!(
+            "Claude could not read the --mcp-config launch argument at {} as a regular JSON object file. Fix the path in the Claude launch arguments, then send the message again.",
+            resolved.display()
+        )),
+    }
+}
+
+fn read_capped(path: &Path, cap: u64) -> Option<String> {
+    let file = open_regular_nonblocking(path)?;
+    if file.metadata().ok()?.len() > cap {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(cap + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= cap).then_some(text)
 }
 

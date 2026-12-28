@@ -619,16 +619,16 @@ async fn a_failed_update_backs_off_and_its_record_survives_a_restart() {
     assert_eq!(saved["failures"], serde_json::json!({}));
 }
 
-/// macmini-cf and lidge, 2026-12-16: a signed-out Cursor Agent and a root-owned npm prefix failed
+/// macmini-cf and lidge, 2026-12-16: a signed-out CLI and a root-owned npm prefix failed
 /// the same way three times ("failed 3 times") although no retry could fix either. One attempt,
 /// then the round names what the person must do, also after a restart and a long wait.
 #[tokio::test(start_paused = true)]
 async fn a_failure_no_retry_can_fix_is_tried_once_and_names_what_to_do() {
     for (name, error, action) in [
         (
-            "cursor",
-            "agent update on this machine exited with code 1: Checking for updates...\nError: Update failed: [unauthenticated] Error",
-            "agent login",
+            "opencode",
+            "opencode upgrade on this machine exited with code 1: Checking for updates...\nError: Update failed: [unauthenticated] Error",
+            "sign in there first",
         ),
         (
             "codex",
@@ -668,7 +668,7 @@ async fn a_failure_no_retry_can_fix_is_tried_once_and_names_what_to_do() {
     }
 }
 
-/// clisu-oracle, macmini-cf, workout-box: a Cursor Agent nobody signed in to was updated
+/// clisu-oracle, macmini-cf, workout-box: a CLI nobody signed in to was updated
 /// automatically (and failed). A runtime whose GOAT providers are all turned off or signed out is
 /// left to the Update dialog; a provider whose sign-in is unknown still counts as in use.
 #[tokio::test(start_paused = true)]
@@ -681,7 +681,7 @@ async fn runtimes_no_signed_in_provider_runs_are_not_updated_automatically() {
     fleet.set_runtimes(
         "local",
         vec![
-            runtime("cursor", None, "2026.09.18-9a7762b", "2026.12.15-99da7c2"),
+            runtime("opencode", None, "1.0.180", "1.0.200"),
             runtime("codex", None, "0.177.3", "0.178.0"),
             runtime("claude", None, "2.1.0", "2.2.0"),
         ],
@@ -693,7 +693,7 @@ async fn runtimes_no_signed_in_provider_runs_are_not_updated_automatically() {
         signed_out,
     };
     *host.providers.lock().unwrap() = Some(vec![
-        usage("cursor", true, true),
+        usage("opencode", true, true),
         usage("codex", false, false),
         usage("claudeAgent", true, false),
     ]);
@@ -1677,12 +1677,12 @@ async fn needs_person_does_not_hide_an_antigravity_update() {
         "local",
         vec![
             runtime("agy", None, "1.5.22", "1.5.24"),
-            runtime("cursor", None, "0.1.0", "0.2.0"),
+            runtime("opencode", None, "0.1.0", "0.2.0"),
         ],
     );
-    fleet.fail.lock().unwrap().push("local:cursor".into());
+    fleet.fail.lock().unwrap().push("local:opencode".into());
     *fleet.failure_detail.lock().unwrap() = Some(
-        "agent update on this machine exited with code 1: Error: Update failed: [unauthenticated] Error".into(),
+        "opencode upgrade on this machine exited with code 1: Error: Update failed: [unauthenticated] Error".into(),
     );
     let host = Arc::new(FakeHost::new(false));
     let result = runner(&fleet, &host, None).run_round().await;
@@ -1692,9 +1692,9 @@ async fn needs_person_does_not_hide_an_antigravity_update() {
         "{result:?}"
     );
     let detail = result.detail.unwrap();
-    assert!(detail.contains("Antigravity") && !detail.contains("Cursor"));
+    assert!(detail.contains("Antigravity") && !detail.contains("OpenCode"));
     let needs = result.needs_person.unwrap();
-    assert!(needs.contains("Cursor") && needs.contains("agent login"));
+    assert!(needs.contains("OpenCode") && needs.contains("sign in there first"));
 }
 
 #[test]
@@ -1721,14 +1721,15 @@ fn gave_up_without_a_person_action_is_a_failure() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_pending_server_keeps_the_cursor_action_out_of_its_summary() {
+async fn a_pending_server_keeps_the_sign_in_action_out_of_its_summary() {
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true)],
         ..FakeFleet::default()
     });
-    fleet.set_runtimes("local", vec![runtime("cursor", None, "0.1.0", "0.2.0")]);
-    fleet.fail.lock().unwrap().push("local:cursor".into());
-    *fleet.failure_detail.lock().unwrap() = Some("agent update: [unauthenticated] Error".into());
+    fleet.set_runtimes("local", vec![runtime("opencode", None, "0.1.0", "0.2.0")]);
+    fleet.fail.lock().unwrap().push("local:opencode".into());
+    *fleet.failure_detail.lock().unwrap() =
+        Some("opencode upgrade: [unauthenticated] Error".into());
     fleet
         .servers
         .lock()
@@ -1738,8 +1739,8 @@ async fn a_pending_server_keeps_the_cursor_action_out_of_its_summary() {
     let runner = runner(&fleet, &host, None);
     let result = runner.run_round().await;
     assert_eq!(result.outcome, FleetAutoUpdateOutcome::Updating);
-    assert!(!result.detail.unwrap().contains("Cursor"));
-    assert!(result.needs_person.unwrap().contains("agent login"));
+    assert!(!result.detail.unwrap().contains("OpenCode"));
+    assert!(result.needs_person.unwrap().contains("sign in there first"));
     let record = runner.lock();
     assert!(record.pending_server.is_some());
     assert!(record.last_failure.is_none());
@@ -1757,14 +1758,9 @@ async fn stale_failed_three_times_clears_when_probed_version_catches_up() {
     });
     fleet.set_runtimes(
         "local",
-        vec![runtime(
-            "cursor",
-            None,
-            "2026.09.18-9a7762b",
-            "2026.12.15-99da7c2",
-        )],
+        vec![runtime("opencode", None, "1.0.180", "1.0.200")],
     );
-    fleet.fail.lock().unwrap().push("local:cursor".into());
+    fleet.fail.lock().unwrap().push("local:opencode".into());
     *fleet.failure_detail.lock().unwrap() = Some("transient network error".into());
     let host = Arc::new(FakeHost::new(false));
     let updater = Arc::new(FleetUpdater::new(
@@ -1776,7 +1772,7 @@ async fn stale_failed_three_times_clears_when_probed_version_catches_up() {
         Some(path.clone()),
     );
 
-    // Fail 3 times so `local:cursor@2026.12.15-99da7c2` reaches GaveUp ("failed 3 times").
+    // Fail 3 times so `local:opencode@1.0.200` reaches GaveUp ("failed 3 times").
     for _ in 0..3 {
         let _ = runner.run_round().await;
         tokio::time::advance(Duration::from_secs(600)).await;
@@ -1793,8 +1789,8 @@ async fn stale_failed_three_times_clears_when_probed_version_catches_up() {
         "{latched:?}"
     );
 
-    // User manually updates Cursor out-of-band to 2026.12.15-99da7c2 and clicks "Check again".
-    let mut updated_row = runtime("cursor", None, "2026.12.15-99da7c2", "2026.12.15-99da7c2");
+    // User manually updates OpenCode out-of-band to 1.0.200 and clicks "Check again".
+    let mut updated_row = runtime("opencode", None, "1.0.200", "1.0.200");
     updated_row.selectable = false;
     updated_row.reason = Some("up_to_date".into());
     fleet.set_runtimes("local", vec![updated_row]);

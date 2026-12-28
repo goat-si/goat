@@ -13,7 +13,7 @@ pub(super) struct ObserveMeta {
     pub(super) delta_capable: bool,
 }
 
-fn row_metadata_sig(element: &Value) -> String {
+pub(super) fn row_metadata_sig(element: &Value) -> String {
     serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 
@@ -307,6 +307,7 @@ fn make_element_entry(
     element: &Value,
     target_id: &Value,
     observation_id: &str,
+    ref_generation: u64,
 ) -> Value {
     let role = element["role"].as_str().unwrap_or("generic");
     let mut entry = json!({
@@ -314,6 +315,7 @@ fn make_element_entry(
         "role": role,
         "ref": {
             "targetId": target_id,
+            "generation": ref_generation,
             "observationId": observation_id,
             "frameId": element["frameId"],
             "backendNodeId": element["backendNodeId"],
@@ -352,6 +354,7 @@ pub(super) fn build_observation(
     previous: Option<&StoredTabObservation>,
 ) -> BuiltObservation {
     let observation_id = crate::util::new_id("obs");
+    let ref_generation = previous.map_or(1, |prev| prev.generation.saturating_add(1));
     let target_id = target_ref.get("id").cloned().unwrap_or(Value::Null);
     let raw_elements = value["elements"].as_array();
     let current_surface_gen = value.get("surfaceGeneration").and_then(Value::as_u64);
@@ -506,7 +509,8 @@ pub(super) fn build_observation(
                 metadata_sig,
                 shown,
             });
-            let entry = make_element_entry(index, element, &target_id, &observation_id);
+            let entry =
+                make_element_entry(index, element, &target_id, &observation_id, ref_generation);
             if shown && (!delta_only || changed_or_added) {
                 elements.push(entry.clone());
             }
@@ -577,7 +581,8 @@ pub(super) fn build_observation(
                     shown: true,
                 });
             }
-            let entry = make_element_entry(index, element, &target_id, &observation_id);
+            let entry =
+                make_element_entry(index, element, &target_id, &observation_id, ref_generation);
             elements.push(entry);
         }
         let text = under_scroll_line(scroll_line.as_deref(), &writer.text);
@@ -658,6 +663,8 @@ pub(super) fn build_observation(
     let RowWriter { text, rows } = writer;
     let text = Arc::new(text);
     let snapshot = StoredTabObservation {
+        generation: ref_generation,
+        guard: None,
         observation_id,
         surface_generation: current_surface_gen,
         url: current_url,

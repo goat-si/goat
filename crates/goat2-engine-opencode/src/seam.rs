@@ -23,12 +23,13 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ChatAttachment, ContentStreamKind, InputId, ModelSelection, ProviderCapabilities,
-    ProviderInteractionMode, ProviderProbeResult, ProviderUsageSnapshot, RequestKind, RuntimeMode,
-    ThreadId, ThreadTokenUsageSnapshot, TurnItemStatus,
+    ChatAttachment, ContentStreamKind, GoalControlAction, InputId, ModelSelection,
+    ProviderCapabilities, ProviderGoal, ProviderInteractionMode, ProviderProbeResult,
+    ProviderUsageSnapshot, RequestKind, RuntimeMode, ThreadId, ThreadTokenUsageSnapshot,
+    TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
+    EngineError, EngineGoalControlResult, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
     ResolvedExternalMcpServer, RunningProgram, SessionSkills, SteerResult, SteerStatus,
     SubagentDetail, TurnOutcome, TurnStartResult,
 };
@@ -249,6 +250,8 @@ pub(crate) trait Sink: Send + Sync {
         title: Option<&str>,
         progress: Option<&str>,
     );
+    /// The session's native goal changed; None: it has none.
+    fn goal_updated(&self, goal: Option<ProviderGoal>);
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome);
     fn steer_updated(&self, turn_id: &str, input_ids: Vec<InputId>, status: SteerStatus);
     /// The engine is gone for good (server died, stream lost beyond repair): the session ends.
@@ -301,6 +304,19 @@ pub(crate) trait Backend: Send + Sync {
         &self,
         item_id: &str,
     ) -> Result<Option<SubagentDetail>, EngineError>;
+    /// Stop the subagent behind item `item_id` and what it started, and nothing else. Its end arrives as
+    /// an event. [EngineError::Unavailable] when it does not run.
+    async fn stop_subagent(&self, item_id: &str) -> Result<(), EngineError>;
+    /// Pause, resume or clear the session's native goal.
+    async fn goal_control(
+        &self,
+        action: GoalControlAction,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        let _ = action;
+        Err(EngineError::Unsupported(
+            "this OpenCode version has no goals".into(),
+        ))
+    }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult;
     async fn steer(&self, turn_id: &str, inputs: Vec<Input>) -> SteerResult;
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;

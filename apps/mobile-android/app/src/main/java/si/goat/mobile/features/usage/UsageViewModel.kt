@@ -20,7 +20,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.loadScopedUsageLedger
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -61,7 +60,6 @@ data class UsageScreenUiState(
     val resettingAccountKey: String? = null,
     val resetCreditFeedback: String? = null,
     val resetCreditIsError: Boolean = false,
-    val enablingCursorEnvId: String? = null,
     val nowEpochMs: Long = 0L,
     val zoneId: ZoneId = ZoneId.of("UTC"),
 ) {
@@ -215,7 +213,6 @@ data class UsageScreenUiState(
                 collapsedEmptyLimitPeers.isNotEmpty() ||
                 snap.limitNotices.isNotEmpty() ||
                 snap.limitRefreshFailedLabels.isNotEmpty() ||
-                mergedSeries?.cursorKeychainEnvs?.isNotEmpty() == true ||
                 mergedSeries?.externalUsageLinks?.isNotEmpty() == true
             ) {
                 return null
@@ -582,39 +579,6 @@ class UsageViewModel(
                 }
             } finally {
                 _uiState.update { if (it.resettingAccountKey == accountKey) it.copy(resettingAccountKey = null) else it }
-            }
-        }
-    }
-
-    fun enableCursorKeychain(environmentId: String) {
-        if (_uiState.value.enablingCursorEnvId != null) return
-        _uiState.update { it.copy(enablingCursorEnvId = environmentId) }
-        viewModelScope.launch {
-            try {
-                val result = try {
-                    coreClient.enableCursorKeychainUsage(environmentId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    CoreActionResult.Rejected(error.message?.takeIf { it.isNotBlank() } ?: "Could not enable Cursor keychain access.")
-                }
-                when (result) {
-                    CoreActionResult.Accepted -> {
-                        _uiState.update { it.copy(enablingCursorEnvId = null) }
-                        load(refresh = true)
-                    }
-                    is CoreActionResult.QueuedOffline -> _uiState.update {
-                        it.copy(enablingCursorEnvId = null, resetCreditFeedback = result.message, resetCreditIsError = false)
-                    }
-                    is CoreActionResult.Unavailable -> _uiState.update {
-                        it.copy(enablingCursorEnvId = null, resetCreditFeedback = result.reason, resetCreditIsError = true)
-                    }
-                    is CoreActionResult.Rejected -> _uiState.update {
-                        it.copy(enablingCursorEnvId = null, resetCreditFeedback = result.message, resetCreditIsError = true)
-                    }
-                }
-            } finally {
-                _uiState.update { if (it.enablingCursorEnvId == environmentId) it.copy(enablingCursorEnvId = null) else it }
             }
         }
     }

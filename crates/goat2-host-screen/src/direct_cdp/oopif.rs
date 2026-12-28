@@ -763,6 +763,9 @@ pub(crate) async fn merge_frames(
                 Value::Array(frames) => frames,
                 _ => Vec::new(),
             };
+            if let Some(generation) = child["domGeneration"].as_u64() {
+                raw["frameGenerations"][&name] = json!(generation);
+            }
             publish_ids(handle, &scope, &mut elements);
             let mut dropped = child["omittedCap"].as_u64().unwrap_or(0);
             let Some(all) = raw["elements"].as_array_mut() else {

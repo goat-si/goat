@@ -42,10 +42,8 @@ import { StillBotFace } from "../face/BotFaceV1.tsx";
 import { Badge } from "../components/ui/badge";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
-import {
-  SKILL_SOURCE_LABELS,
-  type SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import { SKILL_SOURCE_LABELS } from "./skillRanking.ts";
+import type { SkillSourceKind } from "@goat2/client";
 import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";

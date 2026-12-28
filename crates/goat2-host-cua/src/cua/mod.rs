@@ -46,6 +46,7 @@ pub mod screen_error;
 pub mod status;
 pub mod terminal;
 pub mod uipi;
+pub mod window_liveness;
 pub mod windows_identity;
 
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};

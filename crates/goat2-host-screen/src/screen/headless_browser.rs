@@ -63,7 +63,9 @@ pub use self::config::{HeadlessBrowserConfig, HeadlessReadiness};
 use self::discovery::has_playwright_chromium_in_dir;
 pub(crate) use self::discovery::playwright_chromium_in_env;
 pub use self::fallback::FallbackTabPort;
-pub(crate) use self::fallback::{append_tabs, listed_tabs, request_tab, tag_tabs};
+pub(crate) use self::fallback::{
+    append_tabs, listed_tabs, request_tab, request_tab_owned, tag_tabs,
+};
 pub use self::lazy_install::BrowserInstallFn;
 use self::lazy_install::*;
 

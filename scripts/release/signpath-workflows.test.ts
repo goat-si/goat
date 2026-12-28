@@ -286,7 +286,7 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
   const windowsJobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
   const pairs: Array<[string, string, string[]]> = [
     ["desktop_other", "desktop_windows", [
-      "Checkout tagged commit", "Choose the release LTO for this channel", "Install workspace dependencies", "Build Rust host binaries", "Build Pen 2 node (goat2-pen)",
+      "Checkout tagged commit", "Choose the release LTO for this channel", "Install workspace dependencies", "Build Rust host binaries",
       "Build web, desktop, and stage helpers", "Fetch server runtime", "Fetch pinned cua-driver",
       "Wait for the cross-built host binaries", "Download the cross-built host binaries", "Unpack the cross-built host binaries",
       "Probe the staged speech engine", "Upload platform release assets", "Upload platform verification reports",
@@ -742,7 +742,9 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       NodeChild.spawnSync("bash", ["-c", stepScript(step)], { cwd, env: { PATH, ...env }, encoding: "utf8" });
     // The step runs scripts/release/build-pen-rust.sh from the checkout root.
     NodeFS.mkdirSync(NodePath.join(dir, "scripts", "release"), { recursive: true });
-    NodeFS.copyFileSync(new URL("./build-pen-rust.sh", import.meta.url), NodePath.join(dir, "scripts", "release", "build-pen-rust.sh"));
+    for (const script of ["build-pen-rust.sh", "unwind-flags.sh"]) {
+      NodeFS.copyFileSync(new URL("./" + script, import.meta.url), NodePath.join(dir, "scripts", "release", script));
+    }
     NodeFS.mkdirSync(NodePath.join(dir, "crates", "goat2-pen-cli"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dir, "crates", "goat2-pen-cli", "Cargo.toml"), "");
 
@@ -760,10 +762,10 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     const penRust = (target: string) => "\n" + target + " -p goat2-pen-cli --bin goat2-pen-rust [GOAT2_PEN_VERSION=1.2.3]";
     NodeAssert.equal(cargoArgs("windows", "host"), "xwin build --release --locked --timings --target aarch64-pc-windows-msvc -p goat2-host --bin goat2-host " + features);
     NodeAssert.equal(cargoArgs("windows", "aux"), "xwin build --release --locked --timings --target aarch64-pc-windows-msvc -p goat2-host --bin goat2 " + features +
-      " -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell" +
+      " -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-aside-acp --bin aside-acp -p goat2-screen-cell --bin goat2-screen-cell" +
       penRust("xwin build --release --locked --target aarch64-pc-windows-msvc"));
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(dir, "target", "aarch64-pc-windows-msvc", "release", "goat2-pen-rust.exe")));
-    NodeAssert.equal(cargoArgs("linux", "all"), "zigbuild --release --locked --timings --target aarch64-unknown-linux-gnu.2.28 -p goat2-host " + features + " -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox" +
+    NodeAssert.equal(cargoArgs("linux", "all"), "zigbuild --release --locked --timings --target aarch64-unknown-linux-gnu.2.28 -p goat2-host " + features + " -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox" +
       penRust("zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.28"));
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(dir, "target", "aarch64-unknown-linux-gnu", "release", "goat2-pen-rust")));
     // The sandbox launcher goes with Linux aux and all; no Windows build above names it.
@@ -781,7 +783,7 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       NodeFS.writeFileSync(NodePath.join(ws, "crates", "goat2-host", "windows.manifest"), "<assembly/>");
       const binDir = NodePath.join(ws, "target", target, "release");
       NodeFS.mkdirSync(binDir, { recursive: true });
-      for (const name of [...CLI_BINARIES, "goat2-pen-rust"]) {
+      for (const name of [...CLI_BINARIES, "aside-acp", "goat2-pen-rust"]) {
         if (name === change.omit) continue;
         let content = "MZ " + name;
         if (name === "goat2-host" && !change.noManifest) content += " consoleAllocationPolicy";
@@ -795,7 +797,7 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       return { result: run(check, env, ws), out: NodePath.join(temp, "host-bin") };
     };
     const bundles = new Map<string, string>();
-    for (const [part, expected] of [["host", ["goat2-host.exe"]], ["aux", ["goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe", "goat2-pen-rust.exe"]], ["all", [...CLI_BINARIES, "goat2-pen-rust"].map((name) => name + ".exe")]] as const) {
+    for (const [part, expected] of [["host", ["goat2-host.exe"]], ["aux", ["goat2.exe", "goat2-acp-mcp-bridge.exe", "aside-acp.exe", "goat2-screen-cell.exe", "goat2-pen-rust.exe"]], ["all", ["goat2-host.exe", "goat2.exe", "goat2-acp-mcp-bridge.exe", "aside-acp.exe", "goat2-screen-cell.exe", "goat2-pen-rust.exe"]]] as const) {
       const { result, out } = checkPart(part);
       NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
       NodeAssert.deepEqual(NodeChild.execFileSync("tar", ["-tf", NodePath.join(out, "host-bin.tar")], { encoding: "utf8" }).trim().split("\n"), [...expected]);
@@ -826,7 +828,7 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
       }, ws);
       return { result, out: NodePath.join(temp, "host-bin") };
     };
-    const linuxBins = [...CLI_BINARIES, "goat2-pen-rust", "goat2-sandbox-exec"];
+    const linuxBins = ["goat2-host", "goat2", "goat2-acp-mcp-bridge", "aside-acp", "goat2-screen-cell", "goat2-pen-rust", "goat2-sandbox-exec"];
     const linuxAll = linuxPart(linuxBins);
     NodeAssert.equal(linuxAll.result.status, 0, linuxAll.result.stdout + linuxAll.result.stderr);
     NodeAssert.deepEqual(NodeChild.execFileSync("tar", ["-tf", NodePath.join(linuxAll.out, "host-bin.tar")], { encoding: "utf8" }).trim().split("\n"), linuxBins);
@@ -871,7 +873,7 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     const both = { "win-x64-host-bin-host": host, "win-x64-host-bin-aux": aux };
     const unpacked = unpackParts("host aux", both);
     NodeAssert.equal(unpacked.result.status, 0, unpacked.result.stdout + unpacked.result.stderr);
-    NodeAssert.deepEqual(NodeFS.readdirSync(unpacked.binDir).sort(), [...CLI_BINARIES, "goat2-pen-rust"].map((name) => name + ".exe").sort());
+    NodeAssert.deepEqual(NodeFS.readdirSync(unpacked.binDir).sort(), [...CLI_BINARIES, "aside-acp", "goat2-pen-rust"].map((name) => name + ".exe").sort());
     NodeAssert.equal(unpackParts("host aux", { "win-x64-host-bin-host": host }).result.status, 1, "a missing part");
     for (const [names, status] of [[linuxBins, 0], [linuxBins.slice(0, -1), 1]] as const) {
       const ws = NodeFS.mkdtempSync(NodePath.join(dir, "linux-leg-"));

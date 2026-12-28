@@ -1,0 +1,342 @@
+{
+  "goHomes": {
+    "d7a-account-deleted-hold": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account-deleted.hold": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-account-room-key-json": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account-room-key.json": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-account-room-state-json": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account-room-state.json": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-account-signed-out": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account-signed-out": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-account-state": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account_state.json": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-delete_intent-json": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "delete_intent.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-entitlement-token": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "entitlement.token": true,
+        "identity.json": true
+      }
+    },
+    "d7a-joined-bound": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "joined.json": true
+      }
+    },
+    "d7a-login-json": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "login.json": true
+      }
+    },
+    "d7a-mesh-bound": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n  \"meshId\": \"zyjpwvilhj5khomkmk4vnymbli\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n      \"signPub\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"noisePub\": \"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"BD0C B780 BA3F 1DCC B358 3C77 52C2 A9EF C696 0E71\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"account\": {\n    \"loginUrl\": \"https://login.example\",\n    \"loginKey\": {\n      \"kid\": \"joyg7dso\",\n      \"pub\": \"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"\n    },\n    \"sub\": \"sub-1\"\n  },\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "mesh.json": true
+      }
+    },
+    "d7a-mesh-locked": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n  \"meshId\": \"zyjpwvilhj5khomkmk4vnymbli\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n      \"signPub\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"noisePub\": \"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"BD0C B780 BA3F 1DCC B358 3C77 52C2 A9EF C696 0E71\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "mesh.json": true
+      }
+    },
+    "d7a-ok-account-state-empty": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "account_state.json": true,
+        "channel": true,
+        "config.json": true,
+        "identity.json": true
+      }
+    },
+    "d7a-ok-mesh-unbound": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n  \"meshId\": \"zyjpwvilhj5khomkmk4vnymbli\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n      \"signPub\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"noisePub\": \"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"BD0C B780 BA3F 1DCC B358 3C77 52C2 A9EF C696 0E71\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "mesh.json": true
+      }
+    },
+    "d7a-ok-mesh-unlocked": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n  \"meshId\": \"zyjpwvilhj5khomkmk4vnymbli\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n      \"signPub\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"noisePub\": \"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"BD0C B780 BA3F 1DCC B358 3C77 52C2 A9EF C696 0E71\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": false,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "mesh.json": true
+      }
+    },
+    "d7a-ok-owner-account-id": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n  \"meshId\": \"mzwz34ca6tnhgczanaeyp56lsu\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"54n5tr4sztdwra7xyjxr3qbjii\",\n      \"signPub\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"noisePub\": \"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"BD0C B780 BA3F 1DCC B358 3C77 52C2 A9EF C696 0E71\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "mesh.json": true
+      }
+    },
+    "d7a-ok-pending-empty": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "pending.json": "{\n  \"pending\": null,\n  \"denied\": {}\n}\n"
+      }
+    },
+    "d7a-pending": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "pending.json": "{\n  \"pending\": [\n    {\n      \"id\": \"ABCD EFGH\",\n      \"fingerprint\": \"5631 78CD 0442 E9E2 7EDF C583 7991 A6B7 424B CE1D\",\n      \"name\": \"joiner\",\n      \"nodeId\": \"7aoggdj2mpm5stj2wpj6l6n4iy\",\n      \"signPub\": \"73R__5tHJsek5TUEZEGB1KcA79byKURAOPR-FD-4xZo\",\n      \"email\": \"who@example.com\",\n      \"sub\": \"sub-9\",\n      \"assertion\": \"assertion-hash\",\n      \"at\": 1700000000000,\n      \"card\": {\n        \"body\": \"eyJ2IjoxLCJtZXNoIjoibWVzaGlkIiwiaW52aXRlciI6IjU0bjV0cjRzenRkd3JhN3h5anhyM3FiamlpIiwibm9uY2UiOiJGQlFVRkJRVUZCUVVGQlFVRkJRVUZBIiwibm9kZUlkIjoiN2FvZ2dkajJtcG01c3RqMndwajZsNm40aXkiLCJzaWduUHViIjoiNzNSX181dEhKc2VrNVRVRVpFR0IxS2NBNzlieUtVUkFPUFItRkQtNHhabyIsIm5vaXNlUHViIjoiR1p2cWNPRUp4cFp5UkZnMWlXRlVkT3R3UXFEbzBzcHN6WTlXd0laaUh3WSIsIm5hbWUiOiJqb2luZXIifQ\",\n        \"sig\": \"GKFMlff08D9z-yboek8I1Meq4dCIiIXK310Pbm_L8TSAzOxzaazpmP1nuZ3NT3DAZs_Pz3_Y6-wOFWnDnr36CQ\"\n      },\n      \"requestId\": \"req\",\n      \"qrExpiresAt\": 5,\n      \"qrUsed\": true,\n      \"acctGen\": 3\n    }\n  ],\n  \"denied\": {\n    \"\\u003ck\\u003e\": 2,\n    \"key\": 1\n  }\n}\n"
+      }
+    },
+    "d7a-signout-pending": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "signout.pending": true
+      }
+    },
+    "d7a-temp-web-revocations-json": {
+      "identity": "{\"nodeId\":\"54n5tr4sztdwra7xyjxr3qbjii\",\"signPub\":\"PvCJWQMwKMj8b8bUkaElSOeN9q77LXwsGQw_eM7z9Qs\",\"noisePub\":\"rZCKinCKygdYjNp8TtPkTUlmqAqauy8eS7rFPGdBTjQ\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "identity.json": true,
+        "temp-web-revocations.json": true
+      }
+    },
+    "legacy": {
+      "identity": "{\"nodeId\":\"rntolri76j57lrhgvtcmjudrve\",\"signPub\":\"7pOk9m-NFrgZu5vrn_zN_NwUEuh_7moyTCqZoeDmcUg\",\"noisePub\":\"YD_lVRMwv20sF0onNvoplr-DEaJZs4qe10lCWoNWKQk\"}\n",
+      "ls": {
+        "ok": false,
+        "stderr": "pen: no mesh here yet; run goat2-pen login, goat2-pen join <token>, or goat2-pen up\n",
+        "stdout": ""
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": "{\n  \"relay\": \"https://only.example\",\n  \"relays\": [\n    \"https://only.example\"\n  ],\n  \"name\": \"legacy\"\n}\n",
+        "identity.json": true,
+        "offers.json": [
+          "{\"id\":\"old\",\"subject\":{\"signPub\":\"VSb3QpQXEbO8UwukT_b22rDwq3Gvgy9Bp_47n9rtnGA\",\"noisePub\":\"QdmASgLdCL9ee35jAkwykN7F-Pze8BvQLwFvsqetXgo\",\"name\":\"bound\"},\"boundSecret\":\"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=\",\"boundExpiresAt\":1900000000000}",
+          "{\"id\":\"plain\",\"secret\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=\",\"expiresAt\":1}"
+        ]
+      }
+    },
+    "shared-v2": {
+      "identity": "{\"nodeId\":\"xw2vidn5twonhszz6wdqvayryy\",\"signPub\":\"rNsOKXQ_DMuGhtChBMuW4Fq-_sFTh2XnWVhp99yMSao\",\"noisePub\":\"K9OVBGEgLiQvK66DwHcRnVukrjAFg9frt5I7Im2FM0M\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"xw2vidn5twonhszz6wdqvayryy\",\n  \"meshId\": \"amvp5sliostizksq3sisocbjo4\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"xw2vidn5twonhszz6wdqvayryy\",\n      \"signPub\": \"rNsOKXQ_DMuGhtChBMuW4Fq-_sFTh2XnWVhp99yMSao\",\n      \"noisePub\": \"K9OVBGEgLiQvK66DwHcRnVukrjAFg9frt5I7Im2FM0M\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"FBB2 3EF9 003E 2CE5 05BB A293 69BB E904 598D 1F4D\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"peer-0\",\n      \"admittedBy\": \"rNsOKXQ_DMuGhtChBMuW4Fq-_sFTh2XnWVhp99yMSao\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"rNsOKXQ_DMuGhtChBMuW4Fq-_sFTh2XnWVhp99yMSao\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "forgets.json": true,
+        "identity.json": true,
+        "mesh.json": true,
+        "offers.json": true
+      }
+    },
+    "solo-v1": {
+      "identity": "{\"nodeId\":\"omamblqufhgrkmssonvhqg3y6q\",\"signPub\":\"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\"noisePub\":\"vOBZv1sqt6kfPoY6zwyE0-u-BMqEkAlLBStbFa-rF0M\"}\n",
+      "ls": {
+        "ok": true,
+        "stderr": "",
+        "stdout": "{\n  \"self\": \"omamblqufhgrkmssonvhqg3y6q\",\n  \"meshId\": \"x5clg2qj7ca2xyguhz3y3arude\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"omamblqufhgrkmssonvhqg3y6q\",\n      \"signPub\": \"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\n      \"noisePub\": \"vOBZv1sqt6kfPoY6zwyE0-u-BMqEkAlLBStbFa-rF0M\",\n      \"name\": \"founder\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAAC3Nz host\\u003c\\u0026\\u003e\"\n      ],\n      \"user\": \"jun\",\n      \"addrs\": [\n        \"100.64.1.2:47021\"\n      ],\n      \"addrsN\": 5,\n      \"since\": 1700000000000,\n      \"fingerprint\": \"FBB9 909C 3720 69E8 FB2E DCBD 4EF1 F17A AB69 4E37\",\n      \"self\": true,\n      \"online\": false\n    },\n    {\n      \"nodeId\": \"53wimid7q5p7mvgqocubph4gxy\",\n      \"signPub\": \"XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k\",\n      \"noisePub\": \"ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxQ\",\n      \"name\": \"peer-1\",\n      \"admittedBy\": \"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\n      \"since\": 1700000000200,\n      \"fingerprint\": \"19BD 195F 8FA9 ECB9 5FDA A8DD D5C9 6F91 01C5 47D5\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    },\n    {\n      \"nodeId\": \"jpk76ghvh2vk2op2ck6nxcnjxu\",\n      \"signPub\": \"6S62BU_pvGgqG887dZ9lqzikz72BxNHzNC5Myc3tiws\",\n      \"noisePub\": \"F9firNML9eGdhhroCYjRf66PZi9dgLAFP2zHPNqx0mQ\",\n      \"name\": \"renamed\",\n      \"admittedBy\": \"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"2326 066E FDE0 55B3 9546 AB22 76BD A192 2FAA 6EB4\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"founder\"\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n"
+      },
+      "rewritten": {
+        "channel": true,
+        "config.json": true,
+        "forgets.json": true,
+        "identity.json": true,
+        "mesh.json": true,
+        "offers.json": true,
+        "pending.json": true,
+        "versions.json": true
+      }
+    }
+  },
+  "open": {
+    "open /": "error: chmod /: operation not permitted",
+    "open ROOT/dev-home": "error: ROOT/dev-home belongs to the dev Pen 2 node; this goat2-pen is the release one",
+    "open ROOT/unmarked": "error: ROOT/unmarked holds a Pen 2 node but no channel record; if it is this goat2-pen's node, run: echo release > ROOT/unmarked/channel",
+    "open ROOT/user/.goat2-dev/pen": "error: ROOT/user/.goat2-dev/pen is the other Pen 2 channel's default folder; this goat2-pen never uses it",
+    "open ROOT/wide-go": "opened",
+    "open dev:ROOT/dev-home": "opened",
+    "open dev:ROOT/user/.goat2/pen": "error: ROOT/user/.goat2/pen is the other Pen 2 channel's default folder; this goat2-dev-pen never uses it"
+  },
+  "rustHomes": {
+    "v1": {
+      "identity": "{\"nodeId\":\"rwt4oxwt3seblqbhlt7alsfzoe\",\"signPub\":\"M8wuABIYNk4hn1FyT5gh1KzDAez6u3FkOjSbdn2Q_b0\",\"noisePub\":\"cbtyXZWvwizA7AuJB1DxU5IKssKGIhXd6-HlewiHIVA\"}\n",
+      "ls": "{\n  \"self\": \"rwt4oxwt3seblqbhlt7alsfzoe\",\n  \"meshId\": \"ecky6n2bxo3lplzcilph2jrxgm\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"akzyymwe7cyu5a427nk65ffiiu\",\n      \"signPub\": \"lHXGzw7aNAV1KNhpR4HsySrWOdfivSd2HtPvdJJL6wc\",\n      \"noisePub\": \"RvsfZTHebtuEc7zi1mvT8cTaG1wczJg7akzqz-9pD2c\",\n      \"name\": \"peer2\",\n      \"admittedBy\": \"M8wuABIYNk4hn1FyT5gh1KzDAez6u3FkOjSbdn2Q_b0\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"C0D3 990B F284 492D C80A 1DDE D460 3E47 1FB5 EDFF\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"rusty\"\n    },\n    {\n      \"nodeId\": \"rwt4oxwt3seblqbhlt7alsfzoe\",\n      \"signPub\": \"M8wuABIYNk4hn1FyT5gh1KzDAez6u3FkOjSbdn2Q_b0\",\n      \"noisePub\": \"cbtyXZWvwizA7AuJB1DxU5IKssKGIhXd6-HlewiHIVA\",\n      \"name\": \"rusty\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAA k\"\n      ],\n      \"since\": 1700000000000,\n      \"fingerprint\": \"91A3 3990 EF95 AA4C B926 D1A5 3619 0438 A673 6877\",\n      \"self\": true,\n      \"online\": false\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n",
+      "rewritten": "unchanged"
+    },
+    "v2": {
+      "identity": "{\"nodeId\":\"c7lqtch6bmq52c37yzjaleas4e\",\"signPub\":\"aWeihsPCs0R_LarGfbAnucG4TqqAY6nhbiaIgYNwYNk\",\"noisePub\":\"j-rcwz29nmx3O7GPpXOItMH2gfKkhLYwbf1cC3LCsBE\"}\n",
+      "ls": "{\n  \"self\": \"c7lqtch6bmq52c37yzjaleas4e\",\n  \"meshId\": \"gyje5nlbepbeujl3okfmvmsqji\",\n  \"relay\": \"\",\n  \"uplink\": \"daemon not running\",\n  \"members\": [\n    {\n      \"nodeId\": \"akzyymwe7cyu5a427nk65ffiiu\",\n      \"signPub\": \"lHXGzw7aNAV1KNhpR4HsySrWOdfivSd2HtPvdJJL6wc\",\n      \"noisePub\": \"RvsfZTHebtuEc7zi1mvT8cTaG1wczJg7akzqz-9pD2c\",\n      \"name\": \"peer2\",\n      \"admittedBy\": \"aWeihsPCs0R_LarGfbAnucG4TqqAY6nhbiaIgYNwYNk\",\n      \"since\": 1700000000100,\n      \"fingerprint\": \"C0D3 990B F284 492D C80A 1DDE D460 3E47 1FB5 EDFF\",\n      \"self\": false,\n      \"online\": false,\n      \"admittedByName\": \"rusty\"\n    },\n    {\n      \"nodeId\": \"c7lqtch6bmq52c37yzjaleas4e\",\n      \"signPub\": \"aWeihsPCs0R_LarGfbAnucG4TqqAY6nhbiaIgYNwYNk\",\n      \"noisePub\": \"j-rcwz29nmx3O7GPpXOItMH2gfKkhLYwbf1cC3LCsBE\",\n      \"name\": \"rusty\",\n      \"hostKeys\": [\n        \"ssh-ed25519 AAAA k\"\n      ],\n      \"since\": 1700000000000,\n      \"fingerprint\": \"4E9A 98CF 0A6D A74E 9FC3 7859 E490 71C7 063E F149\",\n      \"self\": true,\n      \"online\": false\n    }\n  ],\n  \"revoked\": [],\n  \"locked\": true,\n  \"pending\": 0,\n  \"records\": 0\n}\n",
+      "rewritten": "unchanged"
+    }
+  }
+}

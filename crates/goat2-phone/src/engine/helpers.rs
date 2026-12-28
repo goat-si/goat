@@ -17,6 +17,36 @@ pub(super) fn refused(
     }
 }
 
+/// The receipt of a call that an error stopped before anything was sent.
+pub(super) fn refused_by(
+    snapshot_id: Option<SnapshotId>,
+    method: &str,
+    err: &PhoneError,
+) -> CommandReceipt {
+    let detail = crate::refusal::error_detail(method, err);
+    refused(snapshot_id, error_code_for(err), detail)
+}
+
+/// The receipt when the screen could not be read before an input. A missing phone or one that took too long is named: waiting
+/// for an app to come up would not help there.
+pub(super) fn screen_unknown(
+    snapshot_id: Option<SnapshotId>,
+    method: &str,
+    err: &PhoneError,
+) -> CommandReceipt {
+    match err {
+        PhoneError::Disconnected { .. } => refused_by(snapshot_id, method, err),
+        PhoneError::PolicyDenied { code, .. } if code == "ax_timeout" => {
+            refused_by(snapshot_id, method, err)
+        }
+        _ => refused(
+            snapshot_id,
+            "foreground_app_unknown",
+            json!({ "method": method, "code": "foreground_app_unknown" }),
+        ),
+    }
+}
+
 pub(super) fn unverifiable(
     snapshot_id: Option<SnapshotId>,
     code: &str,
@@ -133,7 +163,10 @@ pub(super) fn error_code_for(err: &PhoneError) -> &'static str {
         }
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
-        PhoneError::StaleControlEpoch { .. } => "stale_control_epoch",
+        PhoneError::StaleControlEpoch { .. } | PhoneError::StalePauseEpoch { .. } => {
+            "stale_control_epoch"
+        }
+        PhoneError::Disconnected { cause } => cause.error_code(),
         PhoneError::SecretScopeMismatch { .. } => "secret_scope_mismatch",
         PhoneError::SecretNotFound(_) => "secret_not_found",
         PhoneError::SecretUnavailable(_) => "secret_unavailable",

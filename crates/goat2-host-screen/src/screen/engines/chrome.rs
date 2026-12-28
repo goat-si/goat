@@ -45,8 +45,11 @@ use crate::direct_cdp::transport::{
     CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason, TransportEvent,
 };
 use crate::screen::engines::port::ExternalTabEngine;
-use crate::screen::headless_browser::request_tab;
+use crate::screen::headless_browser::request_tab_owned;
 use crate::screen::relay::TabSend;
+
+#[path = "chrome_handoff.rs"]
+mod handoff;
 
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
@@ -243,7 +246,7 @@ impl ChromeExtensionEngine {
                 capture_redaction: p.capture_redaction,
             }
         });
-        let browser = Browser::from_external_transport(
+        let browser = Browser::from_external_transport_shared(
             transport.clone(),
             lifecycle.clone(),
             events_rx,
@@ -251,6 +254,10 @@ impl ChromeExtensionEngine {
             false,
             "chrome".to_owned(),
             (MAX_TABS_PER_THREAD, MAX_TABS_TOTAL),
+            broker.origin_grants().clone(),
+            Some(profile_key.clone()),
+            Some(broker.state_seal_key_arc()),
+            broker.state_consents().clone(),
         );
         let current_policy = self
             .policy
@@ -530,6 +537,9 @@ impl ChromeExtensionEngine {
         summary: ExternalTabSummary,
         agent_owned: bool,
     ) -> TabSend {
+        if let Some(broker) = &self.broker {
+            broker.record_tab_url(&info.profile_key, summary.external_tab_id, &summary.url);
+        }
         let minted_tab_id = format_tab_id(&info.profile_key, summary.external_tab_id);
         let (generation, tab_id) = match runtime.browser.register_external_tab(
             thread_key.as_str(),
@@ -664,7 +674,7 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                 .await
             }
             _ => {
-                let Some(tab_ref) = request_tab(&request) else {
+                let Some(tab_ref) = request_tab_owned(&request) else {
                     return refused_reason(ScreenTabRefusalReason::UnsupportedOp);
                 };
                 let tab_id = tab_ref.tab_id.as_str().to_owned();

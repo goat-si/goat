@@ -20,19 +20,15 @@ const PACKAGE_RUNNERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
 pub enum Tool {
     Claude,
     Codex,
-    Cursor,
-    Gemini,
 }
 
 impl Tool {
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Cursor, Self::Gemini];
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
-            Self::Cursor => "Cursor",
-            Self::Gemini => "Gemini CLI",
         }
     }
 
@@ -40,8 +36,6 @@ impl Tool {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::Cursor => "cursor",
-            Self::Gemini => "gemini",
         }
     }
 }
@@ -81,16 +75,9 @@ impl When {
         let event = event.replace('_', "").to_ascii_lowercase();
         match event.as_str() {
             "sessionstart" => Self::Start,
-            "userpromptsubmit" | "beforesubmitprompt" | "beforeagent" => Self::Message,
-            // At the end of an answer.
-            "afteragent" | "afteragentresponse" | "afteragentthought" => Self::Other,
+            "userpromptsubmit" => Self::Message,
             "precompact" | "postcompact" => Self::Other,
-            _ if ["pre", "post", "before", "after"]
-                .iter()
-                .any(|prefix| event.starts_with(prefix)) =>
-            {
-                Self::Tool
-            }
+            _ if event.starts_with("pre") || event.starts_with("post") => Self::Tool,
             _ => Self::Other,
         }
     }
@@ -128,9 +115,8 @@ pub struct Source {
     pub problem: Option<String>,
 }
 
-/// The hooks a config's `hooks` table names. All four CLIs map an event to a list. Claude Code, Codex and Gemini CLI
-/// list matcher groups with their own `hooks`, Cursor lists the commands themselves. Codex keeps `state`, which is no
-/// event, beside them.
+/// The hooks a config's `hooks` table names: an event maps to matcher groups with their own `hooks`. Codex keeps
+/// `state`, which is no event, beside them.
 ///
 /// `codex_state`: whether Codex would run the handler at (event, group, handler).
 pub fn hooks_of(
@@ -143,11 +129,8 @@ pub fn hooks_of(
     for (event, groups) in events.into_iter().flatten() {
         let groups = groups.as_array().map(Vec::as_slice).unwrap_or_default();
         for (group_at, group) in groups.iter().enumerate() {
-            let handlers = match group.get("hooks").and_then(Value::as_array) {
-                Some(handlers) => handlers.as_slice(),
-                None => std::slice::from_ref(group),
-            };
-            for (at, handler) in handlers.iter().enumerate() {
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for (at, handler) in handlers.into_iter().flatten().enumerate() {
                 let command = handler.get("command").and_then(Value::as_str);
                 let kind = handler.get("type").and_then(Value::as_str);
                 if kind.is_none() && command.is_none() {
@@ -162,7 +145,7 @@ pub fn hooks_of(
                         let name = base_name(word);
                         name.strip_suffix(".exe").unwrap_or(name).to_owned()
                     }),
-                    limit_ms: limit_ms(tool, handler),
+                    limit_ms: limit_ms(handler),
                     state: if tool == Tool::Codex {
                         codex_state(event, group_at, at)
                     } else {
@@ -176,15 +159,11 @@ pub fn hooks_of(
     hooks
 }
 
-/// Gemini CLI counts in milliseconds, the others in seconds.
-fn limit_ms(tool: Tool, handler: &Value) -> Option<u64> {
+/// Both CLIs count in seconds.
+fn limit_ms(handler: &Value) -> Option<u64> {
     let names = ["timeout", "timeoutSec", "timeout_sec"];
     let limit = names.iter().find_map(|name| handler.get(name)?.as_f64())?;
-    let ms = if tool == Tool::Gemini {
-        limit
-    } else {
-        limit * 1_000.0
-    };
+    let ms = limit * 1_000.0;
     (ms > 0.0).then_some(ms as u64)
 }
 
@@ -533,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_and_gemini_nest_handlers_in_matcher_groups() {
+    fn handlers_nest_in_matcher_groups() {
         let config = json!({"hooks": {
             "PreToolUse": [{"hooks": [{"type": "command", "command": "'/opt/my tools/check' x"}]}],
             "SessionStart": [{"matcher": "startup", "hooks": [
@@ -557,39 +536,10 @@ mod tests {
             ]
         );
         assert!(!serde_json::to_string(&claude).unwrap().contains("hunter2"));
-        let gemini = hooks_of(Tool::Gemini, &config, ON);
-        assert_eq!(
-            gemini[1].limit_ms,
-            Some(5),
-            "Gemini CLI counts in milliseconds"
-        );
     }
 
     #[test]
-    fn cursor_lists_commands_and_codex_keeps_trust_beside_events() {
-        let cursor = json!({"version": 1, "hooks": {
-            "beforeSubmitPrompt": [{"command": "python3 audit.py"}],
-            "sessionStart": [{"command": "./hooks/start.sh", "timeout": 2}],
-        }});
-        assert_eq!(
-            brief(&hooks_of(Tool::Cursor, &cursor, ON)),
-            [
-                (
-                    "beforeSubmitPrompt",
-                    When::Message,
-                    "command",
-                    Some("python3"),
-                    None
-                ),
-                (
-                    "sessionStart",
-                    When::Start,
-                    "command",
-                    Some("start.sh"),
-                    Some(2_000)
-                ),
-            ]
-        );
+    fn codex_keeps_trust_beside_events() {
         let codex = json!({"hooks": {
             "Stop": [{"hooks": [{"type": "command", "command": "a"}, {"type": "command", "command": "b"}]}],
             "state": {"/x/hooks.json:stop:0:1": {"enabled": false}},

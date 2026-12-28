@@ -1,0 +1,24 @@
+{
+  "joiner": {
+    "names": [
+      "gjoiner",
+      "member"
+    ],
+    "path": "relay",
+    "type": "code"
+  },
+  "member": {
+    "accepted": "accepted",
+    "names": [
+      "joiner",
+      "member"
+    ],
+    "open": {
+      "open": true,
+      "relays": 1,
+      "t": "code-join-relay",
+      "up": true
+    },
+    "watchedName": "joiner"
+  }
+}

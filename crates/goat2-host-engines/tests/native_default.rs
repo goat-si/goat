@@ -6,16 +6,14 @@ use goat2_host_engines::engine::sdk::host_sdk_factories;
 use std::path::Path;
 use std::time::Duration;
 
-const SWITCHES: [&str; 4] = [
+const SWITCHES: [&str; 3] = [
     "GOAT2_SLACK_NATIVE",
-    "GOAT2_CURSOR_NATIVE",
     "GOAT2_MUSE_NATIVE",
     "GOAT2_OPENCODE_NATIVE",
 ];
 
 fn switch_of(kind: &str) -> &'static str {
     match kind {
-        "cursor" => "GOAT2_CURSOR_NATIVE",
         "muse" => "GOAT2_MUSE_NATIVE",
         _ => "GOAT2_OPENCODE_NATIVE",
     }
@@ -45,7 +43,6 @@ fn native_probes_never_start_the_configured_helper() {
         std::env::set_var("PATH", &empty);
         std::env::set_var("GOAT2_ENGINE_HELPER_NODE", &node);
         std::env::set_var("GOAT2_ENGINE_HELPER_ENTRY", &entry);
-        std::env::remove_var(goat2_engine_cursor::BIN_ENV);
         for name in SWITCHES {
             std::env::remove_var(name);
         }
@@ -59,7 +56,7 @@ fn native_probes_never_start_the_configured_helper() {
             unsafe { std::env::set_var(name, "0") };
         }
         let factories = host_sdk_factories(dir.path());
-        for kind in ["cursor", "muse", "opencode"] {
+        for kind in ["muse", "opencode"] {
             let refused = retired.is_some_and(|name| name == switch_of(kind));
             runtime.block_on(async {
                 let answer = tokio::time::timeout(Duration::from_secs(60), factories[kind].probe())

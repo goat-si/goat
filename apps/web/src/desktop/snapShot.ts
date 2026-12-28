@@ -32,7 +32,6 @@ export type SnapShotBridge = Partial<
 >;
 
 export type SnapShotCaptureSuccess = Extract<DesktopSnapShotCaptureResult, { readonly ok: true }>;
-export type SnapShotCaptureFailure = Extract<DesktopSnapShotCaptureResult, { readonly ok: false }>;
 export type SnapShotUiStatus = "idle" | "capturing" | "captured" | "cancelled" | "error";
 
 export interface SnapShotLastCapture {

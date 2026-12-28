@@ -547,3 +547,18 @@ async fn the_active_probe_runs_once_and_a_failure_is_not_kept() {
     }
     assert_eq!(runs.get(), 2, "one failed run, then one kept answer");
 }
+
+#[test]
+fn state_words_in_distro_names_do_not_indicate_liveness() {
+    let rows = parse_wsl_list_verbose(b"* Running-Lab Stopped 2\nStopped Running 2\n").unwrap();
+    assert_eq!(rows[0].state, Some(WslDistroState::Stopped));
+    assert_eq!(rows[1].state, Some(WslDistroState::Running));
+}
+
+#[test]
+fn verbatim_share_preserves_spaced_link_paths_without_probing() {
+    let path = windows_unc_to_wsl_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\my link\project files")
+        .unwrap();
+    assert_eq!(path.distro, "Ubuntu");
+    assert_eq!(path.linux_path, "/home/my link/project files");
+}

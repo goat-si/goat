@@ -679,7 +679,7 @@ async fn agy_background_notice_preserves_the_unsteered_final_answer() {
 /// also counts when the transcript, not the prompt's answer, ends the turn.
 #[tokio::test]
 async fn a_quota_notice_completes_neither_a_superseded_steer_nor_a_transcript_ended_turn() {
-    const NOTICE: &str = "⚠ Individual quota reached. Resets in 2h.";
+    const NOTICE: &str = "\n⚠ Individual quota reached. Resets in 2h.\n";
     let (shared, mut rx) = antigravity_steering_shared();
     {
         let mut state = shared.state.lock().expect("state");
@@ -762,7 +762,7 @@ async fn a_quota_notice_after_a_superseded_prompts_answer_leaves_its_steer_compl
         .note_prompt_response_by_rpc_id("7", true);
     session_update(
         &shared,
-        message("step-2", "⚠ Individual quota reached. Resets in 2h."),
+        message("step-2", "\n⚠ Individual quota reached. Resets in 2h.\n"),
     );
     assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
     let statuses = steer_statuses(&drain(&mut rx));

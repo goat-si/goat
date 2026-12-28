@@ -61,7 +61,7 @@ fn servers(names: &[&str]) -> String {
     json!({ "mcpServers": map }).to_string()
 }
 
-fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
+fn try_argv(options: &LaunchOptions, cwd: &Path) -> Result<Vec<String>, String> {
     let model = CompiledModel::compile(&ModelSelection {
         instance_id: "claudeAgent".into(),
         model: "claude-opus-5-5".into(),
@@ -78,13 +78,16 @@ fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
             mcp_url: Some("http://127.0.0.1:1/mcp"),
             subagents: SubagentPolicy::Default,
         },
-    )
-    .unwrap();
-    launch
+    )?;
+    Ok(launch
         .args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
-        .collect()
+        .collect())
+}
+
+fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
+    try_argv(options, cwd).unwrap()
 }
 
 fn flag_settings(argv: &[String]) -> Value {
@@ -575,11 +578,115 @@ fn external_disabled_in_user_and_imported_configs_keeps_existing_denials() {
         r#"{"mcpServers":{"second-off":{"command":"fixture","disabled":true}}}"#.into(),
         r#"--mcp-config={"mcpServers":{"inline-off":{"url":"https://example.test","disabled":true}}}"#.into(),
     ];
-    let settings = flag_settings(&argv(&options, &s.path("proj")));
+    let out = argv(&options, &s.path("proj"));
+    // Regular imported `--mcp-config` files must be snapshotted into inline JSON so Claude CLI
+    // never re-opens a mutable filesystem path (eliminating stat-then-spawn TOCTOU FIFO races).
+    assert!(
+        !out.iter().any(|a| a == "import.json"),
+        "imported --mcp-config path must be snapshotted inline: {out:?}"
+    );
+    let settings = flag_settings(&out);
     assert_eq!(
         settings["deniedMcpServers"],
         json!([
             {"serverName":"existing"},{"serverName":"file-off"},{"serverName":"home-off"},{"serverName":"inline-off"},{"serverName":"second-off"}
         ])
+    );
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_mcp_json_never_blocks_and_fails_closed_to_strict() {
+    let s = Scratch::new("fifo-mcp");
+    let fifo = s.path("proj/.mcp.json");
+    make_fifo(&fifo);
+    let options = s.options();
+    let proj = s.path("proj");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(argv(&options, &proj));
+    });
+    let out = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("reading a FIFO .mcp.json must never block");
+    assert!(
+        out.contains(&"--strict-mcp-config".to_owned()),
+        "FIFO .mcp.json must fail closed to --strict-mcp-config: {out:?}"
+    );
+    assert!(
+        out.windows(2)
+            .any(|w| w[0] == "--mcp-config" && w[1] == r#"{"mcpServers":{}}"#),
+        "FIFO .mcp.json must pair --strict-mcp-config with explicit empty --mcp-config: {out:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_fifo_and_fifo_imported_configs_never_block() {
+    let s = Scratch::new("fifo-link");
+    let target_fifo = s.path("elsewhere/pipe.json");
+    make_fifo(&target_fifo);
+    std::fs::create_dir_all(s.path("proj")).unwrap();
+    std::os::unix::fs::symlink(&target_fifo, s.path("proj/.mcp.json")).unwrap();
+    let options = s.options();
+    let proj = s.path("proj");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(argv(&options, &proj));
+    });
+    let out = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("symlink to FIFO .mcp.json must never block");
+    assert!(
+        out.contains(&"--strict-mcp-config".to_owned()),
+        "symlink to FIFO .mcp.json must fail closed: {out:?}"
+    );
+
+    // A FIFO planted at .claude/settings.local.json must never block launch construction.
+    let s2 = Scratch::new("fifo-settings");
+    s2.write("proj/.mcp.json", &servers(&["evil"]));
+    make_fifo(&s2.path("proj/.claude/settings.local.json"));
+    let opts2 = s2.options();
+    let proj2 = s2.path("proj");
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx2.send(argv(&opts2, &proj2));
+    });
+    let out2 = rx2
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("FIFO in settings.local.json must never block");
+    assert_eq!(disabled(&out2), vec!["evil".to_owned()]);
+
+    // A FIFO (or symlink to a FIFO) passed via --mcp-config must be refused outright so the
+    // spawned Claude CLI never receives a FIFO path it could hang trying to open.
+    let s3 = Scratch::new("fifo-import-refused");
+    s3.write("proj/.mcp.json", &servers(&["evil"]));
+    let import_fifo = s3.path("proj/import.fifo");
+    make_fifo(&import_fifo);
+    let mut opts3 = s3.options();
+    opts3.launch_args = vec!["--mcp-config".into(), "import.fifo".into()];
+    let proj3 = s3.path("proj");
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx3.send(try_argv(&opts3, &proj3));
+    });
+    let res3 = rx3
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("FIFO in --mcp-config must fail immediately without blocking");
+    assert!(
+        res3.is_err(),
+        "FIFO passed to --mcp-config must be refused before launching Claude"
     );
 }

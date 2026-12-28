@@ -35,16 +35,19 @@ impl CommandEngine {
         let started = Instant::now();
         let (stopped_devices, target) = {
             let mut state = self.state.lock().await;
+            self.privacy_curtain.count_stop(Some(device_id));
             self.privacy_curtain.set_device_curtain(device_id, true);
             if let Some(session) = state.sessions.get_mut(device_id) {
                 session.emergency_stopped = true;
+                let debt = session.release.owe();
+                let release = Arc::clone(&session.release);
                 let driver = Arc::clone(&session.driver);
                 if state.locks.pause(device_id).is_ok() {
                     self.note_device_paused(device_id, true);
                 }
                 state.sync_fence(device_id);
                 driver.emergency_stopped(device_id);
-                (1usize, Some(driver))
+                (1usize, Some((driver, release, debt)))
             } else {
                 if state.locks.pause(device_id).is_ok() {
                     self.note_device_paused(device_id, true);
@@ -54,9 +57,12 @@ impl CommandEngine {
         };
 
         let mut errors = Vec::new();
-        if let Some(driver) = target {
+        if let Some((driver, release, debt)) = target {
             let (hid_res, stream_res) = tokio::join!(
-                tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.release_hid(device_id)),
+                tokio::time::timeout(
+                    ESTOP_OP_TIMEOUT,
+                    release.settle(Arc::clone(&driver), device_id, debt)
+                ),
                 tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.stop_streams(device_id)),
             );
             if let Ok(Err(e)) = hid_res {
@@ -95,8 +101,10 @@ impl CommandEngine {
         let (stopped_devices, targets) = {
             let mut state = self.state.lock().await;
             state.emergency_stopped = true;
+            self.privacy_curtain.count_stop(None);
             for (id, session) in state.sessions.iter_mut() {
                 session.emergency_stopped = true;
+                session.release.owe();
                 self.privacy_curtain.set_device_curtain(id, true);
                 self.note_device_paused(id, true);
             }
@@ -111,19 +119,29 @@ impl CommandEngine {
                     self.note_device_paused(&id, true);
                 }
             }
-            let targets: Vec<(String, Arc<dyn PhoneDriver>)> = state
+            let targets: Vec<_> = state
                 .sessions
                 .iter()
-                .map(|(id, s)| (id.clone(), Arc::clone(&s.driver)))
+                .map(|(id, s)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&s.driver),
+                        Arc::clone(&s.release),
+                        s.release.asked(),
+                    )
+                })
                 .collect();
             (stopped_devices, targets)
         };
 
         let mut join_set: JoinSet<(String, Vec<String>)> = JoinSet::new();
-        for (dev_id, driver) in targets {
+        for (dev_id, driver, release, debt) in targets {
             join_set.spawn(async move {
                 let (hid_res, stream_res) = tokio::join!(
-                    tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.release_hid(&dev_id)),
+                    tokio::time::timeout(
+                        ESTOP_OP_TIMEOUT,
+                        release.settle(Arc::clone(&driver), &dev_id, debt)
+                    ),
                     tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.stop_streams(&dev_id)),
                 );
                 let mut errs = Vec::new();

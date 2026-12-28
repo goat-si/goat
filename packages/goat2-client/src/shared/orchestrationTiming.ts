@@ -1,4 +1,4 @@
-/** v1's OrchestrationV2Subagent status literals; the v1 shim checks they equal the contract's. */
+/** v1's OrchestrationV2Subagent status literals; runtime/shared/contractFit.test.ts checks they equal the contract's. */
 export type SubagentStatus =
   | "idle"
   | "pending"
@@ -11,7 +11,7 @@ export type SubagentStatus =
 
 /**
  * v1's isOrchestrationV2WorkActive (@goat/contracts): pending, running and waiting work is still going.
- * packages/shared/src/orchestrationTiming.test.ts pins this copy to the contract function.
+ * runtime/shared/orchestrationTiming.contract.test.ts pins this copy to the contract function.
  */
 export function isWorkActiveStatus(status: string): boolean {
   return status === "pending" || status === "running" || status === "waiting";

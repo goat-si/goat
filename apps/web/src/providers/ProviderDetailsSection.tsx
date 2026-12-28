@@ -5,6 +5,7 @@ import { useId, useState } from "react";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields } from "./AntigravityAuthSection.tsx";
+import { AsideDetailsFields } from "./AsideDetailsFields.tsx";
 import { AutoCompactPresets, autoCompactWindowPayload, formatAutoCompactWindow, savedAutoCompactWindow } from "./AutoCompactPresets.tsx";
 import { useAction, useProviderCall } from "./context.tsx";
 import { INSTALLING, wireInstance } from "./providerInstance.ts";
@@ -112,6 +113,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   const isClaude = e.driver === "claudeAgent";
   const autoCompactSaved = savedAutoCompactWindow(e);
   const isOpencode = e.driver === "opencode";
+  const isAside = e.driver === "aside";
   const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
   const isAntigravity = e.driver === "antigravity";
   const isDefaultAntigravity = isAntigravity && e.instanceId === e.driver;
@@ -123,6 +125,11 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
     config.includes("launchArgs") ? tr("providers.details.summary.customArgs") : null,
     config.includes("autoCompactWindow") ? tr("providers.details.summary.autoCompact") : null,
     config.includes("serverUrl") ? tr("providers.details.summary.externalServer") : null,
+    isAside && config.includes("apiToken") ? tr("providers.aside.summaryToken") : null,
+    isAside && config.includes("apiUrl") ? tr("providers.aside.apiUrl") : null,
+    isAside && config.includes("asideAccount") ? tr("providers.aside.account") : null,
+    isAside && config.includes("asideProfile") ? tr("providers.aside.profile") : null,
+    isAside && config.includes("asideHost") ? tr("providers.aside.host") : null,
     isDefaultAntigravity && config.includes("useSystemLogin") ? tr("providers.details.summary.agySystemLogin") : null,
     variables.length ? tr(variables.length === 1 ? "providers.details.summary.variablesOne" : "providers.details.summary.variablesOther", { count: variables.length }) : null,
     customHome ? tr("providers.details.summary.customHome") : null,
@@ -229,6 +236,16 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
                 {config.includes("serverPassword") ? tr("providers.details.configured") : field(tr("providers.details.serverPassword"), opencodeServerPassword, setOpencodeServerPassword, tr("providers.details.serverPasswordPlaceholder"), true)}
               </Row>
             </>
+          ) : null}
+          {isAside ? (
+            <AsideDetailsFields
+              instanceId={e.instanceId}
+              config={config}
+              busy={act.busy !== null}
+              patch={patch}
+              field={field}
+              validateUrl={validateOpenCodeServerUrl}
+            />
           ) : null}
           {homeKey ? (
             <Row label={tr("providers.details.homeFolder")} actions={customHome
@@ -359,7 +376,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
           <Row label={tr("providers.details.instanceId")}>{e.instanceId}</Row>
           {e.driver !== "acpRegistry" ? (
             <Row label={tr("providers.details.accountLabel")} actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>{tr("providers.action.save")}</Button>}>
-              {field(tr("providers.details.accountLabel"), name, setName, tr("providers.details.accountLabelPlaceholder"))}
+              {field(tr("providers.details.accountLabel"), name, setName, e.accountName ?? tr("providers.details.accountLabelPlaceholder"))}
             </Row>
           ) : null}
           <ErrorLine error={act.error} />

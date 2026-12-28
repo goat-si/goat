@@ -444,36 +444,6 @@ pub fn purge_expired(conn: &Connection, now_ms: i64) -> Result<u64, CacheError> 
     Ok(u64::try_from(changed).unwrap_or(u64::MAX))
 }
 
-/// Computes exact UTF-8 byte size of live entries in `namespace` via SQLite `octet_length()`.
-pub fn namespace_bytes_octet_length(
-    conn: &Connection,
-    namespace: &str,
-    now_ms: i64,
-) -> Result<u64, CacheError> {
-    validate_namespace(namespace)?;
-    let bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(octet_length(namespace) + octet_length(key) + octet_length(value)), 0)
-         FROM kv_entries
-         WHERE namespace = ?1
-           AND (expires_at_ms IS NULL OR expires_at_ms > ?2)",
-        params![namespace, now_ms],
-        |row| row.get(0),
-    )?;
-    Ok(u64::try_from(bytes.max(0)).unwrap_or(0))
-}
-
-/// Computes exact UTF-8 byte size of all live KV entries via SQLite `octet_length()`.
-pub fn total_bytes_octet_length(conn: &Connection, now_ms: i64) -> Result<u64, CacheError> {
-    let bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(octet_length(namespace) + octet_length(key) + octet_length(value)), 0)
-         FROM kv_entries
-         WHERE expires_at_ms IS NULL OR expires_at_ms > ?1",
-        params![now_ms],
-        |row| row.get(0),
-    )?;
-    Ok(u64::try_from(bytes.max(0)).unwrap_or(0))
-}
-
 /// Computes live KV counts and `octet_length` byte totals (optionally scoped to one namespace).
 pub fn stats(
     conn: &Connection,

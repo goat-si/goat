@@ -17,8 +17,7 @@ use crate::providers::usage_ledger::cursor::{
     CursorStore, FileCursor, FileParserState, HEAD_HASH_MAX_BYTES, compute_head_hash,
 };
 use crate::providers::usage_ledger::provider_scanners::{
-    parse_antigravity_line, parse_cursor_line, parse_gemini_line, parse_grok_line_events,
-    parse_muse_line, parse_pi_line,
+    parse_antigravity_line, parse_grok_line_events, parse_muse_line, parse_pi_line,
 };
 use crate::providers::usage_ledger::types::{
     ScanStats, UsageEvent, UsageLedgerConfig, UsageProvider,
@@ -149,9 +148,7 @@ pub(super) fn scan_file(
         provider,
         UsageProvider::Codex
             | UsageProvider::Claude
-            | UsageProvider::Gemini
             | UsageProvider::Antigravity
-            | UsageProvider::Cursor
             | UsageProvider::Grok
             | UsageProvider::Pi
             | UsageProvider::Omo
@@ -248,23 +245,7 @@ pub(super) fn scan_file(
                     )
                     .into_iter()
                     .collect(),
-                    UsageProvider::Gemini => parse_gemini_line(
-                        &value,
-                        &mut cursor.parser,
-                        &session_fallback,
-                        fallback_mtime,
-                    )
-                    .into_iter()
-                    .collect(),
                     UsageProvider::Antigravity => parse_antigravity_line(
-                        &value,
-                        &mut cursor.parser,
-                        &session_fallback,
-                        fallback_mtime,
-                    )
-                    .into_iter()
-                    .collect(),
-                    UsageProvider::Cursor => parse_cursor_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
@@ -288,7 +269,10 @@ pub(super) fn scan_file(
                             .into_iter()
                             .collect()
                     }
-                    UsageProvider::OpenCode => Vec::new(),
+                    // OpenCode is not read line by line. Cursor and Gemini CLI logs are no longer read.
+                    UsageProvider::OpenCode | UsageProvider::Cursor | UsageProvider::Gemini => {
+                        Vec::new()
+                    }
                 };
 
                 for event in parsed_events {

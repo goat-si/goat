@@ -13,10 +13,11 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::conn::{Link, LinkError, close_code};
+use goat2_pen_net::pathrace::offline_memory::{OFFLINE_MAX_WAIT, OfflineMemory};
 use goat2_pen_net::pathrace::plan::RelayWinnerCache;
 use goat2_pen_net::pathrace::runtime::{NetDialer, Pending as _, Race, RaceError, StartError};
 use goat2_pen_net::socket::{DialOptions, NetEnv, Racer};
-use goat2_pen_proto::identity::{PenIdentity, node_id};
+use goat2_pen_proto::identity::{PenIdentity, encode_b64url, node_id};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_proto::mesh::view::Member;
@@ -35,6 +36,7 @@ use crate::services::opener::{
 use crate::sessions::live::refused_code;
 use crate::sessions::race::{Initiator, control_stream};
 use crate::sessions::{Paths, Secure, Target as Peer};
+use crate::standby::StandbyPolicy;
 use goat2_pen_net::traffic::Metered;
 
 /// How often a join retries a relay that answered 4404 (the inviter's uplink may be registering; `DialRetries`).
@@ -161,16 +163,13 @@ impl MemberDialer for Dialer {
                 })
                 .map_err(|e| LinkError::closed(refused_code(&e)))?;
             let _held = Release(Arc::clone(core), Some(key));
-            let s = open_join(
-                core.channel(),
-                &env,
-                id,
-                core.settings().pq_mode,
-                tok,
-                name,
-                &cancel,
-            )
-            .await?;
+            let from = JoinFrom {
+                channel: core.channel(),
+                env: &env,
+                pq: core.settings().pq_mode,
+                standby: core.standby(),
+            };
+            let s = open_join(&from, id, tok, name, &cancel).await?;
             Ok(Arc::new(s) as MeshLink)
         })
     }
@@ -190,18 +189,26 @@ impl Drop for Release {
 /// What a join ended by its `cancel` answers (Go's `ctx.Err()`).
 const CANCELED: &str = "context canceled";
 
+/// What a join's dials need from the process that joins.
+#[derive(Debug, Clone, Copy)]
+pub struct JoinFrom<'a> {
+    pub channel: ChannelTag,
+    pub env: &'a NetEnv,
+    pub pq: PqMode,
+    pub standby: &'a StandbyPolicy,
+}
+
 /// `Join`'s session: a kind 0x03 `join` session to the inviter of `tok` over its relays (`OpenAny`), with the
 /// invite's PSK; a relay that answers 4404 is tried again after each of [`DIAL_RETRIES`]. `cancel` ends every dial,
 /// handshake and wait of it at once (the claimed link is closed).
 pub async fn open_join(
-    channel: ChannelTag,
-    env: &NetEnv,
+    from: &JoinFrom<'_>,
     id: Arc<PenIdentity>,
-    pq: PqMode,
     tok: &InviteToken,
     name: &str,
     cancel: &Cancel,
 ) -> Result<Secure, LinkError> {
+    let JoinFrom { channel, pq, .. } = *from;
     let inviter = node_id(&tok.sign_pub);
     let psk = Arc::new(join_psk(
         channel,
@@ -224,7 +231,7 @@ pub async fn open_join(
     };
     let mut attempt = 0;
     loop {
-        let opened = open_any(env, &tok.relays, &inviter, cancel, |conn| {
+        let opened = open_any(from, &tok.relays, &peer, cancel, |conn| {
             let (initiator, peer, p, psk) =
                 (initiator.clone(), peer.clone(), p.clone(), Arc::clone(&psk));
             async move {
@@ -253,21 +260,20 @@ pub async fn open_join(
 /// `daemon.Join` (`push.go:276-307`): joins the mesh `tok` invites to from a process without a daemon and returns its verified
 /// records, saving nothing. `within` bounds the whole join, its session included.
 pub async fn join_by_token(
-    channel: ChannelTag,
-    env: &NetEnv,
+    from: &JoinFrom<'_>,
     id: Arc<PenIdentity>,
-    pq: PqMode,
     tok: &InviteToken,
     name: &str,
     within: Duration,
 ) -> Result<RecordSet, String> {
+    let channel = from.channel;
     let session = |e: LinkError| join_error(&JoinError::Session(e.into()));
     let deadline = tokio::time::Instant::now() + within;
     // dropping the join on the deadline closes nothing by itself: the cancel ends a dial or a handshake under way
     let owner = Cancel::new();
     let _cancel = CancelOnDrop(owner.clone());
     let join = async {
-        let link = open_join(channel, env, Arc::clone(&id), pq, tok, name, &owner)
+        let link = open_join(from, Arc::clone(&id), tok, name, &owner)
             .await
             .map_err(session)?;
         let joined = join_session(&link, &id, channel, name, deadline, &|| None).await;
@@ -285,9 +291,9 @@ pub async fn join_by_token(
 /// again. Control sessions. `cancel` wins over a dial or handshake that could still complete; the claimed link is
 /// closed then.
 async fn open_any<F, Fut>(
-    env: &NetEnv,
+    from: &JoinFrom<'_>,
     relays: &[String],
-    node: &str,
+    peer: &Peer,
     cancel: &Cancel,
     handshake: F,
 ) -> Result<Secure, LinkError>
@@ -305,11 +311,16 @@ where
         if cancel.is_cancelled() {
             return Err(LinkError::Failed(CANCELED.into()));
         }
-        let racer = Racer::default();
+        let standby = from.standby.dial(&encode_b64url(&peer.noise_pub));
+        let racer = Racer {
+            roles: from.standby.roles(),
+            standby: Some(Arc::clone(&standby)),
+            ..Racer::default()
+        };
         let dialed = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(LinkError::Failed(CANCELED.into())),
-            r = racer.dial(env, &left, node, &opts) => r,
+            r = racer.dial(from.env, &left, &peer.node_id, &opts) => r,
         };
         let (conn, used) = match dialed {
             Ok(x) => x,
@@ -329,7 +340,10 @@ where
                 s.close(close_code::NORMAL).await;
                 return Err(LinkError::Failed(CANCELED.into()));
             }
-            Some(Ok(s)) => return Ok(s),
+            Some(Ok(s)) => {
+                standby.reached();
+                return Ok(s);
+            }
             Some(Err(e)) => {
                 conn.close(close_code::NORMAL).await;
                 let e = start_link_error(e);
@@ -369,10 +383,6 @@ pub(super) struct DaemonOpener(pub(super) Arc<OnceLock<Weak<Shared>>>);
 
 impl SessionOpener for DaemonOpener {
     fn open(&self, request: OpenRequest) -> OpenFuture {
-        self.open_with_offline(request, false)
-    }
-
-    fn open_with_offline(&self, request: OpenRequest, use_offline_memory: bool) -> OpenFuture {
         let shared = self.0.get().and_then(Weak::upgrade);
         Box::pin(async move {
             let no_daemon = || OpenFailure {
@@ -395,13 +405,12 @@ impl SessionOpener for DaemonOpener {
             let _cancel = CancelOnDrop(owner.clone());
             let opened = shared
                 .sessions
-                .open_member_with_offline(
+                .open_member(
                     &core,
                     &peer,
                     target_payload(&request.target),
                     &paths,
                     &owner,
-                    use_offline_memory,
                 )
                 .await
                 .map_err(|e| open_failure(&e))?;
@@ -439,12 +448,23 @@ impl Drop for CancelOnDrop {
 
 /// The CLI's opener (`pipe`, `forward`): the same initiator and path race, from the CLI process with this node's
 /// identity and the process PQ policy, no admission gate (there is no daemon in this process).
-pub fn cli_opener(channel: ChannelTag, id: Arc<PenIdentity>, pq: PqMode) -> Arc<dyn SessionOpener> {
+///
+/// A one-shot command lives too short for [`OfflineMemory`] to matter, a `forward` does not; the standby backoff is the
+/// home's file, so it holds for both and for the daemon.
+pub fn cli_opener(
+    channel: ChannelTag,
+    id: Arc<PenIdentity>,
+    pq: PqMode,
+    standby: StandbyPolicy,
+) -> Arc<dyn SessionOpener> {
+    let env = NetEnv::system();
     Arc::new(CliOpener {
         channel,
         id,
         pq,
-        env: NetEnv::system(),
+        offline: OfflineMemory::new(env.clock.clone()),
+        standby,
+        env,
         winners: RelayWinnerCache::new(),
     })
 }
@@ -457,6 +477,8 @@ struct CliOpener {
     /// Kept for the process's life, so a long `forward` stops paying the direct head start once a relay won (Go's
     /// process-wide winner cache, `pathrace.go:126-159`).
     winners: RelayWinnerCache,
+    offline: OfflineMemory,
+    standby: StandbyPolicy,
 }
 
 impl SessionOpener for CliOpener {
@@ -468,6 +490,7 @@ impl SessionOpener for CliOpener {
             self.env.clone(),
             self.winners.clone(),
         );
+        let (offline, standby) = (self.offline.clone(), self.standby.clone());
         Box::pin(async move {
             let peer = peer_of(&request.node_id, &request.noise_pub).map_err(|e| OpenFailure {
                 code: 0,
@@ -489,7 +512,12 @@ impl SessionOpener for CliOpener {
                     ..DialOptions::default()
                 },
             });
-            let win = Race::new(env.clock.clone(), winners)
+            let mut race = Race::new(env.clock.clone(), winners);
+            race.offline =
+                Some(offline.dial(&peer.node_id, &request.noise_pub, OFFLINE_MAX_WAIT, ""));
+            race.roles = standby.roles();
+            race.standby = Some(standby.dial(&request.noise_pub));
+            let win = race
                 .open(
                     dialer,
                     &request.direct,

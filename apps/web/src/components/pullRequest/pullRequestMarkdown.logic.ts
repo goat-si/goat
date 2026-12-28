@@ -5,14 +5,7 @@ import {
 } from "~/forge/pullRequestMarkdown.ts";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import type { ReferenceAutolink } from "@goat2/client/forge-definitions";
-import {
-  CHAT_MARKDOWN_REHYPE_PLUGINS,
-  CHAT_MARKDOWN_REMARK_PLUGINS,
-} from "~/lib/markdownPipeline.ts";
-import type { Nodes } from "hast";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
-import { unified, type PluggableList } from "unified";
+import { type PluggableList } from "unified";
 
 export { splitPullRequestBody, type PullRequestBodySegment } from "~/forge/pullRequestMarkdown.ts";
 
@@ -108,58 +101,4 @@ export function pullRequestMarkdownPlugins(
     markdownPlugins.set(key, plugins);
   }
   return plugins;
-}
-
-const commentPreviewProcessor = (plugins: PluggableList) =>
-  unified()
-    .use(remarkParse)
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(plugins)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS)
-    .freeze();
-const commentPreview = commentPreviewProcessor(NO_PLUGINS);
-const githubCommentPreview = commentPreviewProcessor([remarkGithubEmoji]);
-
-const PREVIEW_BLOCK_TAGS = new Set([
-  "blockquote",
-  "br",
-  "dd",
-  "details",
-  "div",
-  "dl",
-  "dt",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "hr",
-  "li",
-  "ol",
-  "p",
-  "pre",
-  "summary",
-  "table",
-  "td",
-  "th",
-  "tr",
-  "ul",
-]);
-
-function commentPreviewText(node: Nodes): string {
-  if (node.type === "text") return node.value;
-  if (node.type === "element" && node.tagName === "img") {
-    return typeof node.properties.alt === "string" ? node.properties.alt : "";
-  }
-  if (!("children" in node)) return "";
-  const text = node.children.map(commentPreviewText).join("");
-  return node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName) ? ` ${text} ` : text;
-}
-
-export function pullRequestCommentPreview(body: string, provider: string): string {
-  const processor = provider === "github" ? githubCommentPreview : commentPreview;
-  const tree = processor.runSync(processor.parse(body), body);
-  return commentPreviewText(tree).replace(/\s+/gu, " ").trim();
 }

@@ -12,7 +12,7 @@ import type {
   AddMachineIdentityInfo,
   AddMachinePort,
 } from "./AddMachineDialog.tsx";
-import { machineOnline } from "./machineState.ts";
+import { fleetMachineOnline } from "@goat2/client";
 import { resolveHostHttpConfig } from "./fleetControlClient.ts";
 import { fetchFleetRuntimeStatus } from "./fleetRuntimeClient.ts";
 import { dispatchToMachine } from "./dispatchToMachine.ts";
@@ -112,7 +112,7 @@ export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (no
     machines: machines.slice(1).map((m) => ({
       nodeId: m.status.machine.nodeId,
       name: m.status.machine.name,
-      online: machineOnline(m.status),
+      online: fleetMachineOnline(m.status),
       penNodeId: m.penNodeId ?? null,
     })),
     open,

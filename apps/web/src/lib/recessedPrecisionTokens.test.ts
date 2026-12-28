@@ -7,12 +7,10 @@ import {
   GOAT_LIGHT_THEME_COLORS as SHARED_LIGHT_COLORS,
   THEME_COLOR_ROLES,
   getThemeColorsForAppearance,
-} from "@goat2/client/theme-palettes";
-import {
   BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "./themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
 import { paletteDeclarations } from "../appearancePaletteTokens.ts";
 import { APPLIED_CSS_PROPERTIES } from "../appearanceThemeImport.ts";
 import { DEFAULT_SANS_FONT_STACK } from "../appearanceFonts.ts";

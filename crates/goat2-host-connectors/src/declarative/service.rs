@@ -154,16 +154,32 @@ impl ConnectorService {
         !matches!(tier, None | Some(ToolApprovalTier::AlwaysAllow))
     }
 
-    /// Records the tools of a declarative connector as verified. It becomes connected once a person agreed to them.
+    /// Records the tools of a declarative connector as verified together with any billable/credit-
+    /// spend tool markers observed in each tool's listing/inputSchema. It becomes connected once a
+    /// person agreed to them.
     pub fn record_declarative_surface(
         &self,
         connector: &Connector,
         account_id: Option<&str>,
     ) -> Result<ConnectorManifestRecord, RegistryError> {
-        self.record_observed_tools_for_account(
+        let billable: Vec<String> = connector
+            .definition
+            .tools
+            .iter()
+            .filter_map(|tool| {
+                let listed = tool.listing();
+                crate::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                    listed.get("annotations"),
+                    Some(&listed),
+                )
+                .then(|| tool.name.clone())
+            })
+            .collect();
+        self.record_observed_tools_with_billable_for_account(
             &connector.definition.id,
             account_id,
             &connector.surface(),
+            billable,
             &[connector.host()],
         )
     }
@@ -348,10 +364,14 @@ impl ConnectorService {
     /// Drops what is saved for `id` outside of its record: tool tiers, read-only allows, grants, receipts, open
     /// approvals, held sends and cached tools.
     pub fn forget_connector_state(&self, id: &str) -> Result<(), String> {
-        self.tool_meta_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(connector, _), _| connector != id);
+        {
+            let mut cache = self
+                .tool_meta_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cache.retain(|(connector, _), _| connector != id);
+            crate::persist_billable_tools(&self.data_dir, &cache);
+        }
         self.pending_draft_dispatches
             .lock()
             .unwrap_or_else(|e| e.into_inner())

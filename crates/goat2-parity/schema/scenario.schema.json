@@ -4,23 +4,12 @@
   "definitions": {
     "AcpFlavor": {
       "description": "GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`, and the replay agent learns which flavor it plays from `GOAT2_PARITY_ACP_FLAVOR` to accept that flavor's launch arguments). Registry agents follow.",
-      "oneOf": [
-        {
-          "enum": [
-            "fx",
-            "antigravity",
-            "grok"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Cursor's native driver (goat2-engine-cursor) runs `cursor-agent acp` through GOAT's shared ACP driver; its program comes from `GOAT2_CURSOR_BIN`.",
-          "enum": [
-            "cursor"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "fx",
+        "antigravity",
+        "grok"
+      ],
+      "type": "string"
     },
     "Authored": {
       "additionalProperties": false,

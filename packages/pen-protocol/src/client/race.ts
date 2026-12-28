@@ -1,5 +1,6 @@
 // Opening a Pen session over the relays (CONTRACT "Several relays"): the handshake race for kind 0x01 (Go
 // daemon/race.go openSessionVia) and the ping race for kinds 0x03 and 0x04 (Go relay/socket.go Racer.Dial).
+import { relayOrigin } from "../wire.ts";
 import type { KeyPair } from "./crypto.ts";
 import { PenError, reportListenerError } from "./errors.ts";
 import { Kind, type SessionKeys, startInitiator } from "./noise.ts";
@@ -19,6 +20,8 @@ export const RACE_LIMITS = Object.freeze({
   /** Records held before the stream takes the session. */
   heldRecords: 64,
   heldBytes: 1024 * 1024,
+  /** Standby relays' wait for primary relays that neither answer nor fail. */
+  standbyFailoverMs: 3_500,
 } as const);
 
 /** The race kind 0x03 service-pair uses: CONTRACT v1.3 races the handshake; join and kind 0x04 keep the ping race. */
@@ -27,6 +30,17 @@ export const SERVICE_PAIR_RACE: "handshake" | "ping" = "handshake";
 export interface SessionOptions {
   /** Relay origins (normalized wss origins). */
   readonly relays: ReadonlyArray<string>;
+  /**
+   * Relays that only stand by, listed in `relays` or not: dialed once every other relay failed or stayed silent for
+   * 3.5 s, and at once when there is no other.
+   */
+  readonly standbyRelays?: ReadonlyArray<string> | undefined;
+  /**
+   * Keeps how long an offline node is not looked for on a standby relay again: a browser's `localStorage`, so a reload
+   * does not start the waits over, or a store of the caller's. Without one the page remembers. The waits are measured on
+   * `clock.now()`, which is then the wall clock in Unix milliseconds.
+   */
+  readonly standbyStore?: StandbyBackoffStore | WebStorage | undefined;
   readonly nodeId: string;
   readonly serverNoisePub: Uint8Array;
   readonly kind: Kind;
@@ -39,6 +53,27 @@ export interface SessionOptions {
   readonly entitlementToken?: string | undefined;
   readonly proto?: string | undefined;
 }
+
+export interface StandbyEntry {
+  /** The node id. */
+  readonly peer: string;
+  /** Names the dials this entry belongs to: a new one is drawn after each time the node was reached. */
+  readonly epoch: number;
+  /** The current wait; 0 while the first dial of the epoch has no answer yet. */
+  readonly waitSecs: number;
+  /** When the wait ends, Unix seconds. */
+  readonly nextAllowedUnixSecs: number;
+}
+
+export interface StandbyBackoffStore {
+  /** The saved entries; none when there are none or they cannot be read. */
+  load(): ReadonlyArray<StandbyEntry>;
+  /** Replaces the saved entries; false when it could not. */
+  save(entries: ReadonlyArray<StandbyEntry>): boolean;
+}
+
+/** What {@link SessionOptions.standbyStore} needs of a browser's storage. */
+export type WebStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export interface OpenedSession {
   readonly session: SecureSession;
@@ -220,6 +255,356 @@ async function handshake(link: RelayLink, options: SessionOptions): Promise<Hand
   }
 }
 
+// How long a node that was offline (4404) on a standby relay is not looked for there again: 60 s, doubling to an hour.
+// The rules are those of the Rust node (goat2-pen-net pathrace/standby_backoff.rs). The full wait holds while a primary
+// relay answers 4404: the primary works and the node is not there. When the primaries themselves are down the node may be
+// moving to the standby relay right now, so only the first 30 s hold. Tabs share one storage, so every use reads it again
+// and a change is made on what it holds then.
+
+const STANDBY_BACKOFF = Object.freeze({
+  firstSeconds: 60,
+  maxSeconds: 3600,
+  /** The part of a wait that holds while no primary relay answers. */
+  outageSeconds: 30,
+  /** Past it the node whose wait ends first is forgotten. */
+  maxPeers: 512,
+  /** How long an entry without an answer is kept: longer than any race. */
+  unansweredSeconds: 60,
+} as const);
+
+const STANDBY_STORAGE_KEY = "goat2-pen-standby-offline";
+
+let pageEntries: ReadonlyArray<StandbyEntry> = [];
+/** The waits of sessions that bring no store: shared by the page, gone with it. */
+const pageStore: StandbyBackoffStore = {
+  load: () => pageEntries,
+  save: (entries) => {
+    pageEntries = entries;
+    return true;
+  },
+};
+
+function isEntry(value: unknown): value is StandbyEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Readonly<Record<string, unknown>>;
+  return (
+    typeof entry["peer"] === "string" &&
+    entry["peer"] !== "" &&
+    [entry["epoch"], entry["waitSecs"], entry["nextAllowedUnixSecs"]].every(
+      (n) => typeof n === "number" && Number.isFinite(n) && n >= 0,
+    )
+  );
+}
+
+/** A store that never throws: a race goes on without its memory. */
+function asStore(store: StandbyBackoffStore | WebStorage): StandbyBackoffStore {
+  const web = "getItem" in store ? store : undefined;
+  const own = "load" in store ? store : undefined;
+  return {
+    load: () => {
+      try {
+        const saved: unknown =
+          own?.load() ?? JSON.parse(web?.getItem(STANDBY_STORAGE_KEY) ?? "[]");
+        return Array.isArray(saved) ? saved.filter(isEntry) : [];
+      } catch {
+        // Damaged, or storage is blocked: nothing is remembered.
+        return [];
+      }
+    },
+    save: (entries) => {
+      try {
+        if (own !== undefined) return own.save(entries);
+        if (entries.length === 0) web?.removeItem(STANDBY_STORAGE_KEY);
+        else web?.setItem(STANDBY_STORAGE_KEY, JSON.stringify(entries));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+type Table = Map<string, StandbyEntry>;
+
+/**
+ * Reads entries, bounding every value: a wait lies between the first and the longest one and ends at most one wait from
+ * now (a clock set back would otherwise hold a node for as long as it was set back).
+ */
+function bounded(entries: ReadonlyArray<StandbyEntry>, now: number): Table {
+  const table: Table = new Map();
+  for (const entry of entries) {
+    if (table.size >= STANDBY_BACKOFF.maxPeers) break;
+    const answered = entry.waitSecs > 0;
+    if (!answered && entry.nextAllowedUnixSecs + STANDBY_BACKOFF.unansweredSeconds <= now) continue;
+    const waitSecs = answered
+      ? Math.min(Math.max(entry.waitSecs, STANDBY_BACKOFF.firstSeconds), STANDBY_BACKOFF.maxSeconds)
+      : 0;
+    const nextAllowedUnixSecs = Math.min(entry.nextAllowedUnixSecs, now + waitSecs);
+    table.set(entry.peer, { peer: entry.peer, epoch: entry.epoch, waitSecs, nextAllowedUnixSecs });
+  }
+  return table;
+}
+
+function makeRoom(table: Table): void {
+  if (table.size < STANDBY_BACKOFF.maxPeers) return;
+  let first: StandbyEntry | undefined;
+  for (const entry of table.values()) {
+    if (first === undefined || entry.nextAllowedUnixSecs < first.nextAllowedUnixSecs) first = entry;
+  }
+  if (first !== undefined) table.delete(first.peer);
+}
+
+/** Whether the entry's wait still holds. Only its first part does while no primary answers. */
+function holds(entry: StandbyEntry, now: number, primaryOffline: boolean): boolean {
+  const part = primaryOffline
+    ? entry.waitSecs
+    : Math.min(entry.waitSecs, STANDBY_BACKOFF.outageSeconds);
+  return now < entry.nextAllowedUnixSecs - entry.waitSecs + part;
+}
+
+const newEpoch = () => Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+
+/**
+ * Nodes whose last change a store did not take, for this page only. They are never written later: another tab may have
+ * saved something newer by then.
+ */
+const unsaved = new WeakMap<object, Table>();
+
+/** One session's view of the standby backoff. */
+class StandbyDial {
+  readonly #store: StandbyBackoffStore;
+  readonly #own: Table;
+  readonly #clock: Clock;
+  readonly #peer: string;
+  /** The entry this session went to a standby relay under. */
+  #epoch: number | undefined;
+
+  constructor(store: StandbyBackoffStore, key: object, clock: Clock, peer: string) {
+    this.#store = store;
+    this.#own = unsaved.get(key) ?? new Map();
+    unsaved.set(key, this.#own);
+    this.#clock = clock;
+    this.#peer = peer;
+  }
+
+  #now(): number {
+    return Math.floor(this.#clock.now() / 1000);
+  }
+
+  /** The saved entries. Those cut to the present clock are written back, or every read would cut them again. */
+  #saved(now: number): Table {
+    const read = this.#store.load();
+    const table = bounded(read, now);
+    const cut = read.some((e) => {
+      const kept = table.get(e.peer);
+      return kept !== undefined && kept.nextAllowedUnixSecs < e.nextAllowedUnixSecs;
+    });
+    if (cut) this.#store.save([...table.values()]);
+    return table;
+  }
+
+  /** The page's own entry while it stands in for the saved one. */
+  #ownEntry(now: number): StandbyEntry | undefined {
+    const kept = this.#own.get(this.#peer);
+    if (kept === undefined) return undefined;
+    const own = bounded([kept], now).get(this.#peer);
+    if (own === undefined) this.#own.delete(this.#peer);
+    else this.#own.set(this.#peer, own);
+    return own?.waitSecs === 0 || now < (own?.nextAllowedUnixSecs ?? 0) ? own : undefined;
+  }
+
+  #entry(now: number): StandbyEntry | undefined {
+    // Where storage is blocked for good there is no saved entry, and the page's own wait goes on growing.
+    return this.#ownEntry(now) ?? this.#saved(now).get(this.#peer) ?? this.#own.get(this.#peer);
+  }
+
+  #set(next: StandbyEntry, now: number): void {
+    if (this.#ownEntry(now) === undefined) {
+      const table = this.#saved(now);
+      if (!table.has(this.#peer)) makeRoom(table);
+      table.set(this.#peer, next);
+      if (this.#store.save([...table.values()])) {
+        this.#own.delete(this.#peer);
+        return;
+      }
+    }
+    if (!this.#own.has(this.#peer)) makeRoom(this.#own);
+    this.#own.set(this.#peer, next);
+  }
+
+  /**
+   * Whether this session may go to a standby relay now; `primaryOffline` is whether a primary relay answered 4404. A yes
+   * is saved before the relay is dialed, so a success in any tab while it is under way finds it. It holds for every
+   * standby relay of the session.
+   */
+  start(primaryOffline: boolean): boolean {
+    if (this.#epoch !== undefined) return true;
+    const now = this.#now();
+    const known = this.#entry(now);
+    if (known !== undefined) {
+      if (holds(known, now, primaryOffline)) return false;
+      this.#epoch = known.epoch;
+      return true;
+    }
+    this.#epoch = newEpoch();
+    const [peer, epoch] = [this.#peer, this.#epoch];
+    this.#set({ peer, epoch, waitSecs: 0, nextAllowedUnixSecs: now }, now);
+    return true;
+  }
+
+  /** A standby relay answered 4404. */
+  offline(): void {
+    if (this.#epoch === undefined) return;
+    const now = this.#now();
+    const entry = this.#entry(now);
+    // Another epoch, or none: the node was reached after this dial started.
+    if (entry === undefined || entry.epoch !== this.#epoch) return;
+    // The wait doubles once the previous one ended. An answer inside it (several standby relays or dials at once, or a
+    // dial made while the primaries were down) starts the same wait again.
+    let { waitSecs } = entry;
+    if (waitSecs === 0) waitSecs = STANDBY_BACKOFF.firstSeconds;
+    else if (now >= entry.nextAllowedUnixSecs)
+      waitSecs = Math.min(waitSecs * 2, STANDBY_BACKOFF.maxSeconds);
+    this.#set({ ...entry, waitSecs, nextAllowedUnixSecs: now + waitSecs }, now);
+  }
+
+  /** The node was reached, on any relay: it is forgotten, and a dial under way in any tab records nothing more. */
+  reached(): void {
+    const now = this.#now();
+    const peer = this.#peer;
+    this.#own.delete(peer);
+    const table = this.#saved(now);
+    if (!table.delete(peer) || this.#store.save([...table.values()])) return;
+    // The saved entry could not go: one that holds nobody back takes its place on this page.
+    this.#own.set(peer, { peer, epoch: newEpoch(), waitSecs: 0, nextAllowedUnixSecs: now });
+  }
+}
+
+/** What one session's races know about its standby relays. */
+interface StandbyContext {
+  readonly dial: StandbyDial;
+  /** Whether a primary relay answered 4404, in this race or in an earlier one of the same session. */
+  primaryOffline: boolean;
+  /** Relays that failed in an earlier ping race of the session: no standby relay waits for one again. */
+  readonly failed: Set<string>;
+}
+
+interface Waiting {
+  readonly go: () => void;
+  readonly over: () => void;
+}
+
+/** When a race may dial its standby relays: once every primary relay failed, or stayed silent too long. */
+class StandbyGate {
+  readonly #context: StandbyContext;
+  /** Primary relays that may still answer. */
+  readonly #primaries: Set<string>;
+  #state: "waiting" | "open" | "over";
+  #waiting: Array<Waiting> = [];
+  #timer: Timer | undefined;
+
+  /** With no primary relay that may still answer the standby relays need not wait. */
+  constructor(clock: Clock, relays: RelayRoles, context: StandbyContext) {
+    this.#context = context;
+    this.#primaries = new Set(relays.primary.filter((relay) => !context.failed.has(relay)));
+    this.#state = this.#primaries.size === 0 ? "open" : "waiting";
+    if (this.#state === "waiting" && relays.standby.length > 0)
+      this.#timer = clock.setTimer(RACE_LIMITS.standbyFailoverMs, () => this.#open());
+  }
+
+  /** A relay of the race failed, with the close code `code` when it had one. */
+  failed({ relay, standby }: RacedDial, code: number | undefined): void {
+    this.#context.failed.add(relay);
+    if (standby) {
+      if (code === 4404) this.#context.dial.offline();
+      return;
+    }
+    if (code === 4404) this.#context.primaryOffline = true;
+    this.#primaries.delete(relay);
+    if (this.#primaries.size === 0) this.#open();
+  }
+
+  /** The race ended: no standby relay is dialed any more. */
+  over(): void {
+    if (this.#state === "waiting") this.#timer?.cancel();
+    this.#state = "over";
+    for (const { over } of this.#waiting.splice(0)) over();
+  }
+
+  #open(): void {
+    if (this.#state !== "waiting") return;
+    this.#state = "open";
+    this.#timer?.cancel();
+    for (const { go } of this.#waiting.splice(0)) go();
+  }
+
+  /** A standby relay's dial: `start` runs once its turn has come and the node's wait there is over. */
+  dial(start: () => PendingDial): PendingDial {
+    let inner: PendingDial | undefined;
+    let giveUp: (() => void) | undefined;
+    const opened = new Promise<RelayLink>((resolve, reject) => {
+      const over = () => reject(new PenError("dial-failed", "the standby relay was not dialed"));
+      const go = () => {
+        if (!this.#context.dial.start(this.#context.primaryOffline)) {
+          reject(
+            new PenError("relay-closed", "the node was offline on a standby relay a moment ago", {
+              closeCode: 4404,
+            }),
+          );
+          return;
+        }
+        try {
+          inner = start();
+          inner.opened.then(resolve, reject);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      giveUp = over;
+      if (this.#state === "open") go();
+      else if (this.#state === "over") over();
+      else this.#waiting.push({ go, over });
+    });
+    return {
+      opened,
+      abandon: () => {
+        if (inner !== undefined) inner.abandon();
+        else giveUp?.();
+      },
+    };
+  }
+}
+
+interface RelayRoles {
+  readonly primary: ReadonlyArray<string>;
+  readonly standby: ReadonlyArray<string>;
+}
+
+function relayKey(url: string): string {
+  try {
+    return relayOrigin(url);
+  } catch {
+    return url;
+  }
+}
+
+/** Splits the relays by role. A role belongs to a relay's origin, whatever its spelling. */
+function splitRoles(
+  relays: ReadonlyArray<string>,
+  standbyRelays: ReadonlyArray<string>,
+): RelayRoles {
+  const marked = new Set(standbyRelays.map(relayKey));
+  const standby = new Map<string, string>();
+  for (const url of [...relays, ...standbyRelays]) {
+    const key = relayKey(url);
+    if (marked.has(key) && !standby.has(key)) standby.set(key, url);
+  }
+  return {
+    primary: relays.filter((url) => !marked.has(relayKey(url))),
+    standby: [...standby.values()],
+  };
+}
+
 /**
  * The race CONTRACT "Several relays" gives a session: kind 0x01 and service-pair race message 1 on every relay; a join
  * names a single-use invite and kind 0x04 reserves an account slot at message 1, so they ping first and send it once.
@@ -235,11 +620,22 @@ export function raceFor(
 
 /** Opens a session to nodeId over its relays, by the race its kind and stream call for. */
 export function openSession(options: SessionOptions): Promise<OpenedSession> {
-  if (options.relays.length === 0)
+  const relays = splitRoles(options.relays, options.standbyRelays ?? []);
+  if (relays.primary.length + relays.standby.length === 0)
     return Promise.reject(new PenError("no-relays", "no relays to dial"));
+  const context: StandbyContext = {
+    dial: new StandbyDial(
+      options.standbyStore === undefined ? pageStore : asStore(options.standbyStore),
+      options.standbyStore ?? pageStore,
+      options.clock,
+      options.nodeId,
+    ),
+    primaryOffline: false,
+    failed: new Set(),
+  };
   return raceFor(options.kind, options.payload) === "ping"
-    ? pingRace(options, options.relays)
-    : handshakeRace(options);
+    ? pingRace(options, relays, context)
+    : handshakeRace(options, relays, context);
 }
 
 function pickError(
@@ -278,51 +674,66 @@ function dialDeadline(
   }
 }
 
-function dialAll(
-  options: SessionOptions,
-  relays: ReadonlyArray<string>,
-): Array<{ relay: string; dial: PendingDial }> {
-  return relays.map((relay) => {
-    try {
-      return {
-        relay,
-        dial: dialRelay({
-          relay,
-          nodeId: options.nodeId,
-          factory: options.factory,
-          clock: options.clock,
-          entitlementToken: options.entitlementToken,
-        }),
-      };
-    } catch (error) {
-      // A relay whose socket cannot be made has failed like a dial that did not connect; the others still race.
-      return { relay, dial: { opened: Promise.reject(error), abandon: () => undefined } };
-    }
-  });
+interface RacedDial {
+  readonly relay: string;
+  readonly standby: boolean;
+  readonly dial: PendingDial;
 }
 
-function handshakeRace(options: SessionOptions): Promise<OpenedSession> {
+/** Dials the primary relays now and the standby relays when `gate` lets them. */
+function dialAll(options: SessionOptions, relays: RelayRoles, gate: StandbyGate): Array<RacedDial> {
+  const dial = (relay: string) =>
+    dialRelay({
+      relay,
+      nodeId: options.nodeId,
+      factory: options.factory,
+      clock: options.clock,
+      entitlementToken: options.entitlementToken,
+    });
+  const primary = relays.primary.map((relay): RacedDial => {
+    try {
+      return { relay, standby: false, dial: dial(relay) };
+    } catch (error) {
+      // A relay whose socket cannot be made has failed like a dial that did not connect; the others still race.
+      const failed = { opened: Promise.reject(error), abandon: () => undefined };
+      return { relay, standby: false, dial: failed };
+    }
+  });
+  const standby = relays.standby.map(
+    (relay): RacedDial => ({ relay, standby: true, dial: gate.dial(() => dial(relay)) }),
+  );
+  return [...primary, ...standby];
+}
+
+function handshakeRace(
+  options: SessionOptions,
+  relays: RelayRoles,
+  context: StandbyContext,
+): Promise<OpenedSession> {
   return new Promise((resolve, reject) => {
     let decided = false;
-    let remaining = options.relays.length;
+    let remaining = relays.primary.length + relays.standby.length;
     const errors: Array<{ error: unknown; handshake: boolean }> = [];
     const live = new Set<RelayLink>();
-    const dials = dialAll(options, options.relays);
+    const gate = new StandbyGate(options.clock, relays, context);
+    const dials = dialAll(options, relays, gate);
     dialDeadline(options, dials);
     const decide = (keep: RelayLink | undefined) => {
       decided = true;
+      gate.over();
       for (const link of live) if (link !== keep) link.close(1000);
     };
-    const settle = (error: unknown, handshakeError: boolean) => {
+    const settle = (error: unknown, handshakeError: boolean, raced: RacedDial) => {
       errors.push({ error, handshake: handshakeError });
+      gate.failed(raced, isClose(error));
       remaining -= 1;
       if (remaining === 0 && !decided) {
         decide(undefined);
         reject(pickError(errors));
       }
     };
-    for (const { relay, dial } of dials) {
-      dial.opened.then(
+    for (const raced of dials) {
+      raced.dial.opened.then(
         async (link) => {
           // Losers finish their dial, then close 1000 (an aborted WebSocket handshake reaches the node as 1006).
           if (decided) {
@@ -348,7 +759,7 @@ function handshakeRace(options: SessionOptions): Promise<OpenedSession> {
               return;
             }
             link.close(1000);
-            settle(error, true);
+            settle(error, true, raced);
             return;
           }
           if (decided) {
@@ -363,14 +774,15 @@ function handshakeRace(options: SessionOptions): Promise<OpenedSession> {
             reject(error);
             return;
           }
+          context.dial.reached();
           resolve({
             session: new SecureSession(link, result.keys),
-            relay,
+            relay: raced.relay,
             handshakeHash: result.keys.handshakeHash,
           });
         },
         (error: unknown) => {
-          if (!decided) settle(error, false);
+          if (!decided) settle(error, false, raced);
         },
       );
     }
@@ -380,24 +792,28 @@ function handshakeRace(options: SessionOptions): Promise<OpenedSession> {
 /** The ping race: first pong wins, losers close 1000 before any other byte; message 1 only on the winner. */
 async function pingRace(
   options: SessionOptions,
-  relays: ReadonlyArray<string>,
+  relays: RelayRoles,
+  context: StandbyContext,
 ): Promise<OpenedSession> {
-  const winner = await new Promise<{ relay: string; link: RelayLink }>((resolve, reject) => {
+  const winner = await new Promise<{ relay: string; standby: boolean; link: RelayLink }>((resolve, reject) => {
     let decided = false;
-    let remaining = relays.length;
+    let remaining = relays.primary.length + relays.standby.length;
     const errors: Array<{ error: unknown; handshake: boolean }> = [];
     const live = new Set<RelayLink>();
-    const dials = dialAll(options, relays);
+    const gate = new StandbyGate(options.clock, relays, context);
+    const dials = dialAll(options, relays, gate);
     dialDeadline(options, dials);
     // The race's own 15 s: it runs until a pong, every relay failing, or expiry, open sockets or not.
     const deadline = options.clock.setTimer(RACE_LIMITS.dialMs, () => {
       if (decided) return;
       decided = true;
+      gate.over();
       for (const link of live) link.close(1000);
       reject(new PenError("dial-timeout", "no relay answered within 15 s"));
     });
-    const fail = (error: unknown) => {
+    const fail = (error: unknown, raced: RacedDial) => {
       errors.push({ error, handshake: false });
+      gate.failed(raced, isClose(error));
       remaining -= 1;
       if (remaining === 0 && !decided) {
         decided = true;
@@ -405,8 +821,8 @@ async function pingRace(
         reject(pickError(errors));
       }
     };
-    for (const { relay, dial } of dials) {
-      dial.opened.then(
+    for (const raced of dials) {
+      raced.dial.opened.then(
         (link) => {
           if (decided) {
             link.close(1000);
@@ -419,7 +835,7 @@ async function pingRace(
             // A relay whose ping cannot be sent has failed; the race goes on without it.
             live.delete(link);
             link.close(1000);
-            fail(error);
+            fail(error, raced);
             return;
           }
           const closedEarly = link.closed.then((code) => {
@@ -432,18 +848,19 @@ async function pingRace(
                 return;
               }
               decided = true;
+              gate.over();
               deadline.cancel();
               for (const other of live) if (other !== link) other.close(1000);
-              resolve({ relay, link });
+              resolve({ relay: raced.relay, standby: raced.standby, link });
             },
             (error: unknown) => {
               live.delete(link);
-              if (!decided) fail(error);
+              if (!decided) fail(error, raced);
             },
           );
         },
         (error: unknown) => {
-          if (!decided) fail(error);
+          if (!decided) fail(error, raced);
         },
       );
     }
@@ -454,16 +871,25 @@ async function pingRace(
   } catch (error) {
     winner.link.close(1000);
     const badAnswer = error instanceof PenError && error.code === "bad-message-2";
-    const rest = relays.filter((relay) => relay !== winner.relay);
+    const without = (list: ReadonlyArray<string>) => list.filter((relay) => relay !== winner.relay);
+    const rest = {
+      primary: without(relays.primary),
+      // A standby relay that failed is not asked again; one that only lost to the winner is.
+      standby: without(relays.standby).filter((relay) => !context.failed.has(relay)),
+    };
+    if (isClose(error) === 4404) {
+      if (winner.standby) context.dial.offline();
+      else context.primaryOffline = true;
+    }
     if (
       nodeRefused(error) ||
       badAnswer ||
-      rest.length === 0 ||
+      rest.primary.length + rest.standby.length === 0 ||
       (error instanceof PenError && error.code === "random-unavailable")
     ) {
       throw error;
     }
-    return pingRace(options, rest);
+    return pingRace(options, rest, context);
   }
   try {
     winner.link.send(result.keys.send.seal(new Uint8Array(0)));
@@ -471,6 +897,7 @@ async function pingRace(
     winner.link.close(1000);
     throw error;
   }
+  context.dial.reached();
   return {
     session: new SecureSession(winner.link, result.keys),
     relay: winner.relay,

@@ -364,9 +364,9 @@ export const createPreviewManager = (
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
     const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
-      isDestroyed: () => found.wc.isDestroyed(),
-      isDevToolsOpened: () => found.wc.isDevToolsOpened(),
+      isDestroyed: () => found.wc.isDestroyed(), isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
+      chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId),
       sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
       letGo: {
         send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),

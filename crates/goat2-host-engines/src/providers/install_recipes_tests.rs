@@ -39,7 +39,6 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
         for driver in [
             "codex",
             "claudeAgent",
-            "cursor",
             "opencode",
             "antigravity",
             "grok",
@@ -204,7 +203,6 @@ static SH_RECIPE: Recipe = Recipe {
     driver: "codex",
     display_name: "Test CLI",
     binary: "sh",
-    aliases: &[],
     method: Method::VendorScript {
         url: "https://example.invalid/install",
     },
@@ -407,7 +405,6 @@ static NPM_RECIPE: Recipe = Recipe {
     driver: "omo",
     display_name: "Test npm CLI",
     binary: "sh",
-    aliases: &[],
     method: Method::Npm {
         package: "test-npm-cli",
         extra_args: &[],
@@ -823,34 +820,6 @@ async fn a_removal_past_its_deadline_is_stopped_and_fails() {
         .unwrap_err();
     assert!(message.contains("did not finish"), "{message}");
     assert!(started.elapsed() < Duration::from_secs(30));
-}
-
-#[cfg(unix)]
-#[test]
-fn cli_path_rejects_collisions_and_failed_banners_for_both_cursor_aliases() {
-    use std::os::unix::fs::PermissionsExt;
-    let temp = tempfile::tempdir().unwrap();
-    let recipe = recipe_for("cursor").unwrap();
-    for name in ["agent", "cursor-agent"] {
-        let mut dirs = Vec::new();
-        for (i, script) in [
-            "echo 'Grok 2.0.21'",
-            "echo 'Cursor Agent 1.0'; exit 1",
-            "echo 'Other 2.0'",
-            "echo 2026.12.04-abc1234",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let dir = temp.path().join(format!("{name}-{i}"));
-            std::fs::create_dir(&dir).unwrap();
-            let file = dir.join(name);
-            std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            dirs.push(dir);
-        }
-        assert_eq!(find_installed(recipe, &dirs), Some(dirs[3].join(name)));
-    }
 }
 
 #[cfg(unix)]

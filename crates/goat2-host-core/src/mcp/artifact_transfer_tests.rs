@@ -1,5 +1,8 @@
 //! Unit tests of artifact.pull / artifact.push (lane AT PR 4).
 
+use std::io::Write;
+
+use super::super::*;
 use super::*;
 
 #[test]

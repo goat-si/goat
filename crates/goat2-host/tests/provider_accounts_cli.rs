@@ -696,9 +696,7 @@ fn browser() -> Value {
 async fn login_follows_the_sign_in_until_the_check_of_the_account_ends() {
     let here = here().await;
     here.accounts.next_sign_in(browser(), "dee@example.com");
-    let args = [
-        "provider", "add", "codex", "--alias", "Third", "--login", "--json",
-    ];
+    let args = ["provider", "add", "codex", "--login", "--json"];
     let done = here.accounts.browser_done("codex-3");
     let run = here
         .finish_after(here.command(&args), SIGN_IN_PAGE, done)
@@ -709,7 +707,12 @@ async fn login_follows_the_sign_in_until_the_check_of_the_account_ends() {
         (&answer["added"], &answer["signedIn"]),
         (&json!(true), &json!(true))
     );
-    assert_eq!(answer["account"]["instanceId"], "codex-3");
+    // Nobody named it: it goes by its own sign-in, which is never stored as a typed name.
+    assert_eq!(
+        answer["account"],
+        json!({"instanceId": "codex-3", "driver": "codex", "alias": null, "accountName": "d•••@example.com"})
+    );
+    assert_eq!(alias_of(&here.running.host, "codex-3"), None);
     // The host had finished its check when the command ended.
     let flow = |id: &str| {
         let list = here.running.host.current_providers().unwrap();
@@ -724,7 +727,7 @@ async fn login_follows_the_sign_in_until_the_check_of_the_account_ends() {
     let code =
         json!({"type": "deviceCode", "id": "code", "url": SIGN_IN_PAGE, "userCode": "WXYZ-1234"});
     here.accounts.next_sign_in(code, "dee@example.com");
-    let command = here.command(&["provider", "login", "codex:third"]);
+    let command = here.command(&["provider", "login", "codex-3"]);
     let done = here.accounts.browser_done("codex-3");
     let run = here.finish_after(command, "WXYZ-1234", done).await;
     assert!(run.ok().contains("codex-3"));

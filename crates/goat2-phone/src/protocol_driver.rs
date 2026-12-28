@@ -116,6 +116,10 @@ pub struct CommandTarget {
     pub command_id: Option<String>,
     #[serde(default, alias = "device_pin", skip_serializing_if = "Option::is_none")]
     pub device_pin: Option<String>,
+    /// The pauses that had happened when the command was given. The adapter and the engine set it when the command comes in,
+    /// and refuse the command once there was another one. A batch keeps it for all of its steps.
+    #[serde(skip)]
+    pub(crate) pause_fence: Option<crate::guards::PauseFence>,
 }
 
 impl CommandTarget {
@@ -125,6 +129,7 @@ impl CommandTarget {
             control_epoch: None,
             command_id: None,
             device_pin: None,
+            pause_fence: None,
         }
     }
 
@@ -134,6 +139,7 @@ impl CommandTarget {
             control_epoch: Some(control_epoch),
             command_id: None,
             device_pin: None,
+            pause_fence: None,
         }
     }
 
@@ -145,6 +151,23 @@ impl CommandTarget {
     pub fn with_device_pin(mut self, device_pin: impl Into<String>) -> Self {
         self.device_pin = Some(device_pin.into());
         self
+    }
+
+    /// Holds the command to the pauses so far, unless it already is.
+    pub(crate) fn fenced(
+        mut self,
+        gate: &std::sync::Arc<crate::guards::PrivacyCurtainGate>,
+    ) -> Self {
+        self.pause_fence
+            .get_or_insert_with(|| crate::guards::PauseFence::now(gate, &self.device_id));
+        self
+    }
+
+    /// Fails when the device was paused since the command was given, also when it was resumed.
+    pub(crate) fn check_pause(&self) -> Result<(), PhoneError> {
+        self.pause_fence
+            .as_ref()
+            .map_or(Ok(()), |fence| fence.check())
     }
 }
 
@@ -379,6 +402,15 @@ pub enum PhoneError {
     #[error("stale control epoch: expected {expected}, current {current}")]
     StaleControlEpoch { expected: u64, current: u64 },
 
+    #[error(
+        "the device was paused after this command was given (pause epoch {given_at}, now {current})"
+    )]
+    StalePauseEpoch { given_at: u64, current: u64 },
+
+    /// A phone that connects by itself, or a service on it, is away. Nothing was sent.
+    #[error("{cause}")]
+    Disconnected { cause: crate::DisconnectCause },
+
     #[error("secret scope mismatch for '{handle}' in bundle '{bundle}'")]
     SecretScopeMismatch { handle: String, bundle: String },
 
@@ -479,6 +511,12 @@ pub trait PhoneDriver: Send + Sync {
     /// section of the stop, after [Self::fence_control]. A driver with a pause of its own raises it
     /// here, so a resume still under way comes to nothing. Must not block.
     fn emergency_stopped(&self, _device_id: &str) {}
+
+    /// Why this driver's phone is away. None while it is there. The engine asks before it admits a command, so the caller hears
+    /// the cause and not the lost control lease that follows from it. Must not block.
+    fn disconnect_cause(&self) -> Option<crate::DisconnectCause> {
+        None
+    }
 
     /// The current screen as an encoded PNG or JPEG, for an observation that asked for one.
     /// `None`: this driver takes no pictures, or the screen must not be shown.

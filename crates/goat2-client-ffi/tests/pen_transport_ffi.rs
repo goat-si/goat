@@ -2,7 +2,7 @@
 //!
 //! Covers:
 //! - Lazy Tokio runtime creation + sync-only FFI identity helpers.
-//! - Live Rust FFI <-> Go responder (`pen/internal/interoptest`) open/send/close + explained refusals.
+//! - Live FFI <-> `goat2-pen-testkit`'s reference responder: open/send/close + explained refusals.
 //! - Listener error and panic containment -> `1011` single terminal `on_close` + zero lock poisoning.
 //! - Lock-free reentrant callbacks (including calling `shutdown()` from inside a Tokio worker callback!).
 //! - Ungranted binary fail-closed (`1003`) vs granted `InboundBinaryProcessor` Z1 decoding.
@@ -17,105 +17,16 @@ use goat2_client_ffi::{
 use goat2_mobile_transport::pen::client::{
     InboundBinaryOutcome, InboundBinaryProcessor, ZstdGrantMode,
 };
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use goat2_mobile_transport::pen::identity::encode_b64url;
+use goat2_mobile_transport::pen::noise::PqMode;
+use goat2_mobile_transport::pen::wire::ChannelTag;
+use goat2_pen_testkit::Responder;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn build_go_harness_once() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let pen_dir = repo_root().join("pen");
-        let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        std::fs::create_dir_all(&out_dir).expect("create CARGO_TARGET_TMPDIR");
-        let bin_path = out_dir.join(format!(
-            "pen-ffi-interopharness{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let status = Command::new("go")
-            .current_dir(&pen_dir)
-            .args([
-                "build",
-                "-o",
-                bin_path.to_str().expect("utf8 path"),
-                "./internal/interoptest",
-            ])
-            .status()
-            .expect("invoke go build for interoptest");
-        assert!(status.success(), "go build ./internal/interoptest failed");
-        bin_path
-    })
-    .clone()
-}
-
-struct GoResponder {
-    child: Child,
-    addr: String,
-    node_id: String,
-    noise_pub_b64: String,
-}
-
-impl GoResponder {
-    fn spawn() -> Self {
-        let bin = build_go_harness_once();
-        let mut child = Command::new(&bin)
-            .args(["-channel", "release", "-pq", "prefer"])
-            .env_clear()
-            .envs(
-                ["PATH", "HOME", "TMPDIR", "GOCACHE", "GOMODCACHE"]
-                    .into_iter()
-                    .filter_map(|k| std::env::var(k).ok().map(|v| (k, v))),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn Go interopharness");
-
-        let stdout = child.stdout.take().expect("stdout");
-        let (tx, rx) = mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                let _ = tx.send(line);
-            }
-        });
-
-        let ready = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("Go interopharness READY within 10s");
-        let parts: Vec<&str> = ready.split_whitespace().collect();
-        assert_eq!(parts.len(), 5, "unexpected READY line: {ready:?}");
-        assert_eq!(parts[0], "READY");
-        Self {
-            child,
-            addr: parts[1].to_string(),
-            node_id: parts[2].to_string(),
-            noise_pub_b64: parts[3].to_string(),
-        }
-    }
-
-    fn relay_url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-}
-
-impl Drop for GoResponder {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+fn responder() -> Responder {
+    Responder::start(ChannelTag::Release, PqMode::Prefer)
 }
 
 #[allow(dead_code)]
@@ -234,7 +145,7 @@ impl PenSocketListener for RecordingListener {
 }
 
 fn make_open_opts(
-    go: &GoResponder,
+    node: &Responder,
     socket_id: &str,
     generation: u64,
     service: &str,
@@ -243,11 +154,11 @@ fn make_open_opts(
     PenOpenOptions {
         socket_id: socket_id.into(),
         generation,
-        node_id: go.node_id.clone(),
-        remote_noise_pub_b64: go.noise_pub_b64.clone(),
+        node_id: node.node_id.clone(),
+        remote_noise_pub_b64: encode_b64url(&node.noise_pub),
         local_noise_key_b64: keys.noise_key_b64,
         local_sign_key_b64: keys.sign_key_b64,
-        relays: vec![go.relay_url()],
+        relays: vec![node.relay_url()],
         fallback_relays: vec![],
         direct: vec![],
         service: service.into(),
@@ -309,8 +220,8 @@ fn test_transport_config() -> PenTransportConfig {
 }
 
 #[test]
-fn ffi_open_send_close_and_explained_refusals_against_go() {
-    let go = GoResponder::spawn();
+fn ffi_open_send_close_and_explained_refusals() {
+    let node = responder();
     let mgr = PenTransportManager::new(PenTransportConfig {
         channel: PenChannel::Release,
         pq_mode: PenPqMode::Prefer,
@@ -325,7 +236,7 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
 
     // 1. Live open + text echo + clean close.
     let (listener, rx) = RecordingListener::new();
-    mgr.open_socket(make_open_opts(&go, "sock-1", 1, "echo"), listener.clone())
+    mgr.open_socket(make_open_opts(&node, "sock-1", 1, "echo"), listener.clone())
         .expect("open_socket");
 
     match wait_for(&rx, Duration::from_secs(10), |e| {
@@ -383,7 +294,7 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
         let sid = format!("refuse-{i}");
         let (l, r) = RecordingListener::new();
         mgr.open_socket(
-            make_open_opts(&go, &sid, (i + 2) as u64, service),
+            make_open_opts(&node, &sid, (i + 2) as u64, service),
             l.clone(),
         )
         .expect("open refusal socket");
@@ -401,20 +312,20 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
 
     mgr.shutdown();
     assert!(matches!(
-        mgr.open_socket(make_open_opts(&go, "after-sd", 99, "echo"), listener),
+        mgr.open_socket(make_open_opts(&node, "after-sd", 99, "echo"), listener),
         Err(PenTransportError::ShutDown)
     ));
 }
 
 #[test]
 fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
-    let go = GoResponder::spawn();
+    let node = responder();
     let mgr = PenTransportManager::new(test_transport_config()).expect("manager");
 
     // Case A: listener returns Err on text frame -> 1011 close, manager stays healthy.
     let (l_err, rx_err) = RecordingListener::new();
     l_err.fail_on_text.store(true, Ordering::Release);
-    mgr.open_socket(make_open_opts(&go, "err-sock", 1, "echo"), l_err.clone())
+    mgr.open_socket(make_open_opts(&node, "err-sock", 1, "echo"), l_err.clone())
         .expect("open err-sock");
     wait_for(&rx_err, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Open { .. })
@@ -433,7 +344,7 @@ fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
     let (l_panic, rx_panic) = RecordingListener::new();
     l_panic.panic_on_text.store(true, Ordering::Release);
     mgr.open_socket(
-        make_open_opts(&go, "panic-sock", 2, "echo"),
+        make_open_opts(&node, "panic-sock", 2, "echo"),
         l_panic.clone(),
     )
     .expect("open panic-sock");
@@ -457,7 +368,7 @@ fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
 
     // Case C: subsequent socket works cleanly after panic!
     let (l_ok, rx_ok) = RecordingListener::new();
-    mgr.open_socket(make_open_opts(&go, "ok-sock", 3, "echo"), l_ok)
+    mgr.open_socket(make_open_opts(&node, "ok-sock", 3, "echo"), l_ok)
         .expect("open ok-sock after panic");
     wait_for(&rx_ok, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Open { .. })
@@ -475,13 +386,13 @@ fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
 
 #[test]
 fn reentrant_callbacks_and_shutdown_inside_tokio_worker_never_deadlock_or_panic() {
-    let go = GoResponder::spawn();
+    let node = responder();
 
     // 1. Reentrant send_text + stats from inside on_open.
     let mgr = PenTransportManager::new(test_transport_config()).expect("manager");
     let (l, rx) = RecordingListener::new();
     *l.reentrant_mgr.lock().unwrap() = Some(Arc::clone(&mgr));
-    mgr.open_socket(make_open_opts(&go, "reent-1", 1, "echo"), l)
+    mgr.open_socket(make_open_opts(&node, "reent-1", 1, "echo"), l)
         .expect("open");
     match wait_for(&rx, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Text { .. })
@@ -496,7 +407,7 @@ fn reentrant_callbacks_and_shutdown_inside_tokio_worker_never_deadlock_or_panic(
     let (l2, rx2) = RecordingListener::new();
     *l2.reentrant_mgr.lock().unwrap() = Some(Arc::clone(&mgr2));
     l2.shutdown_on_open.store(true, Ordering::Release);
-    mgr2.open_socket(make_open_opts(&go, "reent-sd", 1, "echo"), l2.clone())
+    mgr2.open_socket(make_open_opts(&node, "reent-sd", 1, "echo"), l2.clone())
         .expect("open");
     match wait_for(&rx2, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Close(_))
@@ -510,13 +421,13 @@ fn reentrant_callbacks_and_shutdown_inside_tokio_worker_never_deadlock_or_panic(
 
 #[test]
 fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text() {
-    let go = GoResponder::spawn();
+    let node = responder();
 
     // 1. Default manager with no Z1 grant: unsolicited binary Z1 frame MUST fail closed with 1003.
     let mgr_default = PenTransportManager::new(test_transport_config()).expect("manager");
     let (l1, rx1) = RecordingListener::new();
     mgr_default
-        .open_socket(make_open_opts(&go, "ungranted-bin", 1, "echo"), l1)
+        .open_socket(make_open_opts(&node, "ungranted-bin", 1, "echo"), l1)
         .expect("open");
     wait_for(&rx1, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Open { .. })
@@ -563,7 +474,7 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
     .expect("manager with z1 processor");
     let (l2, rx2) = RecordingListener::new();
     mgr_z1
-        .open_socket(make_open_opts(&go, "z1-sock", 1, "echo"), l2)
+        .open_socket(make_open_opts(&node, "z1-sock", 1, "echo"), l2)
         .expect("open");
     wait_for(&rx2, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Open { .. })
@@ -585,7 +496,7 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
         Duration::from_secs(5),
         |e| matches!(e, RecordedEvent::Text { text, .. } if text.contains("transport_negotiated")),
     );
-    // Now trigger a binary Z1 frame from the Go server!
+    // Now trigger a binary Z1 frame from the node!
     mgr_z1
         .send_text("z1-sock".into(), "SEND_Z1:hello-stage1".into())
         .expect("trigger z1");
@@ -602,7 +513,7 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
 
 #[test]
 fn socket_caps_duplicate_ids_and_cancel_open_work() {
-    let go = GoResponder::spawn();
+    let node = responder();
     let mgr = PenTransportManager::new(PenTransportConfig {
         channel: PenChannel::Release,
         pq_mode: PenPqMode::Prefer,
@@ -616,20 +527,20 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
     .expect("manager");
 
     let (l1, rx1) = RecordingListener::new();
-    mgr.open_socket(make_open_opts(&go, "cap-1", 1, "echo"), l1.clone())
+    mgr.open_socket(make_open_opts(&node, "cap-1", 1, "echo"), l1.clone())
         .expect("open first");
 
     // Duplicate socket_id rejected.
     let (l_dup, _) = RecordingListener::new();
     assert!(matches!(
-        mgr.open_socket(make_open_opts(&go, "cap-1", 2, "echo"), l_dup),
+        mgr.open_socket(make_open_opts(&node, "cap-1", 2, "echo"), l_dup),
         Err(PenTransportError::SocketAlreadyExists { .. })
     ));
 
     // Cap of 1 exceeded.
     let (l_cap, _) = RecordingListener::new();
     assert!(matches!(
-        mgr.open_socket(make_open_opts(&go, "cap-2", 1, "echo"), l_cap),
+        mgr.open_socket(make_open_opts(&node, "cap-2", 1, "echo"), l_cap),
         Err(PenTransportError::CapExceeded { .. })
     ));
 
@@ -652,8 +563,8 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
 }
 
 #[test]
-fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
-    let go = GoResponder::spawn();
+fn learns_direct_from_an_authenticated_node_and_reconnects_without_a_relay() {
+    let node = responder();
     let mgr = PenTransportManager::new(PenTransportConfig {
         channel: PenChannel::Release,
         pq_mode: PenPqMode::Prefer,
@@ -666,7 +577,7 @@ fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
     })
     .expect("manager");
 
-    let mut opts = make_open_opts(&go, "learn-relay", 1, "echo");
+    let mut opts = make_open_opts(&node, "learn-relay", 1, "echo");
     opts.local_sign_key_b64.clear();
     let (l, rx) = RecordingListener::new();
     mgr.open_socket(opts.clone(), l).expect("open relay");
@@ -701,17 +612,17 @@ fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
         )
     });
     opts.socket_id = "after-forget".into();
-    mgr.forget_direct_addrs(go.node_id.clone());
+    mgr.forget_direct_addrs(node.node_id.clone());
     assert!(mgr.open_socket(opts, l).is_err());
     mgr.shutdown();
 }
 
 #[test]
-fn only_the_go_speech_route_accepts_unframed_pcm() {
-    let go = GoResponder::spawn();
+fn only_the_speech_route_accepts_unframed_pcm() {
+    let node = responder();
     let manager = PenTransportManager::new(test_transport_config()).expect("manager");
     for (id, path) in [("voice", "/ws/speech/live"), ("other", "/speech/live")] {
-        let mut opts = make_open_opts(&go, id, 1, "echo");
+        let mut opts = make_open_opts(&node, id, 1, "echo");
         opts.ws_path = path.into();
         let (listener, rx) = RecordingListener::new();
         manager.open_socket(opts, listener).expect("open");
@@ -749,7 +660,7 @@ fn loopback_config() -> PenTransportConfig {
     }
 }
 
-// One process, one cache. Use the real store and Go responder, including
+// One process, one cache. Use the real store and responder, including
 // cleanup before any manager exists and a refusal under a known phone key.
 #[test]
 fn direct_hint_owner_survives_manager_recreation_and_fences_refusals() {
@@ -760,11 +671,11 @@ fn direct_hint_owner_survives_manager_recreation_and_fences_refusals() {
     let cache = open();
     assert!(Arc::ptr_eq(&cache, &open()));
     assert!(pen_direct_hint_cache_open("other".into(), PenChannel::Release).is_err());
-    let go = GoResponder::spawn();
-    let mut opts = make_open_opts(&go, "unregistered", 1, "refuse-unregistered");
+    let peer = responder();
+    let mut opts = make_open_opts(&peer, "unregistered", 1, "refuse-unregistered");
     let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).unwrap();
-    let node = &go.node_id;
-    let key = &go.noise_pub_b64;
+    let node = &peer.node_id;
+    let key = &encode_b64url(&peer.noise_pub);
     let token = cache.dial_token(node.clone());
     let r = cache.observe_shared(
         token.clone(),
@@ -849,14 +760,14 @@ fn direct_hint_owner_survives_manager_recreation_and_fences_refusals() {
 
 #[test]
 fn relay_answer_persists_the_phone_key_and_alone_connects_a_restarted_manager() {
-    let go = GoResponder::spawn();
+    let node = responder();
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let path = dir.path().join("learned.json");
     let open = || goat2_client_ffi::PenDirectHintCache::open_loopback_for_test(path.clone());
     let cache = open();
     let mgr =
         PenTransportManager::new_with_direct_hint_cache(loopback_config(), cache.clone()).unwrap();
-    let mut opts = make_open_opts(&go, "learn", 1, "echo");
+    let mut opts = make_open_opts(&node, "learn", 1, "echo");
     opts.local_sign_key_b64.clear();
     let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).unwrap();
     let (listener, rx) = RecordingListener::new();
@@ -887,12 +798,12 @@ fn relay_answer_persists_the_phone_key_and_alone_connects_a_restarted_manager() 
         }
     };
     let entry = &saved["nodes"][0];
-    assert_eq!(entry["node"], go.node_id);
-    assert_eq!(entry["key"], go.noise_pub_b64);
+    assert_eq!(entry["node"], node.node_id);
+    assert_eq!(entry["key"], encode_b64url(&node.noise_pub));
     assert_eq!(entry["phone"], phone);
     assert_eq!(
         entry["addrs"],
-        serde_json::json!([format!("ws://{}", go.addr)])
+        serde_json::json!([format!("ws://{}", node.addr)])
     );
     mgr.shutdown();
     drop(mgr);

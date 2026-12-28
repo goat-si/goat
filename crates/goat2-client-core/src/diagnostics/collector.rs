@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
+use goat2_secret_redaction::Pseudonyms;
+
 use super::redact_common::truncate_utf8;
 use super::{
     DiagnosticEntry, DiagnosticSeverity, DiagnosticsError, REDACTED_PLACEHOLDER, StartupMetric,
@@ -211,13 +213,24 @@ impl DiagnosticsCollector {
         self.retained_bytes = 0;
     }
 
-    /// Build a defense-in-depth redacted [`SupportBundle`] snapshot.
+    /// Build a defense-in-depth redacted [`SupportBundle`] snapshot. Device, network, chat and person ids become numbered
+    /// markers here and not in the buffer, so that one id has one number in the whole bundle.
     pub fn export_support_bundle(
         &self,
         app_version: &str,
         platform: &str,
         exported_at_ms: u64,
     ) -> SupportBundle {
+        let mut ids = Pseudonyms::new();
+        for metric in &self.startup_metrics {
+            ids.learn(&metric.phase);
+        }
+        for entry in &self.entries {
+            ids.learn(&entry.message);
+            for (name, value) in &entry.fields {
+                ids.learn(&format!("{name}={value}"));
+            }
+        }
         let entries = self
             .entries
             .iter()
@@ -227,29 +240,41 @@ impl DiagnosticsCollector {
                     let safe_val = if is_sensitive_key(k) {
                         REDACTED_PLACEHOLDER.to_owned()
                     } else {
-                        redact_text(v)
+                        let text = redact_text(v);
+                        ids.scrub_field(k, &serde_json::Value::String(text.clone()))
+                            .unwrap_or_else(|| ids.scrub(&text))
                     };
-                    re_redacted_fields.insert(redact_text(k), safe_val);
+                    re_redacted_fields.insert(ids.scrub(&redact_text(k)), safe_val);
                 }
                 DiagnosticEntry {
                     sequence: entry.sequence,
                     timestamp_ms: entry.timestamp_ms,
                     severity: entry.severity,
-                    component: redact_text(&entry.component),
-                    message: redact_text(&entry.message),
+                    component: ids.scrub(&redact_text(&entry.component)),
+                    message: ids.scrub(&redact_text(&entry.message)),
                     fields: re_redacted_fields,
                 }
+            })
+            .collect();
+
+        let startup_metrics = self
+            .startup_metrics
+            .iter()
+            .map(|metric| StartupMetric {
+                phase: ids.scrub(&metric.phase),
+                ..metric.clone()
             })
             .collect();
 
         SupportBundle {
             schema_version: 1,
             redacted: true,
+            // Set by the app when it is built. A version with four parts reads like an address.
             app_version: truncate_utf8(&redact_text(app_version.trim()), 64),
-            platform: truncate_utf8(&redact_text(platform.trim()), 32),
+            platform: truncate_utf8(&ids.scrub(&redact_text(platform.trim())), 32),
             exported_at_ms,
             dropped_count: self.dropped_count,
-            startup_metrics: self.startup_metrics.clone(),
+            startup_metrics,
             entries,
         }
     }

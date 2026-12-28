@@ -58,11 +58,6 @@ export class ComputerUseDriverInstallError extends Error {
   }
 }
 
-/** True when this answer says the host can install the pinned driver itself (Settings > Install driver). */
-export function canInstallComputerUseDriver(permissions: ComputerUsePermissions | null): boolean {
-  return permissions?.driverState === "not_installed";
-}
-
 /**
  * Settings > Computer use > Install driver: asks the host (or, with `machine`, that Pen-linked machine) to
  * install the pinned, SHA-256 verified computer use driver. Resolves with the installed version and source;

@@ -25,6 +25,14 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - Every dial has a new nonce. Phone and host prove that they know the token, which is never sent.
 - An answer of 401 ends dialing until the person pairs again.
 - The app has no Pen library yet. `BridgeTransport` is the interface a Pen 2 adapter implements, with the service `goat2`.
+- A pass over the screen has a deadline: 4 seconds for the windows, 2 for the elements, 1.5 for one element and for health. An
+  app that does not answer gives `deadline_exceeded`, never a part of the screen. Nothing was touched then, so the host may retry.
+- `swipe` takes an optional `holdMs` (3 seconds at most): the finger rests at the start for that time and then drags. A pause, a
+  revoke or a lost connection takes the finger away, during the hold as well as during the move.
+- `health`, `control_state` and the pause events carry `pauseEpoch`, which grows with every pause and revoke. A request that acts may name
+  the one it was made under. One from before a pause answers `stale_snapshot`, also after the person resumed.
+- When the app in front does not answer, `health` still does and says so in `screenError`.
+- A refusal for a missing service carries `disconnectReason`, in the words of `health`.
 - `health` says whether the phone can take screenshots (`screenshotSupported`) and whether the person covered the screen
   (`screenCovered`).
 
@@ -63,9 +71,11 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - Pictures of other apps in the list of recent apps are not covered, unless those apps protect themselves.
 - A host can paste the clipboard into a field, through the menu that Android shows there. That can include a password field.
 - A pause takes a touch back that is under way. This relies on how Android 10 to 15 treat a gesture that continues an unknown
-  stroke, and was not tried on phones of every maker. Where it does not work, the touch runs to its end, three seconds at most.
+  stroke, and was not tried on phones of every maker. Where it does not work, the touch runs to its end, three seconds at most and
+  six with a hold.
   The part that already happened stays, so the answer is `gesture_failed` and the host has to observe again.
-- When a connection drops without a pause, a swipe that already started runs to its end.
+- When a connection drops without a pause, a swipe that already started runs to its end. One with a hold is taken back.
+- A call that another app does not answer keeps its thread until Android gives up on it. Four threads at most wait like that.
 - Android 15 and later replace the text of notifications they consider sensitive before any app sees them. Such a notification takes
   a reply only when the app names the chat in another way.
 - Vault text is remembered in memory only, so it is no longer hidden after the app process restarts.

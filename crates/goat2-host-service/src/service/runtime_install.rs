@@ -29,9 +29,6 @@ pub const RUNTIME_PROGRAMS: &[(&str, &str)] = &[
     ("codex", "codex"),
     ("claude", "claude"),
     ("agy", "agy"),
-    // Cursor's standalone CLI (`agent`, older installs only `cursor-agent`, install_recipes.rs), never
-    // the Cursor IDE launcher `cursor` (#4749).
-    ("cursor", "agent"),
     ("opencode", "opencode"),
     ("pi", "pi"),
     // xAI's Grok CLI and OmO (GOAT 1 ProviderHostSyncRecipes.ts:66-140, install_recipes.rs).
@@ -39,20 +36,6 @@ pub const RUNTIME_PROGRAMS: &[(&str, &str)] = &[
     ("omo", "omo"),
     (OPENCODEX, "ocx"),
 ];
-
-/// Every program name a runtime's CLI answers to, in lookup order: [RUNTIME_PROGRAMS]'s program
-/// first. Cursor's installer links `agent` and `cursor-agent` to the same binary; older installs
-/// have only `cursor-agent` (GOAT 1 provider-cursor, install_recipes.rs `aliases`).
-#[must_use]
-pub(crate) fn program_aliases(runtime: &str) -> &'static [&'static str] {
-    if runtime == "cursor" {
-        return &["agent", "cursor-agent"];
-    }
-    RUNTIME_PROGRAMS
-        .iter()
-        .find(|(r, _)| *r == runtime)
-        .map_or(&[], |(_, program)| std::slice::from_ref(program))
-}
 
 pub const OPENCODEX: &str = "opencodex";
 /// The OpenCodex Desktop app when a machine also has an OpenCodex CLI package install.
@@ -67,7 +50,6 @@ pub fn runtime_for_driver(driver: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "claudeAgent" => Some("claude"),
         "antigravity" => Some("agy"),
-        "cursor" => Some("cursor"),
         "opencode" => Some("opencode"),
         "pi" => Some("pi"),
         "grok" => Some("grok"),
@@ -314,8 +296,6 @@ pub enum InstallKind {
     /// OpenCodex Remote Link's lightweight agent (`ocx-child`): the Home that linked this machine
     /// planted it and replaces it, so GOAT only shows it.
     OpenCodexLinkChild(LinkChildStatus),
-    /// Another product owns this executable name.
-    OtherProgram(String),
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -334,7 +314,7 @@ impl InstallKind {
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {
         match self {
-            Self::Refused(reason) | Self::OtherProgram(reason) => Some(reason),
+            Self::Refused(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
             Self::OpenCodexLinkChild(_) => Some(LINK_CHILD_MANAGED),
             _ => None,
@@ -407,9 +387,9 @@ pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the releas
 
 #[path = "runtime_install_classify.rs"]
 mod classify;
+use classify::is_desktop_path;
 pub(crate) use classify::is_valid_homebrew_name;
-pub use classify::{classify, is_cursor_ide_launcher, is_grok_cli, npm_global_prefix};
-use classify::{is_desktop_path, is_non_cursor_path};
+pub use classify::{classify, npm_global_prefix};
 
 /// One install the fleet updater shows as one row, updatable or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,14 +474,12 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
 #[must_use]
 pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
     let mut out = Vec::new();
-    let is_skipped_cursor =
-        |c: &Candidate| c.runtime == "cursor" && (is_cursor_ide_launcher(c) || is_grok_cli(c));
     for (runtime, _) in RUNTIME_PROGRAMS {
         let of = |source: Source| {
             facts
                 .candidates
                 .iter()
-                .find(|c| c.runtime == *runtime && c.source == source && !is_skipped_cursor(c))
+                .find(|c| c.runtime == *runtime && c.source == source)
         };
         if *runtime != OPENCODEX {
             if let Some(chosen) = of(Source::Provider)
@@ -560,40 +538,16 @@ fn working_candidate<'a>(
     facts: &'a ProbeFacts,
     runtime: &str,
 ) -> &'a Candidate {
-    let is_skipped_cursor =
-        |c: &Candidate| runtime == "cursor" && (is_cursor_ide_launcher(c) || is_grok_cli(c));
-    // When another product owns the first alias (e.g. Grok's `agent` shadowing `cursor-agent`),
-    // prefer a genuine copy found on PATH or via a later alias (`Source::Next`).
-    if matches!(classify(runtime, chosen), InstallKind::OtherProgram(_))
-        && let Some(real_copy) = facts.candidates.iter().find(|c| {
-            c.runtime == runtime
-                && matches!(c.source, Source::Path | Source::Next)
-                && !is_skipped_cursor(c)
-                && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
-        })
-    {
-        return real_copy;
-    }
     if !chosen.version_text.is_empty() {
         return chosen;
     }
     facts
         .candidates
         .iter()
-        .find(|c| {
-            c.runtime == runtime
-                && c.source == Source::Path
-                && !is_skipped_cursor(c)
-                && !c.version_text.is_empty()
-                && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
-        })
+        .find(|c| c.runtime == runtime && c.source == Source::Path && !c.version_text.is_empty())
         .or_else(|| {
             facts.candidates.iter().find(|c| {
-                c.runtime == runtime
-                    && c.source == Source::Next
-                    && !is_skipped_cursor(c)
-                    && !c.version_text.is_empty()
-                    && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
+                c.runtime == runtime && c.source == Source::Next && !c.version_text.is_empty()
             })
         })
         .unwrap_or(chosen)
@@ -651,9 +605,6 @@ fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Op
                 .map(|(_, command, real)| (command.as_str(), real.as_str())),
         );
     for (command, real) in copies {
-        if install.runtime == "cursor" && is_non_cursor_path(command, real) {
-            continue;
-        }
         // One entry per file: /usr/bin/codex and /bin/codex (a /bin symlink) are the same copy.
         let known = others
             .iter()

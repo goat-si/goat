@@ -713,9 +713,6 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) =
         usageStore.consumeResetCredit(environmentId, accountId, creditId)
 
-    override suspend fun enableCursorKeychainUsage(environmentId: String) =
-        usageStore.enableCursorKeychainUsage(environmentId)
-
     override suspend fun loadFleetUsageSnapshot() = usageStore.loadFleetUsageSnapshot()
 
     override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =

@@ -514,6 +514,45 @@ NodeTest.test("publishRelease publishes live FIRST, confirms non-draft, then syn
   NodeAssert.equal(failClient.putContentsCalls.length, 0);
 });
 
+NodeTest.test("publishRelease waits for GitHub to show a feed it just wrote, and still refuses one that stays wrong", async (t) => {
+  /** Answers the reads right after a write with the content from before it. */
+  class LateClient extends FakeGitHubClient {
+    private readonly late = new Map<string, number>();
+    private readonly staleReads: number;
+    constructor(staleReads: number) {
+      super();
+      this.staleReads = staleReads;
+    }
+    override async getContents(repoPath: string): Promise<{ readonly sha: string } | null> {
+      const left = this.late.get(repoPath) ?? 0;
+      if (left > 0) {
+        this.late.set(repoPath, left - 1);
+        return { sha: "0".repeat(40) };
+      }
+      return super.getContents(repoPath);
+    }
+    override async putContents(repoPath: string, bytes: Uint8Array, tag: string, sha?: string): Promise<void> {
+      await super.putContents(repoPath, bytes, tag, sha);
+      this.late.set(repoPath, this.staleReads);
+    }
+  }
+  const options = makeOptions(makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION), "nightly", NIGHTLY_VERSION);
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+
+  const late = new LateClient(2);
+  NodeAssert.equal((await publishRelease({ options, client: late, sleep })).outcome, "published");
+  NodeAssert.ok(late.putContentsCalls.length > 0);
+  NodeAssert.deepEqual(waits, late.putContentsCalls.flatMap(() => [1_000, 2_000]));
+
+  waits.length = 0;
+  await NodeAssert.rejects(
+    () => publishRelease({ options, client: new LateClient(Number.POSITIVE_INFINITY), sleep }),
+    /Synced repository file verification failed/u,
+  );
+  NodeAssert.deepEqual(waits, [1_000, 2_000, 4_000, 8_000, 15_000], "bounded: 30 s for the first file, then it stops");
+});
+
 NodeTest.test("publishRelease enforces monotonic SemVer rollback protection for nightly and stable with zero mutations", async (t) => {
   // Older nightly refused when a newer nightly is published.
   const olderNightlyDir = makeTempReleaseDir(t, "nightly", "0.1.0-nightly.20261203.2");
@@ -834,4 +873,17 @@ NodeTest.test("publishRelease --stage rc publishes immutable goat2-vX.Y.Z as pre
   NodeAssert.equal(client.createDraftCalls[0]?.prerelease, true);
   NodeAssert.equal(client.publishCalls[0]?.prerelease, true);
   NodeAssert.equal(client.putContentsCalls.length, 0, "RC staging must not touch feeds/latest.json or latest");
+});
+
+NodeTest.test("the publish CLI checks both Stable holds before a live publication", () => {
+  const args = [
+    "--repo", "goat-si/goat2-releases", "--dir", "release", "--version", STABLE_VERSION,
+    "--channel", "stable", "--name", formatReleaseName("stable", STABLE_VERSION, TEST_SHA),
+    "--sha", TEST_SHA, "--tag", `goat2-v${STABLE_VERSION}`,
+  ];
+  NodeAssert.throws(() => parsePublishCliArgs(args, { GITHUB_ACTIONS: "true", GOAT2_STABLE_HOLD: "" }), /Missing workflow binding for GOAT_STABLE_HOLD/);
+  for (const name of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+    NodeAssert.throws(() => parsePublishCliArgs(args, { [name]: "yes" }), new RegExp(name));
+    NodeAssert.ok(parsePublishCliArgs([...args, "--dry-run"], { [name]: "yes" }).dryRun);
+  }
 });

@@ -122,9 +122,9 @@ describe("prepareCaptureRedaction", () => {
 
   it("keeps a frame's element hidden until that frame was masked and verified", async () => {
     const frames: FakeFrame[] = [
-      TOP_FRAME,
+      { ...TOP_FRAME, origin: "https://page.test" },
       { frameId: "same-process", parentId: "top", ownerBackendNodeId: 70, texts: ["inner"] },
-      { frameId: "oopif", parentId: "top", sessionId: "S1", ownerBackendNodeId: 71, fields: [{ type: "password", value: "x" }] },
+      { frameId: "oopif", parentId: "top", sessionId: "S1", ownerBackendNodeId: 71, origin: "https://page.test", fields: [{ type: "password", value: "x" }] },
       { frameId: "unscriptable", parentId: "top", ownerBackendNodeId: 72, failInstall: true },
     ];
     const cdp = makeFakeCdp({
@@ -979,4 +979,22 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
       await r4.cleanup();
     }
   });
+});
+
+it("keeps the owner of a sensitive nested foreign document opaque after verification", async () => {
+  const origin = "https://outer.test";
+  const cdp = makeFakeCdp({
+    frames: [
+      { ...TOP_FRAME, origin },
+      { frameId: "middle", parentId: "top", ownerBackendNodeId: 71, origin },
+      { frameId: "inner", parentId: "middle", sessionId: "S2", ownerBackendNodeId: 72,
+        origin: "https://inner.test", fields: [{ type: "password", value: "private" }] },
+    ],
+    childSessions: [{ sessionId: "S2", targetId: "inner", parentFrameId: "middle" }],
+  });
+  const capture = await prepare(cdp);
+  try {
+    assert.ok(cdp.helperCalls.some((c) => c.frameId === "inner" && c.method === "verify"));
+    assert.deepEqual(cdp.nodeCalls.filter((c) => c.method === "showOwner").map((c) => c.backendNodeId), [71]);
+  } finally { await capture.cleanup(); }
 });

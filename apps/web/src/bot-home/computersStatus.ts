@@ -2,8 +2,7 @@
 // Kept separate from connectStatus.ts / ConnectHub.tsx so Bot Home does not pull Slack/channel host adapters
 // or the Artifacts HubCard into the first-frame entry bundle.
 import type { FleetSnapshot } from "@goat2/contracts-rs";
-import { machineOnline } from "../fleet/machineState.ts";
-import type { FleetFeed } from "@goat2/client";
+import { fleetMachineOnline, type FleetFeed } from "@goat2/client";
 import { fillCopy } from "./copy.ts";
 import type { BotSidebarCopy } from "./sidebarCopy.ts";
 
@@ -25,7 +24,7 @@ export function computersHubState(feed: FleetFeed & { readonly live: boolean }, 
 }
 
 function countMachines(snapshot: FleetSnapshot): { online: number; total: number } {
-  return { online: snapshot.machines.filter((m) => machineOnline(m.status)).length, total: snapshot.machines.length };
+  return { online: snapshot.machines.filter((m) => fleetMachineOnline(m.status)).length, total: snapshot.machines.length };
 }
 
 export function computersStatus(state: ComputersHubState, copy: BotSidebarCopy): { readonly text: string; readonly dot: DotState } {

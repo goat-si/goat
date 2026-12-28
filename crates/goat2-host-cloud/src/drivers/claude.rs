@@ -14,20 +14,22 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentProviderIdKnown,
-    CloudAgentSpawnRequest,
+    CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentModel,
+    CloudAgentProviderIdKnown, CloudAgentSpawnRequest,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_claude::LaunchOptions;
 use goat2_engine_claude::engine::instance_launch;
-use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
+use goat2_engine_claude::probe::manifest_models;
+use goat2_host_engines::providers::cloud_accounts::{CloudAccountRule, cloud_model};
 use serde::Deserialize;
 
 use super::codex::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
 use super::codex::cli::{self, RunError, Scratch};
-use super::codex::{model_of, not_offered, not_reported};
+use super::codex::{effort_of, model_of, not_offered, not_reported, with_levels};
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
+    SessionUpdate,
 };
 use crate::cloud::repos::Repository;
 use crate::cloud::sessions::SessionRow;
@@ -39,6 +41,8 @@ const RULE: CloudAccountRule = CloudAccountRule {
     secret_setting: None,
 };
 
+/// What claude --effort takes. Ultrathink and Ultracode of the model picker are no levels of it.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const APP: &str = "https://github.com/apps/claude";
 const STARTED: &str =
     "Claude Code reports nothing about its cloud sessions here. Follow this one on its page.";
@@ -99,6 +103,15 @@ fn check_task(task: &str) -> Result<(), DriverError> {
     Ok(())
 }
 
+/// The effort as the program takes it for the model, which is not always the level a person sees.
+fn effort_for(model: Option<&str>, effort: String) -> Option<String> {
+    let known = model.and_then(goat2_engine_claude::catalog::resolve);
+    match known.and_then(|known| known.effort_map.get(&effort)) {
+        Some(mapped) => mapped.as_str().map(str::to_owned),
+        None => Some(effort),
+    }
+}
+
 #[cfg(unix)]
 pub(super) async fn spawn_with(
     tools: &Tools,
@@ -121,13 +134,11 @@ pub(super) async fn spawn_with(
         format!("--cloud={}", input.prompt),
         "--forward-home-settings=false".to_owned(),
     ];
-    args.extend(model_of(input)?.map(|model| format!("--model={model}")));
-    args.extend(
-        input
-            .effort
-            .as_ref()
-            .map(|effort| format!("--effort={effort}")),
-    );
+    let model = model_of(input)?;
+    let effort = effort_of(input, &EFFORTS)?;
+    let effort = effort.and_then(|effort| effort_for(model.as_deref(), effort));
+    args.extend(model.map(|model| format!("--model={model}")));
+    args.extend(effort.map(|effort| format!("--effort={effort}")));
     let facts = tools.look(repo).await?;
     default_branch_only(&facts)?;
     let (_, home) = claude(&call.target, &[], Path::new("/"))?;
@@ -234,7 +245,11 @@ impl CloudAgentDriver for ClaudeCloud {
         cfg!(unix).then(|| CloudAgentCapabilities {
             operating_systems: vec!["linux".into()],
             vm_presets: Vec::new(),
-            models: Vec::new(),
+            // Every model of the bundled catalog, until the account's own list is known.
+            models: with_levels(
+                (manifest_models(None).iter()).map(cloud_model).collect(),
+                &EFFORTS,
+            ),
             github_access: CloudAgentGithubAccess::ProviderApp,
             // A message is queued at any time, but always as a step that may wake the machine.
             steer: false,
@@ -245,6 +260,11 @@ impl CloudAgentDriver for ClaudeCloud {
             send: None,
             stop: Some(false),
         })
+    }
+
+    /// The same program starts cloud sessions, so its list is the account's.
+    fn models_of(&self, _: Option<&ProviderTarget>, known: KnownModels) -> Vec<CloudAgentModel> {
+        with_levels(known.program, &EFFORTS)
     }
 
     async fn probe_repos(

@@ -218,6 +218,8 @@ pub(super) async fn start_launched_codex(
             options.transport.clone(),
         );
         let init = initialize(&conn, &options).await;
+        // Codex opens its logs before it answers.
+        child.close_new_logs().await;
         let version = init
             .as_ref()
             .ok()
@@ -580,7 +582,7 @@ pub(super) fn filter_external_mcp_servers(
 }
 
 /// Codex app-server v2 method that registers additional read-only skill root directories
-/// (`schema/codex-0.179.0/v2/SkillsExtraRootsSetParams.json`).
+/// (`schema/codex-0.180.0/v2/SkillsExtraRootsSetParams.json`).
 pub(super) const SKILLS_EXTRA_ROOTS_SET: &str = "skills/extraRoots/set";
 
 /// Bounded wait for `skills/extraRoots/set` during thread open so an older or stalled server can

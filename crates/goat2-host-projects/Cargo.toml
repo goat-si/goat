@@ -13,6 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 3
+same_layer_deps = ["goat2-host-terminal"]
 
 [features]
 # Test helpers goat2-host-core's project script tests call (TrackedScriptHandle::wait_exited_unreaped).
@@ -32,6 +33,8 @@ goat2-host-secrets.workspace = true
 goat2-host-service.workspace = true
 # The GOAT 1 importer's project mapping (projects/goat1.rs).
 goat2-host-store.workspace = true
+# herdr-core keeps the programs of project servers (project_servers).
+goat2-host-terminal.workspace = true
 goat2-host-worktree.workspace = true
 goat2-sandbox.workspace = true
 goat2-secret-redaction.workspace = true
@@ -57,5 +60,6 @@ async-trait.workspace = true
 goat2-engine-api = { workspace = true, features = ["test-support"] }
 # The fake Vault fence (fenced_start::test_support).
 goat2-host-kit = { workspace = true, features = ["test-support"] }
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 tempfile.workspace = true

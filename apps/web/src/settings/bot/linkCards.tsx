@@ -8,7 +8,7 @@ import { threadKey } from "../../host/threadIdentity.ts";
 import { confirmClearSession } from "../../threads/clearSessionConfirm.ts";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
-import { machineOnline } from "../../fleet/machineState.ts";
+import { fleetMachineOnline } from "@goat2/client";
 import { Button, INK, MUTED, text, Toggle } from "../../providers/ui.tsx";
 import { useShowBotConversationsInThreads, writeShowBotConversationsInThreads } from "./botThreadsVisibility.ts";
 import { useRemoteBots } from "./RemoteBotsScope.tsx";
@@ -110,7 +110,7 @@ export function ComputersCard({ onOpenSettings }: { onOpenSettings: (path: strin
   const fleet = useFleetFeed();
   const machines = fleet.snapshot?.machines ?? null;
   const home = readHostHomeMetadata(fleet.snapshot);
-  const online = machines?.filter((m) => machineOnline(m.status)).length ?? 0;
+  const online = machines?.filter((m) => fleetMachineOnline(m.status)).length ?? 0;
   const summary = machines !== null
     ? (machines.length === 1 ? tr("settings.bot.computers.machinesOne", { online }) : tr("settings.bot.computers.machinesOther", { count: machines.length, online }))
     : fleet.unavailable ?? (fleet.live ? tr("settings.bot.computers.loading") : tr("settings.bot.computers.connect"));

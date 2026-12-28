@@ -6,6 +6,7 @@
     <string name="b29_composer_connect_host">Подключите хост, чтобы писать сообщения</string>
     <string name="b29_account_add_another">Добавить ещё один аккаунт</string>
     <string name="b29_account_edit">Изменить аккаунт</string>
+    <string name="b29_account_name_after_signin">Имя необязательно. Имя аккаунта появится после входа.</string>
     <string name="b29_account_automatic_color">Автоматический цвет</string>
     <string name="b29_account_color_on_phone">Цвет сохраняется на этом телефоне.</string>
     <string name="b29_account_name_taken">Это имя уже занято другим аккаунтом.</string>

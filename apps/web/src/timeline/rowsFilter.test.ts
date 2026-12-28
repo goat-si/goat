@@ -21,13 +21,14 @@ const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
 // parser at its own client-runtime module, as P13-M1-A does the subagent runtime in @goat2/client. The modules the web alone used left
-// @goat2/shared (devlog 2026-12-27-web-v1-debt-shared-modules); map them back before
+// @goat2/shared (devlogs 2026-12-27-web-v1-debt-shared-modules and 2026-12-27-anti-bloat-shared-reexports-v1-dupes); map them back before
 // comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
     .replaceAll('"@goat2/client/runtime/state/subagentRuntime"', '"@goat2/client-runtime/state/subagentRuntime"')
     .replaceAll('"@goat2/client/codex-artifact-templates"', '"@goat2/shared/codexArtifactTemplates"')
+    .replaceAll('"@goat2/client/chat-list"', '"@goat2/shared/chatList"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 

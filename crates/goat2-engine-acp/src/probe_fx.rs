@@ -199,6 +199,7 @@ pub async fn check_fx_provider_status(
             ServerProviderState::Disabled
         },
         auth,
+        provider_sources: None,
         models: fx_models(&config.custom_models, default_model, listed),
         catalog_freshness: None,
         catalog_fetched_at: None,

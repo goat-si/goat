@@ -34,6 +34,13 @@ use super::{
     MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION, SLEEP_WAKE_GRACE_MS, SLEEP_WAKE_JUMP_THRESHOLD_MS,
 };
 
+#[path = "broker_grants.rs"]
+mod grants;
+pub(crate) use grants::now_unix_ms;
+use grants::{
+    fail_all_pending, is_cdp_read_method, remaining_budget_ms, send_auth_error,
+    update_attached_tabs,
+};
 mod types;
 pub use types::{
     ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason, ConnectedProfileInfo,
@@ -42,6 +49,8 @@ pub use types::{
 
 struct PendingRpc {
     tx: oneshot::Sender<Result<Value, ChromeBridgeError>>,
+    tab_id: Option<i64>,
+    is_read: bool,
 }
 
 struct ActiveSession {
@@ -61,6 +70,10 @@ struct BrokerInner {
     instance_to_profile: StdMutex<HashMap<String, String>>,
     next_req_id: AtomicU64,
     events: EventBus,
+    origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable,
+    state_seal_key: Arc<goat2_host_secrets::state_seal::StateSealKey>,
+    state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry,
+    tab_origins: StdMutex<HashMap<(String, i64), String>>,
 }
 
 /// Clonable handle to a running [`ChromeBridgeBroker`].
@@ -185,7 +198,8 @@ impl ChromeBridgeBrokerHandle {
             "op": op,
             "payload": payload,
         });
-        self.send_rpc(profile_key, req_id, frame, deadline).await
+        self.send_rpc(profile_key, req_id, frame, deadline, None, false, None)
+            .await
     }
 
     /// Send a `cdp.call` frame to the specified profile/tab/(optional child sessionId) and await `cdp.res`.
@@ -198,6 +212,8 @@ impl ChromeBridgeBrokerHandle {
         params: Value,
         deadline: Instant,
     ) -> Result<Value, ChromeBridgeError> {
+        let checked_origin = self.precheck_cdp_call_grants(profile_key, tab_id, method, &params)?;
+        let is_read = is_cdp_read_method(method);
         let req_id = self.next_req_id();
         let budget_ms = remaining_budget_ms(deadline);
         let deadline_ms = now_unix_ms().saturating_add(budget_ms);
@@ -216,7 +232,16 @@ impl ChromeBridgeBrokerHandle {
         {
             obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
         }
-        self.send_rpc(profile_key, req_id, frame, deadline).await
+        self.send_rpc(
+            profile_key,
+            req_id,
+            frame,
+            deadline,
+            Some(tab_id),
+            is_read,
+            checked_origin,
+        )
+        .await
     }
 
     fn next_req_id(&self) -> String {
@@ -224,12 +249,16 @@ impl ChromeBridgeBrokerHandle {
         format!("req_{n}")
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: carries tab/origin grant recheck state into pending RPC registration
     async fn send_rpc(
         &self,
         profile_key: &str,
         req_id: String,
         frame: Value,
         deadline: Instant,
+        tab_id: Option<i64>,
+        is_read: bool,
+        checked_origin: Option<String>,
     ) -> Result<Value, ChromeBridgeError> {
         let serialized =
             serde_json::to_string(&frame).map_err(|e| ChromeBridgeError::Framing(e.to_string()))?;
@@ -253,7 +282,27 @@ impl ChromeBridgeBrokerHandle {
             let mut guard = pending_map
                 .lock()
                 .map_err(|_| ChromeBridgeError::Disconnected)?;
-            guard.insert(req_id.clone(), PendingRpc { tx });
+            guard.insert(
+                req_id.clone(),
+                PendingRpc {
+                    tx,
+                    tab_id,
+                    is_read,
+                },
+            );
+            // Re-verify live origin grants AFTER registering in `pending_map` to close the
+            // revoke-vs-register race window before any frame is written to the wire.
+            if self.is_revoked_after_pending_insert(profile_key, tab_id, checked_origin) {
+                guard.remove(&req_id);
+                return Err(ChromeBridgeError::Remote {
+                    code: crate::direct_cdp::origin_grants::ORIGIN_GRANT_REVOKED_CODE.to_owned(),
+                    cdp_code: None,
+                    message: "Origin grant was revoked before the CDP call could be dispatched."
+                        .to_owned(),
+                    nothing_sent: true,
+                    next_step: Some("Re-grant access to this origin before retrying.".into()),
+                });
+            }
         }
 
         for chunk in wire_frames {
@@ -319,6 +368,13 @@ impl ChromeBridgeBroker {
             instance_to_profile: StdMutex::new(HashMap::new()),
             next_req_id: AtomicU64::new(1),
             events: EventBus::new(),
+            origin_grants: crate::direct_cdp::origin_grants::OriginGrantTable::new(),
+            state_seal_key: Arc::new(
+                goat2_host_secrets::state_seal::StateSealKey::generate()
+                    .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?,
+            ),
+            state_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
+            tab_origins: StdMutex::new(HashMap::new()),
         });
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_inner = inner.clone();
@@ -879,10 +935,17 @@ async fn handle_inbound_message(
         }
         "tab.updated" => {
             if let Some(tab_id) = msg.get("tabId").and_then(Value::as_i64) {
+                let url = msg.get("url").and_then(Value::as_str).map(str::to_owned);
+                if let Some(ref u) = url
+                    && let Some(origin) = crate::secrets::normalize_secret_origin(u)
+                    && let Ok(mut map) = inner.tab_origins.lock()
+                {
+                    map.insert((profile_key.to_owned(), tab_id), origin);
+                }
                 inner.events.emit(ChromeBridgeEvent::TabUpdated {
                     profile_key: profile_key.to_owned(),
                     tab_id,
-                    url: msg.get("url").and_then(Value::as_str).map(str::to_owned),
+                    url,
                     title: msg.get("title").and_then(Value::as_str).map(str::to_owned),
                     status: msg.get("status").and_then(Value::as_str).map(str::to_owned),
                     discarded: msg
@@ -906,48 +969,4 @@ async fn handle_inbound_message(
         }
         _ => {}
     }
-}
-
-fn update_attached_tabs(attached_tabs: &Arc<StdMutex<Vec<i64>>>, msg: &Value) {
-    if let Some(arr) = msg.get("attachedTabs").and_then(Value::as_array) {
-        let tabs: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
-        if let Ok(mut guard) = attached_tabs.lock() {
-            *guard = tabs;
-        }
-    }
-}
-
-async fn send_auth_error(stream: &mut IpcStream, err: &AuthError) {
-    let payload = json!({
-        "v": PROTOCOL_VERSION,
-        "t": "auth.error",
-        "code": err.wire_code(),
-        "message": err.to_string(),
-    });
-    if let Ok(bytes) = serde_json::to_vec(&payload) {
-        let _ = write_frame_async(stream, &bytes, MAX_PRE_AUTH_FRAME_BYTES).await;
-    }
-}
-
-fn fail_all_pending(pending: &Arc<StdMutex<HashMap<String, PendingRpc>>>) {
-    if let Ok(mut guard) = pending.lock() {
-        for (_, rpc) in guard.drain() {
-            let _ = rpc.tx.send(Err(ChromeBridgeError::Disconnected));
-        }
-    }
-}
-
-fn remaining_budget_ms(deadline: Instant) -> u64 {
-    let now = Instant::now();
-    deadline
-        .saturating_duration_since(now)
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
-}
-
-pub(crate) fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

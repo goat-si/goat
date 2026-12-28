@@ -205,6 +205,8 @@ impl TerminalService {
                                 .and_then(Value::as_array)
                                 .into_iter()
                                 .flatten()
+                                // Servers of projects outlive the threads that started them.
+                                .filter(|record| !super::server_ops::server_record(record))
                                 .filter_map(|r| self.owner.info(r))
                                 .collect();
                             let mut kept = Vec::new();

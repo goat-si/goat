@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerUseObservedTarget, computerUseRunStatus, computerUseCatalogApp, computerUseAppName, computerUseAppToolIcon, computerUseObservedApp } from "./computerUse.ts";
+import { computerUseObservedTarget, computerUseRunStatus, computerUseAppName, computerUseAppToolIcon, computerUseObservedApp } from "./computerUse.ts";
 
 describe("computerUseObservedTarget", () => {
   it("names the app and window an observation reported", () => {
@@ -50,16 +50,6 @@ describe("computer use app icons", () => {
     { id: "com.apple.finder", name: "Finder", icon: "data:image/png;base64,AA==" },
     { id: "com.apple.Safari", name: "Safari" },
   ];
-
-  it("finds a call's app by bundle id, then by name, and never by a pid alone", () => {
-    expect(computerUseCatalogApp({ bundleId: "COM.APPLE.FINDER" }, catalog)?.name).toBe("Finder");
-    expect(computerUseCatalogApp({ name: "safari", pid: 42 }, catalog)?.id).toBe(
-      "com.apple.Safari",
-    );
-    expect(computerUseCatalogApp({ pid: 42 }, catalog)).toBe(null);
-    expect(computerUseCatalogApp({ bundleId: "com.example.gone" }, catalog)).toBe(null);
-    expect(computerUseCatalogApp(null, catalog)).toBe(null);
-  });
 
   it("reads the app an observation names, from structured content or folded JSON text", () => {
     expect(

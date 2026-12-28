@@ -1,7 +1,7 @@
 use super::*;
 
 /// Host-backed storage for per-instance environment credentials saved by an in-app sign-in flow
-/// (for example Claude `setup-token` / `api-key`, Cursor `api-key`, or ACP `env_var` methods).
+/// (for example Claude `setup-token` / `api-key`, or ACP `env_var` methods).
 /// Values are written privately and tagged separately from user-configured environment variables so
 /// sign-out removes only GOAT-managed sign-in values and never overwrites user-set keys.
 pub trait SignInEnvironmentStore: Send + Sync {
@@ -117,7 +117,7 @@ pub trait InteractiveUiPolicy: Send + Sync {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     /// Attach the host's private sign-in environment store for drivers that support in-app
-    /// credential/token methods (Claude, Cursor, etc.). Default is a no-op.
+    /// credential/token methods (Claude, etc.). Default is a no-op.
     fn set_sign_in_environment_store(&self, _store: std::sync::Arc<dyn SignInEnvironmentStore>) {}
     /// Attach the host's live interactive UI eligibility policy for drivers that bridge CLI
     /// `ui_request` control prompts. Default is a no-op (fail-closed).
@@ -218,7 +218,7 @@ pub trait EngineFactory: Send + Sync + 'static {
     ///
     /// The host queries this trait method directly (rather than maintaining a hardcoded driver
     /// allowlist) across all engines (Codex, Claude, ACP including Antigravity/Grok/fx/registry,
-    /// Pi/OmO, OpenCode, Muse, and Cursor). Defaults to `false` (fail-closed) for unknown or
+    /// Pi/OmO, OpenCode and Muse). Defaults to `false` (fail-closed) for unknown or
     /// third-party factories until they enforce verified, scrubbed screen approval identity
     /// (P2-B, docs/gaps/acp-screen-identity.md). A factory that serves several agents must answer
     /// for the agent it starts (e.g. the ACP factory is built per agent flavor; helper factories

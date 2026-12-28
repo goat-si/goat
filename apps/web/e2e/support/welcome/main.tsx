@@ -18,7 +18,7 @@ import { UiStore } from "../../../src/ui-state/uiState.ts";
 
 const world = demoWorld();
 // Missing Antigravity ACP runtime, as returned by probe_antigravity.rs (cli is absent for this driver).
-const entries = demoProviderEntries("2026-01-01T00:00:00Z").filter(e => ["codex", "claudeAgent", "antigravity", "cursor"].includes(e.instanceId)).map(e => {
+const entries = demoProviderEntries("2026-01-01T00:00:00Z").filter(e => ["codex", "claudeAgent", "antigravity", "opencode"].includes(e.instanceId)).map(e => {
   if (e.instanceId !== "antigravity") return e;
   const { cli: _cli, binaryPath: _binaryPath, ...probe } = e.probe;
   return { ...e, setup: { canAuthenticate: true, canInstall: false }, probe: { ...probe, installed: false, version: null, status: "error" as const, auth: { status: "unknown" as const }, models: [], message: "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations." } };

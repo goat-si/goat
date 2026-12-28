@@ -3,10 +3,24 @@
 use super::*;
 
 struct LiveInputOpts<'a> {
+    /// What the event belongs to, with the pauses it was given under.
+    target: &'a CommandTarget,
     preverified_fg: Option<&'a str>,
     preverified_peer: Option<UdsPeerIdentity>,
     skip_probe_if_preverified: bool,
     move_segment: Option<(f64, f64, f64, f64)>,
+}
+
+impl<'a> LiveInputOpts<'a> {
+    fn unverified(target: &'a CommandTarget) -> Self {
+        Self {
+            target,
+            preverified_fg: None,
+            preverified_peer: None,
+            skip_probe_if_preverified: false,
+            move_segment: None,
+        }
+    }
 }
 
 /// RAII guard ensuring an in-flight multi-step `live_input` gesture never leaves a virtual
@@ -252,7 +266,7 @@ impl Goat2PhoneAdapter {
         target: impl Into<CommandTarget>,
         request: SwipeRequest,
     ) -> CommandReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         if ![
             request.start_x,
             request.start_y,
@@ -449,7 +463,7 @@ impl Goat2PhoneAdapter {
                         preverified_fg: verified_fg.as_deref(),
                         preverified_peer: verified_peer,
                         skip_probe_if_preverified: true,
-                        move_segment: None,
+                        ..LiveInputOpts::unverified(&target)
                     },
                 )
                 .await
@@ -575,8 +589,8 @@ impl Goat2PhoneAdapter {
                         LiveInputOpts {
                             preverified_fg: verified_fg.as_deref(),
                             preverified_peer: verified_peer,
-                            skip_probe_if_preverified: false,
                             move_segment,
+                            ..LiveInputOpts::unverified(&target)
                         },
                     )
                     .await
@@ -672,12 +686,14 @@ impl Goat2PhoneAdapter {
         control_epoch: u64,
         event: LiveInputEvent,
     ) -> Result<ActionEffect, PhoneError> {
+        let target =
+            CommandTarget::with_epoch(device_id, control_epoch).fenced(&self.privacy_curtain);
         let dev_lock = self.device_recovery_lock(device_id);
         let _recovery_guard = dev_lock.lock().await;
         // Even the first event may have landed before the reply was lost. Record
         // that uncertainty before releasing the device lock to the next action.
         let result = self
-            .send_live_input_locked(device_id, control_epoch, event)
+            .send_live_input_locked(&target, control_epoch, event)
             .await;
         if !matches!(result, Ok(ActionEffect::NotSent)) {
             self.mark_mutated_since_observe(device_id);
@@ -690,10 +706,11 @@ impl Goat2PhoneAdapter {
 
     async fn send_live_input_locked(
         &self,
-        device_id: &str,
+        target: &CommandTarget,
         control_epoch: u64,
         event: LiveInputEvent,
     ) -> Result<ActionEffect, PhoneError> {
+        let device_id = target.device_id.as_str();
         if let LiveInputEvent::Text { ref text } = event
             && crate::chunked_typing::needs_chunked_typing(
                 text,
@@ -735,12 +752,7 @@ impl Goat2PhoneAdapter {
                         device_id,
                         control_epoch,
                         LiveInputEvent::Text { text: chunk },
-                        LiveInputOpts {
-                            preverified_fg: None,
-                            preverified_peer: None,
-                            skip_probe_if_preverified: false,
-                            move_segment: None,
-                        },
+                        LiveInputOpts::unverified(target),
                     )
                     .await;
                 match res {
@@ -782,12 +794,7 @@ impl Goat2PhoneAdapter {
             device_id,
             control_epoch,
             event,
-            LiveInputOpts {
-                preverified_fg: None,
-                preverified_peer: None,
-                skip_probe_if_preverified: false,
-                move_segment: None,
-            },
+            LiveInputOpts::unverified(target),
         )
         .await
     }
@@ -800,6 +807,7 @@ impl Goat2PhoneAdapter {
         opts: LiveInputOpts<'_>,
     ) -> Result<ActionEffect, PhoneError> {
         let LiveInputOpts {
+            target,
             preverified_fg,
             preverified_peer,
             skip_probe_if_preverified,
@@ -812,10 +820,7 @@ impl Goat2PhoneAdapter {
             });
         }
         if self.use_sidecar_for(device_id).await {
-            let lifts_touch = matches!(
-                event,
-                LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
-            );
+            let lifts_touch = event.lifts_touch();
             if !lifts_touch && self.sidecar_wait_auth_challenge(device_id).is_some() {
                 return Err(PhoneError::ControlLocked(
                     "human authentication handoff is pending".to_owned(),
@@ -942,6 +947,9 @@ impl Goat2PhoneAdapter {
                         .to_owned(),
                 });
             }
+            if !lifts_touch {
+                target.check_pause()?;
+            }
             return self
                 .sidecar
                 .live_input_with_foreground_bound(
@@ -953,17 +961,16 @@ impl Goat2PhoneAdapter {
                 )
                 .await;
         }
-        let is_continuation = matches!(
-            event,
-            LiveInputEvent::TouchMove { .. }
-                | LiveInputEvent::TouchEnd { .. }
-                | LiveInputEvent::TouchCancel { .. }
-        );
+        let is_continuation =
+            event.lifts_touch() || matches!(event, LiveInputEvent::TouchMove { .. });
         if !is_continuation && !crate::input_budget::has_input_budget() {
             return Err(PhoneError::PolicyDenied {
                 code: "deadline_exceeded".to_owned(),
                 reason: "too little cell time left before live input; nothing was sent".to_owned(),
             });
+        }
+        if !event.lifts_touch() {
+            target.check_pause()?;
         }
         self.engine
             .dispatch_live_input(device_id, control_epoch, event)

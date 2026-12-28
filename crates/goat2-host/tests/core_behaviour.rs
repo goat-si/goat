@@ -4350,6 +4350,7 @@ fn set_instance(key: &str, id: &str, driver: &str, enabled: bool) -> ClientFrame
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     }
 }
@@ -7949,6 +7950,7 @@ fn set_instance_with(
         acp_agent_id: None,
         enabled: true,
         display_name: None,
+        create_only: false,
         machine: None,
         config: goat2_contracts::ProviderConfigPatch(
             config

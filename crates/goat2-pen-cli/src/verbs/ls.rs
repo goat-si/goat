@@ -1,9 +1,7 @@
-//! `ls [--json] [--watch]`: list members. The daemon answers over a checked connection (a Go daemon is refused);
+//! `ls [--json] [--watch [--until-revoked <member>]]`: list members. The daemon answers over a checked connection (a Go daemon is refused);
 //! with no daemon, the view is read from disk (`uplink` `daemon not running`). `--json` prints Go's
-//! `json.MarshalIndent(ls, "", "  ")` of the answer, `--watch` one line per view change. `--until-revoked` needs
-//! `Resolve` (P2-B's `resolve.go`) and is not ported yet.
-//!
-//! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/ls.go`.
+//! `json.MarshalIndent(ls, "", "  ")` of the answer, `--watch` one line per view change, until `--until-revoked`'s
+//! member is revoked.
 
 use goat2_pen_node::control::MemberJson;
 use goat2_pen_node::control::status::account_of;
@@ -37,10 +35,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     if f.parse(inv.args).is_err() {
         return 2;
     }
-    if !f.get_str("until-revoked").is_empty() {
-        eprintln!("pen: ls --until-revoked is not supported by goat2-pen-rust yet");
-        return 2;
-    }
     let home = match open_state(inv.channel) {
         Ok(h) => h,
         Err(e) => return fail(e),
@@ -55,6 +49,13 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     if watch {
         let Some(mut c) = conn.take() else {
             return fail(NOT_RUNNING);
+        };
+        let until = match f.get_str("until-revoked").as_str() {
+            "" => None,
+            arg => match super::revoke::node_id_of(&home, arg) {
+                Ok(id) => Some(id),
+                Err(e) => return fail(e),
+            },
         };
         if let Err(e) = c.send(b"{\"op\":\"watch\"}") {
             return fail(e);
@@ -85,6 +86,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
                     ref_names(&w["members"]),
                     ref_names(&w["revoked"])
                 );
+            }
+            let mut revoked = w["revoked"].as_array().into_iter().flatten();
+            if until.is_some() && revoked.any(|m| m["nodeId"].as_str() == until.as_deref()) {
+                return 0;
             }
         }
     }

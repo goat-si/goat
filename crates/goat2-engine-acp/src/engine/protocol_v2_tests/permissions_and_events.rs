@@ -127,6 +127,7 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
             identity,
             shown_command,
             suppress_session,
+            computer,
             ..
         }) = state.pending.remove(&key)
         else {
@@ -141,6 +142,7 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
                 identity: identity.as_ref(),
                 shown_command: shown_command.as_ref(),
                 suppress_session,
+                computer,
             },
             &mut out,
         );

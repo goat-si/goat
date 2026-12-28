@@ -35,13 +35,7 @@ export {
   type RemotePanelSupport,
   type ResubscribableThreadView,
 } from "../connectionLifecycle.ts";
-export {
-  createClientWatch,
-  createOwnedFlags,
-  type ClientWatch,
-  type OwnedFlags,
-  type OwnedFlagsOptions,
-} from "../capability.ts";
+export { createClientWatch, type ClientWatch } from "../capability.ts";
 export {
   acceptPhoneHello,
   createPhoneHandshake,
@@ -144,20 +138,8 @@ export {
   type DirectFailure,
 } from "../directDiagnosis.ts";
 export {
-  DIRECT_RE_RACE_BUDGET,
-  DIRECT_RE_RACE_DEBOUNCE_MS,
-  createDirectReRace,
-  type DirectReRace,
-  type DirectReRaceOptions,
-  type DirectReRaceSignal,
-  type DirectReRaceTimers,
-} from "../directReRace.ts";
-export {
-  MAX_DIRECT_ROUTES,
-  MAX_MANUAL_DIRECT_ROUTES,
   classifyDirectCandidate,
   isTailnetCandidate,
-  mergeDirectRoutes,
   parseManualDirectRoute,
   validMagicDnsName,
   type DirectCandidateClass,

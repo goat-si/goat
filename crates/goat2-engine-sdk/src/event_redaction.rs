@@ -459,6 +459,13 @@ impl EngineEventRedactor {
                 self.redaction.scrub_string_in_place(&mut text);
                 out.push(EngineEvent::PromptSuggestion { turn_id, text });
             }
+            EngineEvent::GoalUpdated { mut goal } => {
+                if let Some(goal) = &mut goal {
+                    self.redaction.scrub_string_in_place(&mut goal.objective);
+                    self.redaction.scrub_opt_string(&mut goal.last_check);
+                }
+                out.push(EngineEvent::GoalUpdated { goal });
+            }
             other => out.push(other),
         }
         out

@@ -367,6 +367,14 @@ fn assemble_windows_plan(
     capabilities: Vec<CapabilitySid>,
     wfp_egress: WindowsWfpEgressPlan,
 ) -> Result<WindowsSandboxPlan, SandboxError> {
+    #[cfg(windows)]
+    let filtered = {
+        let mut grants = policy.clone();
+        crate::windows_paths::skip_locked_grants(&mut grants);
+        grants
+    };
+    #[cfg(windows)]
+    let policy = &filtered;
     let credential_masks: Vec<PathBuf> = if policy.mask_credentials {
         let mut masks = Vec::new();
         if let Some(profile) = user_profile {

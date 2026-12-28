@@ -27,6 +27,10 @@ use super::{
 /// change too. A setting that is not here counts as one that changes what the account runs or reads.
 const OPEN_TO_ALL: &[&str] = &[
     settings::API_KEY,
+    settings::ASIDE_ACCOUNT,
+    settings::ASIDE_API_TOKEN,
+    settings::ASIDE_HOST,
+    settings::ASIDE_PROFILE,
     settings::AUTH_METHOD,
     settings::AUTH_METHOD_ID,
     settings::AUTO_COMPACT_WINDOW,
@@ -35,6 +39,7 @@ const OPEN_TO_ALL: &[&str] = &[
     settings::GCP_PROJECT,
     settings::GROK_LEGACY_SUB,
     settings::READ_MINIMAX_CODE_QUOTA,
+    settings::REFUSAL_FALLBACK_MODELS,
     settings::SERVER_PASSWORD,
     settings::USE_SYSTEM_LOGIN,
 ];

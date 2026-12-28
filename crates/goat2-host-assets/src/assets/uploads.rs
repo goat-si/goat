@@ -825,7 +825,7 @@ fn valid_blob_file(name: &str) -> bool {
 }
 
 /// An unpublished copy's name in the blobs folder: a leading dot, so no blob path names it.
-const COPY_PREFIX: &str = ".upload-";
+pub(super) const COPY_PREFIX: &str = ".upload-";
 
 /// A copy where hard links are not available (v1 :203-224): written whole and synced under a
 /// temporary name, then moved in only when nothing is there yet, so a crash never leaves part of

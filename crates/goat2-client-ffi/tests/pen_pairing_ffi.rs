@@ -7,12 +7,12 @@
 //! - against loopback fakes: device login, Apple (one opaque failure), push register / unregister, account room events
 //!   and stop, shutdown during a held call, input refusals that never echo the input.
 //!
-//! Every child is isolated and reaped (pen_go_support); every fake proves it accepted before a deadline is armed.
+//! Every child is isolated and reaped (pen_support); every fake proves it accepted before a deadline is armed.
 
 #![cfg(unix)]
 
-#[path = "pen_go_support/mod.rs"]
-mod pen_go_support;
+#[path = "pen_support/mod.rs"]
+mod pen_support;
 #[path = "../../goat2-mobile-transport/tests/svc_l2a_support/mod.rs"]
 mod svc_l2a_support;
 
@@ -22,7 +22,7 @@ use goat2_client_ffi::pen_pairing_ffi::{
 };
 use goat2_client_ffi::{PenChannel, PenPqMode};
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
-use pen_go_support::{Node, NodeOptions, Relay, Root};
+use pen_support::{Node, NodeOptions, Relay, Root};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;

@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, MessageId, RunId } from "@goat2/contracts";
 import { deriveMessagesTimelineRows } from "../MessagesTimeline.logic.ts";
-import { goatVizBootstrapHtml } from "@goat2/client/runtime/shared/htmlRender";
+import { goatVizBootstrapHtml, stepLiveVisualHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
   GOAT_VIZ_CSP,
   LIVE_VISUAL_HEIGHT_DEBOUNCE_MS,
@@ -15,11 +15,7 @@ import {
   LIVE_VISUAL_PATCH_THROTTLE_MS,
   WIDGET_STREAM_MAX_BYTES,
 } from "@goat2/client/html-render";
-import {
-  parseLiveHtmlFenceMeta,
-  stepLiveVisualHeight,
-  trimIncompleteHtmlTail,
-} from "~/lib/liveVisual/liveVisualShell.ts";
+import { parseLiveHtmlFenceMeta, trimIncompleteHtmlTail } from "~/lib/liveVisual/liveVisualShell.ts";
 import {
   GOAT_LIVE_VISUAL_KIT_CSS,
   buildLiveVisualShellHtml,
@@ -34,7 +30,7 @@ import {
   __resetWidgetViewportLruForTests,
   createWidgetViewportLru,
 } from "../../../timeline/widgetViewportLru.ts";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/lib/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);

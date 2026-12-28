@@ -2,6 +2,7 @@
 //! adoption; [Host] methods moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use crate::projects::project_servers::ProjectServers;
 
 impl Host {
     /// Build the host with one engine factory, registered as the `codex` driver (tests, and the
@@ -18,6 +19,10 @@ impl Host {
             std::collections::BTreeMap::from([("codex".to_owned(), engine)]),
             stall,
         )
+    }
+
+    pub fn project_servers(&self) -> &Arc<ProjectServers> {
+        &self.inner.files.project_servers
     }
 
     pub fn watch_project_clones(
@@ -217,6 +222,7 @@ impl Host {
                 },
             ));
         }
+        let project_servers = ProjectServers::new(&opts.data_dir, &terminals, &settings, &projects);
         let devices = match (opts.devices.clone(), opts.shared_phone_daemon.clone()) {
             (Some(devices), _) => devices,
             (None, Some(daemon)) => crate::device::DeviceService::new_with_shared_phone_daemon(
@@ -571,6 +577,7 @@ impl Host {
                     assets,
                     uploads,
                     archive_teardown_grace,
+                    project_servers,
                 ),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,

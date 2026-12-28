@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 mod fill_steps;
+mod wave_b3b_e2e;
 
 fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(
@@ -342,6 +343,7 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
         [
             "open",
             "observe",
+            "observe", // verify the handle before typing
             "type_text",
             // Typing may have submitted something: the press asks where the tab is first.
             "status",
@@ -511,18 +513,24 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             "list_tabs",
             "select_tab",
             "observe",
+            "observe", // each ref action verifies the observed page
             "click",
             // Part 4-2: after a call that may have moved the page without naming it, the next call that acts on
             // the page reads the tab's status first.
             "status",
             "click",
+            "observe",
             "hover",
+            "observe",
             "scroll",
             "status",
+            "observe",
             "set_value",
             // The field may submit itself, so the next call that acts asks where the tab is.
             "status",
+            "observe",
             "drag",
+            "observe",
             "select_text",
             "verify_state",
             "claim",
@@ -2548,16 +2556,15 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
     )
     .await;
     assert_eq!(filled.frame["status"], "completed", "{}", filled.frame);
-    let expected_receipt = json!({"filled": true, "delivery": "complete"});
-    assert_eq!(
-        filled.frame["value"],
-        json!([
-            expected_receipt,
-            expected_receipt,
-            expected_receipt,
-            expected_receipt
-        ])
-    );
+    let receipts = filled.frame["value"]
+        .as_array()
+        .expect("four fill receipts");
+    assert_eq!(receipts.len(), 4);
+    for r in receipts {
+        assert_eq!(r["filled"], true, "{r}");
+        assert_eq!(r["delivery"], "complete", "{r}");
+        assert_eq!(r["submission_diagnostics"]["schema_version"], 1, "{r}");
+    }
     let serialized_frame = filled.frame.to_string();
     for canary in [
         "CANARY-SECRET-VALUE-999",
@@ -2724,7 +2731,7 @@ async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
                     ],
                     "truncated": false, "omitted": {"total": 0, "byReason": {}}
                 }),
-                1 => json!({
+                1 | 2 => json!({ // the diff and the pre-click verification see the same page
                     "version": 1, "surfaceGeneration": 10, "url": "https://app.example/", "title": "App", "frames": [],
                     "elements": [
                         {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"},
@@ -3709,14 +3716,18 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
         (R::UserInControl, "user_in_control"),
         (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
     ] {
+        let out = fill_secret_thrice_first_refused(reason).await;
+        assert_eq!(out[0], json!([code, true]), "{code}: {out}");
+        assert_eq!(out[1]["filled"], true, "{code}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{code}: {out}");
         assert_eq!(
-            fill_secret_thrice_first_refused(reason).await,
-            json!([
-                [code, true],
-                {"filled": true, "delivery": "complete"},
-                ["credential_unavailable", true]
-            ]),
-            "{code}"
+            out[1]["submission_diagnostics"]["schema_version"], 1,
+            "{code}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{code}: {out}"
         );
     }
 }
@@ -3731,9 +3742,10 @@ async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
     ] {
         let out = fill_secret_thrice(Some(url), None).await;
         assert_eq!(out[0], json!([code, true]), "{url}: {out}");
+        assert_eq!(out[1]["filled"], true, "{url}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{url}: {out}");
         assert_eq!(
-            out[1],
-            json!({"filled": true, "delivery": "complete"}),
+            out[1]["submission_diagnostics"]["schema_version"], 1,
             "{url}: {out}"
         );
         assert_eq!(
@@ -3760,9 +3772,10 @@ async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
         let label = format!("{reason:?}");
         let out = fill_secret_thrice(None, Some(reason)).await;
         assert_eq!(out[0][1], json!(true), "{label}: {out}");
+        assert_eq!(out[1]["filled"], true, "{label}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{label}: {out}");
         assert_eq!(
-            out[1],
-            json!({"filled": true, "delivery": "complete"}),
+            out[1]["submission_diagnostics"]["schema_version"], 1,
             "{label}: {out}"
         );
         assert_eq!(
@@ -3923,12 +3936,17 @@ async fn tab_fill_login_answered_none_spends_the_ref() {
     )
     .await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let out = &res.frame["value"];
+    assert_eq!(out[0]["filled"], false, "{}", res.frame);
+    assert_eq!(out[0]["delivery"], "none", "{}", res.frame);
     assert_eq!(
-        res.frame["value"],
-        json!([
-            {"filled": false, "delivery": "none"},
-            ["credential_unavailable", true]
-        ]),
+        out[0]["submission_diagnostics"]["schema_version"], 1,
+        "{}",
+        res.frame
+    );
+    assert_eq!(
+        out[1],
+        json!(["credential_unavailable", true]),
         "{}",
         res.frame
     );
@@ -7518,3 +7536,6 @@ async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
     assert_eq!(res.frame["value"], "claimed", "{}", res.frame);
     assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[path = "ref_guard_tests.rs"]
+mod ref_guard_tests;

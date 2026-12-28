@@ -12,21 +12,6 @@ const ReviewCommentSelectionSchema = Schema.Struct({
 });
 type ReviewCommentSelection = typeof ReviewCommentSelectionSchema.Type;
 
-export const ReviewCommentContextSchema = Schema.Struct({
-  id: Schema.String,
-  sectionId: Schema.String,
-  sectionTitle: Schema.String,
-  filePath: Schema.String,
-  startIndex: Schema.Number,
-  endIndex: Schema.Number,
-  rangeLabel: Schema.String,
-  text: Schema.String,
-  diff: Schema.String,
-  fenceLanguage: Schema.optional(Schema.String),
-  selection: Schema.optional(ReviewCommentSelectionSchema),
-  pullRequest: Schema.optional(PullRequestContextMetadata),
-});
-
 export interface ReviewCommentContext {
   readonly id: string;
   readonly sectionId: string;
@@ -47,15 +32,6 @@ interface DiffReviewLine {
   readonly oldLineNumber: number | null;
   readonly newLineNumber: number | null;
   readonly content: string;
-}
-
-export function formatReviewCommentFence(language: string, contents: string): string {
-  const longestBacktickRun = Math.max(
-    0,
-    ...Array.from(contents.matchAll(/`+/g), (match) => match[0].length),
-  );
-  const fence = "`".repeat(Math.max(3, longestBacktickRun + 1));
-  return [`${fence}${language}`, contents.trimEnd(), fence].join("\n");
 }
 
 export function buildFileReviewComment(input: {
@@ -506,25 +482,4 @@ export function buildDiffReviewComment(input: {
       endSide: input.range.endSide ?? input.range.side ?? "additions",
     },
   };
-}
-
-export function buildReviewCommentRenderablePatch(comment: ReviewCommentContext): string {
-  if ((comment.fenceLanguage ?? "diff") !== "diff") {
-    return "";
-  }
-  if (comment.diff.trim().length === 0) {
-    return "";
-  }
-  const diff = comment.diff.trimStart().replace(/\n+$/, "");
-  if (diff.startsWith("diff --git ")) {
-    return diff;
-  }
-
-  const normalizedPath = comment.filePath.replaceAll("\\", "/");
-  return [
-    `diff --git a/${normalizedPath} b/${normalizedPath}`,
-    `--- a/${normalizedPath}`,
-    `+++ b/${normalizedPath}`,
-    diff,
-  ].join("\n");
 }

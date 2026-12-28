@@ -6,7 +6,6 @@ use super::*;
 use goat2_host_peer::machine_surface::RemoteMachineSurface;
 #[cfg(test)]
 pub(super) use goat2_host_peer::machine_surface::accepted_rerun_count;
-pub(super) use goat2_host_peer::machine_surface::strip_peer_review_hunks;
 use goat2_host_ports::mcp::remote_dispatch::panel_frames as panel;
 
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to

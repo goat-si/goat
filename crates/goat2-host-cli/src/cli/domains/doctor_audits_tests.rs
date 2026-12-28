@@ -174,12 +174,6 @@ fn hook_configs_are_found_in_every_place() {
     let managed = machine.write("etc/managed.json", hooks_file("sh managed"));
     machine.write("home/.claude/settings.json", hooks_file("sh a"));
     machine.write("work/.claude/settings.local.json", hooks_file("sh b"));
-    machine.write(
-        "home/.cursor/hooks.json",
-        r#"{"version": 1, "hooks": {"sessionStart": [{"command": "sh c"}]}}"#,
-    );
-    machine.write("work/.gemini/settings.json", hooks_file("sh d"));
-    machine.write("home/.gemini/settings.json", r#"{"theme": "x"}"#);
     let plugin = machine.path("plugin");
     machine.write("plugin/hooks/hooks.json", hooks_file("sh e"));
     let installed = json!({"version": 2, "plugins": {
@@ -200,15 +194,13 @@ fn hook_configs_are_found_in_every_place() {
         [
             (Tool::Claude, Scope::Managed, 1),
             (Tool::Claude, Scope::User, 1),
-            (Tool::Cursor, Scope::User, 1),
             (Tool::Claude, Scope::Workspace, 1),
-            (Tool::Gemini, Scope::Workspace, 1),
             (Tool::Claude, Scope::Plugin, 1),
         ]
     );
     assert!(sources.iter().all(|s| s.hooks[0].when == When::Start));
     // In the home folder the workspace's files are the person's own, once.
-    assert_eq!(machine.sources("home").len(), 3);
+    assert_eq!(machine.sources("home").len(), 2);
 }
 
 #[test]
@@ -273,8 +265,6 @@ fn switches_turn_all_hooks_off_except_the_administrators() {
     let managed = machine.write("etc/managed.json", hooks_file("sh managed"));
     machine.write("home/.claude/settings.json", hooks_file("sh a"));
     machine.write("work/.claude/settings.json", r#"{"disableAllHooks": true}"#);
-    let gemini = json!({"hooksConfig": {"enabled": false}, "hooks": start_hook("sh b")});
-    machine.write("home/.gemini/settings.json", gemini.to_string());
     let sources = hook_sources(&machine.places("work"), &[(Tool::Claude, managed)]);
     let states: Vec<_> = sources
         .iter()
@@ -282,11 +272,7 @@ fn switches_turn_all_hooks_off_except_the_administrators() {
         .collect();
     assert_eq!(
         states,
-        [
-            (Scope::Managed, State::On),
-            (Scope::User, State::Off),
-            (Scope::User, State::Off)
-        ]
+        [(Scope::Managed, State::On), (Scope::User, State::Off),]
     );
 }
 
@@ -317,7 +303,7 @@ fn hook_footprint_times_interpreters_and_runs_no_hook() {
         .collect();
     let config = json!({"hooks": {"SessionStart": [{"hooks": handlers}]}});
     machine.write("work/.claude/settings.json", config.to_string());
-    machine.write("home/.cursor/hooks.json", "{ hunter2");
+    machine.write("home/.claude/settings.json", "{ hunter2");
 
     let audit = hook(&machine.places("work"), &[]);
     let footprint = audit.hooks.as_ref().unwrap();
@@ -343,7 +329,7 @@ fn hook_footprint_times_interpreters_and_runs_no_hook() {
         "Claude Code runs 5 hooks: 5 at the start",
         "runs hook, which is not there",
         "it is not valid JSON (line 1",
-        "No hooks: Codex, Cursor, Gemini CLI.",
+        "No hooks: Codex.",
         "    SessionStart: setup.sh (2 times)",
     ] {
         assert!(text.contains(says), "{says}: {text}");

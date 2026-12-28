@@ -69,6 +69,7 @@ async fn setup() -> (Host, FakeEngine, tempfile::TempDir) {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await

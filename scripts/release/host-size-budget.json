@@ -1,7 +1,9 @@
 {
   "macos-arm64": {
     "goat2-host": 838860800,
-    "goat2": 104857600
+    "goat2": 104857600,
+    "goat2-host-fat": 200000000,
+    "goat2-host-eh-frame": 1000000
   },
   "linux-x64": {
     "goat2-host": 838860800,

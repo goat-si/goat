@@ -20,7 +20,6 @@ describe("goat-discipline built-in skill contract", () => {
       "antigravity",
       "claudeAgent",
       "codex",
-      "cursor",
       "fx",
       "grok",
       "mhc",

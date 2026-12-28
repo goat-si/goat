@@ -28,6 +28,7 @@ use tokio::time::Instant;
 pub(in crate::screen) mod agent_url;
 mod annotate;
 mod args;
+pub mod auth_diagnostics;
 mod auth_wall;
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;
@@ -44,6 +45,7 @@ mod leapfrog_args;
 mod method;
 mod observation;
 mod observe_budget;
+mod ref_guard;
 mod relay_send;
 mod request_input;
 mod request_page;
@@ -121,6 +123,8 @@ struct StoredTabObservationRow {
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
 #[derive(Clone)]
 struct StoredTabObservation {
+    generation: u64,
+    guard: Option<ref_guard::RefGuard>,
     observation_id: String,
     surface_generation: Option<u64>,
     url: Option<String>,
@@ -199,7 +203,8 @@ pub(super) struct TabCallCtx<'a> {
 
 /// Reply from a host tab call, including any reserved `(thread, origin)` site-note deliveries
 /// that the frame sender must roll back if sending the reply frame fails.
-pub(super) struct TabCallReply {
+pub(super) struct TabCallReply<'a> {
+    pub(super) mutation: Option<ref_guard::PendingMutation<'a>>,
     pub(super) body: Value,
     pub(super) may_have_landed: bool,
     pub(super) delivered_site_note_origins: Vec<String>,
@@ -212,28 +217,31 @@ pub(super) enum TabClipboardPaste<'a> {
 }
 
 struct CallDelivery<'a> {
+    mutation: ref_guard::PendingMutation<'a>,
     clipboard_paste: TabClipboardPaste<'a>,
     delivered_site_note_origins: Vec<String>,
 }
 
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
 /// delivery origins awaiting frame write confirmation.
-pub(super) async fn call_with_delivery(
+pub(super) async fn call_with_delivery<'a>(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
     method: TabMethod,
     frame: &Value,
-    tabs: &Mutex<super::child::Bindings>,
+    tabs: &'a Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
-    clipboard_paste: TabClipboardPaste<'_>,
-) -> TabCallReply {
+    clipboard_paste: TabClipboardPaste<'a>,
+) -> TabCallReply<'a> {
     let mut delivery = CallDelivery {
+        mutation: ref_guard::PendingMutation::new(tabs),
         clipboard_paste,
         delivered_site_note_origins: Vec::new(),
     };
     let (body, may_have_landed) =
         call_impl(port, ctx, method, frame, tabs, images, &mut delivery).await;
     TabCallReply {
+        mutation: Some(delivery.mutation),
         body,
         may_have_landed,
         delivered_site_note_origins: delivery.delivered_site_note_origins,
@@ -259,6 +267,7 @@ pub(super) async fn call(
         TabClipboardPaste::NotPaste,
     )
     .await;
+    r.mutation.unwrap().delivered();
     (r.body, r.may_have_landed)
 }
 
@@ -278,6 +287,20 @@ async fn call_impl(
 }
 
 async fn call_single_step(
+    port: Option<&dyn TabPort>,
+    ctx: &TabCallCtx<'_>,
+    method: TabMethod,
+    frame: &Value,
+    tabs: &Mutex<super::child::Bindings>,
+    images: &Mutex<Vec<AppImage>>,
+    delivery: &mut CallDelivery<'_>,
+) -> (Value, bool) {
+    let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
+    delivery.mutation.answered(method, frame, &result.0);
+    result
+}
+
+async fn dispatch_step(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
     method: TabMethod,
@@ -396,6 +419,12 @@ async fn call_single_step(
         }) {
             return (blocked_host::blocked(&url, &policy.blocked_hosts), false);
         }
+        if let Some(id) = minted["id"].as_str()
+            && let Err(error) =
+                ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
+        {
+            return (error, false);
+        }
         let _secret_cursor_guard = ctx.cursor_phases.map(|phases| {
             let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
             tabs.lock()
@@ -407,13 +436,42 @@ async fn call_single_step(
                 Some(goat2_contracts::AgentCursorAction::Typing),
             )
         });
-        let frames = {
+        let host_snapshot = {
             let table = tabs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let id = minted.get("id").and_then(Value::as_str);
             id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
-                .and_then(|observed| observed.frame_list.clone())
+                .map(|observed| {
+                    let rows = observed
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.key.clone(),
+                                (observed.body(row).to_owned(), row.metadata_sig.clone()),
+                            )
+                        })
+                        .collect();
+                    HostTabSnapshot {
+                        observation_id: observed.observation_id.clone(),
+                        generation: observed.generation,
+                        surface_generation: observed.surface_generation,
+                        observed_url: observed.url.clone(),
+                        frames: observed.frame_list.clone(),
+                        rows,
+                    }
+                })
         };
-        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref, frames).await;
+        delivery.mutation.arm(&tab_ref);
+        return handle_secret_fill(
+            port,
+            ctx,
+            &thread,
+            method,
+            args,
+            tab_ref,
+            host_snapshot.as_ref(),
+        )
+        .await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
@@ -864,6 +922,13 @@ async fn call_single_step(
     let minted_id = target
         .as_ref()
         .and_then(|(minted, _)| minted.get("id").and_then(Value::as_str).map(str::to_owned));
+    if let Some(id) = minted_id.as_deref()
+        && let Err(error) =
+            ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
+    {
+        return (error, false);
+    }
+    let observation_request = (method == TabMethod::Observe).then(|| request.clone());
     let cursor_target = target
         .as_ref()
         .map(|(_, tab_ref)| tab_cursor_ref(ctx, tab_ref));
@@ -913,6 +978,9 @@ async fn call_single_step(
         }
         _ => false,
     };
+    if effecting && let Some((_, tab)) = target.as_ref() {
+        delivery.mutation.arm(tab);
+    }
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,
@@ -1262,8 +1330,19 @@ async fn call_single_step(
                     built.text.as_ref().clone(),
                 );
             }
+            built.snapshot.guard = Some(ref_guard::RefGuard::issued(
+                observation_request.expect("observe request"),
+                &ok.value,
+                &obs,
+                &built.snapshot,
+                prev_obs
+                    .as_ref()
+                    .and_then(|previous| previous.guard.as_ref()),
+            ));
+            let mut table = tabs.lock().unwrap();
+
             if let Some(id) = minted_id.as_deref()
-                && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+                && let Some(stored) = table.tabs.get_mut(id)
             {
                 stored.last_observation = Some(built.snapshot);
             }

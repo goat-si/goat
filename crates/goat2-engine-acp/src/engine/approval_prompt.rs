@@ -663,6 +663,36 @@ pub(crate) struct ApprovalPresentation {
     pub opened_mutation_seq: u64,
 }
 
+impl ApprovalPresentation {
+    /// Say what an agent's own computer use does, and `beside_goat` that GOAT controls the desktop too. That
+    /// warning belongs to every such call, so it cannot be approved for the session.
+    pub(crate) fn name_computer_call(
+        &mut self,
+        call: &crate::computer_use::ComputerCall,
+        beside_goat: bool,
+        redaction: &ToolRedaction,
+    ) {
+        let title = redaction.scrub_output_text(&call.title());
+        let mut reason = Vec::new();
+        if beside_goat {
+            reason.push(crate::computer_use::DESKTOP_SHARED_WARNING.to_owned());
+            strip_session_and_always_options(&mut self.options);
+            self.suppress_session = true;
+        }
+        if matches!(
+            self.prompt.trim(),
+            "Tool" | "computer" | "computer_use" | "Permission requested"
+        ) {
+            self.summary = title.clone();
+            self.prompt = title;
+        } else if self.prompt != title {
+            push_unique(&mut reason, title);
+        }
+        reason.extend(self.reason.take());
+        self.reason = join_reason(reason);
+    }
+}
+
 pub(crate) enum ApprovalBuild {
     Ready(ApprovalPresentation),
     Refused(&'static str),

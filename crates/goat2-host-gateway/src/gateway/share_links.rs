@@ -79,13 +79,6 @@ impl GuestShareSigningKey {
         Self(bytes)
     }
 
-    /// Generate a fresh cryptographically random 256-bit signing key.
-    pub fn generate_random() -> Self {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        Self(bytes)
-    }
-
     /// Load or create a persisted 256-bit signing key in a [SecretStore].
     pub fn from_secret_store(store: &dyn SecretStore, name: &str) -> Result<Self, ShareLinkError> {
         let mut raw = store

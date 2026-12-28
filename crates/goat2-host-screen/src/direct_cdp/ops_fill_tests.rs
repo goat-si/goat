@@ -156,12 +156,11 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     let address = server.url("/login");
     let tab = open(&port, &address).await;
     let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    assert_eq!(
-        value,
-        Some(
-            json!({"filled": true, "delivery": "complete", "filledFields": ["username", "password"]})
-        )
-    );
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
+    assert_eq!(value["filledFields"], json!(["username", "password"]));
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(
         typed_until(&server, 2).await,
         [
@@ -226,17 +225,21 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
     let address = server.url("/steps");
     let tab = open(&port, &address).await;
     let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    assert_eq!(
-        value,
-        Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]}))
-    );
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "partial");
+    assert_eq!(value["filledFields"], json!(["username"]));
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(typed_until(&server, 1).await, ["user=jun%40example.test"]);
     // The next page is the password step; scripts on the first one would close it for the fill.
     ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
     let password = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
         "target": {"kind": "selector", "selector": "input[type=\"password\"]"}});
     let (_, value) = ok_parts(send(&port, password).await);
-    assert_eq!(value, Some(json!({"filled": true, "delivery": "complete"})));
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
     assert_eq!(
         evaluate(&port, &tab, "1").await,
@@ -254,9 +257,12 @@ async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
         let address = server.url(path);
         let tab = open(&port, &address).await;
         let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
+        let value = value.unwrap();
+        assert_eq!(value["filled"], true, "{path}");
+        assert_eq!(value["delivery"], "partial", "{path}");
+        assert_eq!(value["filledFields"], json!(["username"]), "{path}");
         assert_eq!(
-            value,
-            Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]})),
+            value["submission_diagnostics"]["schema_version"], 1,
             "{path}"
         );
         tabs.push(tab);
@@ -317,12 +323,14 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
         "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
     let (_, value) = ok_parts(send(&port, card).await);
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true);
+    assert_eq!(value["delivery"], "complete");
     assert_eq!(
-        value,
-        Some(
-            json!({"filled": true, "delivery": "complete", "filledFields": ["number", "expMonth", "expYear", "cvc", "name"]})
-        )
+        value["filledFields"],
+        json!(["number", "expMonth", "expYear", "cvc", "name"])
     );
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
     assert_eq!(
         typed_until(&server, 4).await,
         [
@@ -553,5 +561,107 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     go(&port, &second, "about:blank").await;
     let (_, value) = ok_parts(fill(&first).await);
     assert_eq!(value.unwrap()["delivery"], "complete");
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_consent_and_captures_locator_error()
+ {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/fields");
+    let page_origin = origin(&address);
+    let thread_key = thread();
+    let thread_str = thread_key.as_str();
+
+    // Grant origin live and open tab.
+    port.grant_origin(thread_str, &page_origin).unwrap();
+    let tab = open(&port, &address).await;
+    let tab_ref: goat2_contracts::screen_relay::ScreenTabRef =
+        serde_json::from_value(tab.clone()).unwrap();
+
+    // P1-6 proof: filling a text-mismatched field (#note) and a disabled field (#off) record
+    // granular locator_error values on DirectCdpTabPort before ScreenTabOutcome normalization.
+    let bad_fill = json!({
+        "op": "fill_secret",
+        "tabRef": tab,
+        "origin": page_origin,
+        "kind": "secret",
+        "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#note"}
+    });
+    assert_eq!(refusal(send(&port, bad_fill).await), "field_mismatch");
+    let (captured_le, captured_diag) = port
+        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
+        .expect("DirectCdpTabPort must preserve fill diagnostics before outcome normalization");
+    assert_eq!(
+        captured_le,
+        Some(crate::screen::auth_diagnostics::LocatorError::FieldTypeMismatch)
+    );
+    assert_eq!(captured_diag.unwrap().schema_version, 1);
+
+    let disabled_fill = json!({
+        "op": "fill_secret",
+        "tabRef": tab,
+        "origin": page_origin,
+        "kind": "secret",
+        "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#off"}
+    });
+    assert_eq!(refusal(send(&port, disabled_fill).await), "field_mismatch");
+    let (disabled_le, _) = port
+        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
+        .expect("DirectCdpTabPort must preserve disabled field_not_editable locator_error");
+    assert_eq!(
+        disabled_le,
+        Some(crate::screen::auth_diagnostics::LocatorError::FieldNotEditable)
+    );
+
+    // P1-1 + P1-2 proof: forged/unregistered consent ID MUST fail closed; registered consent succeeds.
+    let crate::screen::relay::TabSend::Answered(forged_export) = port
+        .export_browser_state(
+            &thread_key,
+            tab_ref.clone(),
+            "forged-consent",
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+    else {
+        panic!("expected answered outcome for forged export");
+    };
+    assert_eq!(refusal(forged_export), "state_handoff_consent_required");
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let consent = super::state_handoff::StateHandoffConsent {
+        consent_id: "host-approved-exp-1".into(),
+        thread_id: thread_str.to_owned(),
+        op: super::state_handoff::StateHandoffOp::Export,
+        allowed_origins: std::collections::BTreeSet::from([page_origin.clone()]),
+        include_cookies: true,
+        include_storage: true,
+        expires_at_ms: now_ms + 60_000,
+    };
+    port.state_consents().register(consent, now_ms).unwrap();
+    let crate::screen::relay::TabSend::Answered(exported) = port
+        .export_browser_state(
+            &thread_key,
+            tab_ref.clone(),
+            "host-approved-exp-1",
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        )
+        .await
+    else {
+        panic!("expected answered outcome for registered export");
+    };
+    let (_, exported_val) = ok_parts(exported);
+    let exported_val = exported_val.expect("export receipt value");
+    assert_eq!(exported_val["ok"], true);
+    assert!(exported_val["sealedState"]["ciphertextB64"].is_string());
+
+    // P1-4 proof: live origin revocation immediately blocks `screenshot` without restarting Chrome.
+    assert_eq!(port.revoke_origin(thread_str, &page_origin), Ok(true));
+    let shot_after_revoke = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
+    assert_eq!(refusal(shot_after_revoke), "origin_grant_revoked");
+
     port.shutdown().await;
 }

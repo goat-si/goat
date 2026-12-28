@@ -565,11 +565,13 @@ async fn json_only_a_lenient_reader_takes_does_not_reach_the_engine() {
             (&told["id"], &told["error"]["code"]),
             (&json!(5), &json!(-32603))
         );
+        assert_eq!(told["error"]["data"]["reason"], "unknown_outcome");
 
         *e.fake.mcp_events.lock().unwrap() = None;
         *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, ask));
         let (status, body) = talk(&g, tool_call()).await;
-        assert_eq!(status, 502);
+        assert_eq!(status, 200);
+        assert!(body.contains("unknown_outcome"), "{body}");
         assert!(!body.contains("elicitation"), "{body}");
     }
     // An event without data only names a place to resume from.
@@ -640,7 +642,10 @@ async fn a_word_with_the_status_does_not_break_a_notification_or_an_end_of_sessi
         );
     }
     // A request still needs a real answer.
-    assert_eq!(talk(&g, tool_call()).await.0, 502);
+    let (_, body) = talk(&g, tool_call()).await;
+    assert!(body.contains("unknown_outcome"), "{body}");
+    let list = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list"});
+    assert_eq!(talk(&g, list).await.0, 502);
 }
 
 #[tokio::test]
@@ -669,7 +674,8 @@ async fn an_answer_of_another_kind_is_read_as_json_or_refused() {
         *e.fake.mcp_content_type.lock().unwrap() = Some(kind.into());
         *e.fake.mcp_events.lock().unwrap() = Some((format!("data: {ask}\n\n"), false));
         let (status, _, body) = send().await;
-        assert_eq!(status, 502, "{kind}");
+        assert_eq!(status, 200, "{kind}");
+        assert!(body.contains("unknown_outcome"), "{kind} {body}");
         assert!(!body.contains("elicitation"), "{kind} {body}");
 
         *e.fake.mcp_events.lock().unwrap() = None;

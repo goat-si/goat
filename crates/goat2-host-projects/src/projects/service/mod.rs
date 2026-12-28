@@ -126,6 +126,7 @@ impl ProjectsOptions {
 }
 
 pub struct Projects {
+    policies: goat2_host_kit::workspace_policy::WorkspacePolicies,
     options: ProjectsOptions,
     /// The file as stored: rows (deleted ones included) ordered by `createdAt` then id
     /// (ProjectStore.ts:145), and receipts oldest first.
@@ -439,7 +440,20 @@ impl Projects {
         let before = file.projects.len();
         file.projects.retain(|p| !expired(p, now));
         sort_rows(&mut file.projects);
+        let data = options
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let policies =
+            goat2_host_kit::workspace_policy::WorkspacePolicies::load(data).map_err(|e| {
+                ProjectsError::Unreadable {
+                    path: data.join("workspace-policy.json"),
+                    detail: e.to_string(),
+                }
+            })?;
         let this = Self {
+            policies,
             options,
             file: Mutex::new(empty_file()),
             ops: Mutex::new(()),

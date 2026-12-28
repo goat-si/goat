@@ -49,6 +49,38 @@ it("reads cross-window changes and rejects malformed or duplicate references", (
   }
 });
 
+// #7555: "Show N more" is a choice for this window while the section stays open. It is never saved.
+it("lists all of one section until that section folds, without saving it", () => {
+  const stored = JSON.stringify({ sections: [
+    { id: "a", title: "A", collapsed: false, members: ["one"] }, { id: "b", title: "B", collapsed: false, members: ["two"] },
+  ], hideInProjects: false });
+  localStorage.setItem(key, stored);
+  const showsAll = () => readTopSections().sections.map(section => section.showAll);
+  expect(showsAll()).toEqual([false, false]);
+  changeTopSections({ type: "showAll", id: "a" });
+  expect(showsAll()).toEqual([true, false]);
+  expect(localStorage.getItem(key)).toBe(stored);
+
+  // Another window renames a section: this window keeps what it lists.
+  localStorage.setItem(key, stored.replace('"title":"B"', '"title":"Beta"'));
+  expect(showsAll()).toEqual([true, false]);
+  changeTopSections({ type: "showAll", id: "a" });
+  expect(showsAll()).toEqual([false, false]);
+
+  // Every way to fold a section puts it back on its short list; expanding all leaves an open one alone.
+  changeTopSections({ type: "showAll", id: "a" });
+  changeTopSections({ type: "collapse", id: "b" });
+  changeTopSections({ type: "collapseAll", collapsed: false });
+  expect(showsAll()).toEqual([true, false]);
+  changeTopSections({ type: "collapse", id: "a" });
+  changeTopSections({ type: "collapse", id: "a" });
+  expect(showsAll()).toEqual([false, false]);
+  changeTopSections({ type: "showAll", id: "a" });
+  changeTopSections({ type: "collapseAll", collapsed: true });
+  changeTopSections({ type: "collapseAll", collapsed: false });
+  expect(showsAll()).toEqual([false, false]);
+});
+
 it("keeps edits usable when the browser refuses writes", () => {
   changeTopSections({ type: "create", title: "Review", member: "a" });
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });

@@ -7,6 +7,17 @@ import AppKit
 #endif
 
 final class Wave7IProviderGlyphTests: XCTestCase {
+    func testRetiredProvidersKeepReadableNamesAndGenericGlyphs() {
+        for raw in ["cursor", "cursorCloud", "gemini-cli", "geminiCli", "acpRegistry_gemini"] {
+            XCTAssertEqual(GoatProviderKind.resolve(raw), .generic, raw)
+        }
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini", label: "Gemini CLI"), .generic)
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: nil, instanceID: "cursor", label: "Claude"), .generic)
+        XCTAssertEqual(ProviderAccountIdentity.driverName("cursor"), "Cursor")
+        XCTAssertEqual(ProviderAccountIdentity.driverName("gemini-cli"), "Gemini CLI")
+        XCTAssertEqual(SettingsProviderAccountsSelection.displayName(driver: "acpRegistry", instanceID: "acpRegistry_gemini", displayName: nil, modelRoute: nil), "Gemini CLI")
+    }
+
     func testEveryCoreProviderIDAndAliasResolvesToCanonicalKind() {
         let cases: [(String, GoatProviderKind)] = [
             ("codex", .codex),
@@ -21,9 +32,6 @@ final class Wave7IProviderGlyphTests: XCTestCase {
             ("claude-code", .claude),
             ("anthropic", .claude),
             ("Anthropic", .claude),
-            ("cursor", .cursor),
-            ("cursorCloud", .cursor),
-            ("Cursor", .cursor),
             ("grok", .grok),
             ("xai", .grok),
             ("xAI", .grok),
@@ -35,7 +43,6 @@ final class Wave7IProviderGlyphTests: XCTestCase {
             ("gemini", .gemini),
             ("Gemini", .gemini),
             ("Google", .gemini),
-            ("gemini-cli", .gemini),
             ("opencode", .opencode),
             ("OpenCode", .opencode),
             ("open-code", .opencode),
@@ -191,7 +198,7 @@ final class Wave7IProviderGlyphTests: XCTestCase {
         XCTAssertEqual(GoatProviderKind.resolve("api"), .generic)
         XCTAssertEqual(GoatProviderKind.resolve("prefix"), .generic)
         XCTAssertEqual(GoatProviderKind.resolve("OpenAI (Work)"), .codex)
-        XCTAssertEqual(GoatProviderKind.resolve("ACP / Cursor"), .cursor)
+        XCTAssertEqual(GoatProviderKind.resolve("ACP / Claude"), .claude)
         XCTAssertEqual(GoatProviderKind.resolve("ACP Custom Agent"), .acp)
     }
 

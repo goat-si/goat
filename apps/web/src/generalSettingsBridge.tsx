@@ -3,7 +3,7 @@
 // localStorage hook, search URL template validator, and scroll/pulse helper across the surfaces.ts barrel.
 import type { KeyboardEvent, ReactNode } from "react";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
-import { isValidSearchUrlTemplate } from "./browser/searchUrlTemplate";
+import { isValidSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
 import { useHideTestFiles } from "./components/diffs/useHideTestFiles";
 import {
   SettingResetButton,

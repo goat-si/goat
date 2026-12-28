@@ -17,6 +17,10 @@ use super::ops_input::{Target, parse_target};
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::{OpError, TabHandle};
 use super::transport::CdpError;
+use crate::screen::auth_diagnostics::{
+    LocatorError, SubmissionDiagnostics, SubmissionDiagnosticsBuilder, SubmissionMode,
+    SubmissionPhase, SubmissionRejectionReason, classify_request_origin_rejection,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -425,20 +429,75 @@ fn fill_args(op: &str, request: &Map<String, Value>) -> Option<(Value, Vec<Strin
 async fn locate(
     handle: &TabHandle,
     request: &Map<String, Value>,
-) -> Result<(TabHandle, Option<u64>), Value> {
+) -> Result<(TabHandle, Option<u64>), (Value, Option<LocatorError>)> {
     let target = match request.get("target") {
         None | Some(Value::Null) => return Ok((handle.clone(), None)),
-        some => parse_target(some).ok_or_else(|| refused("params_not_allowed"))?,
+        some => parse_target(some).ok_or_else(|| (refused("params_not_allowed"), None))?,
     };
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return Err(refused("params_not_allowed"));
+        return Err((refused("params_not_allowed"), None));
     }
-    let id = super::ops_input::resolve_node(handle, &target).await?;
-    let (on, id) = super::oopif::localize_field(handle, id).await?;
+    let id = super::ops_input::resolve_node(handle, &target)
+        .await
+        .map_err(|r| {
+            let le = match r.get("reason").and_then(Value::as_str) {
+                Some("field_mismatch" | "stale_reference") => Some(LocatorError::ElementNotFound),
+                _ => None,
+            };
+            (r, le)
+        })?;
+    let (on, id) = super::oopif::localize_field(handle, id)
+        .await
+        .map_err(|r| {
+            let le = match r.get("reason").and_then(Value::as_str) {
+                Some("field_mismatch" | "unsupported_oopif_upload") => {
+                    Some(LocatorError::UnsupportedFrame)
+                }
+                _ => None,
+            };
+            (r, le)
+        })?;
     if id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
-        return Err(refused("field_mismatch"));
+        return Err((
+            refused("field_mismatch"),
+            Some(LocatorError::UnsupportedFrame),
+        ));
     }
     Ok((on, Some(id)))
+}
+
+fn attach_refusal_diagnostics(
+    mut refusal: Value,
+    locator_error: Option<&LocatorError>,
+    diagnostics: &SubmissionDiagnostics,
+) -> Value {
+    if let Some(obj) = refusal.as_object_mut() {
+        if let Some(le) = locator_error
+            && let Ok(val) = serde_json::to_value(le)
+        {
+            obj.insert("locator_error".into(), val);
+        }
+        if let Ok(val) = serde_json::to_value(diagnostics) {
+            obj.insert("submission_diagnostics".into(), val);
+        }
+    }
+    refusal
+}
+
+fn parse_script_failure(answer: &Value) -> Option<(&str, Option<LocatorError>)> {
+    if let Some(reason) = answer.as_str() {
+        let le = match reason {
+            "target_gone" => Some(LocatorError::ElementNotFound),
+            "field_mismatch" => Some(LocatorError::FieldInvalid),
+            _ => None,
+        };
+        return Some((reason, le));
+    }
+    let err = answer.get("error").and_then(Value::as_str)?;
+    let le = answer
+        .get("locator_error")
+        .and_then(|v| serde_json::from_value::<LocatorError>(v.clone()).ok());
+    Some((err, le))
 }
 
 /// Whether a fill's answer leaves the page readable: nothing was typed, or a login's username alone.
@@ -501,44 +560,71 @@ async fn type_values(on: &TabHandle, args: Value) -> Typing {
 
 /// Serves fill_secret, fill_login and fill_card.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    let submission_mode = match request.get("submissionMode").and_then(Value::as_str) {
+        Some("private") => SubmissionMode::Private,
+        _ => SubmissionMode::Ordinary,
+    };
+    let mut diag = SubmissionDiagnosticsBuilder::new(&handle.request_id, submission_mode);
+    diag.record_ok(SubmissionPhase::Prompt);
     // An attached Chrome tab is the person's own browser: its extension leaves secrets to the person.
     if handle.external_tab_id.is_some() {
-        return refused("unsupported_op");
+        return attach_refusal_diagnostics(refused("unsupported_op"), None, &diag.build());
     }
     let Some((mut args, secrets)) = fill_args(op, request) else {
-        return refused("params_not_allowed");
+        return attach_refusal_diagnostics(refused("params_not_allowed"), None, &diag.build());
     };
     let Some(thread) = thread_of(handle) else {
-        return refused("tab_closed");
+        return attach_refusal_diagnostics(refused("tab_closed"), None, &diag.build());
     };
     if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
-        return refused("unavailable");
+        return attach_refusal_diagnostics(refused("unavailable"), None, &diag.build());
     }
+    diag.record_ok(SubmissionPhase::Settled);
     let (on, id) = match locate(handle, request).await {
         Ok(found) => found,
-        Err(refusal) => return refusal,
+        Err((refusal, locator_error)) => {
+            if let Some(ref le) = locator_error {
+                diag.record_locator_failure(SubmissionPhase::Filling, le.clone());
+            }
+            return attach_refusal_diagnostics(refusal, locator_error.as_ref(), &diag.build());
+        }
     };
     if let Some(id) = id {
         args["id"] = json!(id);
     }
     let origin = args["origin"].as_str().unwrap_or_default().to_owned();
+    let is_child_frame = on.frame.is_some();
+    if let Some(tab_url) = handle.with_tab(|t| t.url.clone())
+        && !is_child_frame
+        && let Some(rej) =
+            classify_request_origin_rejection(&tab_url, Some(&origin), false, false, false, None)
+        && matches!(
+            rej,
+            SubmissionRejectionReason::RequestUrlInvalid | SubmissionRejectionReason::RequestScheme
+        )
+    {
+        diag.record_rejection(SubmissionPhase::BeforeSubmit, rej, None);
+        return attach_refusal_diagnostics(refused("origin_mismatch"), None, &diag.build());
+    }
     trim(&handle.browser);
     let memory = &handle.browser.fills;
     let gate = memory.with(&thread, |fills| fills.gate.clone());
     let Ok(_gate): Result<OwnedRwLockWriteGuard<()>, _> =
         timeout_at(handle.deadline, gate.write_owned()).await
     else {
-        return refused("expired");
+        return attach_refusal_diagnostics(refused("expired"), None, &diag.build());
     };
     if is_routed(handle, &thread, &origin) || is_scripted(handle, &thread, &origin).await {
-        return refused("redaction_refused");
+        return attach_refusal_diagnostics(refused("redaction_refused"), None, &diag.build());
     }
     let Some(before) = document_of(handle, &handle.tab_id).await else {
-        return refused("tab_closed");
+        return attach_refusal_diagnostics(refused("tab_closed"), None, &diag.build());
     };
     if tokio::time::Instant::now() >= handle.deadline {
-        return refused("expired");
+        return attach_refusal_diagnostics(refused("expired"), None, &diag.build());
     }
+    diag.record_ok(SubmissionPhase::Filling);
+    diag.record_ok(SubmissionPhase::BeforeSubmit);
     // Masked and fenced before anything is typed, so a fill that is cut short leaves both behind.
     let earlier = memory.with(&thread, |fills| {
         let new = secrets.iter().filter(|s| !fills.secrets.contains(s));
@@ -555,7 +641,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         Ok(earlier)
     });
     let Ok(earlier) = earlier else {
-        return refused("redaction_history_lost");
+        return attach_refusal_diagnostics(refused("redaction_history_lost"), None, &diag.build());
     };
     handle.with_tab(|t| super::ops::remember_secrets(t, &secrets));
     let lift_fence = || {
@@ -568,7 +654,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         Typing::Answered(answer) => answer,
         Typing::NotStarted(refusal) => {
             lift_fence();
-            return refusal;
+            return attach_refusal_diagnostics(refusal, None, &diag.build());
         }
         Typing::Unknown => {
             memory.with(&thread, |fills| {
@@ -579,13 +665,28 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             return lost_channel();
         }
     };
-    if let Some(reason) = answer.as_str() {
+    if let Some((reason, locator_error)) = parse_script_failure(&answer) {
         lift_fence();
-        return refused(match reason {
+        if reason == "origin_mismatch" {
+            let rej = if is_child_frame {
+                SubmissionRejectionReason::ChildFrameOrigin
+            } else {
+                SubmissionRejectionReason::RequestOrigin
+            };
+            diag.record_rejection(SubmissionPhase::Submitting, rej, locator_error.clone());
+        } else if let Some(ref le) = locator_error {
+            diag.record_locator_failure(SubmissionPhase::Submitting, le.clone());
+        }
+        let wire_reason = match reason {
             "target_gone" => "params_not_allowed",
             "origin_mismatch" => "origin_mismatch",
             _ => "field_mismatch",
-        });
+        };
+        return attach_refusal_diagnostics(
+            refused(wire_reason),
+            locator_error.as_ref(),
+            &diag.build(),
+        );
     }
     if typed_no_secret(op, &answer) {
         lift_fence();
@@ -601,9 +702,16 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             }
         });
     }
-    let mut value = json!({"filled": answer["delivery"] != "none", "delivery": answer["delivery"]});
+    diag.record_ok(SubmissionPhase::Submitting);
+    let mut value = json!({
+        "filled": answer["delivery"] != "none",
+        "delivery": answer["delivery"],
+    });
     if answer["filledFields"].is_array() {
         value["filledFields"] = answer["filledFields"].clone();
+    }
+    if let Ok(diag_val) = serde_json::to_value(diag.build()) {
+        value["submission_diagnostics"] = diag_val;
     }
     dispatched_ok(&handle.request_id, Some(value))
 }

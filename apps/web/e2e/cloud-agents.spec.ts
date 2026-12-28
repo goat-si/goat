@@ -8,7 +8,7 @@ const shotDir = process.env.GOAT2_SHOT_DIR;
 const PARTS = "[data-cloud-panel],[data-cloud-sessions],[data-cloud-session-dialog],[data-cloud-handoff],[data-new-thread-toolbar]";
 
 interface Seen { readonly type: string; readonly request?: { readonly kind: string; readonly id?: string; readonly refresh?: boolean; readonly control?: { readonly kind: string; readonly allowWake?: boolean }; readonly input?: Record<string, unknown> }; readonly action?: string; readonly filePaths?: string[]; readonly branchName?: string; readonly branch?: string }
-interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; head: number; hold: string | null; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
+interface Scene { seen: Seen[]; access: Record<string, unknown>; named: Record<string, unknown[]>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; head: number; hold: string | null; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents.seen);
 const patch = (page: Page, change: Partial<Scene>) =>
@@ -68,6 +68,69 @@ for (const scheme of ["light", "dark"] as const) {
     await page.locator('[data-cloud-switch="devin-personal"]').click();
     await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
     await expect(page.locator("[data-cloud-control]")).toContainText("Devin · Personal");
+    await done();
+  });
+
+  test("models and effort of the account " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await patch(page, { files: [], named: { "devin-work": [{ id: "swe-3-low", label: "SWE-3", efforts: ["Low", "High", "Max"] }, { id: "devin-auto", label: "Fusion", efforts: [] }] } });
+    await pick(page, "devin-work");
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    const [model, effort] = [page.locator('[data-cloud-option="model"]'), page.locator('[data-cloud-option="effort"]')];
+    // The check just told what this account may use. Without a model there is no effort to choose.
+    await expect(effort).toHaveText("Choose a model first");
+    await expect(effort).toBeDisabled();
+    await model.click();
+    await expect(page.getByRole("option")).toHaveText(["Default", "SWE-3", "Fusion"]);
+    await page.getByRole("option", { name: "SWE-3", exact: true }).click();
+    await effort.click();
+    await expect(page.getByRole("option")).toHaveText(["Default", "Low", "High", "Max"]);
+    await page.getByRole("option", { name: "Max", exact: true }).click();
+    await expect(page.locator("[data-cloud-phrase]")).toHaveText("SWE-3 · Max");
+    await effort.scrollIntoViewIfNeeded();
+    await shoot(page, "10-model-effort");
+    // Another model does not keep the effort.
+    await model.click();
+    await page.getByRole("option", { name: "Fusion", exact: true }).click();
+    await expect(page.locator("[data-cloud-phrase]")).toHaveText("Fusion");
+    await expect(effort).toBeDisabled();
+    await model.click();
+    await page.getByRole("option", { name: "SWE-3", exact: true }).click();
+    await effort.click();
+    await page.getByRole("option", { name: "High", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Message", { exact: true }).fill("Tidy the readme");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
+    const spawn = (await seen(page)).find((frame) => frame.request?.kind === "spawn");
+    expect(spawn?.request?.input).toMatchObject({ providerInstanceId: "devin-work", model: "swe-3-low", effort: "High" });
+    await done();
+  });
+
+  test("a model the account lost stops the start " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await patch(page, { files: [] });
+    await pick(page, "devin-work");
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    await page.locator('[data-cloud-option="model"]').click();
+    await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const scene = (window as unknown as { __goat2FakeHost: { cloudAgents: { named: Record<string, unknown[]>; learn(account: string): void } } }).__goat2FakeHost.cloudAgents;
+      scene.named = { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] };
+      scene.learn("devin-work");
+    });
+    await page.getByLabel("Message", { exact: true }).fill("Tidy the readme");
+    await page.keyboard.press("Enter");
+    // Nothing starts on a model nobody chose. The composer says so, names what is left and keeps the text. Nothing covers the message.
+    const message = page.getByText("Devin no longer offers this account the model or effort you chose");
+    await expect(message).toBeVisible();
+    await expect(page.locator("[data-cloud-panel]")).toHaveCount(0);
+    expect(await message.evaluate((el) => { const box = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })).toBe(true);
+    await expect(page.locator("[data-cloud-phrase]")).toHaveText("Devin's default model");
+    await expect(page.getByLabel("Message", { exact: true })).toHaveText("Tidy the readme");
+    expect(kinds(await seen(page))).not.toContain("spawn");
+    await shoot(page, "11-choice-gone");
     await done();
   });
 
@@ -371,6 +434,38 @@ test("switching back and trying again never run together", async ({ browser }) =
   await page.evaluate(() => { (window as unknown as { __goat2FakeHost: { cloudAgents: { release(): void } } }).__goat2FakeHost.cloudAgents.release(); });
   await expect(dialog).toHaveCount(0);
   expect(await writes(page)).toEqual(["commit_push"]);
+  await done();
+});
+
+test("a handoff pushes nothing for a model that is gone, and names the model it starts with", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await pick(page, "devin-work");
+  await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+  await page.locator('[data-cloud-option="model"]').click();
+  await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Message", { exact: true }).fill("Tidy up");
+  // The check of this Send tells other models than the ones the person chose from.
+  await patch(page, { named: { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] } });
+  await page.keyboard.press("Enter");
+  const dialog = page.locator("[data-cloud-handoff]");
+  const push = dialog.locator("[data-cloud-handoff-push]");
+  await expect(push).toBeEnabled();
+  // Another account never had the choice, and the dialog says what it would run.
+  await dialog.locator("[data-cloud-handoff-account]").click();
+  await page.getByRole("option", { name: "Devin · Personal" }).click();
+  await expect(dialog.locator("[data-cloud-handoff-model]")).toHaveText("Devin's default model");
+  await dialog.locator("[data-cloud-handoff-account]").click();
+  await page.getByRole("option", { name: "Devin · Work" }).click();
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("Devin no longer offers this account the model");
+  expect(await writes(page)).toEqual([]);
+  await expect(dialog.locator("[data-cloud-handoff-model]")).toHaveText("Devin's default model");
+  await push.click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  expect(await writes(page)).toEqual(["commit_push", "spawn"]);
+  const spawn = (await seen(page)).find((frame) => frame.request?.kind === "spawn");
+  expect(spawn?.request?.input).not.toHaveProperty("model");
   await done();
 });
 

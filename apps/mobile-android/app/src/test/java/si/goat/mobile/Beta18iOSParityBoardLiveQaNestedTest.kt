@@ -513,7 +513,6 @@ class Beta18iOSParityBoardLiveQaNestedTest {
                     UsageLimitsPane(
                         state = allState,
                         onOpenAccount = { _, _, _ -> },
-                        onEnableCursorKeychain = {},
                         onOpenExternalUrl = {},
                     )
                 }

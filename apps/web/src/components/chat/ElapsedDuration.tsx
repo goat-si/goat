@@ -1,4 +1,4 @@
-import { formatDuration } from "@goat2/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { localizeDurationText } from "../../durationText.ts";
 import { useWebLocale } from "../../i18n/index.ts";

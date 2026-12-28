@@ -618,3 +618,36 @@ test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraf
   assert.ok(readVal.text.includes("Slotted Light Content"), readVal.text);
   assert.ok(readVal.text.includes("Closed Action"), readVal.text);
 });
+
+test("nested chooser ignores events during arming and late events from another session", async () => {
+  const listeners = new Set<Parameters<NonNullable<FileChooserSession["onMessage"]>>[0]>();
+  const emit = (id: number, session: string) => {
+    for (const listener of listeners) listener({}, "Page.fileChooserOpened", {
+      frameId: "inner", backendNodeId: id, mode: "selectSingle",
+    }, session);
+  };
+  const delivered: unknown[] = [];
+  const session = {
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    chooserSessionId: () => "current",
+    onMessage: (listener) => listeners.add(listener),
+    offMessage: (listener) => listeners.delete(listener),
+    sendMain: async (method, params) => {
+      if (method === "Input.dispatchMouseEvent" && params?.["type"] === "mouseReleased") {
+        emit(20, "previous");
+        emit(30, "current");
+      }
+      return {};
+    },
+    send: async (method, params) => {
+      if (method === "DOM.getContentQuads") return { quads: [[0, 0, 80, 0, 80, 40, 0, 40]] };
+      if (method === "Page.setInterceptFileChooserDialog" && params?.["enabled"]) emit(10, "current");
+      if (method === "DOM.setFileInputFiles") delivered.push(params?.["backendNodeId"]);
+      return {};
+    },
+  } satisfies FileChooserSession & { chooserSessionId: () => string };
+  assert.equal(await uploadViaFileChooserIntercept(session, 42, ["staged.txt"], { triggerFrameId: "inner" }), "ok");
+  assert.deepEqual(delivered, [30]);
+  assert.equal(listeners.size, 0);
+});

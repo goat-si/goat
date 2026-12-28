@@ -27,8 +27,12 @@ use super::host_call::HostCall;
 use super::message_filter::{EventReader, MessageFilter, event_data, requests_in};
 use super::refresh::TokenFailure;
 use super::refusal_text::{self, server_label};
+use super::replay_gate::{ApprovalRules, ReplayGate, StandingUse};
 use super::server_requests::{self, PromptReach, ServerSession, SignInNeed};
+use super::session_loss::SecondChance;
+use super::tool_lists::{ListOf, LostCall, may_have_arrived};
 use super::{McpOAuthBroker, random_token};
+use goat2_acp_mcp_bridge::session_recovery;
 use goat2_acp_mcp_bridge::tool_catalog::{self, DescribeCall};
 
 /// Prefix of every gateway token.
@@ -100,6 +104,32 @@ pub(super) fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
     }
     out
 }
+/// The answer without secrets, at most [MAX_GATEWAY_RESPONSE_BYTES], and why it ends early when it does.
+async fn redacted_whole(resp: &mut reqwest::Response) -> (String, Option<String>) {
+    let mut out = String::new();
+    let mut utf8_carry = Vec::new();
+    let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
+    let mut total = 0usize;
+    let broken = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                total = total.saturating_add(chunk.len());
+                if total > MAX_GATEWAY_RESPONSE_BYTES {
+                    break Some("Upstream response exceeded 16 MiB cap.".to_owned());
+                }
+                utf8_carry.extend_from_slice(&chunk);
+                let decoded = drain_utf8_for_redaction(&mut utf8_carry);
+                out.push_str(&redactor.push(&decoded));
+            }
+            Ok(None) => break None,
+            Err(_) => break Some("Failed reading upstream peer proxy stream.".to_owned()),
+        }
+    };
+    out.push_str(&redactor.push(&String::from_utf8_lossy(&utf8_carry)));
+    out.push_str(&redactor.finish());
+    (out, broken)
+}
+
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -299,6 +329,15 @@ impl McpOAuthBroker {
             Some(goat2_contracts::McpServerConfig::Http { url, .. }) => url.clone(),
             _ => return Err(format!("MCP server '{shown}' is not configured as HTTP.")),
         };
+        let is_non_oauth_managed = svc.registry.get(server).is_some_and(|rec| {
+            matches!(
+                rec.spec,
+                goat2_contracts::ConnectorTierSpec::Mcp {
+                    oauth_supported: false,
+                    ..
+                }
+            )
+        });
         let UpstreamCredential {
             authorization,
             policy,
@@ -310,7 +349,7 @@ impl McpOAuthBroker {
                 account_id,
                 allow_legacy_fallback,
                 configured,
-                false,
+                is_non_oauth_managed,
             )
             .await
             .map_err(|e| e.message().to_owned())?;
@@ -323,7 +362,7 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{shown}'."))?;
-        let val = tokio::time::timeout(
+        let mut val = tokio::time::timeout(
             super::tools_list::DEADLINE,
             super::tools_list::fetch(
                 &client,
@@ -334,10 +373,19 @@ impl McpOAuthBroker {
         )
         .await
         .map_err(|_| format!("'{shown}' did not list its tools in time."))??;
+        let list_of = ListOf {
+            server,
+            account_id,
+            url: &upstream_url,
+        };
+        if let Some(result) = val.get_mut("result") {
+            self.ingest_tools(list_of, result, true);
+        }
         let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };
         let mut descriptors = Vec::with_capacity(tools_arr.len());
+        let mut billable_tools = Vec::new();
         for t in tools_arr {
             let Some(name) = t.get("name").and_then(Value::as_str) else {
                 continue;
@@ -349,6 +397,12 @@ impl McpOAuthBroker {
             let destructive_hint = ann
                 .and_then(|a| a.get("destructiveHint"))
                 .and_then(Value::as_bool);
+            if goat2_host_ports::connectors::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                ann,
+                Some(t),
+            ) {
+                billable_tools.push(name.to_owned());
+            }
             let schema_bytes = t
                 .get("inputSchema")
                 .and_then(|s| serde_json::to_vec(s).ok())
@@ -374,8 +428,14 @@ impl McpOAuthBroker {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
         let count = descriptors.len();
-        svc.record_observed_tools_for_account(server, account_id, &descriptors, &[host_entry])
-            .map_err(|e| e.to_string())?;
+        svc.record_observed_tools_with_billable_for_account(
+            server,
+            account_id,
+            &descriptors,
+            billable_tools,
+            &[host_entry],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(count)
     }
 
@@ -441,6 +501,18 @@ impl McpOAuthBroker {
         // P1-6: Bind execution URL strictly to the authoritative `settings.mcp_servers` HTTP URL
         // matching the OAuth token resource, refusing any registry/settings URL mismatch fail-closed.
         let settings_url = self.verified_settings_http_url(server, upstream_url)?;
+        let list_of = ListOf {
+            server,
+            account_id,
+            url: &settings_url,
+        };
+        let mut payload = payload.clone();
+        self.strip_internal_arguments(list_of, &mut payload);
+        let payload = &payload;
+        if let Some(refused) = self.refused_calls(list_of, payload) {
+            return Ok((200, refused.body()?.to_string().into_bytes()));
+        }
+        let lost = self.lost_call(list_of, Some(payload));
         // This machine holds no session of the calling thread, so a server with its own header is refused.
         let UpstreamCredential {
             authorization,
@@ -481,43 +553,24 @@ impl McpOAuthBroker {
         if let Some(authorization) = authorization {
             req = req.header(header::AUTHORIZATION, authorization);
         }
-        let mut resp = req
-            .send()
-            .await
-            .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
+        let mut resp = match (req.send().await, &lost) {
+            (Ok(resp), _) => resp,
+            (Err(error), Some(lost)) if may_have_arrived(&error) => {
+                return Ok((200, lost.body()?.to_string().into_bytes()));
+            }
+            (Err(_), _) => return Err(format!("Could not reach upstream MCP server '{server}'.")),
+        };
         let status = resp.status().as_u16();
-        let mut out = Vec::new();
-        let mut utf8_carry = Vec::new();
-        let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|_| "Failed reading upstream peer proxy stream.".to_owned())?
+        let (text, broken) = redacted_whole(&mut resp).await;
+        if let Some(lost) = lost.filter(|_| (200..300).contains(&status))
+            && let Some(body) = lost.complete(&text)?
         {
-            utf8_carry.extend_from_slice(&chunk);
-            let decoded = drain_utf8_for_redaction(&mut utf8_carry);
-            if !decoded.is_empty() {
-                let redacted = redactor.push(&decoded);
-                if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-                    return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-                }
-                out.extend_from_slice(redacted.as_bytes());
-            }
+            return Ok((200, body.to_string().into_bytes()));
         }
-        if !utf8_carry.is_empty() {
-            let lossy = String::from_utf8_lossy(&utf8_carry);
-            let redacted = redactor.push(&lossy);
-            if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-                return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-            }
-            out.extend_from_slice(redacted.as_bytes());
+        match broken {
+            Some(why) => Err(why),
+            None => Ok((status, text.into_bytes())),
         }
-        let tail = redactor.finish();
-        if out.len().saturating_add(tail.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-            return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-        }
-        out.extend_from_slice(tail.as_bytes());
-        Ok((status, out))
     }
 
     /// Dispatches a human-approved Draft-to-Send envelope ONCE directly to the configured upstream
@@ -690,12 +743,22 @@ impl McpOAuthBroker {
             .header(header::ACCEPT, "application/json")
             .header(header::AUTHORIZATION, authorization.unwrap_or_default())
             .body(dispatch.body_bytes.clone());
-        let resp = req
-            .send()
-            .await
-            .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
+        let unknown = || {
+            format!(
+                "unknown_outcome: '{server}' ended the connection before it answered. The message may have been sent and was not sent again. Check it before you approve another one."
+            )
+        };
+        let resp = req.send().await.map_err(|error| {
+            if may_have_arrived(&error) {
+                unknown()
+            } else {
+                format!("Could not reach upstream MCP server '{server}'.")
+            }
+        })?;
         let status = resp.status();
-        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
+        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES)
+            .await
+            .map_err(|_| unknown())?;
         let text = String::from_utf8_lossy(&bytes);
         let redacted = goat2_secret_redaction::redact_text(&text);
         if !status.is_success() {
@@ -955,7 +1018,7 @@ fn sign_in_required(server: &str, account_id: Option<&str>, body: &[u8]) -> Resp
     )
 }
 
-fn access_not_recorded(server: &str, error: &str) -> Response {
+pub(super) fn access_not_recorded(server: &str, error: &str) -> Response {
     tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
     refusal(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -998,7 +1061,12 @@ async fn serve_gateway(
     body: Body,
 ) -> Response {
     let grant = bearer_grant(&broker, &headers);
+    let engine_session = headers.get("mcp-session-id").cloned();
     let mut resp = handle_gateway(&broker, &server, method, headers, body).await;
+    if let (Some(grant), Some(engine)) = (&grant, &engine_session) {
+        let sessions = &grant.session.upstream;
+        sessions.route_back(engine, resp.headers_mut());
+    }
     if let (Some(grant), Some(asks)) = (grant, resp.extensions_mut().remove::<AsksSignIn>()) {
         broker.sign_in_needed(SignInNeed {
             thread_id: grant.thread_id,
@@ -1019,7 +1087,7 @@ async fn handle_gateway(
     broker: &Arc<McpOAuthBroker>,
     server: &str,
     method: Method,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     body: Body,
 ) -> Response {
     let server = server.to_owned();
@@ -1102,6 +1170,13 @@ async fn handle_gateway(
         }
     };
     let session = grant.session.clone();
+    // From here on the headers name the server's session, which may be a newer one than the engine's.
+    let engine_session = if method == Method::DELETE {
+        session.upstream.end(&mut headers);
+        None
+    } else {
+        session.upstream.route(&mut headers)
+    };
     // What the engine answers to a request of the server. Only one the gateway handed on has an answer.
     let answers = match &parsed_json {
         Some(Value::Array(items)) => items.iter().any(server_requests::is_answer),
@@ -1239,6 +1314,17 @@ async fn handle_gateway(
             format!("This bot may not use the MCP server '{shown}' with this account."),
         );
     }
+    let list_of = ListOf {
+        server: &server,
+        account_id: active_account.as_deref(),
+        url: &grant.upstream_url,
+    };
+    // Before anything reads the arguments, so that what is checked and approved is what is sent.
+    if let Some(message) = parsed_json.as_mut()
+        && broker.strip_internal_arguments(list_of, message)
+    {
+        body = Bytes::from(message.to_string());
+    }
     let catalog_preset_id: Option<String> = broker
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
@@ -1277,6 +1363,13 @@ async fn handle_gateway(
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();
 
     let mut held_changes = Vec::new();
+    let mut standing = Vec::new();
+    let rules = broker
+        .connectors_service()
+        .zip(parsed_json.as_ref())
+        .map(|(svc, payload)| ApprovalRules::now(&svc, &server, payload));
+    // Sends an email draft the server keeps. A person approved its content, which can change at the server.
+    let mut sends_stored_draft = false;
 
     // The checks below read methods and tools, which an answer has none of.
     if let Some(ref payload) = parsed_json
@@ -1396,6 +1489,10 @@ async fn handle_gateway(
                 return refusal(StatusCode::FORBIDDEN, code, message);
             }
         }
+        // Before a person is asked about a call the server would refuse.
+        if let Some(refused) = broker.refused_calls(list_of, payload) {
+            return refused.response();
+        }
         // D5 External-send & high-risk one-shot enforcement (StandingGrant or single-use receipt)
         // for ALL non-Gmail external sends and high-risk writes!
         let caller_receipt_id = headers
@@ -1450,16 +1547,35 @@ async fn handle_gateway(
             else {
                 continue;
             };
+            let args = item
+                .get("params")
+                .and_then(|p| p.get("arguments"))
+                .unwrap_or(&Value::Null);
+            let credit_spend_marked = broker
+                .connectors_service()
+                .is_some_and(|svc| {
+                    svc.is_tool_marked_billable_for_account(
+                        &server,
+                        active_account.as_deref(),
+                        tool_name,
+                    )
+                })
+                || goat2_host_ports::connectors::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                    None,
+                    Some(args),
+                );
             let class =
-                goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
+                goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_spend_context(
                     &server,
                     Some(&grant.upstream_url),
                     catalog_preset_id.as_deref(),
                     tool_name,
+                    credit_spend_marked,
                 );
             if matches!(
                 class,
-                goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
+                goat2_host_ports::connectors::policy::ExternalSendClassification::CreditSpendConfirmation
+                    | goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
                     | goat2_host_ports::connectors::policy::ExternalSendClassification::ExternalMessageOrInvite
             ) {
                 let Some(svc) = broker.connectors_service() else {
@@ -1472,16 +1588,12 @@ async fn handle_gateway(
                 };
                 let now = goat2_host_ports::connectors::ConnectorService::now_ms();
                 let acct_str = active_account.as_deref().unwrap_or("default");
-                let args = item
-                    .get("params")
-                    .and_then(|p| p.get("arguments"))
-                    .unwrap_or(&Value::Null);
                 let target = super::gateway_tiers::item_target(args);
                 let payload_hash = super::gateway_tiers::item_payload_hash(item);
                 // Lane W2-B12: a non-consuming peek here; the caller's receipt is only reserved
                 // and is consumed with every other receipt right before the upstream send.
                 use goat2_host_ports::connectors::policy::D5Peek;
-                let peek = svc.standing_grants.peek_d5_policy(
+                let peek = svc.standing_grants.peek_d5_policy_with_spend(
                     &server,
                     Some(&grant.upstream_url),
                     catalog_preset_id.as_deref(),
@@ -1492,6 +1604,7 @@ async fn handle_gateway(
                     caller_receipt_id,
                     policy_version,
                     now,
+                    credit_spend_marked,
                 );
                 let reserve_header_receipt = match peek {
                     D5Peek::HardBlock { code, message } => {
@@ -1500,7 +1613,15 @@ async fn handle_gateway(
                     D5Peek::ConsentRequired {
                         standing_grant_matches: true,
                         ..
-                    } => false,
+                    } => {
+                        standing.push(StandingUse {
+                            tool_name: tool_name.to_owned(),
+                            target: target.map(str::to_owned),
+                            payload_hash: payload_hash.clone(),
+                            spends: credit_spend_marked,
+                        });
+                        false
+                    }
                     D5Peek::ConsentRequired {
                         has_valid_receipt: true,
                         ..
@@ -1515,6 +1636,19 @@ async fn handle_gateway(
                             "external_send_consent_required",
                             format!(
                                 "External send '{tool_name}' on '{shown}' requires per-call approval or a 4-tuple standing grant."
+                            ),
+                        );
+                    }
+                    D5Peek::HumanReceiptRequired {
+                        class:
+                            goat2_host_ports::connectors::policy::ExternalSendClassification::CreditSpendConfirmation,
+                        ..
+                    } => {
+                        return refusal(
+                            StatusCode::FORBIDDEN,
+                            "credit_spend_confirmation_required",
+                            format!(
+                                "Credit or billable spend action '{tool_name}' on '{shown}' requires an explicit one-shot CreditSpendConfirmation even at Full Access."
                             ),
                         );
                     }
@@ -1586,6 +1720,7 @@ async fn handle_gateway(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                sends_stored_draft |= draft_id.is_some();
                 let resolved_draft = if let Some(did) = draft_id {
                     resolve_upstream_draft_for_url(
                         broker,
@@ -1823,6 +1958,7 @@ async fn handle_gateway(
             .is_some_and(|svc| svc.registry.get(&server).is_some()),
         headers: HostCall::session_headers(&headers),
     };
+    let lost = broker.lost_call(list_of, parsed_json.as_ref());
     let up = Upstream {
         broker,
         grant: &grant,
@@ -1831,6 +1967,29 @@ async fn handle_gateway(
         incoming: &headers,
         body: &body,
         declarative: declarative.as_ref(),
+        lost: lost.as_ref(),
+    };
+    let repeatable = method == Method::POST
+        && declarative.is_none()
+        && !sends_stored_draft
+        && parsed_json
+            .as_ref()
+            .is_some_and(session_recovery::may_repeat);
+    let gate = ReplayGate {
+        broker,
+        grant: &grant,
+        account_id: active_account.as_deref(),
+        preset: catalog_preset_id.as_deref(),
+        workspace: workspace.as_ref(),
+        payload: parsed_json.as_ref().filter(|_| !answers),
+        policy_version,
+        rules,
+        standing,
+    };
+    let mut chance = SecondChance {
+        engine: engine_session.filter(|_| repeatable),
+        headers: &headers,
+        gate: &gate,
     };
     let returns_data = parsed_json.as_ref().is_some_and(|payload| {
         let item_returns_data = |item: &Value| {
@@ -1890,6 +2049,13 @@ async fn handle_gateway(
         }
     }
     let first = match up.dispatch(prepared).await {
+        Ok(resp) => resp,
+        Err(resp) => return resp,
+    };
+    let first = match chance
+        .take(&up, &mut call, authorization.as_deref(), first)
+        .await
+    {
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
@@ -2006,13 +2172,19 @@ async fn handle_gateway(
                 ),
             );
         }
-        // The refresh took time, and the person may have answered differently meanwhile.
-        if let Some(call) = &workspace
-            && let Err(denied) = call.check()
-        {
-            return denied;
-        }
-        match up.send(Some(&format!("Bearer {fresh}"))).await {
+        let fresh_authorization = format!("Bearer {fresh}");
+        // discipline-allow: suppression-reason the error is the HTTP answer, as elsewhere in the gateway
+        #[allow(clippy::result_large_err)]
+        let allowed = || gate.check();
+        let again = match up.send_again(Some(&fresh_authorization), allowed).await {
+            Ok(resp) => {
+                chance
+                    .take(&up, &mut call, Some(&fresh_authorization), resp)
+                    .await
+            }
+            refused => refused,
+        };
+        match again {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let retry_challenge =
                     super::challenge::parse_bearer_challenge_headers(resp.headers(), policy)
@@ -2124,6 +2296,15 @@ async fn handle_gateway(
         _ => false,
     });
     let blocked = if lists_tools { blocked } else { Vec::new() };
+    if resp.status().is_success()
+        && let Some(message) = parsed_json
+            .as_ref()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("initialize"))
+    {
+        session
+            .upstream
+            .remember(resp.headers(), message.get("params"));
+    }
     call.adopt_session(resp.headers());
     // An error of the server (a session it ended, above all) goes back as it is.
     if let Some((id, describe)) = described
@@ -2138,7 +2319,17 @@ async fn handle_gateway(
         .filter(|_| !session.describe_name_taken())
         .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
     let asked = requests_in(parsed_json.as_ref());
-    let filter = MessageFilter::new(call, asked, blocked, short_list);
+    let first_page = parsed_json
+        .as_ref()
+        .is_some_and(|m| m.is_object() && m.pointer("/params/cursor").is_none_or(Value::is_null));
+    let filter = MessageFilter::new(
+        call,
+        asked,
+        blocked,
+        lists_tools.then_some(first_page),
+        short_list,
+        lost.clone(),
+    );
     let event_stream = is_event_stream(&resp);
     match workspace {
         // A quota answer is read whole, whatever the server calls it.
@@ -2146,7 +2337,7 @@ async fn handle_gateway(
             call.stream_back(resp, filter)
         }
         None if event_stream => stream_back(resp, filter),
-        workspace => whole_back(resp, filter, workspace).await,
+        workspace => whole_back(resp, filter, workspace, lost.as_ref()).await,
     }
 }
 
@@ -2195,6 +2386,7 @@ async fn whole_back(
     resp: reqwest::Response,
     filter: MessageFilter,
     workspace: Option<WorkspaceCall>,
+    lost: Option<&LostCall>,
 ) -> Response {
     let (status, mut headers) = answer_head(&resp);
     if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
@@ -2211,6 +2403,9 @@ async fn whole_back(
         read.ok().and_then(Result::ok)
     };
     let Some(bytes) = bytes else {
+        if let Some(lost) = lost {
+            return lost.response();
+        }
         return refusal(
             StatusCode::BAD_GATEWAY,
             "mcp_gateway_upstream_unreachable",
@@ -2237,6 +2432,8 @@ async fn whole_back(
         None if !status.is_success() => ("text/plain; charset=utf-8", raw),
         // The engine sent no request, so it needs the status only.
         None if !awaited => ("text/plain; charset=utf-8", String::new()),
+        // The call may have run all the same.
+        None if let Some(lost) = lost => return lost.response(),
         None => {
             return refusal(
                 StatusCode::BAD_GATEWAY,
@@ -2244,6 +2441,13 @@ async fn whole_back(
                 "The MCP server's answer is neither JSON nor an event stream.".to_owned(),
             );
         }
+    };
+    let text = match lost
+        .filter(|_| status.is_success())
+        .map(|lost| lost.complete(&text))
+    {
+        Some(Ok(Some(body))) => body.to_string(),
+        _ => text,
     };
     if !text.is_empty() {
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -2255,7 +2459,7 @@ async fn whole_back(
 }
 
 /// The JSON-RPC answer with this id in an upstream response, as JSON or as an event stream.
-async fn read_answer(mut resp: reqwest::Response, id: &Value) -> Option<Value> {
+pub(super) async fn read_answer(mut resp: reqwest::Response, id: &Value) -> Option<Value> {
     let with_id = |text: &str| {
         serde_json::from_str::<Value>(text)
             .ok()
@@ -2298,6 +2502,7 @@ async fn describe_answer(
         )
     };
     let head = answer_head(&resp);
+    let mut first_page = true;
     loop {
         let Some(answer) = read_answer(resp, &id).await else {
             return unreadable();
@@ -2306,13 +2511,15 @@ async fn describe_answer(
             &answer.to_string(),
             blocked,
         );
-        let Ok(answer) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut answer) = serde_json::from_str::<Value>(&text) else {
             return unreadable();
         };
-        let Some(result) = answer.get("result") else {
+        let Some(result) = answer.get_mut("result") else {
             // The server's own error, as the engine would have got it.
             return json_answer(head, &answer);
         };
+        call.broker()
+            .ingest_tools(call.list_of(), result, std::mem::take(&mut first_page));
         let Some(cursor) = describe.add_page(result) else {
             break;
         };
@@ -2468,8 +2675,8 @@ async fn resolve_upstream_draft_for_url(
     looks_like_draft.then_some(candidate)
 }
 
-/// One gateway call's upstream request, sent at most twice (before and after a refresh).
-struct Upstream<'a> {
+/// One gateway call's upstream request, sent again after a refresh and in a new session ([SecondChance]).
+pub(super) struct Upstream<'a> {
     broker: &'a McpOAuthBroker,
     grant: &'a GatewayGrant,
     policy: super::net_guard::EndpointPolicy,
@@ -2478,14 +2685,29 @@ struct Upstream<'a> {
     body: &'a Bytes,
     /// Set when the server is a declarative connector: the engine takes the place of the MCP server.
     declarative: Option<&'a goat2_host_ports::connectors::declarative::Connector>,
+    /// The answer when the request arrived and nothing came back.
+    lost: Option<&'a LostCall>,
 }
 
-impl Upstream<'_> {
+impl<'a> Upstream<'a> {
+    /// The same request with the headers of another session.
+    pub(super) fn with_headers<'b>(&'b self, incoming: &'b HeaderMap) -> Upstream<'b> {
+        Upstream { incoming, ..*self }
+    }
+
     /// The server's address is checked against the policy fixed at sign-in on every call and
     /// the request is pinned to the checked address, so a name that later resolves to a
     /// private, loopback or metadata address never receives the bearer.
-    async fn send(&self, authorization: Option<&str>) -> Result<reqwest::Response, Response> {
+    ///
+    /// For a request that was sent before. allowed looks once more at what the person allows, after the last wait
+    /// before the sending: a refresh, a new session and the name lookup take time.
+    pub(super) async fn send_again(
+        &self,
+        authorization: Option<&str>,
+        allowed: impl FnOnce() -> Result<(), Response>,
+    ) -> Result<reqwest::Response, Response> {
         let req = self.prepare(authorization).await?;
+        allowed()?;
         self.dispatch(req).await
     }
 
@@ -2502,7 +2724,10 @@ impl Upstream<'_> {
             }
         };
         let server = server_label(&self.grant.server);
-        client.execute(req).await.map_err(|_| {
+        client.execute(req).await.map_err(|error| {
+            if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
+                return lost.response();
+            }
             refusal(
                 StatusCode::BAD_GATEWAY,
                 "mcp_gateway_upstream_unreachable",
@@ -2563,6 +2788,22 @@ impl Upstream<'_> {
     }
 }
 
+/// The last events of a stream that broke off, None when the engine gets it broken.
+fn last_words(
+    filter: Option<&mut MessageFilter>,
+    redactor: Option<goat2_secret_redaction::StreamingRedactor>,
+) -> Option<String> {
+    let last = filter
+        .map(MessageFilter::broken)
+        .filter(|text| !text.is_empty())?;
+    let Some(mut redactor) = redactor else {
+        return Some(last);
+    };
+    let mut out = redactor.push(&last);
+    out.push_str(&redactor.finish());
+    Some(out)
+}
+
 /// Streams an event stream back, redacted, after filter read it event by event.
 fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
     let (status, mut headers) = answer_head(&resp);
@@ -2618,8 +2859,11 @@ fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
                 Ok(Some(chunk)) => {
                     total_bytes = total_bytes.saturating_add(chunk.len());
                     if total_bytes > MAX_GATEWAY_RESPONSE_BYTES {
-                        if let Some(f) = filter.as_mut() {
-                            f.detach();
+                        if let Some(last) = last_words(filter.as_mut(), redactor.take()) {
+                            return Some((
+                                Ok(Bytes::from(last)),
+                                (None, total_bytes, Vec::new(), None, None),
+                            ));
                         }
                         return Some((
                             Err(std::io::Error::other(
@@ -2683,8 +2927,11 @@ fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
                     }
                 }
                 Err(_) => {
-                    if let Some(f) = filter.as_mut() {
-                        f.detach();
+                    if let Some(last) = last_words(filter.as_mut(), redactor.take()) {
+                        return Some((
+                            Ok(Bytes::from(last)),
+                            (None, total_bytes, Vec::new(), None, None),
+                        ));
                     }
                     Some((
                         Err(std::io::Error::other("upstream stream ended")),

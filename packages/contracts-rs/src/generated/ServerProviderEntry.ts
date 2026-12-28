@@ -12,7 +12,14 @@ import type { ProviderSetup } from "./ProviderSetup.ts";
 import type { ProviderWireUsage } from "./ProviderWireUsage.ts";
 import type { ServerProviderWorkspaceSnapshot } from "./ServerProviderWorkspaceSnapshot.ts";
 
-export type ServerProviderEntry = { planMode?: ProviderPlanMode, showInteractionModeToggle?: boolean, instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities,
+export type ServerProviderEntry = { planMode?: ProviderPlanMode, showInteractionModeToggle?: boolean, instanceId: ProviderInstanceId, driver: string, displayName?: string,
+/**
+ * What to call the account while the person gave it no name (`displayName` always wins): its masked
+ * address (`b•••@example.com`), else its organization or plan. The host reads it from the account's own
+ * sign-in and never stores it, so a client must not send it back as `displayName`. Absent while the
+ * account is signed out, when its provider has only one account, for registry agents and on older hosts.
+ */
+accountName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities,
 /**
  * Unified capability & login-readiness summary derived from capabilities and probe state.
  */

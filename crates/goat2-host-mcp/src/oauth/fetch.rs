@@ -3,11 +3,16 @@
 //! [MAX_OAUTH_RESPONSE_BYTES]. Errors are fixed values; no response body or URL query reaches a log
 //! or an error string.
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, WWW_AUTHENTICATE};
+use std::time::Duration;
+
+use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use serde_json::Value;
 
 use super::net_guard::{EndpointPolicy, GuardRefusal, NetGuard};
+use super::server_headers::ServerHeaders;
 
+/// Longest one request takes, the lookup of the name and the whole answer included.
+pub const REQUEST_TIME: Duration = Duration::from_secs(20);
 /// Largest metadata or token response read (256 KiB).
 pub const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
 /// Largest RFC 7591 Dynamic Client Registration response read (1 MiB).
@@ -45,14 +50,14 @@ pub enum Body<'a> {
 }
 
 /// One guarded request with the default [MAX_OAUTH_RESPONSE_BYTES] cap.
-pub async fn send(
+pub(super) async fn send(
     guard: &NetGuard,
     policy: EndpointPolicy,
     method: reqwest::Method,
     url: &str,
     body: Body<'_>,
     basic: Option<(&str, &str)>,
-    extra: HeaderMap,
+    configured: &ServerHeaders,
 ) -> Result<Fetched, FetchError> {
     send_with_limit(
         guard,
@@ -61,29 +66,49 @@ pub async fn send(
         url,
         body,
         basic,
-        extra,
+        configured,
         MAX_OAUTH_RESPONSE_BYTES,
     )
     .await
 }
 
-/// One guarded request enforcing an explicit streaming byte cap `max_bytes`.
+/// One guarded request enforcing an explicit streaming byte cap `max_bytes`. configured goes along when the server's
+/// own origin is called.
 #[allow(clippy::too_many_arguments)] // -- low-level guarded HTTP fetch mirrors send() plus explicit streaming byte cap
-pub async fn send_with_limit(
+pub(super) async fn send_with_limit(
     guard: &NetGuard,
     policy: EndpointPolicy,
     method: reqwest::Method,
     url: &str,
     body: Body<'_>,
     basic: Option<(&str, &str)>,
-    extra: HeaderMap,
+    configured: &ServerHeaders,
+    max_bytes: usize,
+) -> Result<Fetched, FetchError> {
+    let sent = send_now(
+        guard, policy, method, url, body, basic, configured, max_bytes,
+    );
+    tokio::time::timeout(REQUEST_TIME, sent)
+        .await
+        .unwrap_or(Err(FetchError::Network))
+}
+
+#[allow(clippy::too_many_arguments)] // -- the body of send_with_limit under its deadline
+async fn send_now(
+    guard: &NetGuard,
+    policy: EndpointPolicy,
+    method: reqwest::Method,
+    url: &str,
+    body: Body<'_>,
+    basic: Option<(&str, &str)>,
+    configured: &ServerHeaders,
     max_bytes: usize,
 ) -> Result<Fetched, FetchError> {
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;
     let client = guard.client_for(&checked).map_err(FetchError::Guard)?;
     let mut req = client
         .request(method, checked.url.clone())
-        .headers(extra)
+        .headers(configured.for_target(&checked.url))
         .header(ACCEPT, "application/json, text/event-stream");
     req = match body {
         Body::None => req,
@@ -126,10 +151,11 @@ pub async fn send_with_limit(
 }
 
 /// GET a JSON object; None for any non-2xx answer or non-object body.
-pub async fn get_json(
+pub(super) async fn get_json(
     guard: &NetGuard,
     policy: EndpointPolicy,
     url: &str,
+    configured: &ServerHeaders,
 ) -> Result<Option<Value>, FetchError> {
     let resp = send(
         guard,
@@ -138,7 +164,7 @@ pub async fn get_json(
         url,
         Body::None,
         None,
-        HeaderMap::new(),
+        configured,
     )
     .await?;
     Ok(if resp.ok() { resp.json() } else { None })

@@ -555,6 +555,8 @@ macro_rules! host_frame_cards_threads {
                 machine: Option<crate::MachineRef>,
                 sub_id: String,
                 thread_id: ThreadId,
+                #[ts(as = "crate::usage_schema::ThreadTokenUsageSnapshot")]
+                #[schemars(with = "crate::usage_schema::ThreadTokenUsageSnapshot")]
                 usage: crate::ThreadTokenUsageSnapshot,
                 updated_at: String,
             },

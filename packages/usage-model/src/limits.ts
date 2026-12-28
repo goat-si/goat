@@ -8,7 +8,7 @@ import {
   shownQuotaWindows,
   type LimitPace,
 } from "@goat2/shared/usageLimits";
-import { freshWindows } from "@goat2/shared/quotaVerdict";
+import { freshWindows } from "@goat2/client/runtime/shared/quotaVerdict";
 import {
   driverDisplayLabel,
   driverToUsageProviderKind,
@@ -26,11 +26,6 @@ const WINDOW_KIND_ORDER: Readonly<Record<ServerProviderUsageWindow["kind"], numb
   other: 3,
 };
 
-const CURSOR_WINDOW_ORDER: readonly string[] = [
-  "totalPercentUsed",
-  "autoPercentUsed",
-  "apiPercentUsed",
-];
 
 export interface SplitWindowLabelResult {
   readonly group: string | null;
@@ -143,11 +138,6 @@ function validIso(value: string | undefined): string | undefined {
   return Number.isFinite(Date.parse(trimmed)) ? trimmed : undefined;
 }
 
-function cursorWindowRank(id: string): number {
-  const rank = CURSOR_WINDOW_ORDER.indexOf(id);
-  return rank < 0 ? CURSOR_WINDOW_ORDER.length : rank;
-}
-
 function orderWindowsForDriver(
   driver: string,
   windows: ReadonlyArray<ServerProviderUsageWindow>,
@@ -160,23 +150,6 @@ function orderWindowsForDriver(
           .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||
         WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
     );
-  }
-  if (driver === "cursor") {
-    const hasAuto = windows.some((w) => w.id === "autoPercentUsed");
-    const hasApi = windows.some((w) => w.id === "apiPercentUsed");
-    const totalWindow = windows.find((w) => w.id === "totalPercentUsed");
-    const autoWindow = windows.find((w) => w.id === "autoPercentUsed");
-    const hasDuplicateTotal =
-      windows.length === 2 &&
-      totalWindow !== undefined &&
-      autoWindow !== undefined &&
-      totalWindow.kind === autoWindow.kind &&
-      totalWindow.usedPercent === autoWindow.usedPercent &&
-      totalWindow.resetsAt === autoWindow.resetsAt;
-    const hideTotal = (hasAuto && hasApi) || hasDuplicateTotal;
-    return windows
-      .filter((w) => !hideTotal || w.id !== "totalPercentUsed")
-      .sort((left, right) => cursorWindowRank(left.id) - cursorWindowRank(right.id));
   }
   return [...windows];
 }

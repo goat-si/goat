@@ -187,7 +187,12 @@ impl EngineSession for PiSession {
             }
         }
         drop(state);
-        watch_start_ack(self.shared.clone(), self.events.clone(), id);
+        watch_start_ack(
+            self.shared.clone(),
+            self.client.clone(),
+            self.events.clone(),
+            id,
+        );
         if compact.is_none() {
             *preamble = None;
         }
@@ -606,7 +611,13 @@ impl EngineSession for PiSession {
         self.flags.exited.load(Ordering::SeqCst)
     }
     fn has_pending_background_work(&self) -> bool {
-        self.flags.background_busy.load(Ordering::SeqCst)
+        self.flags.holds_work()
+    }
+    async fn background_work_now(&self) -> bool {
+        self.needed_now().await
+    }
+    fn take_dropped_work_notice(&self) -> Option<String> {
+        self.dropped_work()
     }
     fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
         let path = self.program.path();
@@ -615,8 +626,22 @@ impl EngineSession for PiSession {
             version: self.program.version(),
         })
     }
+    /// A replaced program waits while this process still has work: a restart for it would end that.
     fn program_status(&self) -> goat2_engine_api::ProgramStatus {
-        self.program.status()
+        match self.program.status() {
+            goat2_engine_api::ProgramStatus::Stale if self.flags.needs_process() => {
+                goat2_engine_api::ProgramStatus::Unknown
+            }
+            status => status,
+        }
+    }
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        if self.profile != PiProfile::Omo {
+            return Err(EngineError::Unsupported(
+                self.says("cannot stop one subagent"),
+            ));
+        }
+        self.cancel_task(target_id).await
     }
     async fn read_subagent_detail(
         &self,

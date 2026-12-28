@@ -39,6 +39,7 @@ use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value};
 
 use crate::capabilities::acp_base_capabilities;
+use crate::computer_use::ComputerUseArbitration;
 use crate::flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ConfigWrite, FlavorEvent, LaunchCommand, ModeContext,
     ModeWrite, ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck,
@@ -49,6 +50,9 @@ use crate::wire::SessionSetup;
 use agents::AgentKind;
 use agents::copilot::CopilotRouting;
 use agents::kimi::KimiOutcomeWatch;
+
+/// Devin's comma-separated models to go on with after a provider refused a request for its policy.
+pub const DEVIN_REFUSAL_FALLBACK: &str = "DEVIN_REFUSAL_FALLBACK";
 
 /// A registry or local ACP agent, launched with a command the registry owner resolved.
 ///
@@ -67,6 +71,9 @@ pub struct RegistryAgentFlavor {
     auth_method_id: Option<String>,
     /// v1 settings `customModels` slugs (`adapter.ts:186-188,281`).
     custom_models: Vec<String>,
+    /// Models Devin goes on with when a provider's policy refuses a request.
+    refusal_fallback_models: Vec<String>,
+    computer_use: ComputerUseArbitration,
     copilot: CopilotRouting,
     kimi: KimiOutcomeWatch,
 }
@@ -80,6 +87,8 @@ impl RegistryAgentFlavor {
             local,
             auth_method_id: None,
             custom_models: Vec::new(),
+            refusal_fallback_models: Vec::new(),
+            computer_use: ComputerUseArbitration::default(),
             copilot: CopilotRouting::default(),
             kimi: KimiOutcomeWatch::default(),
         }
@@ -96,6 +105,18 @@ impl RegistryAgentFlavor {
     /// v1 settings `customModels`: model ids written without checking the agent's list.
     pub fn with_custom_models(mut self, models: Vec<String>) -> Self {
         self.custom_models = models;
+        self
+    }
+
+    /// The usable names of `models` go to Devin as [DEVIN_REFUSAL_FALLBACK]. Other agents have no such switch.
+    pub fn with_refusal_fallback_models(mut self, models: &[String]) -> Self {
+        self.refusal_fallback_models =
+            settings::usable_fallback_models(models.iter().map(String::as_str));
+        self
+    }
+
+    pub fn with_computer_use_arbitration(mut self, arbitration: ComputerUseArbitration) -> Self {
+        self.computer_use = arbitration;
         self
     }
 
@@ -168,6 +189,15 @@ impl AcpFlavor for RegistryAgentFlavor {
         {
             command.env.push((name.to_owned(), "1".to_owned()));
         }
+        if self.is_devin()
+            && !self.refusal_fallback_models.is_empty()
+            && !command.env.iter().any(|(n, _)| n == DEVIN_REFUSAL_FALLBACK)
+        {
+            let models = self.refusal_fallback_models.join(",");
+            command
+                .env
+                .push((DEVIN_REFUSAL_FALLBACK.to_owned(), models));
+        }
         Ok(command)
     }
     fn auth_policy(&self) -> AuthPolicy {
@@ -197,6 +227,21 @@ impl AcpFlavor for RegistryAgentFlavor {
         }
     }
     fn model_write(&self, selection: &ModelSelection, setup: &SessionSetup) -> ModelWrite {
+        let extra = |owned: &[&str]| {
+            crate::agents::antigravity::selection_option_writes(
+                selection,
+                &setup.config_options,
+                owned,
+            )
+        };
+        let with_extra = |base: ModelWrite, owned: &[&str]| {
+            let options = extra(owned);
+            if options.is_empty() {
+                base
+            } else {
+                ModelWrite::Sequence(vec![base, ModelWrite::ConfigOptions(options)])
+            }
+        };
         if self.kind() == AgentKind::Omp
             && let Some(thinking) = selection
                 .options
@@ -209,15 +254,23 @@ impl AcpFlavor for RegistryAgentFlavor {
                 })
         {
             // v1 adapter.ts:6076-6113: validate against the options returned by the model write.
-            return ModelWrite::Sequence(vec![
+            let mut steps = vec![
                 model_write_with_custom(selection, setup, &self.custom_models),
                 ModelWrite::ConfigOptions(vec![ConfigWrite::new("thinking", thinking).optional()]),
-            ]);
+            ];
+            let more = extra(&["model", "thinking"]);
+            if !more.is_empty() {
+                steps.push(ModelWrite::ConfigOptions(more));
+            }
+            return ModelWrite::Sequence(steps);
         }
         // v1 adapter.ts:347-348,6002: Copilot's reported default may not be its active model
         // (github/copilot-cli#5363), so the model is always written.
         if !self.is_copilot() || matches!(selection.model.trim(), "" | "default") {
-            return model_write_with_custom(selection, setup, &self.custom_models);
+            return with_extra(
+                model_write_with_custom(selection, setup, &self.custom_models),
+                &["model"],
+            );
         }
         let mut setup = setup.clone();
         for option in &mut setup.config_options {
@@ -225,7 +278,10 @@ impl AcpFlavor for RegistryAgentFlavor {
                 object.remove("currentValue");
             }
         }
-        model_write_with_custom(selection, &setup, &self.custom_models)
+        with_extra(
+            model_write_with_custom(selection, &setup, &self.custom_models),
+            &["model"],
+        )
     }
     fn writes_session_modes(&self) -> bool {
         true
@@ -261,8 +317,15 @@ impl AcpFlavor for RegistryAgentFlavor {
         if self.is_devin() {
             agents::devin::normalize_devin_tool_call(tool)
         } else {
-            tool
+            crate::computer_use::normalize_computer_call(tool)
         }
+    }
+    fn computer_use_arbitration(&self) -> ComputerUseArbitration {
+        self.computer_use
+    }
+    /// Copilot's child sessions are names GOAT gives its agents, so it could not act on one.
+    fn cancels_child_sessions(&self, init: &crate::wire::InitializeInfo) -> bool {
+        init.protocol_version == 2 && !self.is_copilot()
     }
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         match self.kind() {
@@ -283,10 +346,9 @@ impl AcpFlavor for RegistryAgentFlavor {
         agents::claude::extract_claude_subagent_session_event(params)
     }
     fn child_sessions_are_subagents(&self) -> bool {
-        !matches!(
-            self.kind(),
-            AgentKind::Devin | AgentKind::Copilot | AgentKind::Claude
-        )
+        // Claude names each child by the Agent call that started it, which has the row already. Devin
+        // speaks version 1, which has no such frames.
+        !matches!(self.kind(), AgentKind::Devin | AgentKind::Claude)
     }
     fn extract_elicitation_form(&self, params: &Value) -> Option<NativeElicitationForm> {
         // v1 adapter.ts:299-305.
@@ -398,6 +460,45 @@ mod tests {
         assert!(!flavor("devin", "devin.cmd", true).is_devin());
         assert!(flavor("", "/bin/COPILOT.cmd", true).is_copilot());
         assert!(!flavor("github-copilot-cli", "other", true).is_copilot());
+    }
+    #[test]
+    fn only_devin_gets_the_models_to_go_on_with() {
+        let models: Vec<String> = ["a", "b\n", " c ", "d,e"].map(str::to_owned).into();
+        let fallback = |agent: &str, command: LaunchCommand| {
+            let flavor = RegistryAgentFlavor::new(agent, command, false)
+                .with_refusal_fallback_models(&models);
+            let spec = SessionSpec::new(
+                "thread".into(),
+                goat2_contracts::EngineConfig {
+                    additional_workspace_roots: None,
+                    interaction_mode: None,
+                    provider_instance_id: "agent".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "agent".into(),
+                        model: "default".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: "/".into(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: "http://127.0.0.1:9/mcp".into(),
+                    bearer_token: "test".into(),
+                },
+            );
+            let env = flavor.launch(&spec).unwrap().env;
+            let mut values = env
+                .into_iter()
+                .filter(|(name, _)| name == DEVIN_REFUSAL_FALLBACK);
+            let value = values.next().map(|(_, value)| value);
+            assert_eq!(values.next(), None);
+            value
+        };
+        let command = || LaunchCommand::new("devin", [] as [&str; 0]);
+        assert_eq!(fallback("devin", command()).as_deref(), Some("a,b,c"));
+        assert_eq!(fallback("some-agent", command()), None);
+        let own = command().env(DEVIN_REFUSAL_FALLBACK, "mine");
+        assert_eq!(fallback("devin", own).as_deref(), Some("mine"));
     }
     #[test]
     fn platforms_and_fallback() {

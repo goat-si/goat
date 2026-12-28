@@ -7,10 +7,14 @@ use crate::clock::{Cancel, SharedClock, timeout};
 use crate::conn::{BoxConn, Conn, Inbox, Link, LinkError, close_code};
 use crate::limits::{
     CLOSED_WITH_WAIT, DIAL_RACE_TIMEOUT, PING_INTERVAL, RELAY_READ_LIMIT, SILENCE_FACTOR,
+    STANDBY_PRIMARY_FAILOVER_TIMEOUT,
 };
+use crate::pathrace::standby::{PrimaryWatch, StandbyTurn};
+use crate::pathrace::standby_backoff::StandbyDial;
 use crate::tunnels::{TunnelOpen, Tunnels};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::relay_roles::RelayRoles;
 use goat2_pen_proto::wire::{CHANNEL_CONTROL, CHANNEL_PARAM, websocket_url};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -494,6 +498,11 @@ pub struct Racer {
     pub settled: Option<Settled>,
     /// Sees each stage; when `None` the options' trace does.
     pub trace: Option<Trace>,
+    /// Which relays are standby.
+    pub roles: Arc<RelayRoles>,
+    /// This dial's handle into the peer's standby backoff. The caller tells it when the peer's handshake finished: a pong
+    /// is the relay's word only.
+    pub standby: Option<Arc<StandbyDial>>,
 }
 
 /// A race that lost to another relay (Go `errLost`).
@@ -537,8 +546,117 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// What the relays of one race share.
+struct Attempt {
+    env: NetEnv,
+    node_id: String,
+    opts: DialOptions,
+    race: Cancel,
+    decided: Cancel,
+    tracer: Arc<Tracer>,
+    primaries: PrimaryWatch,
+    standby: Option<Arc<StandbyDial>>,
+}
+
+impl Attempt {
+    /// A standby relay: dialed at its turn, and a 4404 there starts the peer's standby backoff.
+    async fn standby(&self, u: String) -> RaceResult {
+        let turn = self
+            .primaries
+            .standby_turn(
+                &self.env.clock,
+                STANDBY_PRIMARY_FAILOVER_TIMEOUT,
+                [&self.decided, &self.race],
+                self.standby.as_deref(),
+            )
+            .await;
+        let undialed = |err| RaceResult {
+            conn: Claim(None),
+            url: u.clone(),
+            err: Some(err),
+        };
+        match turn {
+            StandbyTurn::Over => return undialed(LinkError::Failed(ERR_LOST.into())),
+            StandbyTurn::CoolingDown => {
+                self.tracer.emit("standby-cooldown", &u);
+                return undialed(LinkError::closed(close_code::OFFLINE));
+            }
+            StandbyTurn::Dial => self.tracer.emit("standby", &u),
+        }
+        let res = self.run(u).await;
+        if let Some(s) = &self.standby
+            && res
+                .err
+                .as_ref()
+                .is_some_and(|e| e.code() == close_code::OFFLINE)
+        {
+            s.offline();
+        }
+        res
+    }
+
+    /// Dials `u` and waits for its pong. The race pings each socket itself, so it dials sockets of its own (never a
+    /// tunnel session); the watchdog starts only on the winner.
+    async fn run(&self, u: String) -> RaceResult {
+        let (race, tracer) = (&self.race, &self.tracer);
+        let dialed = tokio::select! {
+            r = dial_socket(&self.env, &u, &self.node_id, &self.opts, Target::Relay, false) => r,
+            () = race.cancelled() => Err(DialError::Io("dial cancelled".into())),
+        };
+        let c = match dialed {
+            Ok(c) => c,
+            Err(e) => {
+                tracer.emit(
+                    if race.is_cancelled() {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    },
+                    &u,
+                );
+                return RaceResult {
+                    conn: Claim(None),
+                    url: u,
+                    err: Some(e.into()),
+                };
+            }
+        };
+        tracer.emit("ws", &u);
+        let pinged = tokio::select! {
+            r = c.ping() => r,
+            () = race.cancelled() => Err(()),
+        };
+        if pinged.is_err() {
+            // A relay with no uplink for the node may close 4404 before the ping goes out.
+            let err = c.closed_with().await;
+            tracer.emit(&closed_event(&err), &u);
+            return RaceResult {
+                conn: Claim(Some(c)),
+                url: u,
+                err: Some(err),
+            };
+        }
+        tokio::select! {
+            () = c.pong().cancelled() => {
+                tracer.emit("pong", &u);
+                RaceResult { conn: Claim(Some(c)), url: u, err: None }
+            }
+            () = c.done().cancelled() => {
+                let err = match c.terminal() {
+                    Some(e @ LinkError::Closed(_)) => e,
+                    _ => LinkError::closed(close_code::ABNORMAL),
+                };
+                tracer.emit(&closed_event(&err), &u);
+                RaceResult { conn: Claim(None), url: u, err: Some(err) }
+            }
+            () = self.decided.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed(ERR_LOST.into())) },
+            () = race.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed("race timed out".into())) },
+        }
+    }
+}
+
 impl Racer {
-    /// Opens one client socket per relay in parallel, sends ping on each and keeps the first that answers pong; every
+    /// Opens one client socket per primary relay in parallel (standby relays once those failed or stayed silent), sends ping on each and keeps the first that answers pong; every
     /// other socket that connects is closed with 1000 before any other byte. A relay where the node is offline closes
     /// 4404 before any pong, so it never wins. Losers finish their dial within the race's bound (Go `Racer.Dial`).
     pub async fn dial(
@@ -580,78 +698,30 @@ impl Racer {
             tunnels: None,
             trace: None,
         };
+        let attempt = Arc::new(Attempt {
+            env: env.clone(),
+            node_id: node_id.to_owned(),
+            opts: socket_opts,
+            race: race.clone(),
+            decided: decided.clone(),
+            tracer: tracer.clone(),
+            primaries: PrimaryWatch::new(
+                relays.iter().filter(|u| !self.roles.is_standby(u)).count(),
+            ),
+            standby: self.standby.clone(),
+        });
         for u in relays {
-            let (env, u, node_id, tx, race, decided, tracer, socket_opts) = (
-                env.clone(),
-                u.clone(),
-                node_id.to_owned(),
-                tx.clone(),
-                race.clone(),
-                decided.clone(),
-                tracer.clone(),
-                socket_opts.clone(),
-            );
+            let (attempt, u, tx) = (attempt.clone(), u.clone(), tx.clone());
+            let is_standby = self.roles.is_standby(&u);
             tokio::spawn(async move {
-                // The race pings each socket itself, so it dials sockets of its own (never a tunnel session); the
-                // watchdog starts only on the winner.
-                let dialed = tokio::select! {
-                    r = dial_socket(&env, &u, &node_id, &socket_opts, Target::Relay, false) => r,
-                    () = race.cancelled() => Err(DialError::Io("dial cancelled".into())),
-                };
-                let c = match dialed {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracer.emit(
-                            if race.is_cancelled() {
-                                "cancelled"
-                            } else {
-                                "failed"
-                            },
-                            &u,
-                        );
-                        let _ = tx
-                            .send(RaceResult {
-                                conn: Claim(None),
-                                url: u,
-                                err: Some(e.into()),
-                            })
-                            .await;
-                        return;
+                let res = if is_standby {
+                    attempt.standby(u).await
+                } else {
+                    let res = attempt.run(u).await;
+                    if let Some(e) = &res.err {
+                        attempt.primaries.failed(e.code());
                     }
-                };
-                tracer.emit("ws", &u);
-                let pinged = tokio::select! {
-                    r = c.ping() => r,
-                    () = race.cancelled() => Err(()),
-                };
-                if pinged.is_err() {
-                    // A relay with no uplink for the node may close 4404 before the ping goes out.
-                    let err = c.closed_with().await;
-                    tracer.emit(&closed_event(&err), &u);
-                    let _ = tx
-                        .send(RaceResult {
-                            conn: Claim(Some(c)),
-                            url: u,
-                            err: Some(err),
-                        })
-                        .await;
-                    return;
-                }
-                let res = tokio::select! {
-                    () = c.pong().cancelled() => {
-                        tracer.emit("pong", &u);
-                        RaceResult { conn: Claim(Some(c)), url: u, err: None }
-                    }
-                    () = c.done().cancelled() => {
-                        let err = match c.terminal() {
-                            Some(e @ LinkError::Closed(_)) => e,
-                            _ => LinkError::closed(close_code::ABNORMAL),
-                        };
-                        tracer.emit(&closed_event(&err), &u);
-                        RaceResult { conn: Claim(None), url: u, err: Some(err) }
-                    }
-                    () = decided.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed(ERR_LOST.into())) },
-                    () = race.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed("race timed out".into())) },
+                    res
                 };
                 let _ = tx.send(res).await;
             });

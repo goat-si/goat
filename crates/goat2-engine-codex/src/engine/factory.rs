@@ -571,6 +571,7 @@ pub(crate) fn base_launch(
     if let Some(layout) = layout {
         layout.push_env(&mut launch.env_set);
     }
+    launch.state_dirs = crate::log_files::state_dirs(options, layout, &launch.env_set);
     launch
 }
 

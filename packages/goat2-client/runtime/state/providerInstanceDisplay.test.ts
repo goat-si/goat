@@ -14,6 +14,14 @@ import {
 const codex = ProviderDriverKind.make("codex");
 const acpRegistry = ProviderDriverKind.make("acpRegistry");
 
+it("uses the typed name, then the automatic name, then the slot", () => {
+  const entry = { instanceId: ProviderInstanceId.make("codex-2"), driver: codex };
+  expect(resolveProviderInstanceDisplayName(entry)).toBe("Codex 2");
+  expect(resolveProviderInstanceDisplayName({ ...entry, accountName: "a•••@example.com" })).toBe("a•••@example.com");
+  expect(resolveProviderInstanceDisplayName({ ...entry, displayName: "Work", accountName: "a•••@example.com" })).toBe("Work");
+  expect(resolveProviderInstanceDisplayName({ ...entry, displayName: "Codex" })).toBe("Codex 2");
+});
+
 describe("providerInstanceInitials", () => {
   it("treats punctuation and camel-case humps as word breaks but keeps apostrophes between letters", () => {
     expect(providerInstanceInitials("Codex (hub)")).toBe("CH");

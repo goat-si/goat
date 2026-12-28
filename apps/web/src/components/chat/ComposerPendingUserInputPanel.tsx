@@ -1,5 +1,5 @@
 import { type RuntimeRequestId, type ScopedThreadRef } from "@goat2/contracts";
-import { markdownProseDirection, textDirection } from "~/textDirection";
+import { markdownProseDirection, textDirection } from "@goat2/client/text-direction";
 import { memo, use, useEffect, useId, useRef, useState } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";

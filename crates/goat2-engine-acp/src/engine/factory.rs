@@ -34,6 +34,8 @@ impl AcpEngineFactory {
             turn_fork_advertised: Arc::default(),
             fork_points: Arc::default(),
             idle_reclaimed: Arc::default(),
+            held_requests: Arc::default(),
+            desktop_control: None,
             strict_mcp_only_tools: None,
         }
     }
@@ -74,6 +76,23 @@ impl AcpEngineFactory {
     /// Use this hold instead of [BACKGROUND_COMMAND_HOLD] (tests).
     pub fn with_background_command_hold(mut self, hold: Duration) -> Self {
         self.background_command_hold = hold;
+        self
+    }
+
+    /// Keep a journal of each session's open requests in `dir`, so a request the agent repeats after a
+    /// host restart keeps its key. Clones of this factory share it.
+    pub fn with_request_journals(self, dir: PathBuf) -> Self {
+        self.held_requests.keep_journals_in(dir);
+        self
+    }
+
+    /// Ask `probe` whether GOAT controls this desktop before the agent's own computer use is approved
+    /// ([AcpFlavor::computer_use_arbitration]).
+    pub fn with_desktop_control_probe(
+        mut self,
+        probe: crate::computer_use::DesktopControlProbe,
+    ) -> Self {
+        self.desktop_control = Some(probe);
         self
     }
 

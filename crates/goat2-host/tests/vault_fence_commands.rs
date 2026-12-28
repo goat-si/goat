@@ -335,7 +335,7 @@ impl Env for Only {
 #[test]
 #[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
 fn planted_programs_do_not_run_without_the_fence() {
-    const PLANTED: [&str; 5] = ["ps", "lsof", "pnpm", "hc", "goat2-pen"];
+    const PLANTED: [&str; 5] = ["ps", "lsof", "pnpm", "hc", "goat2-pen-rust"];
     let name = "planted_programs_do_not_run_without_the_fence";
     let Some(host) = Host::here() else {
         for mode in ["plain", "fenced"] {
@@ -389,9 +389,6 @@ fn planted_programs_do_not_run_without_the_fence() {
     let beside = hc_program(&Only(None), Some(&host.install().join("goat2-host")));
     assert_eq!(beside, Some(host.install().join("hc")));
 
-    let pen = goat2_host_mesh::pen_links::pen_binary_for(
-        goat2_mesh::pen::PenChannel::Release,
-        &goat2_mesh::pen::ImplSelection::GO,
-    );
-    assert_eq!(pen, is_plain.then(|| planted("goat2-pen")));
+    let pen = goat2_host_mesh::pen_links::pen_binary(goat2_mesh::pen::PenChannel::Release);
+    assert_eq!(pen, is_plain.then(|| planted("goat2-pen-rust")));
 }

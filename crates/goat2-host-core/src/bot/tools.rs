@@ -42,8 +42,7 @@ pub fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     let dst = host
         .inner
         .providers
-        .instance(id)
-        .and_then(|i| i.display_name.clone())
+        .shown_name(id)
         .unwrap_or_else(|| id.to_owned());
     Some(format!(
         "{}'s tool limits can't be applied on {dst}.",

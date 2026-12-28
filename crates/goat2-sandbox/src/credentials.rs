@@ -122,6 +122,12 @@ pub const UNIX_CREDENTIAL_FILES: &[&str] = &[
     ".npmrc",
     ".pypirc",
     ".vault-token",
+    ".enpassdb",
+    ".keychain-db",
+    ".macaroon",
+    ".psafe3",
+    "1password-credentials",
+    ".sops.yaml",
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".codex/auth.json",
@@ -301,6 +307,12 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".npmrc",
     ".pypirc",
     ".vault-token",
+    ".enpassdb",
+    ".keychain-db",
+    ".macaroon",
+    ".psafe3",
+    "1password-credentials",
+    ".sops.yaml",
     ".cargo\\credentials",
     ".cargo\\credentials.toml",
     ".codex\\auth.json",
@@ -397,6 +409,99 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".goat2-release\\statev2.sqlite-wal",
     ".goat2-release\\statev2.sqlite-shm",
 ];
+
+pub const SENSITIVE_CREDENTIAL_FILE_PATTERNS: &[&str] = &[".macaroon", ".psafe3", ".enpassdb"];
+pub const SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS: &[&str] =
+    &["-firebase-adminsdk-", "-recovery-codes"];
+
+pub fn is_sensitive_credential_file_name(name: &str) -> bool {
+    let normalized = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    UNIX_CREDENTIAL_FILES
+        .iter()
+        .chain(WINDOWS_CREDENTIAL_FILES)
+        .any(|known| {
+            let known = known.replace('\\', "/");
+            normalized == known || (known.starts_with('.') && normalized.ends_with(&known))
+        })
+        || SENSITIVE_CREDENTIAL_FILE_PATTERNS
+            .iter()
+            .any(|pattern| normalized.ends_with(pattern))
+        || SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS
+            .iter()
+            .any(|pattern| normalized.contains(pattern))
+}
+
+fn add_dynamic_home_file_targets(home: &Path, targets: &mut Vec<CredentialMaskTarget>) {
+    let mut pending = vec![(home.to_path_buf(), true)];
+    while let Some((directory, is_home)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            if !is_home {
+                targets.push(CredentialMaskTarget {
+                    path: directory,
+                    kind: CredentialMaskKind::Directory,
+                });
+            }
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                targets.push(CredentialMaskTarget {
+                    path: directory.clone(),
+                    kind: CredentialMaskKind::Directory,
+                });
+                continue;
+            };
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                targets.push(CredentialMaskTarget {
+                    path,
+                    kind: CredentialMaskKind::File,
+                });
+                continue;
+            };
+            let sensitive = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_sensitive_credential_file_name);
+            if sensitive && (kind.is_file() || kind.is_symlink()) {
+                targets.push(CredentialMaskTarget {
+                    path,
+                    kind: CredentialMaskKind::File,
+                });
+            } else if kind.is_symlink() {
+                // Follow only the standard user-content roots when they are redirected. Other
+                // linked directories are left available to builds and are never traversed.
+                if is_home
+                    && std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            matches!(
+                                name,
+                                "Documents" | "Downloads" | "Desktop" | "Library" | "AppData"
+                            )
+                        })
+                {
+                    pending.push((path, false));
+                }
+            } else if kind.is_dir()
+                && (!is_home
+                    || path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            matches!(
+                                name,
+                                "Documents" | "Downloads" | "Desktop" | "Library" | "AppData"
+                            )
+                        }))
+            {
+                pending.push((path, false));
+            }
+        }
+    }
+}
 
 /// Sensitive subdirectories relative to any GOAT data folder root (default `.goat2*` or custom
 /// `GOAT2_DATA_DIR` / `GOAT2_HOME`). Managed `worktrees/` is intentionally excluded.
@@ -579,6 +684,7 @@ pub fn unix_credential_targets_for_home_os(
             kind: CredentialMaskKind::File,
         });
     }
+    add_dynamic_home_file_targets(home, &mut targets);
     let default_roots = [join(".goat2"), join(".goat2-dev"), join(".goat2-release")];
     for custom_root in configured_custom_goat_data_dirs(false) {
         if !default_roots.contains(&custom_root) {
@@ -604,6 +710,7 @@ pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialM
             kind: CredentialMaskKind::File,
         });
     }
+    add_dynamic_home_file_targets(profile, &mut targets);
     let default_roots = [
         profile.join(".goat2"),
         profile.join(".goat2-dev"),
@@ -722,6 +829,22 @@ mod tests {
                 .iter()
                 .any(|t| t.path == Path::new("/Users/alice/.cargo"))
         );
+    }
+
+    #[test]
+    fn expanded_credential_file_patterns_are_sensitive() {
+        for name in [
+            ".enpassdb",
+            "login.keychain-db",
+            "service.macaroon",
+            "vault.psafe3",
+            "1password-credentials",
+            "firebase-adminsdk-prod-firebase-adminsdk-abc.json",
+            "account-recovery-codes.txt",
+            ".sops.yaml",
+        ] {
+            assert!(is_sensitive_credential_file_name(name), "{name}");
+        }
     }
 
     #[test]

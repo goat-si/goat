@@ -2,6 +2,9 @@ use sha2::{Digest, Sha256};
 
 pub const UNTRUSTED_NONCE_DOMAIN: &[u8] = b"goat2-untrusted-tool-output-v1\0";
 pub use goat2_contracts::untrusted::{UNTRUSTED_NONCE_HEX_LEN, unframe_untrusted_tool_output};
+pub use goat2_host_channels::sidecar_bridge::gate::{
+    UNTRUSTED_EXTERNAL_APP_MARKER, frame_untrusted_external_app_payload,
+};
 pub use goat2_host_kit::channel_ssrf::{
     AttachmentUrlError, CHANNEL_ATTACHMENT_FOLLOW_REDIRECTS, CHANNEL_ATTACHMENT_MAX_BYTES,
     CHANNEL_ATTACHMENT_MAX_FILES_PER_MSG, CHANNEL_ATTACHMENT_MAX_REDIRECTS,

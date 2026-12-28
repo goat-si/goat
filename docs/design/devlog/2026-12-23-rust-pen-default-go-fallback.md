@@ -152,17 +152,18 @@ NOT RUN: any build or test on macOS or Windows, and the packaged desktop app.
 
 ## Phase 4c checklist
 
-Boxes marked "Part 1" are closed by [Phase 4c Part 1](./2026-12-26-pen-go-retirement-4c-part1.md).
+Boxes marked "Part 1" are closed by [Phase 4c Part 1](./2026-12-26-pen-go-retirement-4c-part1.md), those marked "Part 3" by
+[Part 3](./2026-12-27-pen-go-retirement-4c-part3.md). The two open boxes need the owner.
 
 Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 
 - [ ] Two releases on the Rust default without use of the opt-out or a fallback, and the owner's sign-off.
 - [ ] Release and dev relays run `goat2-pen-relay` for two releases (`relay serve` is ported, the live relay is unchanged).
 - [x] Port `relay check` (`crates/goat2-pen-cli/src/verbs/relay/check.rs`). Part 1.
-- [ ] Port `ls --watch --until-revoked` (`crates/goat2-pen-cli/src/verbs/ls.rs:40` exits 2). Found in Part 1.
+- [x] Port `ls --watch --until-revoked` (`crates/goat2-pen-cli/src/verbs/ls.rs:40` exits 2). Found in Part 1. Part 3.
 - [x] Start the daemon from `join` and `login` in `goat2-pen-rust`. Part 1.
 - [x] Remove the `GOAT_PEN_IMPL=rust` condition for installing a service (`os_service/mod.rs` `up_guard`). Part 1.
-- [ ] Ship Rust as `goat2-pen`, or keep `goat2-pen` as a link to it, so installed commands and scripts keep working.
+- [x] Ship Rust as `goat2-pen`, or keep `goat2-pen` as a link to it, so installed commands and scripts keep working. Part 3 (a copy).
 - [x] Replace a Go daemon without a service on Windows (open gap 1). Part 1, not yet run on Windows.
 - [x] Move `pen/internal/daemon/dashboard/*` next to `crates/goat2-pen-node/src/dashboard/assets.rs`. Part 1 (Go's copy goes with `pen/`).
 - [x] Move `pen/internal/relays/{release,dev}.txt`, read by `goat2-pen-proto/src/pen/wire.rs:665` and `goat2-host-mesh/src/phones.rs:392`. Part 1
@@ -170,13 +171,14 @@ Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 - [x] Drop the template comparison with `pen/install/` in `os_service/tests.rs:23`. Part 1.
 - [x] Replace the `pathrace.go` source check and the issuer isolation test in `crates/goat2-host/tests/seam_contracts.rs`. Part 1 (the second
       is now `crates/goat2-pen-cli/tests/relay_entitlement_room.rs`).
-- [ ] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
-- [ ] Freeze `pen/protocol/`, `pen/conformance-vectors/*.json` and their state fixtures. They stay.
-- [ ] Move the `Pen (Go)` check out of the release gates first (`goat2-release.yml:314,319`, `scripts/goat2-release.ts:22`,
-      `scripts/release/promotion-verify.ts:35`), then delete the `pen` and `pr-pen` jobs and the `setup-go` steps.
-- [ ] Remove `build-pen.sh` from `goat2-release.yml` (612, 1317), `goat2-windows-release.yml` (665), `build-dev-app.sh` and
-      `build-goat2-server-archive.sh`, and `goat2-pen` from the archive and signing lists.
-- [ ] Remove the switch, the fallback, `penImpl`, `GOAT_PEN_IMPL` and the Go half of the supervisor. Keep reading `penImpl` from old files.
+- [x] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
+      (`2026-12-26-pen-go-retirement-4c-part2-tests.md`.)
+- [x] Freeze `pen/protocol/`, `pen/conformance-vectors/*.json` and their state fixtures. They stay. Part 3.
+- [x] Move the `Pen (Go)` check out of the release gates first (`goat2-release.yml:314,319`, `scripts/goat2-release.ts:22`,
+      `scripts/release/promotion-verify.ts:35`), then delete the `pen` and `pr-pen` jobs and the `setup-go` steps. Part 3.
+- [x] Remove `build-pen.sh` from `goat2-release.yml` (612, 1317), `goat2-windows-release.yml` (665), `build-dev-app.sh` and
+      `build-goat2-server-archive.sh`, and `goat2-pen` from the archive and signing lists. Part 3. `goat2-pen` stays in the lists as a copy of `goat2-pen-rust`, because older updaters require it.
+- [x] Remove the switch, the fallback, `penImpl`, `GOAT_PEN_IMPL` and the Go half of the supervisor. Keep reading `penImpl` from old files. Part 3.
 
 Done since the plan was written: accounts, clients and dashboard lanes, `relay serve`, the service lifecycle, packaging in every bundle, the Settings
 switch and the mobile test's Rust mode.

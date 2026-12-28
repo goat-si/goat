@@ -24,6 +24,7 @@ import {
   type ReleaseGatePorts,
 } from "./goat2-release.ts";
 import type { VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
+import { createLivePromotionPorts } from "./release/promotion-ladder.ts";
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
@@ -762,7 +763,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Web & Desktop, Web browser\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;
@@ -841,7 +842,7 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
   const gate = jobs.get("PR Fast Gate");
   NodeAssert.ok(gate, "ci.yml has no job named PR Fast Gate");
   const gateNeeds = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(",").map((id) => id.trim()) ?? [];
-  const fastPrJobIds = ["hygiene", "changes", "fast-typescript", "fast-rust", "fast-windows", "ci-pr-gate"] as const;
+  const fastPrJobIds = ["hygiene", "changes", "fast-typescript", "fast-rust", "fast-rust-more", "fast-rust-golden", "fast-windows", "fast-windows-more", "ci-pr-gate"] as const;
   for (const id of fastPrJobIds) {
     if (id !== "ci-pr-gate") {
       NodeAssert.ok(gateNeeds.includes(id), `PR Fast Gate must wait on ${id}`);
@@ -928,3 +929,41 @@ NodeTest.test("live runLocalGate passes a gate that prints more than 1 MiB", asy
   });
   NodeAssert.deepEqual(result, { ok: true });
 });
+
+NodeTest.test("a legacy hold blocks a Stable cut even when the canonical flag is off", async () => {
+  const held = makePassingPorts({
+    getRepoVariable: async (name) => name === "GOAT_STABLE_HOLD" ? "yes" : "off",
+  });
+  await NodeAssert.rejects(() => planReleaseCut(makeInput({ channel: "stable" }), held.ports), /GOAT_STABLE_HOLD/);
+});
+
+for (const path of ["cut", "promotion"] as const) {
+  NodeTest.test(`local Stable ${path} requires a complete variable list before treating a hold as absent`, {
+    skip: process.platform === "win32" && "POSIX gh shim",
+  }, async (t) => {
+    const actions = process.env.GITHUB_ACTIONS;
+    delete process.env.GITHUB_ACTIONS;
+    t.after(() => {
+      if (actions !== undefined) process.env.GITHUB_ACTIONS = actions;
+    });
+    await withShimDirOnPath(async (dir) => {
+      const options = { repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir };
+      const ports = path === "cut" ? createLiveReleaseGatePorts(options) : createLivePromotionPorts(options);
+      const reply = (script: string) => NodeFS.writeFileSync(NodePath.join(dir, "gh"), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
+      reply('echo "HTTP 404 Not Found" >&2; exit 1');
+      for (const name of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+        await NodeAssert.rejects(ports.getRepoVariable(name), /404/);
+      }
+      reply(`echo '{"total_count":1,"variables":[]}'`);
+      await NodeAssert.rejects(ports.getRepoVariable("GOAT_STABLE_HOLD"), /incomplete/i);
+      reply(`echo '{"total_count":0,"variables":[]}'`);
+      NodeAssert.equal(await ports.getRepoVariable("GOAT_STABLE_HOLD"), null);
+      reply(`case "$2" in
+        "repos/goat-si/goat/actions/variables?per_page=100&page=1") echo '{"total_count":2,"variables":[{"name":"GOAT2_STABLE_HOLD","value":"off"}]}' ;;
+        "repos/goat-si/goat/actions/variables?per_page=100&page=2") echo '{"total_count":2,"variables":[{"name":"GOAT_STABLE_HOLD","value":"yes"}]}' ;;
+        *) exit 1 ;;
+      esac`);
+      NodeAssert.equal(await ports.getRepoVariable("GOAT_STABLE_HOLD"), "yes");
+    });
+  });
+}

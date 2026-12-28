@@ -6,7 +6,7 @@
  * before creating or pushing any `goat2-v*` or `goat2-dryrun-v*` release tag.
  */
 import * as NodeProcess from "node:process";
-import { isStableHoldActive } from "./release/promotion-ladder.ts";
+import { repositoryHold } from "./release/stable-hold.ts";
 import { createLiveReleaseGatePorts } from "./release/goat2-release-live.ts";
 export { createLiveReleaseGatePorts } from "./release/goat2-release-live.ts";
 import { type VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
@@ -21,7 +21,6 @@ export const DEFAULT_BASE_VERSION = "0.1.0";
 export const REQUIRED_CI_JOBS = [
   "Rust",
   "Cross-platform",
-  "Pen (Go)",
   "Web & Desktop",
   "Web browser",
   "Repo Hygiene",
@@ -488,14 +487,10 @@ export async function validateReleaseGates(
 
   // Gate (d): stable promotion checks.
   if (input.channel === "stable") {
-    const hold = await ports.getRepoVariable("GOAT2_STABLE_HOLD");
-    if (isStableHoldActive(hold)) {
-      const normalized = hold?.trim().toLowerCase() ?? "";
-      throw new ReleaseGateError(
-        normalized === "true"
-          ? "Stable release blocked: repository variable GOAT2_STABLE_HOLD is 'true'."
-          : `Stable release blocked: repository variable GOAT2_STABLE_HOLD is active (${JSON.stringify(hold)}).`,
-      );
+    const hold = await repositoryHold(ports);
+    if (hold) {
+      const status = hold.value?.trim().toLowerCase() === "true" ? "'true'" : "active";
+      throw new ReleaseGateError(`Stable release blocked: repository variable ${hold.name} is ${status}.`);
     }
 
     const blockers = await ports.countOpenReleaseBlockers();

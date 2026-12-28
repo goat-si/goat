@@ -554,7 +554,6 @@ class LiveGoatCoreClient private constructor(
     override suspend fun hostMemoryAvailable(environmentId: String) = surfaces.cloudAndNewTask.hostMemoryAvailable(environmentId)
     override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) = surfaces.cloudAndNewTask.loadScopedUsageLedger(target, refresh)
     override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) = surfaces.cloudAndNewTask.consumeUsageResetCredit(environmentId, accountId, creditId)
-    override suspend fun enableCursorKeychainUsage(environmentId: String) = surfaces.cloudAndNewTask.enableCursorKeychainUsage(environmentId)
     override suspend fun loadFleetUsageSnapshot() = surfaces.cloudAndNewTask.loadFleetUsageSnapshot()
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = surfaces.cloudAndNewTask.forkThreadFromMessage(threadId, messageId)
 

@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// Refuses the id of a new instance that one of `instances` has, in any letter case.
+pub(super) fn refuse_taken(
+    instances: &[ProviderInstance],
+    instance_id: &str,
+) -> Result<(), ProviderRefusal> {
+    let taken = |i: &ProviderInstance| i.instance_id.eq_ignore_ascii_case(instance_id);
+    match instances.iter().find(|i| taken(i)) {
+        Some(other) => Err(ProviderRefusal::Exists(format!(
+            "There is already an account with the id {}.",
+            other.instance_id
+        ))),
+        None => Ok(()),
+    }
+}
+
 impl Providers {
     /// Add or change an instance (v1 settings `providerInstances` upsert), save, publish.
     /// `config` and `environment` are patches over what the instance has (v1
@@ -13,9 +28,22 @@ impl Providers {
     pub fn set_instance(
         &self,
         host: &dyn ProvidersHost,
+        next: ProviderInstance,
+        config: &goat2_contracts::ProviderConfigPatch,
+        environment: &[goat2_contracts::ProviderEnvironmentPatch],
+    ) -> Result<Option<String>, ProviderRefusal> {
+        self.write_instance(host, next, config, environment, false)
+    }
+
+    /// [Self::set_instance], or with `create_only` the same for a new instance only: a taken id is refused under the
+    /// writer lock, so of two adds that picked the same id one is made and the other is told.
+    pub(super) fn write_instance(
+        &self,
+        host: &dyn ProvidersHost,
         mut next: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
+        create_only: bool,
     ) -> Result<Option<String>, ProviderRefusal> {
         // The id names the instance's home folder: v1's slug rule, checked before any path.
         if !valid_instance_id(&next.instance_id) {
@@ -57,6 +85,9 @@ impl Providers {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if create_only {
+                refuse_taken(&state.instances, &next.instance_id)?;
+            }
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
             // case would share one home (and its credentials).
             if let Some(other) = state.instances.iter().find(|i| {

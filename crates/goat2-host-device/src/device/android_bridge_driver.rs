@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use goat2_phone::{
-    ActionEffect, BoundingBox, DeviceCapabilities, DeviceDescriptor, DriverCommand, ElementRef,
-    FillSecretMode, LiveInputEvent, LockStateReport, Observation, ObservedElement, Orientation,
-    PhoneDriver, PhoneError, Platform, SecretValue, SnapshotId,
+    ActionEffect, BoundingBox, DeviceCapabilities, DeviceDescriptor, DisconnectCause,
+    DriverCommand, ElementRef, FillSecretMode, LiveInputEvent, LockStateReport, Observation,
+    ObservedElement, Orientation, PhoneDriver, PhoneError, Platform, SecretValue, SnapshotId,
 };
 
 use super::android_bridge_client::BridgeError;
@@ -25,8 +25,56 @@ const LONG_PRESS: Duration = Duration::from_millis(450);
 struct HeldTouch {
     contact_id: u8,
     epoch: u64,
+    /// How often the phone was paused when the finger went down.
+    pauses: u64,
     from: (f64, f64),
     since: Instant,
+    /// When the finger first left its place.
+    moved_at: Option<Instant>,
+}
+
+/// What a finger did between down and up.
+#[derive(Debug, PartialEq)]
+enum Gesture {
+    Tap,
+    /// Also a long press, which is a swipe that stays in place.
+    Swipe {
+        to: (f64, f64),
+        hold: Duration,
+        duration: Duration,
+    },
+}
+
+impl HeldTouch {
+    fn gesture(&self, to: (f64, f64), now: Instant) -> Gesture {
+        let time = now.duration_since(self.since);
+        if distance(self.from, to) < TAP_SLOP_PX {
+            return if time < LONG_PRESS {
+                Gesture::Tap
+            } else {
+                Gesture::Swipe {
+                    to: self.from,
+                    hold: Duration::ZERO,
+                    duration: time,
+                }
+            };
+        }
+        // A finger that rested long enough first drags what it picked up. A shorter rest is part of the swipe.
+        let hold = self
+            .moved_at
+            .map(|at| at.duration_since(self.since))
+            .filter(|rest| *rest >= LONG_PRESS)
+            .unwrap_or_default();
+        Gesture::Swipe {
+            to,
+            hold,
+            duration: time - hold,
+        }
+    }
+}
+
+fn distance(from: (f64, f64), to: (f64, f64)) -> f64 {
+    (to.0 - from.0).abs().max((to.1 - from.1).abs())
 }
 
 pub struct AndroidBridgeDriver {
@@ -43,6 +91,8 @@ fn engine_code(code: &str) -> &str {
         "password_field_protected" => "secure_field_requires_fill_secret",
         "element_not_found" => "target_node_not_found",
         "app_not_found" => "launch_rejected",
+        // The phone's own limit for reading a screen. The engine's word for running out of time is about its caller.
+        "deadline_exceeded" => "ax_timeout",
         other => other,
     }
 }
@@ -58,11 +108,19 @@ fn outcome(result: Result<(), BridgeError>) -> Result<ActionEffect, PhoneError> 
 }
 
 fn refusal(err: &BridgeError) -> PhoneError {
+    if let Some(cause) = err.cause {
+        return PhoneError::Disconnected { cause };
+    }
     match err.code.as_str() {
-        "paused" | "revoked" | "control_lost" => {
+        "paused" | "control_lost" => {
             PhoneError::ControlLocked(format!("the phone's control ended ({})", err.code))
         }
-        "disconnected" => PhoneError::DeviceNotFound("the companion phone is away".to_owned()),
+        "disconnected" => PhoneError::Disconnected {
+            cause: DisconnectCause::LinkDropped,
+        },
+        "revoked" => PhoneError::Disconnected {
+            cause: DisconnectCause::RevokedOnPhone,
+        },
         "busy" | "timeout" => PhoneError::Busy {
             code: "device_busy".to_owned(),
             reason: "the companion phone did not answer in time".to_owned(),
@@ -153,19 +211,21 @@ impl AndroidBridgeDriver {
     }
 
     async fn lift(&self, held: HeldTouch, to: (f64, f64)) -> Result<ActionEffect, PhoneError> {
-        let moved = (to.0 - held.from.0).abs().max((to.1 - held.from.1).abs());
-        let time = held.since.elapsed();
-        outcome(if moved < TAP_SLOP_PX && time < LONG_PRESS {
-            self.session
-                .tap_point(held.from.0, held.from.1, held.epoch)
-                .await
-        } else if moved < TAP_SLOP_PX {
-            // A swipe that stays in place is a long press.
-            self.session
-                .swipe(held.from, held.from, time, held.epoch)
-                .await
-        } else {
-            self.session.swipe(held.from, to, time, held.epoch).await
+        if self.session.pauses() != held.pauses {
+            // The finger went down before a pause. Lifting it now must not play the gesture after the resume.
+            return Ok(ActionEffect::NotSent);
+        }
+        outcome(match held.gesture(to, Instant::now()) {
+            Gesture::Tap => {
+                self.session
+                    .tap_point(held.from.0, held.from.1, held.epoch)
+                    .await
+            }
+            Gesture::Swipe { to, hold, duration } => {
+                self.session
+                    .swipe(held.from, to, hold, duration, held.epoch)
+                    .await
+            }
         })
     }
 }
@@ -232,6 +292,7 @@ impl PhoneDriver for AndroidBridgeDriver {
                     .swipe(
                         (f64::from(start_x), f64::from(start_y)),
                         (f64::from(end_x), f64::from(end_y)),
+                        Duration::ZERO,
                         Duration::from_millis(duration_ms),
                         epoch,
                     )
@@ -304,6 +365,10 @@ impl PhoneDriver for AndroidBridgeDriver {
         }
     }
 
+    fn disconnect_cause(&self) -> Option<DisconnectCause> {
+        self.session.cause()
+    }
+
     fn emergency_stopped(&self, _device_id: &str) {
         self.session.raise_pause();
     }
@@ -326,6 +391,7 @@ impl PhoneDriver for AndroidBridgeDriver {
             LiveInputEvent::TouchBegin {
                 contact_id, x, y, ..
             } => {
+                let pauses = self.session.pauses();
                 // Refusals show up here, before the caller believes a finger is down.
                 self.session
                     .check_point(x, y, epoch)
@@ -334,17 +400,23 @@ impl PhoneDriver for AndroidBridgeDriver {
                 *self.held() = Some(HeldTouch {
                     contact_id,
                     epoch,
+                    pauses,
                     from: (x, y),
                     since: Instant::now(),
+                    moved_at: None,
                 });
                 Ok(ActionEffect::Done)
             }
-            LiveInputEvent::TouchMove { contact_id, .. } => {
-                let down = self.held().is_some_and(|h| h.contact_id == contact_id);
-                Ok(if down {
-                    ActionEffect::Done
-                } else {
-                    ActionEffect::NotSent
+            LiveInputEvent::TouchMove { contact_id, x, y } => {
+                let mut held = self.held();
+                Ok(match held.as_mut().filter(|h| h.contact_id == contact_id) {
+                    Some(held) => {
+                        if held.moved_at.is_none() && distance(held.from, (x, y)) >= TAP_SLOP_PX {
+                            held.moved_at = Some(Instant::now());
+                        }
+                        ActionEffect::Done
+                    }
+                    None => ActionEffect::NotSent,
                 })
             }
             LiveInputEvent::TouchEnd { contact_id, x, y } => {
@@ -368,5 +440,39 @@ impl PhoneDriver for AndroidBridgeDriver {
                     .await,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rest_before_a_drag_is_the_hold_and_the_time_after_it_is_the_move() {
+        let since = Instant::now();
+        let at = |ms| since + Duration::from_millis(ms);
+        let held = |moved_at: Option<u64>| HeldTouch {
+            contact_id: 1,
+            epoch: 1,
+            pauses: 0,
+            from: (100.0, 900.0),
+            since,
+            moved_at: moved_at.map(at),
+        };
+        let far = (100.0, 400.0);
+        let swipe = |to, hold, duration| Gesture::Swipe {
+            to,
+            hold: Duration::from_millis(hold),
+            duration: Duration::from_millis(duration),
+        };
+        assert_eq!(held(None).gesture((103.0, 900.0), at(449)), Gesture::Tap);
+        assert_eq!(
+            held(None).gesture((103.0, 900.0), at(700)),
+            swipe((100.0, 900.0), 0, 700)
+        );
+        assert_eq!(held(Some(650)).gesture(far, at(950)), swipe(far, 650, 300));
+        assert_eq!(held(Some(450)).gesture(far, at(950)), swipe(far, 450, 500));
+        assert_eq!(held(Some(449)).gesture(far, at(950)), swipe(far, 0, 950));
+        assert_eq!(held(None).gesture(far, at(200)), swipe(far, 0, 200));
     }
 }

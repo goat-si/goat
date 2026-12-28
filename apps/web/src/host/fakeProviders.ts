@@ -16,7 +16,7 @@ import type {
 
 export type ProviderCommandOutcome =
   | { ok: true; value: ProviderCommandValue }
-  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition" | "unavailable"; reason: string; message: string; retryable: false } };
+  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition" | "unavailable" | "conflict"; reason: string; message: string; retryable: false } };
 
 const model = (slug: string, name: string, isDefault = false): ServerProviderModel =>
   ({ slug, name, isCustom: false, ...(isDefault ? { isDefault: true } : {}), capabilities: null });
@@ -30,13 +30,6 @@ const codexModel = (slug: string, name: string, isDefault = false, ultrafast = f
     { type: "select", id: "serviceTier", label: "Service Tier", currentValue: "default",
       options: [{ id: "default", label: "Standard", isDefault: true }, { id: "fast", label: "Fast" },
         ...(ultrafast ? [{ id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive" }] : [])] }] },
-});
-
-/** A Cursor model with a Fast switch and no reasoning steps (native Cursor catalog maps Cursor's "fast" to
- * fastMode); Cursor reports Fast on as its default, which v1 shows as off until chosen (withImplicitFastModeDefault). */
-const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
-  ...model(slug, name),
-  capabilities: { optionDescriptors: [{ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }] },
 });
 
 /** An ACP agent's model with the session Mode select and an agent boolean config option (goat2-engine-acp probe_models.rs):
@@ -91,8 +84,6 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
       { setup: setup(true, true) }),
     e("opencode", "opencode", probe(at, { installed: true, version: "1.19.4", cli: "present", status: "ready", auth: { status: "authenticated", label: "3 providers" },
       models: [model("openai/gpt-5", "GPT-5 (OpenAI)", true), model("opencode/big-pickle", "Big Pickle")] }), { setup: setup(true, true) }),
-    e("cursor", "cursor", probe(at, { installed: true, version: null, status: "ready", auth: { status: "authenticated", label: "Cursor account", email: "you@example.com" },
-      models: [model("auto", "Auto", true), cursorFastModel("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
     e("muse", "muse", probe(at, { installed: false, cli: "missing", status: "error", message: "Muse is not installed" }), { enabled: false, setup: setup(true, true) }),
     e("pi", "pi", probe(at, { installed: true, version: "0.42.0", cli: "present", status: "ready", auth: { status: "authenticated" },
       models: [model("default", "Pi settings model", true)] }), { setup: setup(false, true) }),
@@ -108,9 +99,9 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
 }
 
 
-/** Board 2LEV-2 (first run): nothing added yet; Codex, Claude and Cursor are on this Mac, the rest is not installed. */
+/** Board 2LEV-2 (first run): nothing added yet; Codex and Claude are on this Mac, the rest is not installed. */
 export function firstRunProviderEntries(at: string): ServerProviderEntry[] {
-  const found = new Set(["codex", "claudeAgent", "cursor"]);
+  const found = new Set(["codex", "claudeAgent"]);
   return demoProviderEntries(at).filter((e) => e.driver !== "acpRegistry" && e.instanceId === e.driver).map((e) => {
     const { displayName: _name, install: _install, ...rest } = e;
     return found.has(e.driver) ? { ...rest, enabled: false }
@@ -120,7 +111,7 @@ export function firstRunProviderEntries(at: string): ServerProviderEntry[] {
 
 /**
  * Issue 4258 (scene "new-machine"): a newly joined machine as its host lists it. Codex is ready; Claude is installed but
- * signed out; the person switched Cursor on though it is not installed and OpenCode off. GOAT switched the other
+ * signed out; the person switched OpenCode off. GOAT switched the other
  * built-ins off because they are not installed there (status "disabled", installed: false, cli: "missing").
  */
 export function newMachineProviderEntries(at: string): ServerProviderEntry[] {
@@ -129,7 +120,6 @@ export function newMachineProviderEntries(at: string): ServerProviderEntry[] {
   return demoProviderEntries(at).filter((e) => e.driver !== "acpRegistry" && e.instanceId === e.driver).map((e) => {
     const { displayName: _name, install: _install, ...rest } = e;
     if (e.driver === "codex" || e.driver === "claudeAgent") return { ...rest, enabled: true };
-    if (e.driver === "cursor") return { ...rest, enabled: true, setup: setup(false, false), probe: missing(rest.probe) };
     if (e.driver === "opencode") return { ...rest, enabled: false, probe: { ...rest.probe, status: "disabled", auth: { status: "unknown" }, models: [], message: "Turned off in settings." } };
     return { ...rest, enabled: false, probe: { ...missing(rest.probe), status: "disabled" } };
   });
@@ -172,7 +162,23 @@ export class FakeProviders {
     cb(this.list());
     return () => { this.listeners.delete(cb); };
   }
-  private list() { return this.entries.map((e) => ({ ...e })); }
+  /** As the host does: a signed-in account of a provider with several is called what its sign-in says it is. */
+  list() {
+    const nameOf = (e: ServerProviderEntry) => {
+      const auth = e.probe.auth;
+      if (e.driver === "acpRegistry" || auth.status !== "authenticated" || this.entries.filter((x) => x.driver === e.driver).length < 2) return undefined;
+      const email = auth.email;
+      const at = email?.indexOf("@") ?? -1;
+      return email && at > 0 ? `${email[0]}•••${email.slice(at)}` : auth.label;
+    };
+    return this.entries.map((e) => {
+      const { accountName: _name, ...rest } = e;
+      const name = nameOf(e);
+      if (!name) return rest;
+      const duplicate = this.entries.some((other) => other.instanceId !== e.instanceId && other.driver === e.driver && nameOf(other) === name);
+      return { ...rest, accountName: duplicate ? `${name} (${e.instanceId})` : name };
+    });
+  }
   private changed() { const l = this.list(); for (const cb of this.listeners) cb(l); }
   private entry(instanceId: string) { return this.entries.find((e) => e.instanceId === instanceId); }
   private replace(next: ServerProviderEntry) {
@@ -350,6 +356,8 @@ export class FakeProviders {
         return { ok: true, value: { acpSessions: { ...page, canLoad: true, canResume: false, canDelete: false } } };
       }
       case "set_provider_instance": {
+        if (f.createOnly && this.entries.some((e) => e.instanceId.toLowerCase() === f.instanceId.toLowerCase()))
+          return { ok: false, error: { code: "conflict", reason: "instance_exists", message: `Provider instance ${f.instanceId} already exists.`, retryable: false } };
         // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
         // refusal of a new id that differs from an existing one only in letter case.
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))

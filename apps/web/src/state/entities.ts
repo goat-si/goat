@@ -2,13 +2,13 @@
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
 // v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
-import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat2/contracts";
+import { type EnvironmentId, OrchestrationProjectShell, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
-import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client/runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell, EnvironmentThreadStructure } from "@goat2/client/runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, draftProjects, listedProjects, readNewThreadDraft, subscribeNewThreadDraft, useListedProjects } from "../newThreadDraft";
 import { InNewThreadHero } from "../inNewThreadHero";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
@@ -63,24 +63,6 @@ export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>
     }
     return existing.length === 0 ? EMPTY_KEYS : existing;
   }, stringArrayEqual);
-}
-
-export interface Goat2ProjectShell {
-  readonly id: ProjectId;
-  readonly environmentId: EnvironmentId;
-  readonly title: string;
-  readonly workspaceRoot: string;
-  /** P3-W (lifted RightPanelTab.tsx: a pull request tab's forge host). GOAT 2 projects carry none yet. */
-  readonly repositoryIdentity?: RepositoryIdentity | null;
-}
-
-export interface Goat2ThreadShell {
-  readonly id: ThreadId;
-  readonly environmentId: EnvironmentId;
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly runtime: { readonly activeRunId: string | null } | null;
-  /** P3-W (lifted RightPanelTab.tsx resolves a pull request tab's link from thread shells). */
-  readonly pullRequests: EnvironmentThreadShell["pullRequests"];
 }
 
 const decodePaletteProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
@@ -544,10 +526,6 @@ export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | n
   if (draft?.machine && draft.machine.nodeId === ref.environmentId) {
     return draftProjects(draft).find((p) => p.id === ref.projectId) ?? null;
   }
-  return null;
-}
-/** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
-export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {
   return null;
 }
 /** Quiet metadata thread projection without streaming text deltas (matches v1 useQuietThreadProjection). */

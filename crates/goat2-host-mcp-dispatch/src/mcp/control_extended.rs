@@ -307,7 +307,6 @@ mod tests {
             direct_mode: Some(goat2_contracts::DirectMode::Off),
             automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
             // Left out of the JSON while rust (its default).
-            pen_impl: goat2_contracts::PenImplChoice::Go,
             memory_dream_authorized_providers: vec!["codex".to_owned()],
             // Left out of the JSON while true (its default).
             enable_computer_screen_capture: false,
@@ -315,6 +314,10 @@ mod tests {
             keep_awake_display: true,
             vault_fence_enabled: true,
             artifact_storage_limit_gib: 20,
+            project_server_idle_minutes: 45,
+            project_server_max_per_project: 2,
+            project_server_max_global: 5,
+            project_server_memory_cap_mib: 1024,
             // Left out of the JSON while off and empty (their defaults).
             hub_standby_replication: true,
             hub_standby_machines: vec!["m2".to_owned()],

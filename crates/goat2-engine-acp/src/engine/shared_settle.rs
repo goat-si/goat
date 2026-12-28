@@ -110,16 +110,7 @@ impl Shared {
                     for event in boundary_events {
                         emit(self, event);
                     }
-                    if !completed_steers.is_empty() {
-                        emit(
-                            self,
-                            EngineEvent::SteerUpdated {
-                                turn_id: turn_id.to_owned(),
-                                input_ids: completed_steers,
-                                status: SteerStatus::Completed,
-                            },
-                        );
-                    }
+                    self.steers_completed(turn_id, completed_steers);
                 } else if !finished {
                     let cancelled_steers = turn.take_steers_for_failed_prompt(prompt_seq);
                     drop(guard);
@@ -165,17 +156,21 @@ impl Shared {
                     .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init));
                 // A watched launch batch can still have workers with no inbox on disk. Keep
                 // waiting for those workers without changing how ordinary agy calls settle.
-                let batch = self.subagent_idle_watch.is_some()
-                    && state.subagents.batch_blocks_turn(turn_id)
+                let watched = self.subagent_idle_watch.is_some()
                     && !self.flavor.account_profile().as_os_str().is_empty();
+                let batch = watched && state.subagents.batch_blocks_turn(turn_id);
+                // So does a single subagent whose own session the watch can read.
+                let solo = watched && state.subagents.bound_child_blocks_turn(turn_id);
                 // GOAT 1 #3822: a command the agent handed to a native background task holds the
                 // run open after `end_turn` until the task reports, on every flavor; running
                 // subagents hold it only where the flavor defers.
                 let background_only = !defers
                     && (batch
+                        || solo
                         || turn.projector.has_deferred_background_work()
                         || awaits_background_command_report(turn));
                 if background_only || (defers && deferred_work(state, turn)) {
+                    state.solo_child_hold = solo.then(|| turn_id.to_owned());
                     let turn = state.active_turn_mut();
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
@@ -186,33 +181,12 @@ impl Shared {
                     } else {
                         turn.take_clean_steers_for_finished_prompt(prompt_seq)
                     };
-                    if background_only && !batch {
-                        turn.background_hold_armed = true;
-                        turn.last_deferred_update = std::time::Instant::now();
-                        drop(guard);
-                        if !completed_steers.is_empty() {
-                            emit(
-                                self,
-                                EngineEvent::SteerUpdated {
-                                    turn_id: turn_id.to_owned(),
-                                    input_ids: completed_steers,
-                                    status: SteerStatus::Completed,
-                                },
-                            );
-                        }
-                        self.arm_background_hold(turn_id.to_owned(), prompt_seq);
-                        return true;
-                    }
+                    turn.background_hold_armed = background_only && !batch;
+                    turn.last_deferred_update = std::time::Instant::now();
                     drop(guard);
-                    if !completed_steers.is_empty() {
-                        emit(
-                            self,
-                            EngineEvent::SteerUpdated {
-                                turn_id: turn_id.to_owned(),
-                                input_ids: completed_steers,
-                                status: SteerStatus::Completed,
-                            },
-                        );
+                    self.steers_completed(turn_id, completed_steers);
+                    if background_only && !batch {
+                        self.arm_background_hold(turn_id.to_owned(), prompt_seq);
                     }
                     return true;
                 }
@@ -229,6 +203,17 @@ impl Shared {
                 usage_limit,
             },
         )
+    }
+
+    fn steers_completed(&self, turn_id: &str, input_ids: Vec<InputId>) {
+        if !input_ids.is_empty() {
+            let event = EngineEvent::SteerUpdated {
+                turn_id: turn_id.to_owned(),
+                input_ids,
+                status: SteerStatus::Completed,
+            };
+            emit(self, event);
+        }
     }
 
     /// v1 `makeRearmDeferredFinalize` / `makeDeferredFinalizeScheduler` (deferredBackground.ts:
@@ -334,6 +319,8 @@ impl Shared {
                     let children_progressed = state
                         .subagents
                         .note_child_record_lengths(&turn_id, &lengths);
+                    let waits_for_child = state.subagents.blocks_turn(&turn_id)
+                        && !awaits_background_command_report(state.active_turn());
                     let turn = state.active_turn_mut();
                     if children_progressed {
                         turn.last_deferred_update = std::time::Instant::now();
@@ -344,8 +331,9 @@ impl Shared {
                         let mut out = Vec::new();
                         turn.projector.notice(
                             format!(
-                                "No update for {} min while waiting for a background command to report; the turn ended without its result.",
-                                hold.as_secs().div_ceil(60)
+                                "No update for {} min while waiting for a {} to report; the turn ended without its result.",
+                                hold.as_secs().div_ceil(60),
+                                if waits_for_child { "subagent" } else { "background command" }
                             ),
                             true,
                             &mut out,
@@ -500,6 +488,10 @@ impl Shared {
                     )
                 }
             };
+            if turn_succeeded {
+                state.settle_held(&mut out);
+            }
+            let turn = state.turn.as_mut().expect("turn");
             state.subagents.release_held_tools(&mut turn.projector);
             turn.projector.finish(item_status, &mut out);
             state.subagents.turn_settled(
@@ -520,7 +512,7 @@ impl Shared {
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            self.cancel_pending(state, &mut out);
+            self.cancel_pending(state, &mut out, false);
             answer_limit::report(turn_id, limit, Some(AccountErrorCode::UsageLimit), &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
@@ -693,6 +685,10 @@ impl Shared {
             let (outcome, item_status, limit) =
                 answer_limit::done_outcome(self.flavor.as_ref(), turn);
             let turn_succeeded = matches!(outcome, TurnOutcome::Done);
+            if turn_succeeded {
+                state.settle_held(&mut out);
+            }
+            let turn = state.turn.as_mut().expect("turn");
             state.subagents.release_held_tools(&mut turn.projector);
             turn.projector.finish(item_status, &mut out);
             state.subagents.turn_settled(
@@ -713,7 +709,7 @@ impl Shared {
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            self.cancel_pending(state, &mut out);
+            self.cancel_pending(state, &mut out, false);
             answer_limit::report(turn_id, limit, Some(AccountErrorCode::UsageLimit), &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
@@ -931,6 +927,11 @@ impl Shared {
                 ),
             };
             let preserve_runtime = turn.preserve_runtime;
+            // A turn that failed may be one the process ended in: its next one can still ask.
+            if !matches!(outcome, TurnOutcome::Failed { .. }) {
+                state.settle_held(&mut out);
+            }
+            let turn = state.turn.as_mut().expect("turn");
             state.subagents.release_held_tools(&mut turn.projector);
             turn.projector.finish(tool_status, &mut out);
             state.subagents.turn_settled(
@@ -960,7 +961,8 @@ impl Shared {
             }
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
-            self.cancel_pending(state, &mut out);
+            let failed = matches!(outcome, TurnOutcome::Failed { .. });
+            self.cancel_pending(state, &mut out, failed);
             if mark_closing {
                 self.closing.store(true, Ordering::SeqCst);
             }

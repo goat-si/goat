@@ -35,10 +35,11 @@ mod dial;
 pub use dial::{
     CachedHints, DialLegs, PenDialed, dial_pen_session, dial_pen_session_cached,
     dial_pen_session_cached_over, dial_pen_session_with_hints, dial_session, dial_session_over,
-    fetch_direct_answer, listed_session, refresh_direct_addrs,
+    dial_session_with, fetch_direct_answer, listed_session, refresh_direct_addrs,
 };
 use dial::{HandshakeParams, bounded_dial, run_initiator_handshake};
 mod race;
+mod turns;
 use race::{RaceInternalError, RelayLegs, run_race_once};
 mod splice;
 pub use splice::{PenIo, splice_pen_stream};
@@ -286,5 +287,15 @@ fn rustls_config(
     Ok(Arc::new(config))
 }
 
+/// Opens a leg's link in tests: gets the leg's WebSocket URL.
+#[cfg(test)]
+pub(super) type TestConnect = std::sync::Arc<
+    dyn Fn(String) -> futures_util::future::BoxFuture<'static, Result<OuterLink, PenClientError>>
+        + Send
+        + Sync,
+>;
+
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod standby_tests;

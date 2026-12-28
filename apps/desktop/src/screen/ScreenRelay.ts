@@ -445,8 +445,6 @@ export async function serveRequest(
   }
 }
 
-export type ScreenRelay = ReturnType<typeof createScreenRelay>;
-
 export function createScreenRelay(deps: ScreenRelayDeps) {
   const now = deps.now ?? Date.now;
   const monotonic = deps.monotonic ?? deadlineClock;
@@ -612,9 +610,61 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const request = frame["request"];
     if (typeof id !== "string" || typeof threadKey !== "string") return;
     const reply = (outcome: Outcome) => {
-      if (outcome.kind !== "refused" || hostTakesDiagnostics) return send(own, { type: "screen_tab_reply", id, outcome });
-      const { diagnostic: _, ...known } = outcome;
-      send(own, { type: "screen_tab_reply", id, outcome: known });
+      // Preserve non-secret locator_error and submission_diagnostics wire-compatibly within the
+      // strict ScreenTabOutcome contract (`deny_unknown_fields`):
+      // - On `ok`, embed `submission_diagnostics` / `locator_error` inside `value` (open JSON).
+      // - On `refused`, encode `locator_error` inside the open-enum `reason` when the host
+      //   advertises refusal diagnostics support (`locator_error:v1:<base>:<locator>[:<field_id>]`).
+      const wireBase = (() => {
+        if (outcome.kind === "ok") {
+          const { locator_error, submission_diagnostics, ...rest } = outcome;
+          if (
+            (submission_diagnostics !== undefined || locator_error !== undefined) &&
+            typeof rest.value === "object" &&
+            rest.value !== null &&
+            !Array.isArray(rest.value)
+          ) {
+            const valueObj = rest.value as Record<string, unknown>;
+            return {
+              ...rest,
+              value: {
+                ...valueObj,
+                ...(locator_error !== undefined && valueObj["locator_error"] === undefined
+                  ? { locator_error }
+                  : {}),
+                ...(submission_diagnostics !== undefined && valueObj["submission_diagnostics"] === undefined
+                  ? { submission_diagnostics }
+                  : {}),
+              },
+            };
+          }
+          return rest;
+        }
+        if (outcome.kind === "refused") {
+          const { locator_error, submission_diagnostics: _sd, ...rest } = outcome;
+          if (!hostTakesDiagnostics) {
+            const { diagnostic: _d, ...known } = rest;
+            return known;
+          }
+          if (locator_error !== undefined) {
+            const base = rest.reason;
+            let encodedReason = `locator_error:v1:${base}:${locator_error.reason}`;
+            if (locator_error.reason === "not_user_visible") {
+              const safeFieldId = locator_error.field_id
+                .replace(/[^A-Za-z0-9._-]/g, "_")
+                .slice(0, 64);
+              if (safeFieldId.length > 0) {
+                encodedReason = `locator_error:v1:${base}:not_user_visible:${safeFieldId}`;
+              }
+            }
+            return { ...rest, reason: encodedReason };
+          }
+          return rest;
+        }
+        const { submission_diagnostics: _sd, ...rest } = outcome;
+        return rest;
+      })();
+      send(own, { type: "screen_tab_reply", id, outcome: wireBase });
     };
     if (!attached || typeof request !== "object" || request === null) {
       reply(refused(attached ? "params_not_allowed" : "not_authorized"));

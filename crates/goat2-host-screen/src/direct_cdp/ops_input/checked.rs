@@ -23,6 +23,7 @@ pub(super) struct Checkable {
     on: TabHandle,
     element: Element,
     document: Option<u64>,
+    replaced: bool,
 }
 
 fn document_of(handle: &TabHandle) -> Option<u64> {
@@ -59,6 +60,7 @@ pub(super) async fn find(
             on,
             element,
             document: document_of(handle),
+            replaced: false,
         }),
         _ => Err(refused("field_mismatch")),
     }
@@ -91,6 +93,7 @@ impl Checkable {
                 Ok(Ok(Some(Value::Object(state)))) => last = state.get("checked").cloned(),
                 // The page drew the control anew: a selector finds the new one.
                 Ok(Ok(Some(_))) if matches!(target, Target::Selector(_)) => {
+                    self.replaced = true;
                     last = None;
                     let found =
                         tokio::time::timeout_at(until, resolve_element(handle, target)).await;
@@ -113,7 +116,23 @@ impl Checkable {
     /// The same document, still driven by the agent, with no dialog in the way.
     fn may_click_again(&self, handle: &TabHandle) -> bool {
         let free = handle.with_tab(|t| t.dialog.is_none() && t.controller == Controller::Agent);
-        free == Some(true) && document_of(handle) == self.document
+        !self.replaced && free == Some(true) && document_of(handle) == self.document
+    }
+
+    // Resolving a selector and scrolling it into view can outlast a delayed
+    // first click. Check the actual landing node again before sending input.
+    pub(super) async fn still_needed(
+        &self,
+        on: &TabHandle,
+        element: Option<Element>,
+        want: bool,
+    ) -> bool {
+        if element != Some(self.element) || on.frame != self.on.frame || !self.may_click_again(on) {
+            return false;
+        }
+        matches!(race_with_dialog(on, probe(on, self.element)).await,
+            Ok(Some(state)) if state["checked"] == json!(!want) && state["disabled"] == false)
+            && self.may_click_again(on)
     }
 
     /// The answer after the first click went out: the state read back, after one more click when the first did
@@ -135,7 +154,10 @@ impl Checkable {
                 ..handle.clone()
             };
             let mut effect = Effect::default();
-            match click.press(&bounded, target, &mut effect).await {
+            match click
+                .press(&bounded, target, &mut effect, Some((&self, want)))
+                .await
+            {
                 Ok(()) => {
                     let again = self.read_until(handle, target, want, until).await;
                     state = again.or(state.filter(|_| self.may_click_again(handle)));
