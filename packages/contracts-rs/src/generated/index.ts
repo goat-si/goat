@@ -1026,6 +1026,7 @@ export type * from "./NothingSent.ts";
 export type * from "./NoticeSeverity.ts";
 export type * from "./NotificationDismissReason.ts";
 export type * from "./NotificationSource.ts";
+export type * from "./NotifiedWebhook.ts";
 export type * from "./NotifiedWork.ts";
 export type * from "./NotifiedWorkKind.ts";
 export type * from "./NotifyKind.ts";

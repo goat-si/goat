@@ -851,6 +851,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: "Staging is deployed.".into(),
@@ -910,6 +911,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: "Done.".into(),

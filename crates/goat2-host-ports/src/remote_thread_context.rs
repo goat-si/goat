@@ -93,7 +93,12 @@ pub fn format_remote_read_content(value: &Value, max_chars: usize) -> (Option<St
                     let text = n.text.trim();
                     if !text.is_empty() {
                         last_user_text = None;
-                        entries.push(format!("Assistant: {text}"));
+                        entries.push(
+                            match crate::core::instructions_framing::external_notice_note(&n) {
+                                Some(note) => format!("External: {note}\n\n{text}"),
+                                None => format!("Assistant: {text}"),
+                            },
+                        );
                     }
                 }
                 LogEvent::ChildReported(r) => {

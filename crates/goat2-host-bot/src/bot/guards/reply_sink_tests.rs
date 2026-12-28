@@ -225,6 +225,7 @@ async fn a_reply_already_in_the_log_settles_at_start() {
                     LogEvent::UserNotified(UserNotified {
                         work: None,
                         stall: None,
+                        webhook: None,
                         run_id: Some("run-wake".into()),
                         kind: NotifyKind::Result,
                         text: "Here is your answer.".into(),

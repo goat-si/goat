@@ -502,6 +502,8 @@ pub struct SlackMaintenanceReport {
 /// outbox replies, and `linked`-default identity authorization.
 const SLACK_NAME_CACHE_LIMIT: usize = 1024;
 
+/// Names other reads already loaded. Its lock only ever covers one map lookup or insert, never I/O
+/// and never another lock, so a message that asks for a name does not wait for anything.
 #[derive(Default)]
 struct SlackNameCache {
     teams: BTreeMap<(String, String), String>,

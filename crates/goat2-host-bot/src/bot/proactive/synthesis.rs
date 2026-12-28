@@ -215,7 +215,10 @@ Rules:\n\
     for said in &context.recent[from..] {
         let (who, text) = match said {
             brief::Said::Person(t) => ("person".to_owned(), t),
-            brief::Said::Outside { note, text } => (format!("person {note}"), text),
+            brief::Said::Outside { person, note, text } => {
+                let who = if *person { "person" } else { "external" };
+                (format!("{who} {note}"), text)
+            }
             brief::Said::Bot(t) => ("you".to_owned(), t),
         };
         out.push_str(&format!("- {who}: {}\n", quoted(text, 300)));
@@ -472,10 +475,11 @@ pub(super) fn plain(
 /// Whether the person last wrote in Korean.
 pub(super) fn wrote_korean(recent: &[brief::Said]) -> bool {
     recent.iter().rev().find_map(|said| match said {
-        brief::Said::Person(text) | brief::Said::Outside { text, .. } => {
-            Some(text.chars().any(|c| ('가'..='힣').contains(&c)))
-        }
-        brief::Said::Bot(_) => None,
+        brief::Said::Person(text)
+        | brief::Said::Outside {
+            person: true, text, ..
+        } => Some(text.chars().any(|c| ('가'..='힣').contains(&c))),
+        brief::Said::Outside { .. } | brief::Said::Bot(_) => None,
     }) == Some(true)
 }
 

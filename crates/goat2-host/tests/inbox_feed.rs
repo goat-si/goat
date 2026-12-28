@@ -1049,6 +1049,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                                 LogEvent::UserNotified(UserNotified {
                                     work: None,
                                     stall: None,
+                                    webhook: None,
                                     run_id: None,
                                     kind: NotifyKind::Result,
                                     text: format!("line {i} {}", "x".repeat(200)),

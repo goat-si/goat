@@ -6,9 +6,12 @@
 //! here, and [`ExternalPlatform::ALL`] is generated with the enum, so the conformance suite
 //! (`goat2-host-ports/tests/channel_provenance_conformance.rs`) cannot miss one either.
 
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use goat2_contracts::{AppEventProvider, BotSessionCapabilities, InputSource};
+
+use tokio::sync::Semaphore;
 
 use crate::slack::SlackChannelManager;
 use crate::slack::tools::{SlackCaller, SlackToolRuntime, accepted_target};
@@ -21,6 +24,14 @@ pub const LITERAL_MAX_CHARS: usize = 300;
 /// Longest a turn or steer waits for the check of which tools read its room. Past it the note says
 /// `not checked` and the message goes out.
 pub const TOOL_CHECK_DEADLINE: Duration = Duration::from_millis(250);
+
+/// Longest a new session waits for its channel rule, which needs the lineage's logs. Past it the
+/// session starts without one; every message still carries its own note.
+pub const SESSION_RULE_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Checks running at once, given-up ones included. With all of them stuck, a new check is skipped
+/// at once and no further blocking thread is taken.
+const MAX_CHECKS: usize = 32;
 
 macro_rules! external_platforms {
     ($($(#[$doc:meta])* $variant:ident => $label:literal,)+) => {
@@ -213,15 +224,35 @@ impl ChannelCallerAccess {
     }
 }
 
-/// Runs a tool check off the async runtime, for at most [`TOOL_CHECK_DEADLINE`]: it reads stores,
-/// and a slow or locked store must never hold back the message.
-pub async fn bounded_tool_check<T: Send + 'static>(
+/// Runs a check that reads stores off the async runtime and waits for it at most `deadline`: a
+/// slow or locked store must never hold back the message. A check that is given up keeps its
+/// place among the [`MAX_CHECKS`] until it really ends.
+pub async fn bounded_check<T: Send + 'static>(
+    deadline: Duration,
     check: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    match tokio::time::timeout(TOOL_CHECK_DEADLINE, tokio::task::spawn_blocking(check)).await {
+    static PLACES: LazyLock<Arc<Semaphore>> =
+        LazyLock::new(|| Arc::new(Semaphore::new(MAX_CHECKS)));
+    bounded_check_in(&PLACES, deadline, check).await
+}
+
+async fn bounded_check_in<T: Send + 'static>(
+    places: &Arc<Semaphore>,
+    deadline: Duration,
+    check: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+        tracing::warn!("channel provenance check skipped: too many are still running");
+        return None;
+    };
+    let job = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        check()
+    });
+    match tokio::time::timeout(deadline, job).await {
         Ok(Ok(checked)) => Some(checked),
         Ok(Err(_)) | Err(_) => {
-            tracing::debug!("channel read tools were not checked in time");
+            tracing::warn!(?deadline, "channel provenance check did not finish in time");
             None
         }
     }
@@ -605,7 +636,7 @@ pub fn trigger_note(trigger: &TriggerSource<'_>) -> String {
 
 /// The GOAT tools that read the room of `source` for this caller. Each platform answers with the
 /// checks its tool executor runs, so a tool named here is one the executor accepts. Reads stores:
-/// call it through [`bounded_tool_check`].
+/// call it through [`bounded_check`].
 pub fn resolve_read_tools(
     source: &InputSource,
     slack: Option<&SlackToolRuntime<'_>>,
@@ -816,14 +847,23 @@ pub fn render_active_channel_session_rule(prov: &ExternalMessageProvenance) -> S
 mod tests {
     use super::*;
 
-    /// A store that never answers costs the message its tool list, not its delivery.
+    /// A store that never answers costs the message its tool list, not its delivery, and stuck
+    /// checks cannot pile up: the next one is skipped until a place is free again.
     #[tokio::test]
-    async fn a_stuck_tool_check_gives_up_and_the_note_says_so() {
+    async fn a_stuck_check_gives_up_and_keeps_its_place_until_it_ends() {
+        let places = Arc::new(Semaphore::new(1));
         let (release, stuck) = std::sync::mpsc::channel::<()>();
-        let checked = bounded_tool_check(move || stuck.recv().is_ok()).await;
+        let wait = Duration::from_millis(20);
+        let checked = bounded_check_in(&places, wait, move || stuck.recv().is_ok()).await;
         assert_eq!(checked, None);
+        assert_eq!(bounded_check_in(&places, wait, || 7).await, None);
         drop(release);
-        assert_eq!(bounded_tool_check(|| 7).await, Some(7));
+        // The stuck check ends and gives its place back.
+        drop(places.acquire().await.unwrap());
+        assert_eq!(
+            bounded_check_in(&places, Duration::from_secs(30), || 7).await,
+            Some(7)
+        );
         assert_eq!(ReadTools::NotChecked.label(), "not checked");
     }
 

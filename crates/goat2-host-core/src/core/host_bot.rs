@@ -854,6 +854,7 @@ mod bot_channel_sink_tests {
                     vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
                         work: None,
                         stall: None,
+                        webhook: None,
                         run_id: None,
                         kind: goat2_contracts::NotifyKind::Result,
                         text: answer.clone(),

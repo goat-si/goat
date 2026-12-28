@@ -311,6 +311,7 @@ fn bot_said(desk: &Desk, thread: &ThreadId, text: &str) {
                 text: text.into(),
                 source: None,
                 stall: None,
+                webhook: None,
             })],
         )
         .unwrap();

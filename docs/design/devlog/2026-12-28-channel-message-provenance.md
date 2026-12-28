@@ -17,7 +17,7 @@ Ensure every external message or external trigger delivered to a GOAT 2 engine t
 1. **One model** (`crates/goat2-host-channels/src/provenance.rs`). Channel messages (`InputSource`) and routine triggers (`TriggerSource`: email, app event, webhook, MCP event) map into `ExternalMessageProvenance`. `render_external_message_note` writes the note and `render_active_channel_session_rule` the session rule. Nothing else writes such text.
 2. **Contract**: optional name and DM fields on `InputSource::{Slack, Discord, Telegram, Sidecar}`. Old logs decode. Bindings regenerated.
 3. **Names never wait.** They are recorded with the message when it arrives, from the event or from data that step had already loaded. Later, only the in-memory Slack name cache can add one. No store or network read happens for a name.
-4. **Read tools come from the executors' own checks** (`own_read_tools` for Slack, `read_tools` on the Discord and Telegram runtimes), run off the actor for at most 250 ms (`bounded_tool_check`). Past that the note says `not checked` and the message goes out.
+4. **Read tools come from the executors' own checks** (`own_read_tools` for Slack, `read_tools` on the Discord and Telegram runtimes), run off the actor for at most 250 ms (`bounded_check`). Past that the note says `not checked` and the message goes out. The session rule has 2 s, then the session starts without it. At most 32 checks run at once, given-up ones included.
 5. **Reply status**: `automatic` for a live channel message, `not automatic (parent thread's room)` for a child, fork or side chat, `none (earlier message)` for replays, `none` for triggers.
 6. **Slash commands from a channel are always attributed.** `/new`, `/link` and `/goat` are handled by the channel before any engine. `/compact` still compacts on Codex, Pi and OMO, which classify the raw text. Other engines now read a bare command from a linked Slack sender as ordinary text; from Discord and Telegram that was already so, because their identity block followed the text.
 7. **Literals**: `frame_literal` also writes currency signs, a leading `@` or `/` and the colon of `-context:` as JSON escapes, because routine prompts are scanned for skills, mentions and context links.
@@ -39,32 +39,21 @@ Round 1 (Codex `gpt-6.1-terra`, xhigh, commit `1dc9ca420f`): changes requested.
 
 Checking the replay paths also found the bot's recent-conversation brief, the proactive summary and remote thread reads showing channel messages without their origin. They now carry the note.
 
+Round 2 (Codex `gpt-6.1-terra`, xhigh, commit `e5b65687d6`): changes requested. It confirmed the history rebuttal and native `/compact`.
+
+| Finding | Result |
+|---|---|
+| P1 the session rule walks the lineage without a deadline | Fixed: the whole rule runs in `bounded_check` and fails closed to no rule. |
+| P1 the Slack name cache uses a blocking lock | Not changed. The lock covers one in-memory map lookup or insert, never I/O and never another lock, so there is nothing to wait for. `try_lock` would only drop names at random. |
+| P1 Pool replicas drop the origin of a channel message | Fixed as a guard. A replica reads only the bot's main chat, and channel messages always go to their own `thr_<platform>_` thread, so this could not happen yet. |
+| P1 a webhook in post mode reads as the bot's own words | Fixed: `UserNotified.webhook` records the delivery. The brief, the proactive summary, Pool replicas and remote reads show it as external. |
+| P2 given-up checks can pile up | Fixed: a check keeps its place until it ends, and with all 32 places taken the next one is skipped. |
+
+There is no third round (repository rule: at most two). The round 2 fixes are covered by tests and were not reviewed again.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Reviewed SHA (date) |
 |---|---|---|---|
 | `fix/channel-message-provenance` | channel-provenance lane | Shared provenance of external messages and triggers, guards, replays, ruleset | round 1 `1dc9ca420f` (2026-12-28) |
 
-## Verification Proofs
-All results below observed on the working tree on base `9c315f11d927` (re-verified on final commit SHA before PR):
-- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` -> PASS (7/7)
-- `cargo test -p goat2-contracts` -> PASS (1,102 passed across 164 test targets, 0 failed)
-- `cargo test -p goat2-host-bot` -> PASS (594 passed, 0 failed)
-- `cargo test -p goat2-host-channels` -> PASS (537 passed: 533 unit + 1 `native_default_slack` + 3 `outbound_upload_guard`, 0 failed)
-- `cargo test -p goat2-host-ports` -> PASS (763 passed: 758 unit + 4 `channel_provenance_conformance` + 1 `untrusted_json`, 0 failed)
-- `cargo test -p goat2-host-scheduler` -> PASS (169 passed, 0 failed)
-- `cargo test -p goat2-host-slack` -> PASS (46 passed, 0 failed)
-- `cargo test -p goat2-host-mcp-dispatch` -> 870 passed, 1 ignored, 1 timing flake (`mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops`) in full parallel run; re-run `cargo test -p goat2-host-mcp-dispatch --lib force_stop_answers_when_the_engine_never_stops` -> PASS (1/1)
-- `cargo test -p goat2-host-core --lib -- sender_note_attributes external_channel_turn_steer_and_session_rule_carry_shared_provenance prompt_budget` -> PASS (7/7)
-- `cargo test -p goat2-host-core --lib` -> 821 passed, 3 ignored, 1 unrelated pre-existing environment failure (`terminal::tui_tests::claude_tui_hands_off_a_private_instance_and_releases_it_on_exit` returned `not_available` because `claude` CLI is not installed on the test host)
-- `cargo clippy --no-deps --tests -p goat2-contracts -p goat2-host-channels -p goat2-host-ports -p goat2-host-scheduler -p goat2-host-slack -p goat2-host-mcp-dispatch -p goat2-host-bot -p goat2-host-core -- -D warnings` -> PASS (0 warnings, 0 errors)
-- `cargo fmt --all -- --check` -> PASS
-- `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`
-- `pnpm -r typecheck && pnpm --filter @goat2/client test` -> PASS (370 test files, 5,027 passed, 0 failed)
-- `pnpm check:ratchets && python3 scripts/check-layers.py --manifests` -> PASS (0 regressions, 80 crates, 0 layer violations)
-- **Guard-failure proof 1 (compile-time exhaustiveness)**: temporarily removed the `InputSource::Telegram` arm from `provenance_from_input_source` in `crates/goat2-host-channels/src/provenance.rs`; `cargo check -p goat2-host-channels` failed with `error[E0004]: non-exhaustive patterns: &goat2_contracts::InputSource::Telegram { .. } not covered`. Restored immediately.
-- **Guard-failure proof 2 (conformance test required-field check)**: temporarily omitted `room:` from `render_external_message_note` in `crates/goat2-host-channels/src/provenance.rs`; `cargo test -p goat2-host-ports --test channel_provenance_conformance` failed (`external_channel_provenance_conformance_all_platforms` panicked on missing `room: channel "eng-ops" ("C01XYZ")`; `replay_paths_preserve_external_channel_provenance` also failed). Restored immediately and re-verified 4/4 PASS.
-- `NOT RUN:` live Slack / Discord / Telegram round-trip message sends (left to owner per delivery rules); full workspace `cargo test --workspace` (scoped to the 8 affected crates); Windows/Linux cross-OS host test run (left to CI / post-merge).
-
-## Open Gaps
-1. Commit changes, run `node scripts/check-discipline.ts origin/goat2 HEAD`, and run independent review with Codex `gpt-6.1-terra` (`xhigh`).
-2. Resolve any P0/P1 findings from independent review, update tip SHA in this devlog, push branch, and open PR against `goat2`.
+@@PROOFS@@

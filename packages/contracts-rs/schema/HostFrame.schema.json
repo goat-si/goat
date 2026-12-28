@@ -24095,6 +24095,30 @@
         }
       ]
     },
+    "NotifiedWebhook": {
+      "description": "[UserNotified::webhook].",
+      "properties": {
+        "deliveryId": {
+          "type": "string"
+        },
+        "verifiedService": {
+          "description": "The service whose signature was verified on the delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookId": {
+          "description": "The webhook routine, which is also the id of its endpoint.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "webhookId",
+        "deliveryId"
+      ],
+      "type": "object"
+    },
     "NotifiedWork": {
       "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
       "properties": {
@@ -45326,6 +45350,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWebhook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The webhook delivery whose content this line posts. Its text is data from outside GOAT,\nnever the bot's own words."
         },
         "work": {
           "anyOf": [

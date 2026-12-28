@@ -358,7 +358,7 @@ Done means the capability is reachable through the packaged app and live host, w
 - **Provenance of everything from outside (owner 2026-12-28):** every external message (turn, steer, replay, session rule) and every external routine trigger says where it came from through the one shared model in [`provenance.rs`](./crates/goat2-host-channels/src/provenance.rs): `InputSource` and `TriggerSource` map into `ExternalMessageProvenance`, and its two renderers write the text. No per-platform note text, and no wildcard arm in a match over either enum. To add a messenger or trigger:
   1. Add the `InputSource` variant (new fields optional, so old logs decode; regenerate with `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`) or the `TriggerSource` variant, and its line in `external_platforms!`. Follow the compile errors.
   2. Record names with the message when it arrives, from the event or from memory. A name never opens a store or calls the network; without one the note shows the id. A sidecar that declares no platform or room is shown as unknown.
-  3. Name a read tool only through the checks its executor runs (as `own_read_tools` does for Slack), inside `bounded_tool_check`. Say `automatic` for the reply only on a live message in the thread that posts to that room.
+  3. Name a read tool only through the checks its executor runs (as `own_read_tools` does for Slack), inside `bounded_check`. Say `automatic` for the reply only on a live message in the thread that posts to that room.
   4. Add its fixture to the conformance suite [`channel_provenance_conformance.rs`](./crates/goat2-host-ports/tests/channel_provenance_conformance.rs), which does not compile without one.
 
 ## Design philosophy & UI invariants

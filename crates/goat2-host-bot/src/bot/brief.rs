@@ -149,8 +149,10 @@ fn default_work_machine_section(host: &Host, id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Said {
     Person(String),
-    /// A person's message from an external channel, with the shared provenance note.
+    /// Text from outside GOAT with the shared provenance note: a person's message from an
+    /// external channel, or (`person: false`) what a webhook posted.
     Outside {
+        person: bool,
         note: String,
         text: String,
     },
@@ -161,7 +163,7 @@ impl Said {
     fn units(&self) -> usize {
         match self {
             Self::Person(text) | Self::Bot(text) => units(text),
-            Self::Outside { note, text } => units(note) + units(text),
+            Self::Outside { note, text, .. } => units(note) + units(text),
         }
     }
 }
@@ -192,8 +194,9 @@ pub fn frozen_prefix_with_message_range(parts: &Parts) -> (String, std::ops::Ran
     }
     tail_lines.extend(parts.tail.iter().map(|s| match s {
         Said::Person(t) => format!("Person: {}", super::untrusted::neutralize_channel_text(t)),
-        Said::Outside { note, text } => format!(
-            "Person: {note} {}",
+        Said::Outside { person, note, text } => format!(
+            "{}: {note} {}",
+            if *person { "Person" } else { "External" },
             super::untrusted::neutralize_channel_text(text)
         ),
         Said::Bot(t) => format!("GOAT Bot: {}", super::untrusted::neutralize_channel_text(t)),
@@ -610,7 +613,11 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
                 let quote = i.quoted_message.as_deref();
                 let text = goat2_contracts::transcript_text(quote, &i.text);
                 match goat2_host_ports::core::instructions_framing::earlier_external_note(&i.from) {
-                    Some(note) => Said::Outside { note, text },
+                    Some(note) => Said::Outside {
+                        person: true,
+                        note,
+                        text,
+                    },
                     None => Said::Person(text),
                 }
             }
@@ -620,7 +627,16 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
             {
                 return true;
             }
-            LogEvent::UserNotified(n) => Said::Bot(n.text),
+            LogEvent::UserNotified(n) => {
+                match goat2_host_ports::core::instructions_framing::external_notice_note(&n) {
+                    Some(note) => Said::Outside {
+                        person: false,
+                        note,
+                        text: n.text,
+                    },
+                    None => Said::Bot(n.text),
+                }
+            }
             _ => return true,
         };
         let len = said.units();

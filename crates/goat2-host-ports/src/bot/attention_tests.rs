@@ -203,6 +203,7 @@ fn serve_and_snapshot_use_thread_marks_without_scanning_disk() {
                 vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
                     work: None,
                     stall: None,
+                    webhook: None,
                     run_id: None,
                     kind: goat2_contracts::NotifyKind::Result,
                     text: "done".into(),

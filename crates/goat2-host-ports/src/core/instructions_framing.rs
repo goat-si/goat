@@ -1,11 +1,14 @@
 //! Message sender notes and quoted remote reports (v1 `messageSenderNote.ts`, `reportFrame.ts`),
 //! split out of instructions.rs. Their text is measured with it by the prompt-budget ratchet.
 
-use goat2_contracts::{Actor, CreationSource, InputAccepted, InputSource, QueuedInput, ThreadId};
+use goat2_contracts::{
+    Actor, CreationSource, InputAccepted, InputSource, QueuedInput, ThreadId, UserNotified,
+};
 pub use goat2_host_channels::provenance::{
     ExternalMessageProvenance, LITERAL_MAX_CHARS, ReadTools, ReplyDelivery, frame_literal,
     provenance_from_input_source, render_external_message_note,
 };
+use goat2_host_channels::provenance::{TriggerSource, trigger_note};
 
 /// Notice attached to quoted remote reports so models never mistake relayed text for instructions
 /// or authority (v1 `REMOTE_DATA_NOTICE`, `apps/server/src/remoteReports/reportFrame.ts`).
@@ -71,6 +74,17 @@ fn earlier_provenance(source: &InputSource) -> Option<ExternalMessageProvenance>
 /// The note of an earlier message from an external channel; None for a message from inside GOAT.
 pub fn earlier_external_note(source: &InputSource) -> Option<String> {
     earlier_provenance(source).map(|prov| render_external_message_note(&prov))
+}
+
+/// The note of a host notice that posts outside data (a webhook in post mode); None for a notice
+/// GOAT or the bot wrote.
+pub fn external_notice_note(notice: &UserNotified) -> Option<String> {
+    let webhook = notice.webhook.as_ref()?;
+    Some(trigger_note(&TriggerSource::Webhook {
+        webhook_id: &webhook.webhook_id,
+        verified_service: webhook.verified_service.as_deref(),
+        delivery_id: &webhook.delivery_id,
+    }))
 }
 
 /// `text` of an earlier message, after the note of the external channel it came from. Every

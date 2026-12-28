@@ -247,6 +247,7 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
             let event = LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: Some(run.clone()),
                 kind: NotifyKind::Notice,
                 text: notice_text.into(),
