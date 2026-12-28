@@ -159,6 +159,10 @@ fn scrub_outcome(outcome: CliOutcome, extra_secrets: &[String]) -> CliOutcome {
                 details,
             }
         }
+        CliOutcome::NeedsPerson(mut value) => {
+            crate::control::redact_value(&mut value, extra_secrets);
+            CliOutcome::NeedsPerson(value)
+        }
         CliOutcome::Exited {
             exit_code,
             mut payload,

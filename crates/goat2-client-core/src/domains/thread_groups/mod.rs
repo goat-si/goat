@@ -25,6 +25,7 @@ pub use rollups::{GroupRollups, SeenGroup};
 pub use sheet::{GROUP_PAGE_SIZE, GroupFilter, GroupLoad, GroupPage, GroupSheet};
 pub use summary::{GroupCounts, GroupKind, SummaryPart, group_summary};
 pub use thread_order::{OrderedThread, ThreadOrder, order_threads};
+pub(crate) use wire::ZERO_IDLE_CAPABILITY;
 pub use wire::{
     GroupPageFilter, GroupRollupsFrame, INITIAL_CARD_BUDGET, PagingSupport, RollupKind, RollupRow,
     fill_page_request, group_page_request, initial_page_request, mark_group_read_request,

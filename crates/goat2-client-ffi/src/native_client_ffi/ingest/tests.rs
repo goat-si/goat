@@ -200,6 +200,67 @@ fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
     );
 }
 
+/// An app that cleans up itself keeps a machine's saved threads through a reset, and loses them when the machine left.
+#[test]
+fn a_reset_keeps_saved_cards_when_the_app_asks_for_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = default_native_client_config(
+        dir.path()
+            .join("conversations.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    config.keep_saved_cards_on_reset = true;
+    let handle = NativeClientHandle::new(config).expect("handle");
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    let total_after = |frame: serde_json::Value| {
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                frame.to_string(),
+                500,
+            )
+            .expect("frame");
+        handle.shell_cards_summary().expect("summary").total
+    };
+    let machine = json!({"nodeId": "node-b", "name": "Laptop"});
+    let cards = json!([
+        {"id": "own", "title": "Own", "updatedAt": "2026-12-27T08:00:00Z"},
+        {"id": "linked", "title": "Linked", "updatedAt": "2026-12-27T08:00:00Z", "machine": machine},
+    ]);
+    assert_eq!(
+        total_after(json!({"type": "cards_changed", "subId": "s1", "cards": cards})),
+        2
+    );
+    let hello = |capabilities: &[&str]| json!({"type": "phone_hello", "environmentId": "env-1", "label": "Mac", "phoneId": "p1", "hello": {"protocolVersion": 1, "minProtocolVersion": 1, "capabilities": capabilities}});
+    let reset = |reason: &str| json!({"type": "cards_reset", "subId": "s1", "reason": reason, "epoch": "e2", "machine": machine});
+    assert_eq!(
+        total_after(hello(&["launch_pages/1", "zero_idle_bootstrap/1"])),
+        2
+    );
+    assert_eq!(total_after(reset("epoch_changed")), 2);
+    assert_eq!(
+        total_after(
+            json!({"type": "cards_reset", "subId": "s1", "reason": "epoch_changed", "epoch": "e2"})
+        ),
+        2
+    );
+    assert_eq!(total_after(reset("thread_missing")), 1);
+    // Nothing would remove the saved threads of a host that does not page them, so its reset does.
+    assert_eq!(total_after(hello(&["launch_pages/1"])), 1);
+    assert_eq!(
+        total_after(
+            json!({"type": "cards_reset", "subId": "s1", "reason": "epoch_changed", "epoch": "e3"})
+        ),
+        0
+    );
+}
+
 #[test]
 fn r_p0_1_preserves_activity_user_metadata_and_suppresses_unchanged_inbox_wakes() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -19,6 +19,7 @@ extension LiveGoatCoreClientFrames {
         guard let frameType = root["type"] as? String else { return }
         onInboundActivity?(environmentID)
         if groupsAndJobs.takeSheetFrame(frameType, root: root, environmentID: environmentID) { return }
+        if mainListFills.reads.take(frameType, root: root) { return }
         if let subID = root["subId"] as? String, subID.hasPrefix(Self.upgradeSubIDPrefix) { beginUpgradeAnswer(subID: subID, environmentID: environmentID) }
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
@@ -100,14 +101,18 @@ extension LiveGoatCoreClientFrames {
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
-                let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let cards = mainListFills.reads.note([card], subID: root["subId"] as? String, environmentID: environmentID,
+                                                     scopedIDs: scopedCardIDs([card], environmentID: environmentID))
+                let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
-                let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let current = mainListFills.reads.note(cards, subID: root["subId"] as? String, environmentID: environmentID,
+                                                       scopedIDs: scopedCardIDs(cards, environmentID: environmentID))
+                let outcome = upsertCardsWithChangeStatus(current, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
@@ -186,6 +191,7 @@ extension LiveGoatCoreClientFrames {
             else { onWorkspaceChanged?() }
         }
         if let cardsCaughtUpEnv { onCardsCaughtUp?(cardsCaughtUpEnv) }
+        if ["cards_caught_up", "group_rollups", "fleet", "fleet_delta"].contains(frameType) { onMainListDue?(environmentID, frameType == "cards_caught_up") }
         for changed in changedThreadsToNotify where shouldNotifyCardThreadChanged?(changed.environmentID, changed.rawThreadID) ?? true {
             onThreadChanged?(changed.environmentID, changed.rawThreadID)
         }
@@ -235,20 +241,28 @@ extension LiveGoatCoreClientFrames {
 
     private func handleCardsResetFrame(_ root: [String: Any], environmentID: String) {
         let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if rawRemoteNode.isEmpty {
+            mainListFills.stop(environmentID: environmentID)
+            mainListFills.forgetRead(environmentID: environmentID)
+        }
+        let kept = rowsToKeep(root, environmentID: environmentID)
         let canonicalRemote = rawRemoteNode.isEmpty ? "" : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
+        if !canonicalRemote.isEmpty, root["reason"] as? String == "thread_missing" { mainListFills.forgetMachine(canonicalRemote) }
         let (removedKeys, surviving, remainingRawCards): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)], [String]?) = lock.withLock {
             var removed: [String] = []
             if canonicalRemote.isEmpty {
-                removed = Array((cardsByEnv.removeValue(forKey: environmentID) ?? [:]).keys)
-                lifecyclesByTransportAndScoped.removeValue(forKey: environmentID)
+                let cards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
+                removed = cards.keys.filter { !kept.contains($0) }
+                if !kept.isEmpty { cardsByEnv[environmentID] = cards.filter { kept.contains($0.key) } }
+                lifecyclesByTransportAndScoped[environmentID] = lifecyclesByTransportAndScoped[environmentID]?.filter { kept.contains($0.key) }
                 baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
                 baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
                 baselineOverflowedEnvs.remove(environmentID)
                 cardsCaughtUpEnvs.remove(environmentID)
             } else {
                 if let current = cardsByEnv[environmentID] {
-                    removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
-                    cardsByEnv[environmentID] = current.filter { $0.value.summary.machineID != canonicalRemote && $0.value.summary.machineID != rawRemoteNode }
+                    removed = current.filter { [canonicalRemote, rawRemoteNode].contains($0.value.summary.machineID) && !kept.contains($0.key) }.map(\.key)
+                    for key in removed { cardsByEnv[environmentID]?[key] = nil }
                 }
                 if var transportLife = lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) {
                     for key in removed { transportLife.removeValue(forKey: key) }
@@ -278,6 +292,7 @@ extension LiveGoatCoreClientFrames {
         let survivorKeys = Set(surviving.map(\.scopedID))
         for key in removedKeys where !survivorKeys.contains(key) { threadList.removeLifecycle(forScopedID: key) }
         for item in surviving { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
+        if !rawRemoteNode.isEmpty { mainListFills.restart(environmentID: environmentID, nodeID: rawRemoteNode, machineID: canonicalRemote) }
     }
 
     private func handleCardRemovedFrame(_ root: [String: Any], environmentID: String) -> Bool {
@@ -285,6 +300,9 @@ extension LiveGoatCoreClientFrames {
         let rawTargetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
         let canonicalEnv = rawTargetEnv.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) } ?? rawTargetEnv ?? environmentID
         let scoped = HostScopedThreadID.format(environmentID: canonicalEnv, threadID: threadID)
+        mainListFills.reads.noteRemoved(scoped, environmentID: environmentID)
+        mainListFills.forgetUnreported([scoped])
+        defer { if lock.withLock({ !cardsByEnv.values.contains { $0[scoped] != nil } }) { onCardsRemoved?([scoped]) } }
         let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
             _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)
             _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: scoped)

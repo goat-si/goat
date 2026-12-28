@@ -391,7 +391,12 @@ impl CuaAppEngine {
                 outcomes.push(Err(stale_target()));
                 break;
             }
-            let end = start + plan::next_call_len(&rides);
+            let end = start
+                + if Self::batches_keep_to_an_app(inner.driver.as_ref()).await {
+                    plan::next_call_len(&rides)
+                } else {
+                    1
+                };
             self.commit_steps(inner, target, &calls[start..end]);
             let snapshot = Self::window_snapshot(inner, target);
             if end - start == 1 {
@@ -539,6 +544,18 @@ impl CuaAppEngine {
         let tracker = cell_trackers.entry(tracker_key).or_default();
         for (_, method, raw) in calls {
             let _ = plan::prepare_step(*method, raw, bound, index, Some(&mut *tracker), version);
+        }
+    }
+
+    /// Whether the driver's run_steps takes an app_scope, GOAT's addition to it. A driver that lists run_steps without
+    /// one would refuse the call, so its steps go out one by one.
+    async fn batches_keep_to_an_app(driver: Option<&CuaDriver>) -> bool {
+        match driver {
+            Some(driver) => {
+                driver.tool_param_support("run_steps", "app_scope").await
+                    != crate::cua::driver::ToolParamSupport::Unsupported
+            }
+            None => true,
         }
     }
 

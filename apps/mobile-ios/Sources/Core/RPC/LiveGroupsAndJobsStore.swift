@@ -51,6 +51,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     /// By the scoped id of the thread that started the groups.
     private var coordinators: [String: Coordinator] = [:]
     private var waits: [String: PageWait] = [:]
+    /// Archived or deleted threads that still have threads under them, by scoped id.
+    private var goneOwners: Set<String> = []
     /// Counts what can move a thread behind its job or back into the list.
     private var jobsRevision: UInt64 = 0
     private var _onJobsSupported: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
@@ -93,7 +95,10 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         let names = nodeID.map { [$0, catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0] }
         lock.withLock {
             guard let answer = hosts[environmentID]?.answer else { return }
-            if let names { hosts[environmentID]?.answer?.complete.subtract(names) } else { hosts[environmentID]?.answer = Answer(subID: answer.subID) }
+            if let names {
+                hosts[environmentID]?.answer?.complete.subtract(names)
+                hosts[environmentID]?.answer?.ids = answer.ids.filter { !names.contains(HostScopedThreadID.environmentID(from: $0) ?? "") }
+            } else { hosts[environmentID]?.answer = Answer(subID: answer.subID) }
         }
         refreshGroups(catalog: catalog)
     }
@@ -123,17 +128,60 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
                     }
                 }
             }
-            lock.withLock { coordinators = found }
+            var gone: Set<String> = [], whole: Set<String> = []
+            for (environmentID, host) in known {
+                for groups in host.groups.allMainGroups() {
+                    if groups.isKnown, groups.hasEveryGroup { whole.insert(scoped(groups.nodeId, environmentID)) }
+                    for group in groups.groups where group.kind == .ownerMissing {
+                        guard let owner = group.ownerThreadId else { continue }
+                        gone.insert(HostScopedThreadID.format(environmentID: scoped(groups.nodeId, environmentID), threadID: owner))
+                    }
+                }
+            }
+            // A reset takes the groups away for a while, and a host reports at most 500. Only its whole report says that no thread
+            // is left without this coordinator.
+            let before = lock.withLock { goneOwners }
+            gone.formUnion(before.filter { found[$0] == nil && !whole.contains(HostScopedThreadID.environmentID(from: $0) ?? "") })
+            lock.withLock { (coordinators, goneOwners) = (found, gone) }
         }
     }
 
     func groups(ownedBy scopedID: String) -> [CountedGroup] { lock.withLock { coordinators[scopedID]?.groups ?? [] } }
 
-    /// The same threads, with the hosts' own counts on each coordinator.
+    /// The groups of the main list, of the host itself and of every machine that reported through it.
+    func mainGroups(environmentID: String) -> [FfiMainGroups] { host(environmentID)?.groups.allMainGroups() ?? [] }
+
+    /// The thread on the same computer that this one stands under. A subagent and a side chat have no row even when that one is gone.
+    static func ownerThreadID(of thread: ThreadSummary) -> String? {
+        guard !thread.isHiddenLineageChild else { return nil }
+        switch thread.organizedParent {
+        case .parent(let id): return HostScopedThreadID.rawThreadID(from: id)
+        case .detached: return nil
+        case .unspecified:
+            guard (thread.parentThreadID ?? "").isEmpty, let origin = thread.launchOrigin, (origin.environmentID ?? "").isEmpty,
+                  !origin.threadID.isEmpty else { return nil }
+            return HostScopedThreadID.rawThreadID(from: origin.threadID)
+        }
+    }
+
+    func markingOwnerGone(_ thread: ThreadSummary) -> ThreadSummary {
+        let gone = lock.withLock { goneOwners }
+        return gone.isEmpty ? thread : Self.marking(thread, gone: gone)
+    }
+
+    private static func marking(_ thread: ThreadSummary, gone: Set<String>) -> ThreadSummary {
+        guard let owner = ownerThreadID(of: thread), gone.contains(HostScopedThreadID.format(environmentID: thread.machineID, threadID: owner)) else { return thread }
+        var thread = thread
+        thread.isOwnerGone = true
+        return thread
+    }
+
+    /// The same threads, with the hosts' own counts on each coordinator, and a row for those whose coordinator is gone.
     func withGroupCounts(_ threads: [ThreadSummary]) -> [ThreadSummary] {
-        let coordinators = lock.withLock { self.coordinators }
-        guard !coordinators.isEmpty else { return threads }
+        let (coordinators, gone) = lock.withLock { (self.coordinators, goneOwners) }
+        guard !coordinators.isEmpty || !gone.isEmpty else { return threads }
         return threads.map { thread in
+            let thread = gone.isEmpty ? thread : Self.marking(thread, gone: gone)
             guard let coordinator = coordinators[thread.id] else { return thread }
             var children = thread.childCounts
             children.group = coordinator.counts
@@ -158,6 +206,9 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         guard !ids.isEmpty else { return }
         lock.withLock { hosts[environmentID]?.answer?.ids.formUnion(ids) }
     }
+
+    /// The cards that came since the host was asked for its list.
+    func answeredIDs(environmentID: String) -> Set<String> { lock.withLock { hosts[environmentID]?.answer?.ids ?? [] } }
 
     /// The cards the answer had so far, and which of these machines are complete only now. Nil when none is.
     func completeAnswer(environmentID: String, machines: Set<String>, subID: String?) -> (ids: Set<String>, machines: Set<String>)? {
