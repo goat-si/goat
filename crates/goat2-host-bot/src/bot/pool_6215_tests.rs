@@ -5,7 +5,9 @@ use crate::bot::auto_hub::tests::{
     clean, connect_learner, copied_routines, join_learners, link, move_home, refuse_copies,
     write_during_copy,
 };
-use crate::scheduled_tasks::{LastRunStatus, StoredNotificationPolicy, StoredSchedule, TaskRecord};
+use crate::scheduled_tasks::{
+    LastRunStatus, StoredNotificationPolicy, StoredSchedule, TaskRecord, TimerClaim,
+};
 use goat2_contracts::ThreadId;
 use std::collections::BTreeSet;
 
@@ -90,7 +92,7 @@ async fn claim_due(
     thread: &ThreadId,
     now: i64,
 ) -> (Result<(), String>, Vec<String>, Vec<String>) {
-    let claimed = std::sync::Mutex::new(Vec::<(String, i64, Option<i64>)>::new());
+    let claimed = std::sync::Mutex::new(Vec::<TimerClaim>::new());
     let mut released = Vec::new();
     let store = host.scheduled_tasks().store();
     let sealed = host
@@ -112,7 +114,7 @@ async fn claim_due(
                     })
                     .unwrap()
                     .into_iter()
-                    .map(|t| (t.id.clone(), due.borrow()[&t.id], t.next_run_at_ms))
+                    .map(|t| TimerClaim::new(&t, due.borrow()[&t.id]))
                     .collect();
             },
             &mut |error: &str| {

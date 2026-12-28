@@ -44,5 +44,7 @@ export function isCompletedOneShot(routine: RoutineEntry, now: number, timeZone:
   const endsAt = Date.parse(routine.expiresAt);
   const ranAt = Date.parse(routine.lastRunAt);
   if (!(endsAt <= now) || Number.isNaN(ranAt)) return false;
+  // A run by hand before the start is not the one the routine was made for.
+  if (routine.startsAt && ranAt < Date.parse(routine.startsAt)) return false;
   return !anotherRunWasDue(routine.schedule, ranAt, endsAt, timeZone);
 }

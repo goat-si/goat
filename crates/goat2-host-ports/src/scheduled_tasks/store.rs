@@ -41,6 +41,27 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
     }
 }
 
+/// A timer occurrence as [ScheduleStore::claim_due_tasks] took it, for [ScheduleStore::release_claimed_tasks].
+#[derive(Debug, Clone)]
+pub struct TimerClaim {
+    id: String,
+    due_at_ms: i64,
+    next_run_at_ms: Option<i64>,
+    starts_at_ms: Option<i64>,
+}
+
+impl TimerClaim {
+    /// `task`: the claimed record. `due_at_ms`: its next run before the claim.
+    pub fn new(task: &TaskRecord, due_at_ms: i64) -> Self {
+        Self {
+            id: task.id.clone(),
+            due_at_ms,
+            next_run_at_ms: task.next_run_at_ms,
+            starts_at_ms: task.starts_at_ms,
+        }
+    }
+}
+
 mod app_event_store;
 pub use app_event_store::{AppEventBatch, AttemptRecord, QueuedAppEvent};
 
@@ -976,19 +997,19 @@ impl ScheduleStore {
     }
 
     /// Put back occurrences whose claim could not be confirmed, so nothing that never fired is
-    /// lost: each `(id, due_at_ms, claimed_next_ms)` becomes due again and shows `error` as a
-    /// failed last run (a run still in progress keeps `running`). A row paused, rescheduled or
-    /// reclaimed since the claim (its watermark moved) keeps its state. Returns how many rows
-    /// were put back.
+    /// lost: each becomes due again and shows `error` as a failed last run (a run still in
+    /// progress keeps `running`). A row paused, rescheduled or reclaimed since the claim (its
+    /// watermark moved), or given a start that is still ahead, keeps its state. Returns how many
+    /// rows were put back.
     pub fn release_claimed_tasks(
         &mut self,
-        claims: &[(String, i64, Option<i64>)],
+        claims: &[TimerClaim],
         error: &str,
         now_ms: i64,
     ) -> Result<usize, ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut released = 0;
-        for (id, due_at_ms, claimed_next_ms) in claims {
+        for claim in claims {
             released += tx
                 .execute(
                     "UPDATE scheduled_tasks
@@ -997,8 +1018,16 @@ impl ScheduleStore {
                          last_run_status = CASE last_run_status
                              WHEN 'running' THEN 'running' ELSE 'failed' END,
                          updated_at_ms = ?4
-                     WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5",
-                    params![id, due_at_ms, error, now_ms, claimed_next_ms],
+                     WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5
+                       AND (starts_at_ms IS NULL OR starts_at_ms <= ?4 OR starts_at_ms IS ?6)",
+                    params![
+                        claim.id,
+                        claim.due_at_ms,
+                        error,
+                        now_ms,
+                        claim.next_run_at_ms,
+                        claim.starts_at_ms
+                    ],
                 )
                 .map_err(db_err)?;
         }

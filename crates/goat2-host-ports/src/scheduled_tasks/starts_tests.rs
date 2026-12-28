@@ -301,3 +301,52 @@ fn a_start_needs_an_offset() {
         assert!(error.starts_with("startsAt must be a time"), "{error}");
     }
 }
+
+#[test]
+fn an_unconfirmed_claim_is_not_put_back_before_a_start_set_since() {
+    use crate::scheduled_tasks::TimerClaim;
+
+    let (svc, now) = service(asked());
+    let monday = at(2027, 1, 4, 9, 30);
+    let next = at(2027, 1, 11, 9, 30);
+    // The claim of January 4 leaves January 11 as the next run, and so does each of these starts.
+    let released = |starts_at_ms: Option<i64>, moved: bool| {
+        now.store(asked(), Ordering::SeqCst);
+        let id = create(&svc, request(mondays("09:30"), None, None)).id;
+        now.store(monday, Ordering::SeqCst);
+        let mut store = svc.store().lock().unwrap();
+        if !moved {
+            // As `schedule run` in the terminal does before the start.
+            let mut task = store.get_task(&id).unwrap().unwrap();
+            task.starts_at_ms = starts_at_ms;
+            store.update_task(&task).unwrap();
+        }
+        let claimed = store.claim_due_tasks_if(monday, |task| task.id == id);
+        let claim = TimerClaim::new(&claimed.unwrap()[0], monday);
+        drop(store);
+        if moved {
+            let change = UpdateTaskRequest {
+                starts_at_ms: Some(starts_at_ms),
+                ..Default::default()
+            };
+            assert_eq!(
+                update(&svc, &id, change).unwrap().next_run_at_ms,
+                Some(next)
+            );
+        }
+        let mut store = svc.store().lock().unwrap();
+        store
+            .release_claimed_tasks(&[claim], "no Hub", monday)
+            .unwrap();
+        store.get_task(&id).unwrap().unwrap().next_run_at_ms
+    };
+    let ahead = Some(at(2027, 1, 6, 0, 0));
+    assert_eq!(released(None, false), Some(monday));
+    assert_eq!(released(Some(asked()), true), Some(monday));
+    assert_eq!(released(ahead, true), Some(next));
+    assert_eq!(
+        released(ahead, false),
+        Some(monday),
+        "a manual run stays due"
+    );
+}

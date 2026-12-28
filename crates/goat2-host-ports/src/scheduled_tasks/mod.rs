@@ -49,7 +49,7 @@ use sha2::{Digest, Sha256};
 
 pub use mcp_event::*;
 pub use service::ScheduledTaskService;
-pub use store::{RunSettlement, ScheduleStore};
+pub use store::{RunSettlement, ScheduleStore, TimerClaim};
 pub use thread_event::*;
 pub use time::{compute_next_run_from, compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
 pub use timing::{

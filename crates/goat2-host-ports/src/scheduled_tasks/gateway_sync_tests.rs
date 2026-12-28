@@ -336,13 +336,89 @@ fn a_webhook_endpoint_opens_at_the_routines_start() {
     assert!(held(&gateway, &soon) && held(&gateway, &later));
     assert_eq!(svc.open_started().unwrap(), 0);
 
+    // A test event stands for a real one, so it is refused as well.
+    let test = svc.send_owner_webhook(&soon, None, None, None);
+    assert!(matches!(test, Err(super::ScheduleError::InvalidRequest(_))));
+
     now.store(START, Ordering::SeqCst);
     assert_eq!(svc.open_started().unwrap(), 1);
     assert!(!held(&gateway, &soon) && held(&gateway, &later));
     assert_eq!(svc.open_started().unwrap(), 0, "once");
+    assert!(svc.send_owner_webhook(&soon, None, None, None).is_ok());
+
+    // One that arrives from another machine after its start: off while the transfer runs, then turned on in the
+    // store with the held endpoint it was sent with.
+    let moved = create(START + 1_000);
+    let mut task = svc.get_task(&moved).unwrap().unwrap();
+    let mut turn = |enabled| {
+        task.enabled = enabled;
+        svc.store().lock().unwrap().update_task(&task).unwrap();
+    };
+    turn(false);
+    now.store(START + 2_000, Ordering::SeqCst);
+    assert_eq!(svc.open_started().unwrap(), 0);
+    turn(true);
+    assert!(held(&gateway, &moved));
+    assert_eq!(svc.open_started().unwrap(), 1);
+    assert!(!held(&gateway, &moved));
 
     drop((svc, gateway));
     now.store(START + 60_000, Ordering::SeqCst);
     let (_svc, gateway) = open();
     assert!(!held(&gateway, &soon) && !held(&gateway, &later));
+}
+
+/// A gateway sync that fails while `broken` is set.
+struct FailingSync {
+    calls: std::sync::atomic::AtomicUsize,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl WebhookEndpointSync for FailingSync {
+    fn sync(&self, _: &str, _: Option<&TaskRecord>, _: Option<&str>) -> Result<(), String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        match self.broken.load(SeqCst) {
+            true => Err("busy".into()),
+            false => Ok(()),
+        }
+    }
+
+    fn enqueue(&self, _: &PendingWebhook) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_endpoint_that_did_not_open_at_the_start_is_tried_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let svc = ScheduledTaskService::in_memory(Some(Arc::new(|| 1_800_000_000_000))).unwrap();
+    svc.create_task(CreateTaskRequest {
+        project_id: "default".into(),
+        title: "Hook".into(),
+        prompt: "Handle it".into(),
+        schedule: StoredSchedule::Webhook {
+            signature: None,
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: None,
+        },
+        starts_at_ms: Some(1_799_999_999_000),
+        ..Default::default()
+    })
+    .unwrap();
+    let sync = Arc::new(FailingSync {
+        calls: Default::default(),
+        broken: true.into(),
+    });
+    svc.install_webhook_sync(sync.clone());
+    assert_eq!(svc.open_started().unwrap(), 0);
+    assert_eq!(svc.open_started().unwrap(), 0);
+    sync.broken.store(false, SeqCst);
+    assert_eq!(svc.open_started().unwrap(), 1);
+    assert_eq!(svc.open_started().unwrap(), 0);
+    assert_eq!(sync.calls.load(SeqCst), 3);
 }

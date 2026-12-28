@@ -55,6 +55,10 @@ describe("isCompletedOneShot", () => {
     expect(at("2027-01-19T00:00:00Z")).toBe(true);
     // Before its run it is on and has not run.
     expect(at("2027-01-05T00:00:00Z", { enabled: true, runCount: 0, lastRunStatus: "never", lastRunAt: null })).toBe(false);
+    // An interval run by hand just before its start leaves nothing due by its own count, and still missed its run.
+    expect(at("2027-01-19T00:00:00Z", {
+      schedule: { type: "interval", everyMs: 3_600_000 }, expiresAt: "2027-01-18T00:30:00Z", lastRunAt: "2027-01-17T23:40:00Z",
+    })).toBe(false);
     // A manual run on January 5 is not the run it was made for.
     expect(at("2027-01-19T00:00:00Z", { lastRunAt: "2027-01-05T10:00:00Z" })).toBe(false);
   });

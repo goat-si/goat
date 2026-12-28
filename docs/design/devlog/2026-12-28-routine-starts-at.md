@@ -24,12 +24,19 @@ Baseline `6fb06edf28` (2026-12-28). Observed by reading the code:
 | D2 | A start in the past is accepted. | It only says the routine has started. A past end is refused because such a routine could never run. |
 | D3 | An interval first runs at its start. | That is what "every two hours from Monday 09:00" says. Without a start it still first runs one interval from now. |
 | D4 | The slot itself must lie at or after the start, before the top-of-the-hour stagger is added. | Otherwise a 09:00 slot staggered to 09:03 would run for a start at 09:02. |
-| D5 | Webhooks and events are held back as well. The ticker opens a webhook endpoint within five seconds of the start, the boot reconcile after a restart. | Same rule as the end. |
-| D6 | A manual run works before the start. | A person or agent asked for that run, and a paused routine can be run by hand too. |
+| D5 | Webhooks and events are held back as well. The ticker opens a webhook endpoint within five seconds of the start and tries again if that fails, which also covers a webhook that arrives from another computer after its start. A test event or a replay is refused before the start. | Same rule as the end. A test event stands for a real one, and a paused routine refuses it too. |
+| D6 | A manual run of a timer works before the start. | A person or agent asked for that run, and a paused routine can be run by hand too. |
 | D7 | A changed start moves the next run only when the old or the new start is still ahead. | Editing a start that is past must not restart an interval's count. |
-| D8 | A failed run is not retried before a start that was set since. | The retry would break the start. |
+| D8 | A start set while a run is under way counts at once: the claimed run does not start, an unconfirmed claim is not put back, and a failed run is not retried before it. | Each of these keeps a due time from before the change. |
 | D9 | A routine with a start stays on its computer when its bot moves. | An older computer refuses an archive with an unknown field, as for the end. |
 | D10 | The web app shows start and end and does not edit them. | It has no editor for the end either. Agents set both. |
+
+## Review
+
+Round 1 (`gpt-6.1-terra`, xhigh, on `eb7737cf9e`) reported four P1 and two P2 findings. Fixed with tests: a start set between
+the claim and the dispatch, a start set between the claim and its release, an endpoint left held after a transfer, an endpoint
+that failed to open and was not tried again, and a run by hand before the start that hid a one-time routine as completed. The
+sixth, a webhook test request before the start, is refused on purpose and now says why.
 
 ## Active Branches/SHAs
 

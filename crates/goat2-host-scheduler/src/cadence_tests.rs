@@ -1795,3 +1795,36 @@ timeoutMs = 1000
     .expect("cancellation released the timed-out step guard");
     host.shutdown().await;
 }
+
+// A start set while a claimed run is on its way (#7657) ----------------------------------------
+
+#[tokio::test]
+async fn a_claimed_run_does_not_start_before_a_start_set_since() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let svc = host.scheduled_tasks();
+    let hourly = StoredSchedule::Interval {
+        every_ms: HOUR as u64,
+    };
+    let id = svc
+        .create_task(request(hourly, None))
+        .unwrap()
+        .scheduled_task_id;
+    let claimed = svc.get_task(&id).unwrap().unwrap();
+    let now = svc.now_ms();
+    let start_at = |start: i64| {
+        svc.update_task(UpdateTaskRequest {
+            id: id.clone(),
+            starts_at_ms: Some(Some(start)),
+            ..Default::default()
+        })
+        .unwrap();
+        svc.get_task(&id).unwrap().unwrap()
+    };
+    let moved = start_at(now + 24 * HOUR);
+    let refused = svc.runner().dispatch_task(&host, claimed, now).await;
+    assert!(matches!(refused, Err(ScheduleError::PermissionDenied(_))));
+    assert_eq!(svc.get_task(&id).unwrap().unwrap().run_count, 0);
+    // A run by hand from the terminal is claimed with that start on it, and runs.
+    assert!(svc.runner().dispatch_task(&host, moved, now).await.is_ok());
+    host.shutdown().await;
+}

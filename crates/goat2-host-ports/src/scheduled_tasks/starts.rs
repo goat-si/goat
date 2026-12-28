@@ -5,7 +5,7 @@
 //! webhooks and events. A webhook endpoint is held until the start, as a paused routine's is, and the ticker then opens it
 //! ([ScheduledTaskService::open_started]).
 
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
 
 use rusqlite::params;
 
@@ -34,42 +34,72 @@ pub fn check_window(starts_at_ms: Option<i64>, expires_at_ms: Option<i64>) -> Re
     }
 }
 
+/// Why nothing but a manual run starts the routine.
+pub const NOT_STARTED: &str = "the scheduled task has not reached its startsAt";
+
+/// Refuses a test event or a replay before the start: like the event it stands for, it would run nothing.
+pub(super) fn check_started(task: &TaskRecord, now_ms: i64) -> Result<(), ScheduleError> {
+    if task.started_at(now_ms) {
+        return Ok(());
+    }
+    Err(ScheduleError::InvalidRequest(NOT_STARTED.to_owned()))
+}
+
+/// Per webhook routine, the start its endpoint was opened for, and whether that worked.
+pub type OpenedStarts = HashMap<String, (i64, bool)>;
+
 impl ScheduleStore {
-    /// The enabled webhook routines whose start lies in `(after_ms, now_ms]`.
-    fn webhooks_started_between(
-        &self,
-        after_ms: i64,
-        now_ms: i64,
-    ) -> Result<Vec<String>, ScheduleError> {
+    /// The enabled webhook routines whose start has come, with that start. One held by a transfer waits until the
+    /// transfer lets it go.
+    fn started_webhooks(&self, now_ms: i64) -> Result<Vec<(String, i64)>, ScheduleError> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id FROM scheduled_tasks WHERE enabled = 1 AND webhook_token IS NOT NULL
-                   AND starts_at_ms > ?1 AND starts_at_ms <= ?2",
+                "SELECT id, starts_at_ms FROM scheduled_tasks
+                 WHERE enabled = 1 AND webhook_token IS NOT NULL AND starts_at_ms <= ?1
+                   AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = scheduled_tasks.id)",
             )
             .map_err(db_err)?;
-        let ids = stmt
-            .query_map(params![after_ms, now_ms], |r| r.get(0))
+        let started = stmt
+            .query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))
             .and_then(Iterator::collect)
             .map_err(db_err)?;
-        Ok(ids)
+        Ok(started)
     }
 }
 
 impl ScheduledTaskService {
-    /// Opens the webhook endpoints of the routines whose start came since the last call. Returns how many. The boot
-    /// reconcile opens those that started while the host was off.
+    /// Opens the webhook endpoint of every routine whose start has come, once per start, and returns how many it
+    /// opened. One that fails is tried again on the next call.
     pub fn open_started(&self) -> Result<usize, ScheduleError> {
         let _writes = self.webhook_write_guard();
-        let now_ms = self.now_ms();
         let started = self
             .store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .webhooks_started_between(self.starts_opened_ms.load(Ordering::SeqCst), now_ms)?;
-        self.starts_opened_ms.store(now_ms, Ordering::SeqCst);
-        self.sync_webhook_endpoints_logged(&started);
-        Ok(started.len())
+            .started_webhooks(self.now_ms())?;
+        let mut opened = self.opened_starts.lock().unwrap_or_else(|p| p.into_inner());
+        let before = std::mem::take(&mut *opened);
+        let mut count = 0;
+        for (id, start) in started {
+            let earlier = before.get(&id).filter(|(at, _)| *at == start);
+            let mut open = earlier.is_some_and(|(_, open)| *open);
+            if !open {
+                match self.sync_webhook_endpoints(std::slice::from_ref(&id), None) {
+                    Ok(()) => {
+                        open = true;
+                        count += 1;
+                    }
+                    // The ticker asks every few seconds: one warning per start is enough.
+                    Err(err) if earlier.is_none() => {
+                        tracing::warn!(task_id = %id, %err, "webhook endpoint not opened at the routine's start");
+                    }
+                    Err(_) => {}
+                }
+            }
+            opened.insert(id, (start, open));
+        }
+        Ok(count)
     }
 }
 
