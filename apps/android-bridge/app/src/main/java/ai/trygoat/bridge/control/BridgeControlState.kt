@@ -169,6 +169,11 @@ class RemoteUse(private val nowMs: () -> Long) {
     private var endedAtMs = 0L
     private var homeReturn: HomeReturn? = null
 
+    /** Grows whenever the person or a lost connection ends the countdown. Read it before the checks that lead to [touches]. */
+    @get:Synchronized
+    var handovers = 0L
+        private set
+
     /**
      * One gesture of the host. Android reports its finger like one of the person, once. A second finger in that time is one of the
      * person, and so is the only one when Android ended the gesture, which it does when a real finger comes down.
@@ -197,10 +202,13 @@ class RemoteUse(private val nowMs: () -> Long) {
         }
     }
 
-    /** The host is about to change what the screen shows. Counts only inside [work]: a pass that was left behind changes nothing. */
+    /**
+     * The host is about to change what the screen shows. Counts only inside [work], because a pass that was left behind changes nothing,
+     * and only when nobody ended the countdown after [since] was read from [handovers].
+     */
     @Synchronized
-    fun touches() {
-        if (running > 0) isUsed = true
+    fun touches(since: Long) {
+        if (running > 0 && handovers == since) isUsed = true
     }
 
     /**
@@ -247,12 +255,16 @@ class RemoteUse(private val nowMs: () -> Long) {
 
     private fun giveToPerson() {
         isUsed = false
+        handovers++
         homeReturn?.takeUnless { it.hasLeft }?.isCancelled = true
     }
 
     /** There is no host any more, or no way to tell what the person does. */
     fun forget() {
-        synchronized(this) { isUsed = false }
+        synchronized(this) {
+            isUsed = false
+            handovers++
+        }
         turn.update { it + 1 }
     }
 

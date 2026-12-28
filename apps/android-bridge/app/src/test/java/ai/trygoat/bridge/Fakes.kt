@@ -126,7 +126,13 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     /** Runs while a finger is down. */
     var onTouch: () -> Unit = {}
 
-    override fun isLocked() = locked
+    /** Runs while Android is asked for the lock, which can take a moment. */
+    var onLockAsked: () -> Unit = {}
+
+    override fun isLocked(): Boolean {
+        onLockAsked()
+        return locked
+    }
 
     var displayOff = false
     override fun isDisplayOff() = displayOff
@@ -345,7 +351,7 @@ class Rig(
         notifications = { notifications.takeIf { hasListener } },
         health = {
             HealthInfo(
-                "d", "Model", "14", 34, "0.1.0", hasDevice, hasListener, true, device.locked, penConnected,
+                "d", "Model", "14", 34, "0.1.0", hasDevice, hasListener, true, device.isLocked(), penConnected,
                 AccessibilityDisconnect.of(hasDevice, enabled = true, last = AccessibilityDisconnect.UNBOUND),
                 NotificationDisconnect.of(hasListener, notificationsAllowed),
             )

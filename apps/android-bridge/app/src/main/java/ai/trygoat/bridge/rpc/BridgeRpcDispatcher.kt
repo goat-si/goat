@@ -363,12 +363,14 @@ class BridgeRpcDispatcher(
         val result = try {
             passes.run(TYPE_PASS_MS, limit) { deadline ->
                 port.enterText(now, text, submit, allowPassword = fromVault, deadline) {
-                    control.requireActive(generation)
+                    val handovers = control.use.handovers
+                    // Asking for the lock can take a moment. What a pause or the deadline can end is checked after it.
                     requireUnlocked(port)
                     deadline.check()
+                    control.requireActive(generation)
                     if (entry.compareAndSet(Entry.WAITING, Entry.BEGUN)) {
                         // Once for the whole entry. A person who acts between its steps keeps the screen.
-                        control.use.touches()
+                        control.use.touches(handovers)
                     } else if (entry.get() != Entry.BEGUN) {
                         throw PassDeadline.exceeded()
                     }
@@ -414,8 +416,9 @@ class BridgeRpcDispatcher(
             }
         }
         val field = if (key == DeviceKey.ENTER) focusedInput(port, limit) else null
+        val handovers = control.use.handovers
         control.requireActive(generation)
-        control.use.touches()
+        control.use.touches(handovers)
         if (!port.press(key, field)) throw BridgeException(ErrorCode.INPUT_FAILED, "The phone did not take the key.")
         return JSONObject()
     }
@@ -432,8 +435,9 @@ class BridgeRpcDispatcher(
         requireUnlocked(port)
         // Another app can have been installed since the host asked who takes the link.
         if (goatApps != null && target !in goatAppsFor(port, url, goatApps)) throw noGoatApp()
+        val handovers = control.use.handovers
         control.requireActive(generation)
-        control.use.touches()
+        control.use.touches(handovers)
         if (!port.open(target, url)) throw BridgeException(ErrorCode.APP_NOT_FOUND, "The app is not installed or cannot open this.")
         var shown: String? = null
         for (attempt in 0 until OPEN_CHECKS) {
@@ -660,9 +664,10 @@ class BridgeRpcDispatcher(
 
     /** Files need no screen control, so the lock is asked from the phone itself. What was read is not handed out after a pause. */
     private suspend fun withFiles(generation: Long, work: (() -> Unit) -> JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val allowed = {
-            control.requireActive(generation)
+        val allowed: () -> Unit = {
             if (health.invoke().locked) throw BridgeException(ErrorCode.DEVICE_LOCKED, "The phone is locked.")
+            // Last, because asking for the lock can take a moment in which the person pauses.
+            control.requireActive(generation)
         }
         allowed()
         work(allowed).also { control.requireActive(generation) }
