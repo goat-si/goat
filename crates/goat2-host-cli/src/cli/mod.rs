@@ -40,6 +40,8 @@ pub enum CliOutcome {
         message: String,
         details: Option<serde_json::Value>,
     },
+    /// Command paused non-destructively for a person to finish (e.g. sign-in handoff).
+    NeedsPerson(serde_json::Value),
     /// Command ran a local subprocess that exited non-zero or timed out, carrying its structured
     /// payload and propagated process exit code.
     Exited {
@@ -55,7 +57,7 @@ impl CliOutcome {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Applied(_) => EXIT_OK,
-            Self::NeedsApproval { .. } => EXIT_NEEDS_APPROVAL,
+            Self::NeedsApproval { .. } | Self::NeedsPerson(_) => EXIT_NEEDS_APPROVAL,
             Self::Exited { exit_code, .. } => *exit_code,
             Self::Error { .. } => EXIT_ERROR,
         }

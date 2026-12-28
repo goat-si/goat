@@ -98,6 +98,7 @@ extension ThreadsBackgroundProjectionKey {
             && other.priorityHolds.allSatisfy { priorityHolds[$0.key] == $0.value }
             && hidesGoatBotThreads == other.hidesGoatBotThreads
             && pageLimit == other.pageLimit
+            && projectView?.limits == other.projectView?.limits && projectView?.closedKeys == other.projectView?.closedKeys
             && clockTick == other.clockTick
     }
 }

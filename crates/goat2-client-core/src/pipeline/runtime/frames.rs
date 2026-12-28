@@ -705,7 +705,10 @@ impl NativeClientRuntime {
                 }
             }
             ParsedPipelineFrame::CardsReset {
-                machine_id, cards, ..
+                machine_id,
+                has_left,
+                cards,
+                ..
             } => {
                 let target_env = machine_id.unwrap_or_else(|| environment_id.to_owned());
                 // Drop tracked threads ONLY for target_env, never touching other offline envs.
@@ -717,6 +720,13 @@ impl NativeClientRuntime {
                     normalized.push(card);
                 }
                 self.push_workspace_invalidated(target_env.clone());
+                if self.keeps_saved_cards_on_reset
+                    && self.paging_hosts.contains(environment_id)
+                    && !has_left
+                    && normalized.is_empty()
+                {
+                    return PipelineDecision::empty();
+                }
                 PipelineDecision {
                     shell_persist_actions: vec![ShellPersistAction::SyncEnvironmentCards {
                         environment_id: target_env,

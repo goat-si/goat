@@ -304,7 +304,8 @@ impl AcpEngineFactory {
             .mcp_bridge
             .as_ref()
             .is_some_and(|bridge| bridge.args.is_empty());
-        let (append, first_message_preamble) = with_acp_tool_fallback(
+        let (append, first_message_preamble) = with_acp_tool_fallback_for_driver(
+            flavor.driver(),
             instructions
                 .append_system_prompt
                 .clone()

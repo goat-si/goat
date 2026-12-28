@@ -71,7 +71,7 @@ impl CuaDriver {
             let mut command = tokio::process::Command::new(&launch.executable);
             goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
             command
-                .args(["mcp", "--direct", "--embedded"])
+                .args(STDIO_ARGS)
                 .env_clear()
                 .envs(env)
                 .current_dir(&launch.state_dir)
@@ -125,7 +125,7 @@ impl CuaDriver {
                     command.arg("--read-only");
                 }
             } else {
-                command.args(["mcp", "--direct", "--embedded"]);
+                command.args(STDIO_ARGS);
             }
             command
                 .env_clear()
@@ -244,7 +244,7 @@ impl CuaDriver {
                     command.arg("--read-only");
                 }
             } else {
-                command.args(["mcp", "--direct", "--embedded"]);
+                command.args(STDIO_ARGS);
             }
             command
                 .env_clear()
@@ -417,7 +417,7 @@ impl CuaDriver {
             #[cfg(test)]
             in_memory_test_driver: false,
         };
-        if driver.version != pin::DRIVER_VERSION {
+        if driver.version != launch.expected_version() {
             let got = driver.version.clone();
             driver.shutdown().await;
             return Err(CuaError::Version { got });

@@ -107,6 +107,10 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
         "clipboard_write",
         "browser_download",
         "run_script",
+        "get_guide",
+        "page",
+        "browser_navigate",
+        "a_tool_of_tomorrow",
     ] {
         assert!(
             is_remote_blocked_tool(blocked_tool),
@@ -114,7 +118,14 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
         );
     }
 
-    for allowed_tool in ["click", "type_text", "get_window_state", "list_windows"] {
+    for allowed_tool in [
+        "click",
+        "type_text",
+        "get_window_state",
+        "list_windows",
+        "wait_for",
+        "Hover",
+    ] {
         assert!(
             !is_remote_blocked_tool(allowed_tool),
             "ordinary CUA tool should not be blocked: {allowed_tool}"

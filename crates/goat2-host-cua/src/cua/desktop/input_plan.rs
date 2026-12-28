@@ -158,59 +158,6 @@ pub fn without_window_watch(
     result
 }
 
-pub fn build_wait_expectation(args: &Map<String, Value>) -> Result<Value, Box<ScreenRunError>> {
-    let window = args
-        .get("window")
-        .and_then(Value::as_str)
-        .filter(|v| *v == "exists" || *v == "gone");
-    let role = args
-        .get("role")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty());
-    let name = args
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty());
-    let value = args.get("value").and_then(Value::as_str);
-    let enabled = args.get("enabled").and_then(Value::as_bool);
-    let selected = args.get("selected").and_then(Value::as_bool);
-    if window.is_none()
-        && role.is_none()
-        && name.is_none()
-        && value.is_none_or(|v| js_trim(v).is_empty())
-        && enabled.is_none()
-        && selected.is_none()
-    {
-        return Err(Box::new(fail(
-            "invalid_argument",
-            "Wait for {role?, name?, value?, enabled?, selected?} or {window}.",
-        )));
-    }
-    if let Some(window) = window {
-        return Ok(json!({"window": {"exists": window == "exists"}}));
-    }
-    let mut selector = Map::new();
-    if let Some(v) = role {
-        selector.insert("role".into(), json!(v));
-    }
-    if let Some(v) = name {
-        selector.insert("label_contains".into(), json!(v));
-    }
-    let mut element = Map::new();
-    element.insert("selector".into(), Value::Object(selector));
-    element.insert("exists".into(), json!(true));
-    if let Some(v) = value {
-        element.insert("value_equals".into(), json!(v));
-    }
-    if let Some(v) = enabled {
-        element.insert("enabled".into(), json!(v));
-    }
-    if let Some(v) = selected {
-        element.insert("selected".into(), json!(v));
-    }
-    Ok(json!({"element": element}))
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -417,11 +364,9 @@ fn build_forwarded_input(
     }
     if method == "set_value" || method == "right_click" {
         forwarded.remove("target");
-        // macOS `cua-driver` `set_value` declares `additionalProperties: false` without
-        // `delivery_mode`; Windows/Linux accept `delivery_mode` on `set_value`.
-        if method == "set_value"
-            && (cfg!(target_os = "macos") || !requests_foreground_delivery(args))
-        {
+        // Not every driver's set_value has a delivery_mode, and one without it refuses the call for it.
+        // [apply_foreground_delivery] adds it where the running driver takes it.
+        if method == "set_value" {
             forwarded.remove("delivery_mode");
         }
         forwarded.insert("pid".into(), json!(bound.pid));
@@ -433,7 +378,7 @@ fn build_forwarded_input(
     forwarded
 }
 
-/// Validates opt-in `return_compact_summary` for batch tools (`run_steps` / `run_script`).
+/// Validates opt-in `return_compact_summary` for `run_steps`.
 pub fn validate_return_compact_summary(
     args: &Map<String, Value>,
 ) -> Result<Option<bool>, Box<ScreenRunError>> {
@@ -465,15 +410,15 @@ pub fn is_modifier_click(method: &str, args: &Map<String, Value>) -> bool {
             .is_some_and(|m| !m.is_empty())
 }
 
-/// Whether `method` accepts `delivery_mode` in the pinned driver schema on this OS.
+/// Whether `method` accepts `delivery_mode`. `set_value_has_it` is what the running driver's own schema says of
+/// `set_value` (`CuaDriver::set_value_takes_delivery_mode`): the macOS drivers so far have none.
 ///
-/// Excludes `move_cursor`, `bring_to_front`, `launch_app`, and macOS `set_value` (whose driver
-/// schema declares `additionalProperties: false` without `delivery_mode`).
-pub fn supports_foreground_delivery_mode(method: &str) -> bool {
+/// Excludes `move_cursor`, `bring_to_front` and `launch_app`.
+pub fn supports_foreground_delivery_mode(method: &str, set_value_has_it: bool) -> bool {
     matches!(
         method,
         "click" | "right_click" | "drag" | "scroll" | "type_text" | "press_key"
-    ) || (method == "set_value" && !cfg!(target_os = "macos"))
+    ) || (method == "set_value" && set_value_has_it)
 }
 
 /// Apply foreground delivery only after host authorization.
@@ -483,10 +428,11 @@ pub fn apply_foreground_delivery(
     args: &Map<String, Value>,
     foreground_granted: bool,
     active_foreground_lease: bool,
+    set_value_has_it: bool,
 ) {
     let promote_modifier_click = active_foreground_lease && is_modifier_click(method, args);
     if foreground_granted
-        && supports_foreground_delivery_mode(method)
+        && supports_foreground_delivery_mode(method, set_value_has_it)
         && (forwarded.contains_key("delivery_mode") || method == "set_value")
         && args.get("send") != Some(&Value::Bool(true))
         && (requests_foreground_delivery(args) || promote_modifier_click)

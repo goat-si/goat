@@ -105,6 +105,31 @@ fn format_json(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput 
             }
             Value::Object(map)
         }
+        CliOutcome::NeedsPerson(value) => {
+            let mut redacted = value.clone();
+            redact_output_value(&mut redacted);
+            match redacted {
+                Value::Object(entries) => {
+                    let mut map = Map::with_capacity(entries.len() + 2);
+                    map.insert(
+                        "status".to_owned(),
+                        Value::String("needs_person".to_owned()),
+                    );
+                    map.insert("needs_person".to_owned(), Value::Bool(true));
+                    for (k, v) in entries {
+                        if k != "status" && k != "needs_person" {
+                            map.insert(k, v);
+                        }
+                    }
+                    Value::Object(map)
+                }
+                other => json!({
+                    "status": "needs_person",
+                    "needs_person": true,
+                    "value": other,
+                }),
+            }
+        }
         CliOutcome::Exited { payload, .. } => {
             let mut redacted = payload.clone();
             redact_output_value(&mut redacted);
@@ -181,6 +206,16 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
             }
             CliOutput {
                 stdout: redact_output_text(&text),
+                stderr: String::new(),
+                exit_code: EXIT_NEEDS_APPROVAL,
+            }
+        }
+        CliOutcome::NeedsPerson(value) => {
+            let mut redacted = value.clone();
+            redact_output_value(&mut redacted);
+            let raw = render_applied_human(&redacted, command);
+            CliOutput {
+                stdout: redact_output_text(&raw),
                 stderr: String::new(),
                 exit_code: EXIT_NEEDS_APPROVAL,
             }

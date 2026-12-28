@@ -30,6 +30,7 @@ final class ThreadsListPartitionTests: XCTestCase {
             "snoozedLate": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(7200)),
             "snoozedSoon": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(600)),
             "working": ThreadListLifecycle(isWorking: true),
+            "active": F.kept,
         ])
         let result = layout(threads, lifecycle) { input in
             input.preferences = ThreadListShelfPreferences(
@@ -38,19 +39,20 @@ final class ThreadsListPartitionTests: XCTestCase {
         XCTAssertEqual(ids(result), [
             "pinned-header", "row:pinned",
             "priority-header", "row:approval", "row:running", "row:unread",
-            "threads-divider", "row:active",
+            "row:active",
             "shelf:Working", "row:working",
-            "shelf:Snoozed", "row:snoozedSoon", "row:snoozedLate",
             "shelf:Settled", "row:settled",
+            "shelf:Snoozed", "row:snoozedSoon", "row:snoozedLate",
         ])
         XCTAssertEqual(result.priorityThreadIDs, ["approval", "running", "unread"])
         let slim = result.rows.filter { $0.variant == .slim }.map(\.id)
-        XCTAssertEqual(slim, ["snoozedSoon", "snoozedLate", "settled"])
+        XCTAssertEqual(slim, ["settled", "snoozedSoon", "snoozedLate"])
     }
 
     func testThreadsDividerOnlyWhenPriorityHasRows() {
-        let lifecycle = F.snapshot([:])
+        let lifecycle = F.snapshot(["a": F.kept, "b": F.kept])
         XCTAssertEqual(ids(layout([F.thread("a"), F.thread("b")], lifecycle)), ["row:a", "row:b"])
+        XCTAssertEqual(ids(layout([F.thread("hot", runState: .running), F.thread("a")], lifecycle)), ["priority-header", "row:hot", "threads-divider", "row:a"])
         XCTAssertEqual(ids(layout([F.thread("hot", runState: .running)], lifecycle)), ["priority-header", "row:hot"])
     }
 
@@ -61,7 +63,7 @@ final class ThreadsListPartitionTests: XCTestCase {
             "z1": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(60)),
         ])
         let collapsed = layout(threads, lifecycle) { $0.selectedThreadID = "s2" }
-        XCTAssertEqual(ids(collapsed), ["shelf:Snoozed", "shelf:Settled", "row:s2"])
+        XCTAssertEqual(ids(collapsed), ["shelf:Settled", "row:s2", "shelf:Snoozed"])
         XCTAssertTrue(collapsed.items.contains(.shelfHeader(.settled, count: 2, expanded: false)))
         XCTAssertTrue(collapsed.items.contains(.shelfHeader(.snoozed, count: 1, expanded: false)))
     }
@@ -76,8 +78,9 @@ final class ThreadsListPartitionTests: XCTestCase {
     }
 
     func testExpiredSnoozeReturnsToTheList() {
-        let lifecycle = F.snapshot(["a": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(-1))])
-        XCTAssertEqual(ids(layout([F.thread("a")], lifecycle)), ["row:a"])
+        var kept = F.kept
+        kept.snoozedUntil = F.now.addingTimeInterval(-1)
+        XCTAssertEqual(ids(layout([F.thread("a")], F.snapshot(["a": kept]))), ["row:a"])
     }
 
     func testWorkingShelfTurnedOffKeepsWorkingRowsActive() {
@@ -103,7 +106,7 @@ final class ThreadsListPartitionTests: XCTestCase {
             F.thread("mine", project: "goat"), F.thread("other", project: "web"),
             F.thread("otherRunning", project: "web", runState: .running), F.thread("mbp", machine: "mbp"),
         ]
-        let scoped = layout(threads, F.snapshot([:])) {
+        let scoped = layout(threads, F.snapshot(["mine": F.kept, "other": F.kept, "mbp": F.kept])) {
             $0.machineID = "mac-studio"
             $0.projectName = "goat"
         }
