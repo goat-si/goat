@@ -465,7 +465,8 @@ pub struct RunFinished {
     /// Usage is never stored while a run is going (no progress lines), so a run the store
     /// settles after a host restart has none, and the card keeps its previous `contextUsage`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional, as = "Option<crate::usage_schema::ThreadTokenUsageSnapshot>")]
+    #[schemars(with = "Option<crate::usage_schema::ThreadTokenUsageSnapshot>")]
     pub token_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
     /// A run that failed before anything was sent because its model cannot run: the one cause.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -15,6 +15,7 @@ function workspace(t: { after(fn: () => void): void }, stubVersion?: string) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "scripts", "release"), { recursive: true });
   copyFileSync(SCRIPT, join(dir, "scripts", "release", "build-pen-rust.sh"));
+  copyFileSync(new URL("./unwind-flags.sh", import.meta.url), join(dir, "scripts", "release", "unwind-flags.sh"));
   mkdirSync(join(dir, "crates", "goat2-pen-cli"), { recursive: true });
   writeFileSync(join(dir, "crates", "goat2-pen-cli", "Cargo.toml"), "");
   const stubs = join(dir, "stubs");

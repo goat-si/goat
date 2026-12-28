@@ -4,6 +4,8 @@
 # target/release/<bin>.dSYM a relative symlink to it (cargo-util paths.rs, link_or_copy for a directory). Nightly
 # 20261222.1 failed because that cleanup deleted the goat2-host symbols before the release workflow archived them.
 # Runs the function taken from build-dev-app.sh itself, on any OS (bash, find, ln). Never builds anything.
+# Also tests scripts/release/check-host-dsym.sh, which refuses symbols without line numbers. On macOS that part compiles
+# a three-line C file.
 #
 # usage: scripts/test-release-dsym-cleanup.sh
 set -euo pipefail
@@ -91,8 +93,58 @@ done
 # A missing release folder is no error.
 if remove_release_dsyms "$WORK/absent"; then ok "a missing release folder is skipped"; else fail "a missing release folder failed"; fi
 
+# check-host-dsym.sh: the kept symbols must name a line of goat2_host::main. nm and atos are stubs here, so this runs on
+# any OS.
+CHECK="$ROOT/scripts/release/check-host-dsym.sh"
+STUBS="$WORK/stubs"
+mkdir -p "$STUBS"
+printf '#!/bin/sh\nprintf "%%s\\n" "$NM_OUT"\n' > "$STUBS/nm"
+# atos knows a line only for the address in LINE_AT, when that is set.
+cat > "$STUBS/atos" <<'EOF'
+#!/bin/sh
+for last; do :; done
+if [ -n "${LINE_AT:-}" ] && [ "$last" != "$LINE_AT" ]; then echo "other (in goat2_host-1a2b) + 0"; else echo "$ATOS_OUT"; fi
+EOF
+chmod 755 "$STUBS/nm" "$STUBS/atos"
+MAIN_SYMBOL="0000000100001000 t __ZN10goat2_host4main17h14d04330b364e748E"
+# check_says <symbol lines> <atos answer>: what check-host-dsym.sh does with a goat2-host.dSYM that answers so.
+check_says() {
+  if NM_OUT="$1" ATOS_OUT="$2" PATH="$STUBS:$PATH" bash "$CHECK" "$REL/goat2-host" >"$WORK/check.log" 2>&1; then echo passes; else echo fails; fi
+}
+fixture "$REL"
+expect "symbols with a line pass" "$(check_says "$MAIN_SYMBOL" "goat2_host::main::h14d0 (in goat2_host-1a2b) (main.rs:29)")" passes
+expect "a name without a line fails" "$(check_says "$MAIN_SYMBOL" "goat2_host::main::h14d0 (in goat2_host-1a2b) + 0")" fails
+expect "line 0 fails" "$(check_says "$MAIN_SYMBOL" "goat2_host::main::h14d0 (in goat2_host-1a2b) (main.rs:0)")" fails
+# The real host lists tracing data of main, and main's closures, around the function.
+AROUND_MAIN="0000000100000100 d __ZN10goat2_host4main10__CALLSITE17hd8636d1b57982365E
+0000000100000200 t __ZN10goat2_host4main28_\$u7b\$\$u7b\$closure\$u7d\$\$u7d\$17h0123456789abcdefE
+$MAIN_SYMBOL"
+expect "main itself is looked up, not its data or closures"   "$(LINE_AT=0x0000000100001000 check_says "$AROUND_MAIN" "goat2_host::main::h14d0 (in goat2_host-1a2b) (main.rs:29)")" passes
+expect "symbols without goat2_host::main fail" "$(check_says "0000000100001000 t _other" "other (main.rs:29)")" fails
+rm -rf "$REL/goat2-host.dSYM"
+expect "a missing .dSYM fails" "$(check_says "$MAIN_SYMBOL" "goat2_host::main (main.rs:29)")" fails
+
+# The real tools on macOS: object paths shortened by -oso_prefix lose the lines, a prefix that matches nothing keeps them
+# (crates/goat2-host/build.rs).
+if [[ "$(uname -s)" == Darwin ]] && command -v clang >/dev/null && command -v dsymutil >/dev/null; then
+  mac="$(cd "$WORK" && pwd -P)/mac"
+  mkdir -p "$mac/deps"
+  printf 'int f(void) __asm__("__ZN10goat2_host4main17h0E");\nint f(void) { return 0; }\nint main(void) { return f(); }\n' > "$mac/main.rs"
+  clang -g -x c -c "$mac/main.rs" -o "$mac/deps/main.o"
+  for prefix in "$mac/" /goat2-no-prefix/; do
+    rm -rf "$mac/goat2-host" "$mac/goat2-host.dSYM"
+    clang "$mac/deps/main.o" -Wl,-oso_prefix,"$prefix" -o "$mac/goat2-host"
+    (cd / && dsymutil "$mac/goat2-host" -o "$mac/goat2-host.dSYM" 2>/dev/null) || true
+    if bash "$CHECK" "$mac/goat2-host" >/dev/null 2>&1; then got=passes; else got=fails; fi
+    if [[ "$prefix" == "$mac/" ]]; then want=fails; else want=passes; fi
+    expect "real dsymutil, -oso_prefix ${prefix/#$mac/<build folder>}" "$got" "$want"
+  done
+else
+  echo "skip: the real dsymutil cases need macOS"
+fi
+
 if [[ "$FAILS" -gt 0 ]]; then
   echo "$FAILS failure(s)"
   exit 1
 fi
-echo "all release .dSYM cleanup tests passed"
+echo "all release .dSYM tests passed"
