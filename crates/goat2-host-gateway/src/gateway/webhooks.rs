@@ -634,12 +634,9 @@ impl WebhookIngressGateway {
             state
                 .endpoints
                 .values()
-                .filter_map(|entry| {
-                    std::str::from_utf8(entry.endpoint.secret.as_bytes())
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                })
+                .flat_map(|entry| entry.endpoint.kept_secrets())
+                .filter_map(|secret| std::str::from_utf8(secret.as_bytes()).ok())
+                .map(str::to_owned)
                 .collect()
         };
         let _publication = self.approval_values.publication();

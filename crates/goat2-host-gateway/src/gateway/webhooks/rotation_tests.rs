@@ -265,3 +265,47 @@ fn a_database_from_before_rotations_opens_and_rotates() {
         .unwrap();
     assert_eq!(receipt.matched_secret, Some(MatchedSecret::Previous));
 }
+
+/// The clock is read after the endpoint is loaded and before the delivery is stored, so the rotation starts between.
+#[test]
+fn once_a_rotation_returns_nothing_proven_with_the_ended_secret_is_stored_any_more() {
+    let (_dir, store) = store();
+    gateway(&store)
+        .register_endpoint(WebhookEndpoint::github("wh", secret("old-secret")))
+        .unwrap();
+    let (rotated, stored_by_then) = std::sync::mpsc::channel();
+    let started = std::sync::atomic::AtomicBool::new(false);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stored_by_then = Mutex::new(stored_by_then);
+    let seen = Arc::new(Mutex::new(None));
+    let clock: ClockFn = {
+        let (store, seen, armed) = (Arc::clone(&store), Arc::clone(&seen), Arc::clone(&armed));
+        Arc::new(move || {
+            if armed.load(Ordering::SeqCst) && !started.swap(true, Ordering::SeqCst) {
+                let (store, rotated) = (Arc::clone(&store), rotated.clone());
+                std::thread::spawn(move || {
+                    store
+                        .rotate_with_grace("wh", &secret("new-secret"), 0, NOW_MS)
+                        .unwrap();
+                    let _ = rotated.send(store.pending_webhooks(8).unwrap().len());
+                });
+                // A rotation that does not wait for this delivery is done by now.
+                let early = stored_by_then
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_millis(300));
+                *seen.lock().unwrap() = early.ok();
+            }
+            NOW_MS
+        })
+    };
+    let gateway = WebhookIngressGateway::with_store(clock, Arc::clone(&store)).unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let first = gateway.verify_delivery(&signed("old-secret", "a")).unwrap();
+    assert_eq!(first.verdict, Verdict::Accepted);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        None,
+        "the rotation overtook a delivery"
+    );
+}

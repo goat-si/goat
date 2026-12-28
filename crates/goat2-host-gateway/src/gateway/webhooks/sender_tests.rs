@@ -60,6 +60,13 @@ fn stripe_takes_any_v1_signature_made_with_the_literal_secret() {
             Verdict::Accepted,
         ),
         (
+            format!(
+                "t=1700000000{},v1={STRIPE_SIGNATURE}",
+                format!(",v1={zeros}").repeat(20)
+            ),
+            Verdict::Accepted,
+        ),
+        (
             format!("t=1700000000,v0={STRIPE_SIGNATURE}"),
             Verdict::RejectedInvalidSignature,
         ),

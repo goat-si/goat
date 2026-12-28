@@ -127,6 +127,14 @@ impl WebhookIngressGateway {
         if !self.limits.may_write_rejection(webhook_id, now_ms) {
             return;
         }
+        // Redaction knows a secret while a copy is in memory, and the verify token is read only when it is needed.
+        let _verify_token = match store.get_challenge_token(webhook_id) {
+            Ok(token) => token,
+            Err(err) => {
+                tracing::warn!(kind = err.kind(), "refused webhook request not recorded");
+                return;
+            }
+        };
         let redacted_headers = self.redact_headers(headers, &signature_header);
         let rejection = WebhookIngressRejection {
             id: 0,

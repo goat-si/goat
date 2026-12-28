@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -99,6 +99,9 @@ pub struct GatewayStore {
     /// One for every gateway over this store, so a webhook has one budget whatever route a delivery takes.
     rate_limits: Arc<WebhookRateLimits>,
     webhook_enqueued: Arc<Notify>,
+    /// Read while a delivery is proven and stored, written while a secret is replaced: once a replacement returns,
+    /// nothing proven with a secret it ended is stored any more, whichever gateway took the delivery.
+    secrets_in_use: RwLock<()>,
 }
 
 pub use super::outbox::{MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook};
@@ -182,6 +185,7 @@ impl GatewayStore {
             relay_offers: RelayOffers::default(),
             rate_limits: Arc::default(),
             webhook_enqueued: Arc::default(),
+            secrets_in_use: RwLock::default(),
         })
     }
 
@@ -293,6 +297,19 @@ impl GatewayStore {
     /// notification without a waiter is kept for the next wait.
     pub fn webhook_enqueued(&self) -> &Arc<Notify> {
         &self.webhook_enqueued
+    }
+
+    /// Hold from loading an endpoint's secrets until its delivery is stored. Not reentrant.
+    pub(super) fn use_secrets(&self) -> RwLockReadGuard<'_, ()> {
+        self.secrets_in_use
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn replace_secrets(&self) -> RwLockWriteGuard<'_, ()> {
+        self.secrets_in_use
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     pub(super) fn rate_limits(&self) -> &Arc<WebhookRateLimits> {
@@ -471,6 +488,7 @@ impl GatewayStore {
         &self,
         endpoint: &WebhookEndpoint,
     ) -> Result<(), GatewayStoreError> {
+        let _replacing = self.replace_secrets();
         let cfg = &endpoint.config;
         let secret_ref = format!("webhook-{}", uuid::Uuid::new_v4());
         self.secrets

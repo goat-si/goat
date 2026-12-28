@@ -12,7 +12,7 @@ use super::request_parts::{
 use super::signing::encode_hex_lower;
 use super::*;
 
-/// Signatures read from one header; a rotating sender sends two.
+/// Signatures read from one Standard Webhooks header; a rotating sender sends two.
 const MAX_SIGNATURES: usize = 16;
 
 type Tag = [u8; HMAC_SHA256_TAG_LEN];
@@ -225,9 +225,7 @@ impl Attempt<'_> {
             match item.trim().split_once('=') {
                 Some(("t", value)) if timestamp.is_none() => timestamp = Some(value),
                 Some(("t", _)) => return refuse(Invalid, "stripe signature has two timestamps"),
-                Some(("v1", value)) if sent.len() < MAX_SIGNATURES => {
-                    sent.extend(decode_hex_32(value));
-                }
+                Some(("v1", value)) => sent.extend(decode_hex_32(value)),
                 _ => {}
             }
         }

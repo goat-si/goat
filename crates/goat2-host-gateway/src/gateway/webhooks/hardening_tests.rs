@@ -258,6 +258,41 @@ fn refused_requests_are_kept_without_credentials_and_only_for_registered_webhook
     }
 }
 
+/// A sender that puts a credential into a header whose value is kept.
+#[test]
+fn a_kept_header_value_never_holds_a_previous_secret_or_a_verify_token() {
+    let (_dir, store) = store();
+    let gateway = gateway(&store);
+    let short = WebhookSecret::new(b"short-old".to_vec()).unwrap();
+    gateway
+        .register_endpoint(WebhookEndpoint::github("wh", short))
+        .unwrap();
+    store
+        .rotate_with_grace("wh", &secret(), NOW_MS + 1, NOW_MS)
+        .unwrap();
+    let token = WebhookSecret::new(b"verify-token-0001".to_vec()).unwrap();
+    store.set_get_challenge_token("wh", Some(&token)).unwrap();
+    drop(token);
+    let mut forged = github("wh", "a", b"1");
+    forged.body.clear();
+    let agent = "sender short-old verify-token-0001 end".to_owned();
+    forged.headers.insert("user-agent".to_owned(), agent);
+    assert_eq!(
+        verdict(&gateway, &forged),
+        Verdict::RejectedInvalidSignature
+    );
+    let row = store.list_ingress_rejections("wh", 1).unwrap().remove(0);
+    let agent = &row.redacted_headers["user-agent"];
+    assert!(
+        agent.starts_with("sender ") && agent.ends_with(" end"),
+        "{agent}"
+    );
+    assert!(
+        !agent.contains("short-old") && !agent.contains("verify-token"),
+        "{agent}"
+    );
+}
+
 #[test]
 fn the_rejection_log_keeps_the_latest_fifty_and_a_flood_writes_no_more_than_sixty_a_minute() {
     use crate::gateway::store::MAX_REJECTIONS_PER_WEBHOOK;

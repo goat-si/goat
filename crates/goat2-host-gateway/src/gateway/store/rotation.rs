@@ -79,6 +79,7 @@ impl GatewayStore {
         }
         let grace_until = i64::try_from(grace_until_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let _replacing = self.replace_secrets();
         let new_ref = format!("webhook-{}", uuid::Uuid::new_v4());
         self.secrets
             .create(&new_ref, new_secret.as_bytes())
@@ -125,6 +126,7 @@ impl GatewayStore {
 
     /// End a webhook's grace now. Returns whether a previous secret was still kept.
     pub fn end_grace(&self, webhook_id: &str) -> Result<bool, GatewayStoreError> {
+        let _replacing = self.replace_secrets();
         Ok(self.end_graces(Some(webhook_id), i64::MAX)? > 0)
     }
 

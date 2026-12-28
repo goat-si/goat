@@ -239,6 +239,11 @@ impl WebhookEndpoint {
         )
     }
 
+    /// Every signing secret held for this endpoint, valid or not.
+    pub(super) fn kept_secrets(&self) -> impl Iterator<Item = &WebhookSecret> {
+        std::iter::once(&self.secret).chain(self.previous.as_ref().map(|p| &p.secret))
+    }
+
     /// Whether a verified delivery carried a signature over its body, not just a shared secret.
     pub(super) fn is_signed(&self) -> bool {
         self.sender != Some(WebhookSender::GitLabToken)

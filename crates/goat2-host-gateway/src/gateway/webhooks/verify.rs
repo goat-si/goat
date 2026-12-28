@@ -57,6 +57,7 @@ impl WebhookIngressGateway {
         // The store is authoritative: an endpoint another gateway over the same store registered (or an Auto-Hub
         // transfer activated) is loaded on first use, and one the store no longer has (retired by a transfer) is
         // dropped from the cache and answers 404, instead of either waiting for a restart.
+        let _secrets = self.store.as_ref().map(|store| store.use_secrets());
         if self.store.is_some() {
             self.refresh_endpoint_from_store_locked(&req.webhook_id)?;
         }
