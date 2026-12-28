@@ -469,13 +469,9 @@ impl Host {
                 if host.is_shutting_down() {
                     return None;
                 }
-                let hold = crate::store::cold_tick_held_by(&host.pressure().reasons);
-                Some(crate::diagnostics::reclaim::Gate {
-                    context: host.storage_reclaim_context(),
-                    busy: hold == crate::store::ColdHold::Bounded,
-                    blocked: hold == crate::store::ColdHold::Always,
-                    disk_low: hold == crate::store::ColdHold::Urgent,
-                })
+                let context = host.storage_reclaim_context();
+                let reasons = host.pressure().reasons;
+                Some(crate::diagnostics::reclaim::Gate::of(context, &reasons))
             }));
         }
         // Periodic bounded FTS5 optimize/vacuum for `search.sqlite` (daily, rate-limited, idle-

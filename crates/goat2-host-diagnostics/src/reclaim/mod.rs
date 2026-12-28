@@ -10,7 +10,7 @@
 //!
 //! **It always gets there.** What a pass did is kept in `storage-reclaim.json`, so a restart goes on
 //! where the last host stopped. Load holds a pass back at most [MAX_HELD] times in a row, and not at
-//! all above the high mark or on a low disk. An area with work left and no progress for
+//! all above the high mark or on a low disk. Memory, heat and stalls hold it longer, but not for ever. An area with work left and no progress for
 //! [STALLED_AFTER] passes is a warning in the host diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -297,6 +297,8 @@ struct Scan {
     deferred: u64,
     /// Bytes of conversations proven `still_named` (protected; excluded from `over_high_mark`).
     still_named_bytes: u64,
+    /// Those conversations, each with its profile.
+    still_named: Vec<(PathBuf, String)>,
     /// What was open last, read again after the look.
     open: in_use::OpenPaths,
     /// When `open` was last read from `self.in_use`.
@@ -467,8 +469,19 @@ impl Reclaimer {
         skipped: &mut BTreeMap<String, u64>,
         stop: &dyn Fn() -> bool,
     ) -> (Vec<Found>, bool) {
+        let candidates = areas::candidates(area, &self.data_dir, ctx, stop);
+        Self::read(candidates, area, skipped, stop)
+    }
+
+    /// Reads "candidates": those that may be removed, oldest first, and whether that is all of them.
+    fn read(
+        candidates: Vec<areas::Candidate>,
+        area: Area,
+        skipped: &mut BTreeMap<String, u64>,
+        stop: &dyn Fn() -> bool,
+    ) -> (Vec<Found>, bool) {
         let mut found = Vec::new();
-        for candidate in areas::candidates(area, &self.data_dir, ctx, stop) {
+        for candidate in candidates {
             if stop() {
                 return (found, false);
             }
@@ -618,6 +631,19 @@ impl Reclaimer {
                     keep
                 });
             }
+            // What stays because something names it gives back its tool output, as the conversation of a
+            // thread does. A person approved conversations nothing names, not parts of others.
+            if !how.asked {
+                let output = scan
+                    .still_named
+                    .iter()
+                    .flat_map(|(profile, id)| areas::brain_ephemera(profile, id, ctx))
+                    .collect();
+                let (output, _) = Self::read(output, area, &mut skipped, stop);
+                due.extend(output.into_iter().filter(|entry| {
+                    now.duration_since(entry.last_used).unwrap_or_default() > rules.max_idle
+                }));
+            }
         }
         let started = Instant::now();
         for entry in due {
@@ -633,13 +659,14 @@ impl Reclaimer {
             let ephemera_blocked = if let areas::CandidateKind::BrainEphemera {
                 profile,
                 conversation_id,
+                on_card,
             } = &entry.candidate.kind
             {
                 let fresh_ctx = self.context.get().map(|context| context());
                 match &fresh_ctx {
                     Some(None) => Some("used_meanwhile"),
                     Some(Some(fresh)) => {
-                        if !areas::has_conversation(fresh, conversation_id) {
+                        if *on_card && !areas::has_conversation(fresh, conversation_id) {
                             Some("used_meanwhile")
                         } else {
                             let (used, active) =
@@ -682,6 +709,12 @@ impl Reclaimer {
                 None => {
                     removed += entry.count;
                     reclaimed += entry.bytes;
+                    if matches!(
+                        entry.candidate.kind,
+                        areas::CandidateKind::BrainEphemera { on_card: false, .. }
+                    ) {
+                        scan.still_named_bytes = scan.still_named_bytes.saturating_sub(entry.bytes);
+                    }
                 }
                 Some(why) => {
                     remaining += entry.count;
@@ -875,6 +908,7 @@ impl Reclaimer {
                 (Ok(_), None) if tainted_ids.contains(id) => "used_meanwhile",
                 (Ok(_), None) => {
                     scan.still_named_bytes += entry.bytes;
+                    scan.still_named.extend(entry.conversation());
                     "still_named"
                 }
                 (Err(why), _) => why,
