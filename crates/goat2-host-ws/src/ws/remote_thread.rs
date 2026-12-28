@@ -10,8 +10,9 @@ use crate::ws::peer::{
     MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND,
     MESH_CAP_UI_THREAD_HISTORY_BACKFILL, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
 };
+use crate::ws::prompt_suggestion;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
+use goat2_contracts::{ClientFrame, HostFrame, ItemId, MachineRef, ThreadCursor};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -84,7 +85,18 @@ pub(super) async fn forward(
         error(&tx.unbounded(), sub, req, "remote_unreachable", message);
         return;
     };
-    forward_through(dialer, tx, machine, frame, resync, view, devices).await;
+    let suggestions = prompt_suggestion::Relayed::new(host.watch_settings(), &frame);
+    forward_through(
+        dialer,
+        tx,
+        machine,
+        frame,
+        resync,
+        view,
+        devices,
+        suggestions,
+    )
+    .await;
 }
 
 /// The subscription, the request, the thread and the frame that answers the request; None for any other frame.
@@ -124,6 +136,7 @@ fn asked(frame: &ClientFrame) -> Option<Asked> {
 }
 
 /// [forward] once the host said how to reach the machine.
+#[allow(clippy::too_many_arguments)] // -- what [forward] read from the host, so tests need no host
 async fn forward_through(
     dialer: Arc<dyn PeerDialer>,
     tx: Tx,
@@ -132,6 +145,7 @@ async fn forward_through(
     mut resync: Option<mpsc::UnboundedReceiver<ItemId>>,
     view: Option<Box<dyn crate::api::RemoteThreadView>>,
     devices: Vec<String>,
+    mut suggestions: prompt_suggestion::Relayed,
 ) {
     let Some((sub, req, thread, expected_reply)) = asked(&frame) else {
         return;
@@ -218,6 +232,7 @@ async fn forward_through(
                 view.as_deref(),
                 &devices,
                 &mut resume,
+                &mut suggestions,
                 promoter.as_mut(),
             ) => relayed,
             // Nothing was relayed from a spare that never spoke, so ending it here loses nothing.
@@ -508,6 +523,7 @@ fn valid_frame(kind: &str, value: &serde_json::Value, want: &Want<'_>) -> bool {
                 | "text_append"
                 | "item_started"
                 | "agent_cursor"
+                | "prompt_suggestion"
         ) && value.get("subId").and_then(|v| v.as_str()) == want.sub
             && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
     }
@@ -539,6 +555,19 @@ fn advertises_zstd(hello: &crate::remote_links::PeerHello) -> bool {
         .any(|c| c == crate::ws::peer::compression::PEER_WS_ZSTD)
 }
 
+/// Asks an owner, before the request, for what an older one does not send: compressed frames (Perf-R6d), and the
+/// next-prompt suggestions of a subscription. An older owner gets nothing. False when the stream failed.
+async fn opt_in(
+    socket: &mut WebSocketStream<crate::ws::peer::PeerIo>,
+    hello: &crate::remote_links::PeerHello,
+    want: &Want<'_>,
+) -> bool {
+    (!advertises_zstd(hello) || write(socket, crate::ws::peer::compression::opt_in_message()).await)
+        && (want.sub.is_none()
+            || !prompt_suggestion::offered(&hello.hello)
+            || write(socket, prompt_suggestion::opt_in_message()).await)
+}
+
 /// Sends one valid owner frame to the viewer: the machine named, launches noted, the resume point moved. True when
 /// it ends the forward (a page, a terminal error, a missing thread).
 #[allow(clippy::too_many_arguments)] // -- deliver carries relay state plus per-stream GenUI gate
@@ -549,10 +578,14 @@ async fn deliver(
     want: &Want<'_>,
     view: Option<&dyn crate::api::RemoteThreadView>,
     resume: &mut Resume,
+    suggestions: &mut prompt_suggestion::Relayed,
     machine: &MachineRef,
     genui_gate: &mut goat2_host_kit::genui_sanitize::RemoteTextAppendGate,
 ) -> bool {
     if !genui_gate.filter_frame(kind, &mut value) {
+        return false;
+    }
+    if kind == "prompt_suggestion" && !suggestions.admit(&mut value) {
         return false;
     }
     // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
@@ -597,6 +630,7 @@ async fn relay(
     view: Option<&dyn crate::api::RemoteThreadView>,
     devices: &[String],
     resume: &mut Resume,
+    suggestions: &mut prompt_suggestion::Relayed,
     mut promoter: Option<&mut Promoter>,
 ) -> Relayed {
     let mut binding = SessionBinding::of(&opened);
@@ -654,10 +688,10 @@ async fn relay(
     if from_spare && !ping(&mut socket).await {
         return lost(false, false);
     }
-    // Perf-R6d: an owner that advertises zstd on this stream sends large frames compressed once we
-    // opt in, before the subscription so its replay is compressed too. An older owner gets nothing.
+    // Before the subscription, so its replay is compressed too.
     let mut compressed = advertises_zstd(&hello);
-    if compressed && !write(&mut socket, crate::ws::peer::compression::opt_in_message()).await {
+    let mut suggested = prompt_suggestion::offered(&hello.hello);
+    if !opt_in(&mut socket, &hello, want).await {
         return lost(false, false);
     }
     if !write(&mut socket, encoded.to_owned()).await {
@@ -711,6 +745,19 @@ async fn relay(
                 let Ok(text) = serde_json::to_string(&message) else { continue };
                 if !write(&mut socket, text).await { return lost(answered, got_first); }
             }
+            // The next-prompt suggestion the viewer may show goes: this machine's setting went off, or the stream
+            // that took over comes from an owner that sends none.
+            () = suggestions.withdrawn(suggested), if got_first => {
+                let Some(sub_id) = want.sub else { continue };
+                tx.wait_drained().await;
+                send(&tx.unbounded(), HostFrame::PromptSuggestion {
+                    machine: Some(actual_machine.clone()),
+                    sub_id: sub_id.to_owned(),
+                    thread_id: want.thread.into(),
+                    suggestion: None,
+                });
+                tx.burst_done();
+            }
             // P15-9: a caught-up subscription on a relay opens a direct candidate once the machine's card link is direct.
             () = async { match promoter.as_deref_mut() { Some(p) => p.due().await, None => std::future::pending().await } },
                 if promoter.is_some() && candidate.is_idle() && want.sub.is_some() && got_first && resume.cursor.is_some() && relayed(path.as_ref()) => {
@@ -732,7 +779,7 @@ async fn relay(
                         };
                         let zstd = advertises_zstd(&stream.hello);
                         let sent = match serde_json::to_string(&resume.frame(frame)) {
-                            Ok(text) => (!zstd || write(&mut stream.socket, crate::ws::peer::compression::opt_in_message()).await)
+                            Ok(text) => opt_in(&mut stream.socket, &stream.hello, want).await
                                 && write(&mut stream.socket, text).await,
                             Err(_) => false,
                         };
@@ -806,6 +853,7 @@ async fn relay(
                         socket = stream.socket;
                         path = stream.path;
                         compressed = zstd;
+                        suggested = prompt_suggestion::offered(&stream.hello.hello);
                         actual_machine = stream.hello.machine;
                         tracing::info!(machine = %actual_machine.node_id, "a relayed thread view moved onto a direct path");
                         buffered.push(value);
@@ -814,7 +862,7 @@ async fn relay(
                                 continue;
                             }
                             let kind = owner_frame.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
-                            if deliver(tx, owner_frame, &kind, want, view, resume, &actual_machine, &mut genui_gate).await {
+                            if deliver(tx, owner_frame, &kind, want, view, resume, suggestions, &actual_machine, &mut genui_gate).await {
                                 return Relayed::Ended;
                             }
                         }
@@ -866,7 +914,7 @@ async fn relay(
                     Some(seen) if !drop_seen_lines(&mut value, seen) => continue,
                     Some(_) => {}
                 }
-                if deliver(tx, value, &kind, want, view, resume, &actual_machine, &mut genui_gate).await { return Relayed::Ended; }
+                if deliver(tx, value, &kind, want, view, resume, suggestions, &actual_machine, &mut genui_gate).await { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
                     if !write(&mut socket, children_ask()).await { return lost(answered, got_first); }
@@ -881,113 +929,9 @@ async fn relay(
 mod spare_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::{Redials, Resume, STREAM_STABLE, launched_machines};
-    use goat2_contracts::ClientFrame;
-    use serde_json::json;
-    use std::time::Duration;
+#[path = "remote_thread_suggestion_tests.rs"]
+mod suggestion_tests;
 
-    fn subscribe(after: serde_json::Value) -> ClientFrame {
-        serde_json::from_value(
-            json!({"type": "subscribe_thread", "subId": "s", "threadId": "t", "after": after}),
-        )
-        .unwrap()
-    }
-
-    fn after(resume: &Resume, original: &ClientFrame) -> serde_json::Value {
-        serde_json::to_value(resume.frame(original)).unwrap()["after"].clone()
-    }
-
-    #[test]
-    fn streams_that_drop_soon_after_catching_up_are_redialed_ever_more_slowly() {
-        let within = |wait: Option<Duration>, millis: u64| {
-            let (wait, base) = (wait.expect("a re-dial"), Duration::from_millis(millis));
-            assert!(
-                wait >= base && wait <= base.mul_f64(1.25),
-                "{wait:?} for {base:?}"
-            );
-        };
-        let mut redials = Redials::default();
-        for millis in [250, 500, 1_000, 2_000, 3_000, 3_000] {
-            redials.caught_up(Duration::from_millis(100));
-            within(redials.next_wait(), millis);
-        }
-        // The machine still has all its re-dials before it is reported offline.
-        within(redials.next_wait(), 3_000);
-        within(redials.next_wait(), 3_000);
-        assert_eq!(redials.next_wait(), None);
-        // A stream that served for a while starts over.
-        redials.caught_up(STREAM_STABLE);
-        for millis in [250, 1_000, 3_000] {
-            within(redials.next_wait(), millis);
-        }
-        assert_eq!(redials.next_wait(), None);
-    }
-
-    #[test]
-    fn a_lost_subscription_resumes_after_the_last_line_relayed_in_the_owner_s_epoch() {
-        // A fresh view: no cursor until the owner caught up; replay lines before that name no epoch.
-        let fresh = subscribe(json!(null));
-        let mut resume = Resume::new(&fresh);
-        resume.note("thread_event", &json!({"line": {"seq": 4}}));
-        assert_eq!(after(&resume, &fresh), json!(null));
-        resume.note(
-            "thread_caught_up",
-            &json!({"cursor": {"epoch": "e1", "seq": 4}}),
-        );
-        resume.note("thread_event", &json!({"line": {"seq": 5}}));
-        resume.note(
-            "thread_event_batch",
-            &json!({"lines": [{"seq": 7}, {"seq": 6}]}),
-        );
-        // Frames that carry no line leave it where it is.
-        resume.note("text_append", &json!({"offset": 0, "text": "x"}));
-        assert_eq!(after(&resume, &fresh), json!({"epoch": "e1", "seq": 7}));
-        // A reset starts over without a cursor; the next catch-up names the new epoch.
-        resume.note("thread_reset", &json!({}));
-        assert_eq!(after(&resume, &fresh), json!(null));
-        resume.note(
-            "thread_caught_up",
-            &json!({"cursor": {"epoch": "e2", "seq": 2}}),
-        );
-        assert_eq!(after(&resume, &fresh), json!({"epoch": "e2", "seq": 2}));
-
-        // A view that subscribed with a cursor keeps it and moves on from it.
-        let kept = subscribe(json!({"epoch": "e1", "seq": 10}));
-        let mut resume = Resume::new(&kept);
-        assert_eq!(after(&resume, &kept), json!({"epoch": "e1", "seq": 10}));
-        resume.note("thread_event", &json!({"line": {"seq": 11}}));
-        assert_eq!(after(&resume, &kept), json!({"epoch": "e1", "seq": 11}));
-    }
-
-    fn created(machine: serde_json::Value) -> serde_json::Value {
-        json!({"type": "item.completed", "at": "2026-12-05T01:00:00Z", "item": {"type": "thread_created", "targetThreadId": "t", "targetMachine": machine}})
-    }
-
-    #[test]
-    fn reads_the_launched_machines_of_relayed_thread_events_only() {
-        let c = json!({"nodeId": "device-c", "name": "cc-02"});
-        let one = json!({"type": "thread_event", "line": created(c.clone())});
-        let found = launched_machines(&one);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0.node_id, "device-c");
-        assert_eq!(found[0].1, "2026-12-05T01:00:00Z");
-        let batch = json!({"type": "thread_event_batch", "lines": [
-            created(c.clone()),
-            {"type": "item.completed", "item": {"type": "assistant_message"}},
-            created(json!({"nodeId": "bad id with spaces", "name": "x"})),
-            {"type": "thread.changed"},
-            created(json!({"nodeId": "device-d", "name": "cc-08"})),
-        ]});
-        let nodes: Vec<String> = launched_machines(&batch)
-            .into_iter()
-            .map(|(m, _)| m.node_id)
-            .collect();
-        assert_eq!(nodes, ["device-c", "device-d"]);
-        // A local launch's item names no machine; other frames carry no lines.
-        assert!(launched_machines(&json!({"type": "thread_event", "line": {"type": "item.completed", "item": {"type": "thread_created"}}})).is_empty());
-        assert!(
-            launched_machines(&json!({"type": "thread_caught_up", "line": created(c)})).is_empty()
-        );
-    }
-}
+#[cfg(test)]
+#[path = "remote_thread_tests.rs"]
+mod tests;

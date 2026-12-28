@@ -34,6 +34,7 @@ mod preview_viewers;
 mod rpc;
 mod thread;
 
+pub use crate::ws::prompt_suggestion::MESH_CAP_UI_THREAD_PROMPT_SUGGESTIONS;
 use feeds::*;
 use mux::*;
 use panel::*;
