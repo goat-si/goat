@@ -680,7 +680,7 @@ impl EngineFactory for PiFactory {
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         crate::pi::probe::probe(&self.binary, self.profile, &Default::default())
             .await
-            .map(|(probe, catalog, _)| self.with_probe_commands(probe, &catalog))
+            .map(|(probe, ..)| probe)
     }
 
     /// Probe one provider instance with its own binary and environment (the host probes every
@@ -692,7 +692,7 @@ impl EngineFactory for PiFactory {
         let (binary, env) = self.probe_launch(target);
         crate::pi::probe::probe(&binary, self.profile, &env)
             .await
-            .map(|(probe, catalog, _)| self.with_probe_commands(probe, &catalog))
+            .map(|(probe, ..)| probe)
     }
 
     async fn generate_text(
