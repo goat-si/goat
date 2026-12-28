@@ -806,3 +806,55 @@ async fn a_window_that_closed_long_before_the_host_came_back_expires() {
     assert_eq!(rig.prompt("w"), None);
     rig.close().await;
 }
+
+#[tokio::test]
+async fn a_burst_posted_to_a_thread_says_how_many_events_it_combines() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::open(dir.path()).await;
+    let first = rig.task("Run", schedule(None, None, None), false);
+    rig.enqueue(&delivery(&first, "target", "{}", now_ms()));
+    rig.consume();
+    eventually("a thread to post to", || rig.outbox().is_empty()).await;
+    let task = rig
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Post".into(),
+            prompt: "Build {{body.sha}}".into(),
+            enabled: true,
+            bound_thread_id: Some("thr-target".into()),
+            schedule: schedule(None, coalesce("{{body.pr}}"), None),
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            webhook_routing: Some(StoredWebhookRouting {
+                semantic_filter: None,
+                delivery_mode: StoredWebhookDeliveryMode::Post,
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let at = now_ms() - 9_000;
+    rig.enqueue(&delivery(&task, "p1", r#"{"pr":7,"sha":"aaa"}"#, at));
+    rig.enqueue(&delivery(&task, "p2", r#"{"pr":7,"sha":"bbb"}"#, at + 1));
+    eventually("the post", || rig.outbox().is_empty()).await;
+    let posts: Vec<String> = rig
+        .host
+        .store()
+        .read_after(&ThreadId::new("thr-target"), 0)
+        .unwrap()
+        .iter()
+        .filter_map(|line| match &line.event {
+            LogEvent::UserNotified(notice) => Some(notice.text.clone()),
+            _ => None,
+        })
+        .filter(|text| text.starts_with("Build"))
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].starts_with("Build bbb\n\nCombines 2 webhook events"),
+        "{posts:?}"
+    );
+    rig.close().await;
+}
