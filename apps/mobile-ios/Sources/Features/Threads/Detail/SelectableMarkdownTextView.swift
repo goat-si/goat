@@ -16,15 +16,66 @@ final class GoatSelectableProseUITextView: UITextView {
     private var lastSyncedLayoutWidth: CGFloat = 0
     private var lastSyncedTextLength: Int = -1
     private var needsTextLayoutSync: Bool = true
+    private var drawnSize: CGSize = .zero
     /// Set by a view that made its own TextKit objects; nothing else holds on to it.
     var ownContent: NSTextContentStorage?
+
+    /// The text has a quote or a mark, whose shapes this view draws itself behind the words.
+    private(set) var drawsShapes = false
+    private lazy var liveViewport = ThreadMarkdownLiveViewport(self)
+
+    /// The reply is still being written, so only the part near the screen is drawn with each piece.
+    var isGrowing = false {
+        didSet { if oldValue, !isGrowing { liveViewport.drawEverything() } }
+    }
+
+    @available(iOS 27.0, *)
+    override func viewportBounds(for textViewportLayoutController: NSTextViewportLayoutController) -> CGRect {
+        let all = super.viewportBounds(for: textViewportLayoutController)
+        return isGrowing ? liveViewport.bounds(within: all) : all
+    }
 
     func markTextLayoutDirty() {
         needsTextLayoutSync = true
     }
 
+    /// Everything is drawn again.
+    func textWasReplaced() {
+        drawsShapes = Self.hasShapes(textStorage)
+        if isGrowing { liveViewport.textChanged() }
+        setNeedsDisplay()
+    }
+
+    /// TextKit draws the paragraphs in the viewport. setNeedsDisplay() would also draw this view's own layer, which is as high
+    /// as the reply and empty without shapes.
+    func textGrew(by addition: NSAttributedString) {
+        if isGrowing { liveViewport.textChanged() }
+        if !drawsShapes { drawsShapes = Self.hasShapes(addition) }
+        redrawShapes()
+    }
+
+    /// Only this view's own layer, which holds the shapes. The words are in views of their own.
+    private func redrawShapes() {
+        if drawsShapes { layer.setNeedsDisplay() }
+    }
+
+    private static func hasShapes(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, stop in
+            guard attributes[.goatBlockquoteSurface] != nil || attributes[.goatMark] != nil else { return }
+            found = true
+            stop.pointee = true
+        }
+        return found
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if drawnSize != bounds.size {
+            // Lines break elsewhere in another width. A view that only got higher needs its shapes and nothing else.
+            if drawnSize.width != bounds.width { setNeedsDisplay() } else { redrawShapes() }
+            drawnSize = bounds.size
+        }
         let targetWidth = bounds.width > 0 ? bounds.width : textContainer.size.width
         guard targetWidth > 0 else { return }
         let widthChanged = abs(textContainer.size.width - targetWidth) > 0.5
@@ -35,10 +86,12 @@ final class GoatSelectableProseUITextView: UITextView {
         if needsTextLayoutSync || widthChanged || abs(lastSyncedLayoutWidth - targetWidth) > 0.5 || lastSyncedTextLength != currentLength {
             syncTextLayoutIfNeeded(width: targetWidth)
         }
+        if isGrowing { liveViewport.keepUp() }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if isGrowing { liveViewport.detach() }
         guard window != nil else { return }
         ensurePositiveContainerWidth(fallback: window?.windowScene?.screen.bounds.width ?? Self.defaultContainerWidth)
         needsTextLayoutSync = true
@@ -182,7 +235,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.isSelectable = true
         view.isScrollEnabled = false
         view.backgroundColor = .clear
-        view.contentMode = .redraw
+        // Not .redraw: that draws every paragraph again whenever a growing reply gets a line. See layoutSubviews.
+        view.contentMode = .topLeft
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.maximumNumberOfLines = 0
@@ -223,6 +277,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             uiView.resignFirstResponder()
         }
         uiView.delegate = nil
+        uiView.isGrowing = false
         uiView.selectedTextRange = nil
         uiView.attributedText = nil
         uiView.quoteFillColor = .clear
@@ -272,6 +327,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             view.setNeedsDisplay()
         }
 
+        view.isGrowing = liveSizes != nil
         // Avoid reassigning `attributedText` when the cached prose result is unchanged so active
         // iOS selection handles are never interrupted during parent SwiftUI re-renders.
         if needsApply(context.coordinator) {

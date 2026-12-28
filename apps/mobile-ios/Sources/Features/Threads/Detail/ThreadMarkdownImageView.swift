@@ -17,7 +17,7 @@ struct ThreadMarkdownImage: Equatable {
 
     /// The images of a paragraph made only of `![alt](source)`, or nil when it holds anything else.
     static func imagesOnly(in paragraph: String) -> [ThreadMarkdownImage]? {
-        guard paragraph.contains("![") else { return nil }
+        guard MarkdownQuickLook.mayContain("![", in: paragraph), paragraph.contains("![") else { return nil }
         let text = paragraph as NSString
         var images: [ThreadMarkdownImage] = []
         var rest = ""

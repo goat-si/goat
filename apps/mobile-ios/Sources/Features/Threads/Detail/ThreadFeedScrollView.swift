@@ -452,6 +452,7 @@ public struct ThreadFeedScrollView: View {
             var rescue = ChatFeedBlankRescue()
             while true {
                 try? await Task.sleep(for: .milliseconds(rescue.pauseMs))
+                await ChatFeedBlankRescue.waitForForeground()
                 guard !Task.isCancelled, scrollTracker.isOnScreen else { return }
                 let isBlank = scrollTracker.isBlank
                 // A finger and a fold in progress keep their own offset.

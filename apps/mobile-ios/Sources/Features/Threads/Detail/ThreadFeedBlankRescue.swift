@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The feed's rows in a form that is cheap to compare. A change can leave no row on screen without any scroll or resize.
 struct ThreadFeedRowsRevision: Equatable {
@@ -67,6 +70,16 @@ struct ChatFeedBlankRescue: Equatable, Sendable {
 }
 
 extension ChatFeedBlankRescue {
+    /// Returns at once in the foreground. In the background nobody sees the feed and it may lay no rows out, so a rescue would
+    /// go on for nothing. It waits there without a timer. Also returns when its task is cancelled.
+    @MainActor
+    static func waitForForeground() async {
+        #if canImport(UIKit)
+        guard UIApplication.shared.applicationState == .background else { return }
+        for await _ in NotificationCenter.default.notifications(named: UIApplication.willEnterForegroundNotification).map({ _ in () }) { return }
+        #endif
+    }
+
     /// The row to scroll away to from `goal`: before it, or within a screen after it near the top. Never the end of the feed,
     /// which would count as the reader's wish to follow it.
     static func awayRow(from goal: Int, rowsAway: Int, rowsPerScreen: Int, count: Int) -> Int {

@@ -36,8 +36,26 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         var transitions: [(at: Date, label: String)]
     }
 
-    public private(set) var entries: [String] = []
+    /// The text of the Diagnostics page. It is written when someone reads it: a streaming reply records an event for every
+    /// piece, and nearly always nobody has the page open.
+    public var entries: [String] {
+        let revision = revision
+        if let written, written.revision == revision { return written.entries }
+        let entries = formattedEntries()
+        written = (revision, entries)
+        #if DEBUG
+        timesWritten += 1
+        #endif
+        return entries
+    }
 
+    /// Counts the changes. The page follows it by reading the entries.
+    private var revision: UInt64 = 0
+    #if DEBUG
+    /// For the test that a streaming reply writes nothing.
+    @ObservationIgnored private(set) var timesWritten = 0
+    #endif
+    @ObservationIgnored private var written: (revision: UInt64, entries: [String])?
     @ObservationIgnored private var manualEntries: [String] = []
     @ObservationIgnored private var telemetryByKey: [String: ThreadStreamTelemetry] = [:]
     @ObservationIgnored private var telemetryOrder: [String] = []
@@ -52,7 +70,6 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         clock: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.manualEntries = entries.map { DiagnosticsRedactor.redact($0) }
-        self.entries = self.manualEntries
         self.notificationCenter = notificationCenter
         self.clock = clock
         if observeNotifications {
@@ -74,7 +91,7 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         if manualEntries.count > Self.maxEntries {
             manualEntries.removeLast(manualEntries.count - Self.maxEntries)
         }
-        rebuildEntries()
+        revision &+= 1
     }
 
     /// Records a structured live thread stream event (metadata only — never message text).
@@ -179,14 +196,14 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
             let evicted = telemetryOrder.removeLast()
             telemetryByKey.removeValue(forKey: evicted)
         }
-        rebuildEntries()
+        revision &+= 1
     }
 
     public func reset() {
         manualEntries.removeAll()
         telemetryByKey.removeAll()
         telemetryOrder.removeAll()
-        entries.removeAll()
+        revision &+= 1
     }
 
     public func currentReport() -> String {
@@ -250,13 +267,13 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         }
     }
 
-    private func rebuildEntries() {
+    private func formattedEntries() -> [String] {
         var combined = telemetryOrder.compactMap { telemetryByKey[$0].map(Self.formatTelemetry) }
         combined.append(contentsOf: manualEntries)
         if combined.count > Self.maxEntries {
             combined = Array(combined.prefix(Self.maxEntries))
         }
-        entries = combined
+        return combined
     }
 
     private static func formatTelemetry(_ record: ThreadStreamTelemetry) -> String {
