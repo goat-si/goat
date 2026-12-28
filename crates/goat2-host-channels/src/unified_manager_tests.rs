@@ -1565,7 +1565,11 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
         setup_managed_outbound_pair(&mgr, sink.clone(), &test_ctx(), &mut inbound_rx).await;
 
     // Emit final replies once on each platform -> first attempt hits 429; ZERO extra card updates are sent.
-    sink.emit_bot_reply(&d_tid, 10, "hello @everyone discord");
+    sink.emit_bot_reply(
+        &d_tid,
+        10,
+        "hello @everyone **discord** [build](goat-thread://v1/x)",
+    );
     sink.emit_bot_reply(&tg_gen_tid, 20, "**bold** general");
     sink.emit_bot_reply(&s_tid, 30, "hello slack");
     assert!(
@@ -1616,7 +1620,10 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
         .unwrap()
         .unwrap();
     assert!(ok_d && body_d["guildId"] == "G_OUT" && body_d["channelId"] == "CH_OUT");
-    assert!(!body_d["content"].as_str().unwrap().contains("@everyone"));
+    assert_eq!(
+        body_d["content"],
+        "hello @\u{200b}everyone **discord** build"
+    );
 
     let (ok_t1, gen_b) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
         .await
@@ -3377,7 +3384,7 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
     sink.emit_bot_reply(
         &ThreadId::new(received[1].suggested_thread_id.clone()),
         9,
-        "TRIGGER_HTML_400 **bold**",
+        "TRIGGER_HTML_400 **bold** [build](goat-thread://v1/x)",
     );
 
     let mut unlinked_dm_count = 0usize;
@@ -3426,7 +3433,9 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
             if text.contains("Started a new GOAT conversation") {
                 saw_new_reset = true;
             }
-            if text == "TRIGGER_HTML_400 **bold**" && req["payload"].get("parse_mode").is_none() {
+            if text == "TRIGGER_HTML_400 **bold** build"
+                && req["payload"].get("parse_mode").is_none()
+            {
                 saw_plain_fallback = true;
             }
         }
@@ -3977,7 +3986,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     assert_eq!(p1["channel"].as_str(), Some("C1GEN001"));
     assert_eq!(p1["thread_ts"].as_str(), Some("1700.100"));
     assert!(
-        p1["text"]
+        p1["blocks"][0]["text"]
             .as_str()
             .unwrap_or("")
             .contains("Settings > Channels > Slack"),

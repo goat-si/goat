@@ -9,6 +9,7 @@ use goat2_contracts::{
     TELEGRAM_CONVERSATION_THREAD_PREFIX, TELEGRAM_UNLINKED_THREAD_PREFIX,
 };
 
+use crate::app_links::app_links_to_titles;
 use crate::slack::auth::cap_runtime_mode;
 use crate::slack::lease::LeaseError;
 
@@ -710,7 +711,7 @@ impl TelegramChannelManager {
                     entry.text.clone()
                 },
                 parse_mode: entry.parse_mode.clone(),
-                plain_text_fallback: Some(entry.text.clone()),
+                plain_text_fallback: Some(app_links_to_titles(&entry.text).into_owned()),
                 message_thread_id: entry.message_thread_id,
                 reply_to_message_id: entry.reply_to_message_id,
                 reply_markup: None,

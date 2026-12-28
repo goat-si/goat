@@ -3,7 +3,6 @@
 //! lifecycle hooks.
 
 pub mod auth;
-pub mod chunk;
 pub mod config_store;
 pub mod conversations;
 pub mod dedup;
@@ -57,7 +56,6 @@ use self::dedup::{DedupMatchKind, SlackDedupError, SlackDedupStore};
 use self::lease::{LeaseError, SlackLeaseBackend, SlackLeaseCoordinator};
 use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, SlackOutboxLedger};
 
-pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
 pub use self::manager_tools::SLACK_OWNER_ACCOUNT_ID;
 pub use self::manager_views::{
     map_slack_status, slack_to_unified_config, to_slack_auth_mode, to_slack_bindings,

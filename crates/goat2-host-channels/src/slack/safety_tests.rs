@@ -10,10 +10,8 @@ use super::outbox::{OutboxEnqueueRequest, SlackOutboxLedger};
 use super::tests_support::{
     T0, configure_ready_connection, new_test_manager, sample_reply_address,
 };
-use super::{
-    SLACK_CHUNK_UTF16_UNITS, SlackDeliveryResult, SlackInboundEvent, SlackIngestOutcome,
-    chunk_slack_text,
-};
+use super::{SlackDeliveryResult, SlackInboundEvent, SlackIngestOutcome};
+use crate::slack_native::format::chunk_slack_message;
 
 pub(super) fn linked_event(
     connection_id: &str,
@@ -227,13 +225,12 @@ fn dedup_keys_are_recorded_only_when_the_host_commits_the_input() {
 
 #[test]
 fn long_replies_are_split_at_3500_utf16_units_into_idempotent_rows() {
-    assert_eq!(SLACK_CHUNK_UTF16_UNITS, 3_500);
     let paragraph = format!("{}\n", "a".repeat(999));
     let text = format!("{}{}", paragraph.repeat(8), "😀".repeat(10));
-    let chunks = chunk_slack_text(&text);
+    let chunks = chunk_slack_message(&text, 3_500);
     assert!(chunks.len() >= 3, "{} chunks", chunks.len());
     for chunk in &chunks {
-        assert!(chunk.encode_utf16().count() <= SLACK_CHUNK_UTF16_UNITS);
+        assert!(chunk.encode_utf16().count() <= 3_500);
     }
     assert_eq!(
         chunks.concat(),
@@ -277,6 +274,49 @@ fn long_replies_are_split_at_3500_utf16_units_into_idempotent_rows() {
         again.iter().all(|r| !r.created),
         "re-enqueue is idempotent per chunk"
     );
+}
+
+/// Rows an older version cut elsewhere, queued right before an update: only what they lack is added.
+#[test]
+fn rows_cut_by_an_older_version_are_completed_without_a_repeat() {
+    let plain = format!("a\n{}{}", "b".repeat(3_499), "c".repeat(3_499));
+    let indented = format!("def f():\n    #{}\n    return 1", "x".repeat(3_486));
+    for (text, queued) in [(&plain, 1), (&plain, 2), (&indented, 1)] {
+        let (_dir, mgr) = new_test_manager();
+        configure_ready_connection(&mgr, "slack-old", None);
+        let started = mgr.start_connection("slack-old", "mac-1", T0).unwrap();
+        let lease_seq = started.lease.unwrap().lease_seq;
+        let parts = [("long", &text[..3_500]), ("long#1", &text[3_500..])];
+        for (key, part) in parts.into_iter().take(queued) {
+            let request = OutboxEnqueueRequest {
+                connection_id: "slack-old".into(),
+                idempotency_key: key.into(),
+                lease_seq,
+                reply_address: sample_reply_address(),
+                text: part.to_owned(),
+                max_attempts: None,
+            };
+            mgr.outbox().enqueue(request, T0).unwrap();
+        }
+        for _ in 0..2 {
+            let address = sample_reply_address();
+            let rows = mgr
+                .enqueue_reply(
+                    "slack-old",
+                    "mac-1",
+                    lease_seq,
+                    "long",
+                    address,
+                    text,
+                    T0 + 1,
+                )
+                .unwrap();
+            let posted: String = rows.iter().map(|row| row.entry.text.as_str()).collect();
+            assert_eq!(&posted, text, "{queued} rows were queued");
+            let stored = mgr.outbox().list_by_connection("slack-old").unwrap();
+            assert_eq!(stored.len(), rows.len());
+        }
+    }
 }
 
 #[test]

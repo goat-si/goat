@@ -128,6 +128,8 @@ async fn managed_slack_revocation_does_not_follow_conflicting_or_invalid_hints()
 mod live;
 #[path = "managed_slack_read_tests.rs"]
 mod reads;
+#[path = "managed_slack_reply_tests.rs"]
+mod replies;
 
 #[tokio::test]
 async fn managed_slack_supervisor_makes_owner_connections_available_before_inbound() {

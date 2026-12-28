@@ -3,6 +3,7 @@
 
 pub mod agent_rule;
 pub mod app_event_sink;
+mod app_links;
 pub mod attachments;
 pub mod bot_address;
 pub mod bridge_client;
