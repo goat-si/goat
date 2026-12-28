@@ -56,6 +56,7 @@ extension ThreadDetailViewModel {
         let cwd = resolvedWorkspaceRoot
         let providerInstanceID = composerConfig.providerInstanceID
         let driver = resolvedThreadProviderDriver
+        context.place = ComposerMentionPicks.shared.place(driver: driver)
         let resolvedModel = ComposerModelOption.resolve(
             in: availableModels,
             modelID: composerConfig.modelID,

@@ -75,6 +75,7 @@ pub mod google_ai_transfer;
 pub mod google_disconnect;
 pub mod handoff_request;
 pub mod host_status;
+pub mod human_approval;
 pub mod ids;
 pub mod inline_marks;
 pub mod leaf_directives;

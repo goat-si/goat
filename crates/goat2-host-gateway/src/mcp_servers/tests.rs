@@ -887,6 +887,38 @@ async fn resolve_respects_v1_driver_support_matrix() {
         assert!(bundle.skipped.is_empty(), "{driver:?}");
     }
 
+    // Aside manages MCP servers globally in Aside Settings and ignores per-session ACP mcpServers,
+    // so both direct and gateway external MCP entries must be skipped as UnsupportedTransport.
+    let aside_bundle = store
+        .resolve_for_session(&EngineDriver::Aside, &host_settings, None, &approval_values)
+        .await;
+    assert!(aside_bundle.servers.is_empty());
+    assert_eq!(aside_bundle.skipped.len(), 2);
+    assert!(
+        aside_bundle
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsupportedTransport)
+    );
+    let gateway: BTreeSet<String> = ["linear".to_owned()].into();
+    let aside_gw = store
+        .resolve_for_driver_kind_with_gateway(
+            EngineDriver::Aside.driver_kind(),
+            &host_settings,
+            None,
+            &approval_values,
+            &gateway,
+        )
+        .await;
+    assert!(aside_gw.servers.is_empty());
+    assert_eq!(aside_gw.skipped.len(), 2);
+    assert!(
+        aside_gw
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsupportedTransport)
+    );
+
     // Unknown driver kind -> none
     let unknown = store
         .resolve_for_driver_kind("futureDriver", &host_settings, None, &approval_values)
@@ -1568,6 +1600,9 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
 
     // Retired: saved chats keep the driver, and no session of it starts.
     assert_eq!(supported_transports_for_driver(&EngineDriver::Cursor), NONE);
+    // Aside ignores per-session ACP `mcpServers` (manages MCP servers globally in Aside Settings).
+    assert_eq!(supported_transports_for_driver(&EngineDriver::Aside), NONE);
+    assert_eq!(supported_transports_for_driver_kind("aside"), NONE);
 
     for driver in [
         EngineDriver::Codex,

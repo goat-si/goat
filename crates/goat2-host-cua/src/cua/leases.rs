@@ -102,7 +102,6 @@ pub enum AppNeed {
 const READS: &[&str] = &[
     "check_permissions",
     "health_report",
-    "get_guide",
     "list_apps",
     "list_windows",
     "get_accessibility_tree",
@@ -110,7 +109,6 @@ const READS: &[&str] = &[
     "wait_for_window_settle",
     "get_screen_size",
     "get_cursor_position",
-    "verify_state",
     "zoom",
     "get_session",
     "list_sessions",
@@ -134,11 +132,10 @@ const WINDOW_MUTATIONS: &[&str] = &[
     "invoke_menu",
     "set_window_frame",
 ];
-const BATCH_TOOLS: &[&str] = &["run_steps", "run_script"];
 
 /// v1 foreground(): any `delivery_mode`/`dispatch` "foreground", or a `*foreground*` key set to
 /// true, at any depth (16 levels; deeper counts as foreground).
-fn foreground(value: &Value, depth: usize) -> bool {
+pub(super) fn foreground(value: &Value, depth: usize) -> bool {
     if depth > 16 {
         return true;
     }
@@ -222,7 +219,7 @@ fn step_object_stays_within_scope(
 }
 
 /// True ONLY when `args["steps"]` is a non-empty array where every step invokes a tool in `READS`
-/// or `WINDOW_MUTATIONS` (no nested `run_steps`/`run_script`, no foreground/pointer-move flags)
+/// or `WINDOW_MUTATIONS` (no nested `run_steps`, no foreground/pointer-move flags)
 /// and has no target (`pid`/`window_id`/`target`/`scope`/app identifier) outside `app_scope`.
 fn run_steps_within_app_scope(
     args: &Value,
@@ -279,22 +276,15 @@ fn run_steps_within_app_scope(
 }
 
 /// v1 requiresForeground(): calls that take the desktop whatever window they name.
-/// `"run_script"` always requires desktop scope; `"run_steps"` may stay scoped only when a valid
-/// `app_scope` and strictly scoped steps are verified in [need_for].
+/// `"run_steps"` may stay scoped only when a valid `app_scope` and strictly scoped steps are verified in [need_for].
 fn requires_foreground(tool: &str, args: &Value) -> bool {
     if tool == "move_cursor" {
         return super::input_log::moves_pointer(args);
     }
-    if tool == "run_script" {
-        return true;
-    }
     if tool == "run_steps" {
         return args.get("app_scope").is_none() || foreground(args, 0);
     }
-    BATCH_TOOLS.contains(&tool)
-        || tool == "bring_to_front"
-        || tool == "launch_app"
-        || foreground(args, 0)
+    tool == "bring_to_front" || tool == "launch_app" || foreground(args, 0)
 }
 
 fn positive(value: Option<&Value>) -> Option<u64> {
@@ -303,16 +293,13 @@ fn positive(value: Option<&Value>) -> Option<u64> {
 
 /// What a cua-driver call needs, from its tool and arguments: a port of v1 callResource
 /// (ComputerUseCallReservations.ts:83-101). Reads need nothing; launch, bring-to-front,
-/// foreground delivery, real pointer moves, `run_script`, and unscoped or cross-target batches
+/// foreground delivery, real pointer moves, any tool not listed here, and unscoped or cross-target batches
 /// take the desktop; `run_steps` with a valid `app_scope` (`{ pid, window_id }`) and a non-empty
 /// list of strictly in-scope `READS`/`WINDOW_MUTATIONS` steps leases only that app; a window
 /// input needs its app only when it names an exact positive pid and window_id, otherwise it takes
 /// the desktop; a malformed target or `app_scope` is invalid. `app` is the host-resolved app key
 /// for the pid (never read from untrusted caller arguments).
 pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
-    if tool == "run_script" {
-        return AppNeed::Every;
-    }
     let desktop = requires_foreground(tool, args);
     if tool == "run_steps" {
         let Some(scope) = args.get("app_scope") else {

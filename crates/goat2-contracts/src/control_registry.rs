@@ -237,6 +237,7 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         OffExpands(R2Sensitive),
     ),
     off_widens("vaultFenceEnabled"),
+    off_widens("enforceWorkspaceTransferInFullAccess"),
     agent("promptSuggestions"),
     on_widens("enableAgentBrowserAccess"),
     sensitive("blockedBrowserHosts"),

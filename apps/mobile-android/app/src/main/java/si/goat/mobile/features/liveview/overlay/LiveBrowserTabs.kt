@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.settings.optNullableString
 
 internal const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
 
@@ -45,7 +46,8 @@ internal class LiveBrowserTabs {
                 follow(subId)
                 if (frame.optBoolean("closed", false)) drop(tabId)
                 else if (tabId !in closedHere) {
-                    put(Wave11FBrowserTab(tabId, frame.optJSONObject("machine")?.optString("name", "")?.trim()?.ifEmpty { null }, ownerOf(frame)))
+                    val machine = frame.optJSONObject("machine")?.optString("name", "")?.trim()?.ifEmpty { null }
+                    put(Wave11FBrowserTab(tabId, machine, ownerOf(frame), frame.optNullableString("title"), frame.optNullableString("url")))
                 }
             }
         }
@@ -60,7 +62,8 @@ internal class LiveBrowserTabs {
 
     fun opened(tabId: String, machine: String?) = synchronized(lock) {
         closedHere.remove(tabId)
-        put(Wave11FBrowserTab(tabId, machine))
+        val listed = _state.value.open.firstOrNull { it.tabId == tabId }
+        put(Wave11FBrowserTab(tabId, machine, title = listed?.title, url = listed?.url))
     }
 
     fun closed(tabId: String) = synchronized(lock) {

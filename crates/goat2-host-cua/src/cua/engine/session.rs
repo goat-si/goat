@@ -160,11 +160,7 @@ impl CuaAppEngine {
         {
             let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(admitted_app_from_id).collect();
             let mcp_flags = self.mcp_flags();
-            let manifest = if mcp_flags.read_only {
-                crate::cua::manifest::read_only_capability_manifest(&apps)
-            } else {
-                capability_manifest(&apps, None)
-            };
+            let manifest = driver.capability_manifest(&apps, mcp_flags.read_only).await;
             match driver.reload_capability_manifest(&manifest) {
                 Ok(reloaded) => {
                     tracing::info!(
@@ -393,11 +389,7 @@ impl CuaAppEngine {
         let transport = self.effective_transport(&launch);
         let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(admitted_app_from_id).collect();
         let mcp_flags = self.mcp_flags();
-        let manifest = if mcp_flags.read_only {
-            crate::cua::manifest::read_only_capability_manifest(&apps)
-        } else {
-            capability_manifest(&apps, None)
-        };
+        let manifest = launch.capability_manifest(&apps, mcp_flags.read_only);
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env());
         let mut mask_env = mask_policy.to_driver_env();
         let secret_fill_host_key = {
@@ -466,6 +458,19 @@ impl CuaAppEngine {
             .embedded_callbacks
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = embedded_callbacks_for_driver;
+
+        // GOAT's own tools join the manifest once the driver has listed them.
+        if !driver
+            .tool_set()
+            .extra_tools(mcp_flags.read_only)
+            .is_empty()
+            && driver.supports_manifest_hot_reload()
+        {
+            let listed = driver.capability_manifest(&apps, mcp_flags.read_only).await;
+            if let Err(error) = driver.reload_capability_manifest(&listed) {
+                tracing::warn!(target: "goat2_host::cua::engine", "adding the driver's own tools to its manifest: {error}");
+            }
+        }
 
         inner.generation += 1;
         inner.timeout_suspect = false;
@@ -621,6 +626,7 @@ impl CuaAppEngine {
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
             self.live_control_state.revoke_all();
+            self.self_ui_leases.revoke_all();
             self.live_frames_signal.bump();
         }
         for (thread, revoked) in self.desk.take_revocations() {

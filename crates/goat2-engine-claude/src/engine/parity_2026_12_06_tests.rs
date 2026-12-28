@@ -287,7 +287,7 @@ fn redact_control_response_scrubs_secret_containers_and_keys_while_preserving_to
 }
 
 #[tokio::test]
-async fn claude_mcp_elicitation_bridges_interactively_and_cancels_on_decline() {
+async fn claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_cancel() {
     use goat2_engine_api::EngineSession as _;
     let (inner, mut events_rx, mut writer_rx) =
         tool_redaction_tests::setup_can_use_tool_inner(PermissionMode::Default);
@@ -346,7 +346,7 @@ async fn claude_mcp_elicitation_bridges_interactively_and_cancels_on_decline() {
         .unwrap();
     assert_eq!(
         written.lock().unwrap()[0]["response"]["response"]["action"],
-        json!("cancel")
+        json!("decline")
     );
 
     // 2. Form elicitation opens as Question and encodes typed content on Answered.
@@ -396,6 +396,42 @@ async fn claude_mcp_elicitation_bridges_interactively_and_cancels_on_decline() {
         frame2["response"]["response"]["content"],
         json!({"env": "staging", "dryRun": true})
     );
+
+    // 3. "No" is a decline and a dismissal is a cancel, for both shapes.
+    let mut answered = 2;
+    for request in [
+        json!({"subtype": "elicitation", "mode": "url", "mcp_server_name": "github",
+            "message": "Authorize", "url": "https://github.com/login/oauth/authorize"}),
+        json!({"subtype": "elicitation", "mode": "form", "mcp_server_name": "deploy",
+            "message": "Choose", "requested_schema": {"type": "object",
+                "properties": {"env": {"type": "string", "title": "Environment"}}}}),
+    ] {
+        for (outcome, action) in [
+            (RequestOutcome::Decline, "decline"),
+            (RequestOutcome::Cancel, "cancel"),
+            (RequestOutcome::Expired, "cancel"),
+        ] {
+            let key = format!("elicit-{answered}");
+            session.inner.on_control_request(&key, &request);
+            session
+                .answer_request(
+                    &key,
+                    RequestAnswer {
+                        outcome,
+                        text: None,
+                        answers: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                written.lock().unwrap()[answered]["response"]["response"],
+                json!({"action": action}),
+                "{request}"
+            );
+            answered += 1;
+        }
+    }
     drop(session);
     let _ = drain_task.await;
 }
@@ -1151,4 +1187,35 @@ fn claude_2_1_346_cache_miss_telemetry_parses_real_nested_and_flat_shapes_and_de
     assert_eq!(misses[1].message_id.as_deref(), Some("msg_cache_2"));
     assert_eq!(misses[1].reason_type, "tools_changed");
     assert_eq!(misses[1].cache_missed_input_tokens, Some(450));
+}
+
+/// A mode pinned by the launch arguments stays within the thread's mode when a running session
+/// takes new settings: nothing changes here, so no new process is asked for.
+#[tokio::test]
+async fn a_pinned_mode_never_widens_a_running_session() {
+    use goat2_engine_api::EngineSession as _;
+    let selection = goat2_contracts::ModelSelection {
+        instance_id: ProviderInstanceId::from("claudeAgent"),
+        model: "claude-sonnet-5-5".into(),
+        options: None,
+    };
+    let (inner, _events, mut written) =
+        tool_redaction_tests::setup_can_use_tool_inner(PermissionMode::Default);
+    {
+        let mut state = inner.state.lock().unwrap();
+        state.turn = None;
+        state.pinned_mode = Some(PermissionMode::BypassPermissions);
+        state.model = CompiledModel::compile(&selection);
+    }
+    let session = ClaudeSession {
+        inner: Arc::new(inner),
+    };
+    let settings = TurnSettings::new(selection, goat2_contracts::RuntimeMode::ApprovalRequired);
+    session.set_config(&settings).await.unwrap();
+    session.inner.apply_settings(&settings).await.unwrap();
+    assert_eq!(
+        session.inner.state.lock().unwrap().permission_mode,
+        PermissionMode::Default
+    );
+    assert!(written.try_recv().is_err(), "nothing was changed");
 }

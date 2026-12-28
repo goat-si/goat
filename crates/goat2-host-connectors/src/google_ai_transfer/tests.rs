@@ -721,3 +721,62 @@ fn only_a_server_the_engine_brought_itself_counts_as_unchecked() {
         assert_eq!(of(tool, server), set(&[connector]), "{tool} {server}");
     }
 }
+
+#[test]
+fn a_call_that_reads_other_chats_names_them_and_one_that_only_sends_does_not() {
+    use serde_json::json;
+    let of = |tool: &str, input: serde_json::Value| {
+        let line = tool_line(tool, input);
+        let goat2_contracts::LogEvent::ItemCompleted(item) = &line.event else {
+            panic!("a tool line");
+        };
+        let read = threads_read_by_item(&item.item);
+        let names: Vec<String> = read.threads.into_iter().collect();
+        (names.join(" "), read.any_known)
+    };
+    let call = |path: &str, args: serde_json::Value| json!({ "path": path, "args": args });
+    let one = json!({ "threadId": "thr_1" });
+    for (tool, input, read) in [
+        ("goat_thread_read", one.clone(), ("thr_1", false)),
+        (
+            "mcp__goat__goat_call",
+            call("thread.read", one.clone()),
+            ("thr_1", false),
+        ),
+        (
+            "mcp__goat__goat_call",
+            call("thread.status", json!({"threadIds": ["thr_1", "thr_2"]})),
+            ("thr_1 thr_2", false),
+        ),
+        (
+            "mcp__goat__goat_call",
+            call("board.read", json!({"boardId": "brd_thr_1"})),
+            ("thr_1", true),
+        ),
+        // A path nobody knows yet counts as a read.
+        (
+            "mcp__goat__goat_call",
+            call("thread.later", one.clone()),
+            ("thr_1", false),
+        ),
+        (
+            "mcp__goat__goat_call",
+            call(
+                "thread.send",
+                json!({"threadId": "thr_1", "waitForReply": true}),
+            ),
+            ("thr_1", false),
+        ),
+        (
+            "mcp__goat__goat_call",
+            call("thread.send", one.clone()),
+            ("", false),
+        ),
+        ("goat_thread_launch", one.clone(), ("", false)),
+        ("mcp__notion__read", one.clone(), ("", false)),
+        ("Bash", json!({"command": "cat thr_1"}), ("", false)),
+    ] {
+        let (names, any_known) = of(tool, input.clone());
+        assert_eq!((names.as_str(), any_known), read, "{tool} {input}");
+    }
+}

@@ -36,7 +36,6 @@ pub const OPEN_MS: i64 = 10_000;
 const READ_ONLY_TOOLS: &[&str] = &[
     "check_permissions",
     "health_report",
-    "get_guide",
     "list_apps",
     "list_windows",
     "get_accessibility_tree",
@@ -44,7 +43,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "wait_for_window_settle",
     "get_screen_size",
     "get_cursor_position",
-    "verify_state",
     "zoom",
     "start_session",
     "end_session",
@@ -492,9 +490,9 @@ mod tests {
             [Pointer]
         );
         assert_eq!(
-            input_kinds("run_script", &json!({})),
+            input_kinds("a_tool_of_tomorrow", &json!({})),
             [Keyboard, Pointer],
-            "opaque posts both"
+            "an unknown tool posts both"
         );
     }
 

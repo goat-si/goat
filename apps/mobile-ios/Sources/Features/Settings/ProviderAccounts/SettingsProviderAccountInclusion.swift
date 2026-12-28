@@ -5,6 +5,11 @@ enum SettingsProviderAccountInclusion {
     static func signsInHere(driver: String, installed: Bool, canAuthenticate: Bool?) -> Bool {
         canAuthenticate == true || (driver == "acpRegistry" && installed)
     }
+    /// Providers that render status, setup copy, and refresh controls in `SettingsProviderAccountAuthView`,
+    /// including Aside when `canAuthenticate == false` (matching Web `AccountSection.tsx` & Android parity).
+    static func showsAuthDetails(driver: String, installed: Bool, canAuthenticate: Bool?) -> Bool {
+        signsInHere(driver: driver, installed: installed, canAuthenticate: canAuthenticate) || driver == "aside"
+    }
     static func supportsHome(driver: String) -> Bool {
         ["codex", "claudeAgent", "opencode", "pi"].contains(driver)
     }

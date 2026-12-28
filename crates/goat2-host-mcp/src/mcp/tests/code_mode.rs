@@ -71,6 +71,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -86,6 +87,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Off,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -101,6 +103,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -116,6 +119,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -131,6 +135,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -146,6 +151,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -161,6 +167,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -176,6 +183,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -191,6 +199,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         Arc::new(Self {

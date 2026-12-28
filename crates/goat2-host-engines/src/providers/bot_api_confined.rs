@@ -86,8 +86,12 @@ impl EngineFactory for ApiGateFactory {
         self.inner.capabilities()
     }
 
-    fn supports_plan_mode(&self, probe: &goat2_contracts::ProviderProbeResult) -> bool {
-        self.inner.supports_plan_mode(probe)
+    fn supports_plan_mode(
+        &self,
+        instance_id: &str,
+        probe: &goat2_contracts::ProviderProbeResult,
+    ) -> bool {
+        self.inner.supports_plan_mode(instance_id, probe)
     }
 
     fn screen_approval_identity(&self) -> bool {

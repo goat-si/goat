@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.threads.agents.TriggerCandidate
+import si.goat.mobile.features.threads.agents.MentionKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -366,8 +368,8 @@ class Beta19NewTaskBotMenusW5BTest {
         val skillPopover = NewTaskTriggerSupport.buildPopoverState(
             trigger = skillTrigger,
             skills = listOf(
-                NewTaskTriggerSupport.SkillCandidate("goat2", "GOAT 2 dev skill"),
-                NewTaskTriggerSupport.SkillCandidate("commit", "Git commit helper"),
+                TriggerCandidate("skill:goat2", MentionKind.SKILL, "goat2", "GOAT 2 dev skill", insertText = "\$goat2 "),
+                TriggerCandidate("skill:commit", MentionKind.SKILL, "commit", "Git commit helper", insertText = "\$commit "),
             ),
             files = emptyList(),
             apps = emptyList(),
@@ -403,7 +405,7 @@ class Beta19NewTaskBotMenusW5BTest {
 
         val slashTitles = NewTaskTriggerSupport.buildPopoverState(
             trigger = NewTaskTriggerSupport.detectTrigger("/", 1)!!,
-            skills = listOf(NewTaskTriggerSupport.SkillCandidate("goat2", "GOAT 2 dev")),
+            skills = listOf(TriggerCandidate("skill:goat2", MentionKind.SKILL, "goat2", "GOAT 2 dev", insertText = "\$goat2 ")),
             files = emptyList(),
             apps = emptyList(),
             threads = emptyList(),

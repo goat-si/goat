@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The two zones of the skill menus, the recent picks, and where a skill comes from. -->
+<resources>
+    <string name="skill_zones_available">Available in this thread</string>
+    <string name="skill_zones_other">Other harnesses</string>
+    <string name="skill_zones_recent">Recent</string>
+    <string name="skill_zones_windows">Windows</string>
+    <string name="skill_zones_open_tabs">Open tabs</string>
+    <string name="skill_zones_tabs">Tabs</string>
+    <string name="skill_zones_tabs_hint">Reference an open browser tab</string>
+    <string name="skill_zones_built_in">Built-in</string>
+    <string name="skill_zones_project">Project</string>
+    <string name="skill_zones_global">Global</string>
+    <string name="skill_zones_also_in">also in %1$d more</string>
+</resources>

@@ -25,6 +25,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let phoneAlertCoordinator = PhoneAlertCoordinator()
     let hotShellStore: NativeHotShellSnapshotStore
     var cachedHotShellSnapshot: NativeHotShellSnapshot?
+    /// The machines with saved threads when the app started.
+    var machinesWithSavedCards: Set<String>?
+    /// Threads that went while the saved first screen was out of memory.
+    var goneFromSavedScreen: Set<String> = []
     var hotShellLastPersistKey = "", hotShellLastPreBuildKey = ""
     var pushCoalesceSentSocketIDs: Set<String> = []
     var onPhoneAlertDeliveredForTesting: (@Sendable (PhoneAlertNotificationPayload) -> Void)?
@@ -228,10 +232,14 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             if notify { self.notifyTerminalsChanged() }
         }
+        frames.onCardsRemoved = { [weak self] in self?.forgetOnSavedScreen($0) }
+        frames.onMainListDue = { [weak self] envID, isAnswer in
+            if isAnswer { self?.startMainListFill(environmentID: envID) } else { self?.continueMainListFill() }
+        }
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
         frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }
-        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2) }
+        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2, keeping: self?.frames.fleetPages.supportsZeroIdle(for: $0) == true ? .mainList : .none) }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             self?.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self?.notifyTerminalsChanged()
@@ -408,6 +416,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         var candidates: [ThreadSummary], crossMachinePool: [ThreadSummary], bridgeHasMore = false
         if !liveThreads.isEmpty {
             candidates = appendingUncoveredHotShell(to: liveThreads, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs).combined
+            if query.rootOnly, !hasStateFilter, needle.isEmpty { candidates += savedRowsToRead(machineFilter: machineFilter, besides: candidates) }
             crossMachinePool = (machineFilter != nil && query.rootOnly && hasStateFilter)
                 ? appendingUncoveredHotShell(to: allLive, machineFilter: nil, caughtUpEnvs: caughtUpEnvs).combined : candidates
         } else {

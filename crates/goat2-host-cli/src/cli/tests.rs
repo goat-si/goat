@@ -2696,6 +2696,7 @@ async fn config_keys_lists_all_31_settings_offline() {
         "cuaStrictInputGuards",
         "finalConfirm",
         "vaultFenceEnabled",
+        "enforceWorkspaceTransferInFullAccess",
         "proactiveBot",
         "enableAgentBrowserAccess",
         "memoryEpisodicRetention",

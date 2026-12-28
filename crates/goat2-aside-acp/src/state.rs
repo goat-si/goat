@@ -1,7 +1,7 @@
-//! Per-profile concurrency lock, interprocess-locked session registry, and crash-recovery journal.
+//! Per-session turn lock, interprocess-locked session registry, and crash-recovery journal.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +19,9 @@ pub struct StoredSessionRecord {
     pub cwd: String,
     #[serde(default)]
     pub working_dirs: Vec<String>,
+    /// The folders the Aside session was told about. Records written before the field existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_dirs: Option<Vec<String>>,
     pub project_id: Option<String>,
     pub transport: String,
     #[serde(default)]
@@ -30,6 +33,9 @@ pub struct StoredSessionRecord {
     /// The options the Aside session last ran with; they differ from the ones above after a change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_selection: Option<SessionSelection>,
+    /// The last update of them was not confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options_unconfirmed: bool,
     /// The effort a session in Ultrabrowse goes back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_before_proactive: Option<String>,
@@ -89,18 +95,32 @@ impl StateStore {
     }
 
     fn with_meta_lock<T>(&self, op: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        let _lock = ProfileFileLock::acquire(&self.meta_lock_path())?;
+        let _lock = StateFileLock::acquire(&self.meta_lock_path())?;
         op()
     }
 
-    /// Acquire an exclusive advisory lock for `profile_key` without blocking the Tokio runtime.
-    pub async fn lock_profile(&self, profile_key: &str) -> io::Result<ProfileFileLock> {
-        let dir = self.locks_dir();
-        let file_name = format!("{}.lock", sanitize_key(profile_key));
-        let path = dir.join(file_name);
-        tokio::task::spawn_blocking(move || ProfileFileLock::acquire(&path))
+    fn session_lock_path(&self, acp_session_id: &str) -> PathBuf {
+        let file_name = format!("session-{}.lock", sanitize_key(acp_session_id));
+        self.locks_dir().join(file_name)
+    }
+
+    /// Waits for the lock that the turn of a session holds, in any process. Turns of different sessions
+    /// run beside each other: one may wait for another it started.
+    pub async fn lock_session(&self, acp_session_id: &str) -> io::Result<StateFileLock> {
+        let path = self.session_lock_path(acp_session_id);
+        tokio::task::spawn_blocking(move || StateFileLock::acquire(&path))
             .await
             .map_err(io::Error::other)?
+    }
+
+    /// The same lock, or None while a turn of the session holds it.
+    pub fn try_lock_session(&self, acp_session_id: &str) -> io::Result<Option<StateFileLock>> {
+        StateFileLock::try_acquire(&self.session_lock_path(acp_session_id))
+    }
+
+    /// Removes the lock file of a deleted session.
+    pub fn remove_session_lock(&self, acp_session_id: &str) {
+        let _ = std::fs::remove_file(self.session_lock_path(acp_session_id));
     }
 
     /// Load persisted ACP->Aside session mappings under the metadata lock.
@@ -183,88 +203,58 @@ impl StateStore {
         })
     }
 
-    /// Inspect all unresolved journal entries for `profile_key` (including entries from this PID
-    /// whose prior interrupt/stop failed, or from dead PIDs) so new turns fail closed until clear.
-    pub fn list_unresolved_for_profile(
+    /// The runs a session left behind (a stop that failed, or a process that died). Only for the holder of
+    /// the session's lock: without it, one of them may be the live turn. Runs of other sessions are
+    /// theirs and are never in here.
+    pub fn list_unresolved_for_session(
         &self,
-        profile_key: &str,
+        acp_session_id: &str,
     ) -> io::Result<Vec<ActiveSessionJournalEntry>> {
-        let my_pid = std::process::id();
         self.with_meta_lock(|| {
-            let entries = self.load_active_journal_unlocked();
-            Ok(entries
-                .into_iter()
-                .filter(|e| {
-                    e.profile_key == profile_key && (e.pid == my_pid || !is_pid_alive(e.pid))
-                })
-                .collect())
+            let mut entries = self.load_active_journal_unlocked();
+            entries.retain(|entry| entry.acp_session_id == acp_session_id);
+            Ok(entries)
         })
     }
 }
 
-/// Held OS advisory file lock for a single Aside profile; released on drop.
-pub struct ProfileFileLock {
-    file: File,
+/// An exclusive advisory file lock, released on drop.
+pub struct StateFileLock {
+    _file: File,
 }
 
-impl ProfileFileLock {
-    fn acquire(path: &Path) -> io::Result<Self> {
+impl StateFileLock {
+    fn open(path: &Path) -> io::Result<File> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
-            .open(path)?;
-        lock_file_exclusive(&file)?;
-        Ok(Self { file })
+            .open(path)
     }
-}
 
-impl Drop for ProfileFileLock {
-    fn drop(&mut self) {
-        let _ = unlock_file(&self.file);
-    }
-}
-
-#[cfg(unix)]
-fn lock_file_exclusive(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    loop {
-        // SAFETY: `file` is a valid open file descriptor owned by this struct.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let file = Self::open(path)?;
+        loop {
+            match file.lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
         }
     }
-}
 
-#[cfg(unix)]
-fn unlock_file(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `file` is a valid open file descriptor owned by this struct.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
+        let file = Self::open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
     }
-}
-
-#[cfg(not(unix))]
-fn lock_file_exclusive(_file: &File) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn unlock_file(_file: &File) -> io::Result<()> {
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -385,14 +375,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_lock_serializes_concurrent_acquisitions() {
+    async fn turns_of_one_session_take_turns_and_other_sessions_do_not_wait() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = StateStore::new(dir.path().to_path_buf());
-        let first = store.lock_profile("u0:prof-1").await.expect("first lock");
+        let first = store.lock_session("acp_a").await.expect("first lock");
+        assert!(store.try_lock_session("acp_a").expect("try").is_none());
+        assert!(store.try_lock_session("acp_b").expect("try").is_some());
         let store_clone = store.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         let waiter = tokio::spawn(async move {
-            let _second = store_clone.lock_profile("u0:prof-1").await.expect("second");
+            let _second = store_clone.lock_session("acp_a").await.expect("second");
             let _ = tx.send(());
         });
         tokio::task::yield_now().await;

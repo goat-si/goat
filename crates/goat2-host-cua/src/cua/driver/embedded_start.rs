@@ -43,13 +43,7 @@ impl CuaDriver {
         #[cfg(not(windows))]
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
-            .args([
-                "serve",
-                "--embedded",
-                "--socket",
-                &endpoint,
-                "--parent-liveness-stdio",
-            ])
+            .args(daemon_args(&endpoint))
             .env_clear()
             .envs(env)
             .current_dir(&launch.state_dir)
@@ -312,7 +306,7 @@ impl CuaDriver {
                 "computer use daemon reported embedded=false; refusing non-embedded daemon".into(),
             ));
         }
-        if metadata.driver_version != pin::DRIVER_VERSION {
+        if metadata.driver_version != launch.expected_version() {
             let got = metadata.driver_version;
             driver.shutdown().await;
             return Err(CuaError::Version { got });

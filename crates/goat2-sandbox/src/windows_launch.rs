@@ -72,6 +72,7 @@ use crate::windows::{
     WindowsSandboxPlan, build_windows_env_block, build_windows_plan, scrub_windows_environment,
 };
 use crate::windows_acl::{Sid, apply, lets_all_containers, wide};
+use crate::windows_links::{Leads, Refusal, leads};
 use crate::windows_runtime::{WindowsJobGuard, create_job, own};
 use crate::workspace_protect::{contains, real_root};
 
@@ -170,11 +171,17 @@ fn refuse_masked_grants(
     policy: &SandboxPolicy,
     plan: &WindowsSandboxPlan,
 ) -> Result<(), SandboxError> {
+    let granted: Vec<(&PathBuf, PathBuf)> = policy
+        .read_paths
+        .iter()
+        .chain(&policy.write_paths)
+        .map(|path| Ok((path, real_root(path)?)))
+        .collect::<Result<_, SandboxError>>()?;
     for masked in policy.masked_paths.iter().chain(&plan.credential_masks) {
-        let masked = real_root(masked)?;
-        for granted in policy.read_paths.iter().chain(&policy.write_paths) {
-            let real = real_root(granted)?;
-            if contains(&real, &masked) || contains(&masked, &real) {
+        // One that leads nowhere here is still a name in a folder of this computer.
+        let masked = &mask_here(masked)?.unwrap_or_else(|| masked.clone());
+        for (granted, real) in &granted {
+            if contains(real, masked) || contains(masked, real) {
                 return Err(failed(format!(
                     "the program may use {granted:?} and must not see {masked:?}, and one holds the other"
                 )));
@@ -182,6 +189,20 @@ fn refuse_masked_grants(
         }
     }
     Ok(())
+}
+
+/// Where something that has to stay hidden lies on this computer. A person's own credential folder can be a link to a
+/// share, and is never looked at then: a container has no network, so it cannot get there. None for that, and when a
+/// link leads to nothing, such as a drive that is not connected.
+fn mask_here(masked: &Path) -> Result<Option<PathBuf>, SandboxError> {
+    let raw = masked
+        .to_str()
+        .ok_or_else(|| failed(format!("{masked:?} must be valid UTF-8")))?;
+    match leads(raw) {
+        Ok(Leads::Nowhere) | Err(Refusal::Remote(_)) => Ok(None),
+        // An unclear one is an error here.
+        _ => real_root(masked).map(Some),
+    }
 }
 
 /// Start "program" under "policy", wait for it and answer its exit code. Once for each process: the proxy's
@@ -257,7 +278,8 @@ pub fn run_windows_launch(
     let folder = match &policy.working_dir {
         Some(folder) => real_root(folder)?,
         None => std::env::current_dir()
-            .map_err(|error| failed(format!("no working folder: {error}")))?,
+            .map_err(|error| failed(format!("no working folder: {error}")))
+            .and_then(|folder| real_root(&folder))?,
     };
     let started = Suspended::create(
         &container,
@@ -287,7 +309,10 @@ pub fn run_windows_launch(
 fn refuse_open_masks(policy: &SandboxPolicy, bare: &ContainerToken) -> Result<(), SandboxError> {
     let plan = build_windows_plan(policy)?;
     for masked in policy.masked_paths.iter().chain(&plan.credential_masks) {
-        if open_to_containers(bare, masked, &[FILE_READ_DATA, FILE_WRITE_DATA])? {
+        let Some(real) = mask_here(masked)? else {
+            continue;
+        };
+        if open_to_containers(bare, &real, &[FILE_READ_DATA, FILE_WRITE_DATA])? {
             return Err(failed(format!(
                 "the program must not see {masked:?}, and its permissions open it to every container"
             )));
@@ -915,7 +940,11 @@ fn sweep_left_containers() {
     let Some(folder) = std::env::var_os("LOCALAPPDATA") else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(Path::new(&folder).join("Packages")) else {
+    let folder = Path::new(&folder).join("Packages");
+    if !crate::windows_paths::stays_here(&folder) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
     for name in entries.flatten().map(|entry| entry.file_name()) {

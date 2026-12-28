@@ -159,6 +159,11 @@ async fn the_background_model_gets_no_google_data_without_consent() {
         .update(|s| s.text_generation_model_selection = background)
         .unwrap();
     assert!(completion_route(&f.host, &thread, "docs").is_some());
+    // This chat runs in full access, which is checked only on a person's word.
+    assert!(completion_route(&f.host, &thread, "gmail").is_some());
+    (f.host.settings_store())
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .unwrap();
     assert!(completion_route(&f.host, &thread, "gmail").is_none());
 }
 

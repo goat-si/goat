@@ -333,8 +333,9 @@ pub fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> 
     Ok(())
 }
 
-/// Replaces `path` durably: an owner-only temporary file, synced and read back, renamed into
-/// place, then the folder synced. On an error the old file is still there.
+/// Replaces `path` durably: an owner-only temporary file, synced and read back, renamed into place, then the rename
+/// synced (the folder on Unix, the renamed file on Windows). An error can come after the rename, so a caller that must
+/// know what is there writes the old value back.
 pub(crate) fn write_verified(path: &Path, value: &[u8]) -> io::Result<()> {
     let temp = FileSecretStore::temp_path(path);
     let written = write_exclusive(&temp, value, true).and_then(|()| {
@@ -347,12 +348,21 @@ pub(crate) fn write_verified(path: &Path, value: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(err);
     }
-    // Windows cannot open a folder as a file, and NTFS journals the rename.
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir)?.sync_all()?;
+    sync_rename(path)
+}
+
+#[cfg(not(windows))]
+fn sync_rename(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(dir) => fs::File::open(dir)?.sync_all(),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Windows cannot open a folder as a file. Flushing the renamed file also flushes the journal that holds its rename.
+#[cfg(windows)]
+fn sync_rename(path: &Path) -> io::Result<()> {
+    retry_while_locked(|| fs::OpenOptions::new().write(true).open(path))?.sync_all()
 }
 
 /// Make `path` owner-only for a POSIX `mode` (callers outside this crate still pass one).
@@ -391,6 +401,11 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 /// atomic-rename-loses-to-scanner).
 #[cfg(windows)]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    retry_while_locked(|| fs::rename(from, to))
+}
+
+#[cfg(windows)]
+fn retry_while_locked<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     const LOCKED_RENAME_RETRIES: u32 = 20;
     const LOCKED_RENAME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -402,14 +417,14 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
         )
     };
-    let mut result = fs::rename(from, to);
+    let mut result = call();
     for _ in 0..LOCKED_RENAME_RETRIES {
         match &result {
             Err(e) if is_lock(e) => {}
             _ => break,
         }
         std::thread::sleep(LOCKED_RENAME_RETRY_DELAY);
-        result = fs::rename(from, to);
+        result = call();
     }
     result
 }

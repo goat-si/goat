@@ -323,7 +323,7 @@ impl CuaDriver {
             #[cfg(test)]
             in_memory_test_driver: false,
         };
-        if driver.version != pin::DRIVER_VERSION {
+        if driver.version != launch.expected_version() {
             let got = driver.version.clone();
             driver.shutdown().await;
             return Err(CuaError::Version { got });

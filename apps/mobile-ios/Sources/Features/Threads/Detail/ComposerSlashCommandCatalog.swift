@@ -42,6 +42,8 @@ public struct ComposerSlashContext: Sendable, Equatable {
     public var providerCommands: [ComposerProviderSlashCommand] = []
     /// User-invocable skills appended to the `/` menu as `/skill:<name>` (inserting `$<name> `).
     public var skills: [ComposerSkillEntry] = []
+    /// The provider of the thread and what was picked before, for the order of the skills.
+    var place = FfiSkillRankContext.none
 
     public init() {}
 }
@@ -123,7 +125,7 @@ public enum ComposerSlashCommandCatalog {
     /// The commands that match the typed query, in the order of the shared core.
     public static func matches(_ context: ComposerSlashContext, query: String) -> [ComposerSlashCommand] {
         let all = commands(context)
-        return composerRankSlashMenu(query: query, commands: all.map(\.ranked), skills: []).commands.map { all[Int($0)] }
+        return composerRankSlashMenu(query: query, commands: all.map(\.ranked), skills: [], context: .none).commands.map { all[Int($0)] }
     }
 
     /// Full `/` trigger rows combining ranked built-in + provider commands with `/skill:<name>` rows
@@ -134,25 +136,11 @@ public enum ComposerSlashCommandCatalog {
         locale: Locale = GoatL10n.activeLocale
     ) -> [ComposerTriggerRow] {
         let commands = Self.commands(context)
-        let skills = context.skills.filter(\.isMenuEligible)
+        let skills = context.skills.map { $0.triggerCandidate(locale: locale) }
         let order = composerRankSlashMenu(
-            query: query, commands: commands.map(\.ranked), skills: skills.map { $0.triggerCandidate(locale: locale).rankedSkill }
+            query: query, commands: commands.map(\.ranked), skills: skills.map(\.skillInput), context: context.place
         )
-
-        func skillRow(_ skill: ComposerSkillEntry) -> ComposerTriggerRow {
-            let description = skill.localizedDescription(locale: locale)
-            return ComposerTriggerRow(
-                id: "skill:\(skill.name)",
-                section: ComposerTriggerHeader.skills.title(locale),
-                title: "/skill:\(skill.name)",
-                subtitle: description?.isEmpty == false ? description : nil,
-                symbol: "cube",
-                action: .insert("$\(skill.name)"),
-                trailingBadge: skill.localizedScopeBadge(locale: locale)
-            )
-        }
-
-        return order.commands.map { triggerRow(for: commands[Int($0)]) } + order.skills.map { skillRow(skills[Int($0)]) }
+        return order.commands.map { triggerRow(for: commands[Int($0)]) } + ComposerSkillZones.slashRows(order.skills, skills, locale: locale)
     }
 
     /// Maps a catalog command to a `ComposerTriggerRow` for `ComposerTriggerMenuView` (`kind: .slashCommand`).
@@ -226,6 +214,7 @@ struct ComposerSlashMenu: View {
                     ),
                     onSelect: { row in
                         if row.id.hasPrefix("skill:") {
+                            ComposerMentionPicks.shared.record(row)
                             let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
                             onApplyCursor(viewModel.applyComposerText(applied.text, cursorUTF16: applied.cursorUTF16))
                             return

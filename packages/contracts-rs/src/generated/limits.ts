@@ -24,7 +24,6 @@ export const BLOB_THRESHOLD_BYTES = 65536;
 /** Upper bound for GOAT2_MAX_RUNS; the host default has no fixed run cap. */
 export const MAX_CONCURRENT_RUNS = 4;
 export const MAX_CONCURRENT_STARTS = 2;
-export const MAX_CHILDREN_PER_BOT = 4;
 export const MAX_CHILD_DEPTH = 1;
 export const ENGINE_IDLE_STOP_SECS = 600;
 export const COLLECT_WINDOW_MS = 500;

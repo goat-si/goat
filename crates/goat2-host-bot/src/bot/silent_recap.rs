@@ -9,6 +9,7 @@ use goat2_contracts::{LogEvent, LogLine, RunOutcome, ThreadId, TurnItemBody};
 use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
 use goat2_host_ports::bot::watchdog::{Notice, WatchdogAlert};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_secret_redaction::redact_text;
 
 use crate::core::Host;
@@ -220,7 +221,14 @@ pub fn build_silent_recap(host: &Host, worker_thread_id: &ThreadId) -> Option<Si
         .ok()?;
     let values = host.approval_values();
     let mut recap = build_silent_recap_from_lines(worker_thread_id, &lines, |s| values.redact(s));
-    if host.may_hold_workspace_data(worker_thread_id) {
+    let reader = (host.store().card(worker_thread_id)).and_then(|card| card.parent);
+    let is_free = reader.is_some_and(|bot| {
+        !host.checks_workspace_transfer(&bot.thread_id)
+            && host
+                .admit_into_thread(&bot.thread_id, [worker_thread_id])
+                .is_ok()
+    });
+    if !is_free && host.may_hold_workspace_data(worker_thread_id) {
         // The bot may run on an AI account that may not receive the worker's words.
         recap.last_assistant_snippet = None;
         recap.stop_reason = None;

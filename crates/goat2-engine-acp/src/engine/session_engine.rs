@@ -12,6 +12,11 @@ impl EngineSession for AcpSession {
         self.shared.init.get()?;
         Some(self.negotiated_capabilities())
     }
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        AcpSession::native_skill_snapshot(self).await
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

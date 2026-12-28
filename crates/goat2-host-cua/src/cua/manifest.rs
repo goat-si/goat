@@ -5,8 +5,8 @@
 //! narrows what an agent can do; it cannot judge intent (approvals and leases do).
 //! v1's browser claims are not ported: GOAT 2 agents use GOAT's browser.
 
-/// The tools the host sends: observation, input, batching and the host cursor session. The host
-/// is the driver's only client, so a tool no host path sends is excluded below.
+/// The tools the host sends, by the names of the pinned driver: observation, input, batching and the host cursor
+/// session. The host is the driver's only client, so a tool no host path sends is excluded below.
 pub const ALLOWED_TOOLS: &[&str] = &[
     "check_permissions",
     "list_apps",
@@ -14,7 +14,6 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "get_window_state",
     // The host permits only read-only system/list operations; it never exposes nested scripts or mutating status-item operations.
     "menu_bar_extras",
-    "verify_state",
     "zoom",
     "click",
     "right_click",
@@ -37,6 +36,84 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "set_agent_cursor_badge",
 ];
 
+/// Which tools a driver has for what GOAT sends. A driver refuses to start with a manifest that names a tool it does
+/// not have, so this has to be known before the start. The host runs one exact version, so its version says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSet {
+    /// Up to 0.86: one tool per kind of click and cursor setting ([ALLOWED_TOOLS]).
+    Split,
+    /// From 0.87.0: those are folded into click, hover and set_agent_cursor ([MERGED_TOOLS]).
+    Merged,
+}
+
+/// The first version with [ToolSet::Merged]. A GOAT build of it sorts before the release itself.
+const MERGED_TOOLS_MIN_DRIVER_VERSION: &str = "0.87.0-0";
+
+impl ToolSet {
+    pub fn of_version(version: &str) -> Self {
+        if super::desktop::input_plan::driver_version_at_least(
+            version,
+            MERGED_TOOLS_MIN_DRIVER_VERSION,
+        ) {
+            Self::Merged
+        } else {
+            Self::Split
+        }
+    }
+
+    /// The tools of the manifest a driver starts with.
+    pub fn startup_tools(self, read_only: bool) -> Vec<&'static str> {
+        match (self, read_only) {
+            (Self::Split, true) => READ_ONLY_TOOLS.to_vec(),
+            (Self::Split, false) => [ALLOWED_TOOLS, HOST_ONLY_TOOLS].concat(),
+            (Self::Merged, true) => only_in(READ_ONLY_TOOLS, MERGED_TOOLS),
+            (Self::Merged, false) => MERGED_TOOLS.to_vec(),
+        }
+    }
+
+    /// The tools a running driver may get on top, once it has listed them: GOAT's own additions to the driver. Only a
+    /// GOAT build has them, and naming one at the start would keep any other build from starting.
+    pub fn extra_tools(self, read_only: bool) -> Vec<&'static str> {
+        match (self, read_only) {
+            (Self::Split, _) => Vec::new(),
+            (Self::Merged, true) => only_in(READ_ONLY_TOOLS, GOAT_TOOLS),
+            (Self::Merged, false) => GOAT_TOOLS.to_vec(),
+        }
+    }
+}
+
+fn only_in(tools: &[&'static str], other: &[&str]) -> Vec<&'static str> {
+    tools
+        .iter()
+        .copied()
+        .filter(|tool| other.contains(tool))
+        .collect()
+}
+
+/// What the host sends to a [ToolSet::Merged] driver. The released upstream 0.87.0 has every one of them.
+const MERGED_TOOLS: &[&str] = &[
+    "check_permissions",
+    "list_apps",
+    "list_windows",
+    "get_window_state",
+    "click",
+    "hover",
+    "drag",
+    "scroll",
+    "type_text",
+    "press_key",
+    "set_value",
+    "invoke_menu",
+    "bring_to_front",
+    "launch_app",
+    "run_steps",
+    "start_session",
+    "set_agent_cursor",
+];
+
+/// Tools GOAT added to its builds of the driver.
+const GOAT_TOOLS: &[&str] = &["menu_bar_extras", "select_text", "type_secret"];
+
 /// Strict read-only tool subset allowed under `--read-only` MCP mode: excludes every mutating
 /// input tool, `launch_app`, `run_steps`, and host-only `type_secret`.
 pub const READ_ONLY_TOOLS: &[&str] = &[
@@ -45,14 +122,14 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_windows",
     "get_window_state",
     "menu_bar_extras",
-    "verify_state",
     "zoom",
 ];
 
 /// Builds a defense-in-depth read-only capability manifest omitting every mutating tool,
 /// `run_steps`, `type_secret`, and `launch: true`.
 pub fn read_only_capability_manifest(applications: &[AdmittedApp]) -> String {
-    capability_manifest(applications, Some(READ_ONLY_TOOLS))
+    let tools = ToolSet::of_version(super::pin::DRIVER_VERSION).startup_tools(true);
+    capability_manifest(applications, Some(&tools))
 }
 
 /// Tools only the host itself sends, never for an agent: the production manifest allows them so
@@ -66,36 +143,14 @@ pub fn is_host_only_tool(tool: &str) -> bool {
     HOST_ONLY_TOOLS.contains(&tool)
 }
 
-/// Every other tool the pinned driver offers, with why GOAT never allows it. Undeclared tools are
-/// refused by the driver too; a test keeps the two lists disjoint and covering the driver's list.
+/// Other tools the pinned driver offers, with why GOAT never allows them. The driver refuses undeclared tools too. A
+/// test keeps the two lists disjoint, and has the pinned driver's remaining tools by name: those that later drivers
+/// dropped (verify_state, run_script, get_guide, page and its browser tools), which GOAT names nowhere.
 pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
-    ("browser_click", "browser tools need per-origin grants"),
-    ("browser_dialog", "browser tools need per-origin grants"),
-    (
-        "browser_download",
-        "saves files to disk; the manifest grants no file paths",
-    ),
-    (
-        "browser_fill_secret",
-        "host-only secret fill; secrets stay in GOAT's secret store",
-    ),
-    ("browser_key", "browser tools need per-origin grants"),
-    (
-        "browser_motion_policy",
-        "browser tools need per-origin grants",
-    ),
-    ("browser_navigate", "browser tools need per-origin grants"),
-    ("browser_pointer", "browser tools need per-origin grants"),
     (
         "browser_prepare",
         "browser tools need per-origin grants a launch-time manifest cannot know, and logged-in profiles are never granted; agents drive browsers as ordinary apps or use GOAT's browser",
     ),
-    ("browser_select", "browser tools need per-origin grants"),
-    (
-        "browser_set_input_files",
-        "uploads local files; the manifest grants no file paths",
-    ),
-    ("browser_type", "browser tools need per-origin grants"),
     (
         "check_for_update",
         "GOAT pins the driver; updates ship only with GOAT",
@@ -137,10 +192,6 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
         "get_desktop_state",
         "screenshots the whole display, with every other app and GOAT's own windows on it (#1321); get_window_state captures one window",
     ),
-    (
-        "get_guide",
-        "not sent: agents learn the screen API from GOAT, not the driver",
-    ),
     ("get_recording_state", "recording is not offered"),
     (
         "get_screen_size",
@@ -166,7 +217,6 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
         "move_window_to_current_space",
         "not sent: GOAT never moves or resizes windows",
     ),
-    ("page", "deprecated browser compatibility tool"),
     (
         "parse_visual_regions",
         "needs the optional perception extension GOAT does not ship",
@@ -174,10 +224,6 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
     (
         "replay_trajectory",
         "re-runs recorded actions read from disk",
-    ),
-    (
-        "run_script",
-        "not sent: GOAT batches input with run_steps; scripts are never exposed",
     ),
     ("set_config", "driver configuration belongs to GOAT"),
     (
@@ -537,11 +583,8 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "pinentry-tty",
 ];
 
-fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
-    let lower = id.trim().to_lowercase();
-    if crate::cua::desktop::webapp_shim::is_shim(&lower) {
-        return true;
-    }
+/// The file name of a lowercase executable path.
+fn executable_basename(lower: &str) -> &str {
     let raw_basename = lower
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -549,11 +592,19 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         .unwrap_or("");
     // Defense-in-depth on Windows: strip NTFS alternate data stream (`:stream`) and trailing
     // dots/spaces that Win32 resolves to the same executable (`taskmgr.exe::$DATA`, `regedit.exe.`).
-    let basename = raw_basename
+    raw_basename
         .split(':')
         .next()
         .unwrap_or(raw_basename)
-        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
+    let lower = id.trim().to_lowercase();
+    if crate::cua::desktop::webapp_shim::is_shim(&lower) {
+        return true;
+    }
+    let basename = executable_basename(&lower);
     if host.contains(&app_key(id))
         || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
         || GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
@@ -606,6 +657,17 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
                     .is_some_and(char::is_alphanumeric)
         })
     })
+}
+/// Whether app is a GOAT desktop app, the kind with windows a person works in. The driver, the helper,
+/// the host and Pen are excluded as well but have no such window.
+pub fn is_goat_window_app(app: &str) -> bool {
+    let lower = app.trim().to_lowercase();
+    let basename = executable_basename(&lower);
+    (GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
+        && lower.starts_with("si.goat.")
+        && !lower.ends_with(".computer-use"))
+        || (GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
+            && (basename.starts_with("goat 2") || basename.starts_with("goat2-desktop")))
 }
 pub fn is_excluded_application(app: &str) -> bool {
     excluded(&ListedApp::default(), app, &HashSet::new(), false)
@@ -702,11 +764,7 @@ pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>)
     let tools = match tools {
         Some(tools) => tools,
         None => {
-            production = ALLOWED_TOOLS
-                .iter()
-                .chain(HOST_ONLY_TOOLS)
-                .copied()
-                .collect();
+            production = ToolSet::of_version(super::pin::DRIVER_VERSION).startup_tools(false);
             &production
         }
     };

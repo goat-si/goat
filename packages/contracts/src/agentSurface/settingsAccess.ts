@@ -130,6 +130,9 @@ export const SETTINGS_ACCESS = {
     "A person chooses whether agents pause for final confirmation before external actions.",
   ),
   vaultFenceEnabled: person("A person chooses whether agents run behind the Vault fence."),
+  enforceWorkspaceTransferInFullAccess: person(
+    "A person decides whether Google Workspace data is checked before it reaches an AI account in full access.",
+  ),
   promptSuggestions: agent,
   defaultExecutionMachine: person("It decides where the person's new work runs; a person chooses it."),
   projectSettingsOverrides: person(

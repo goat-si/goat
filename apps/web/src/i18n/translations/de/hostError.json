@@ -22,5 +22,7 @@
   "hostError.unexpectedResponse": "Der Host gab eine unerwartete {operation}-Antwort zurück.",
   "hostError.updateDelete": "Aktualisiere den GOAT-2-Host, mit dem diese App verbunden ist, bevor du Threads auf {machine} löschst oder archivierst.",
   "hostError.updateRemote": "Auf diesem Host läuft eine ältere GOAT-2-Version; aktualisiere ihn, um Dateien, Terminal und Git auf {machine} zu nutzen.",
+  "hostError.workspaceBlocked": "Dieser Chat enthält Google-Workspace-Daten ({apps}), und {name} kann sie nicht erhalten. Wähle für diesen Chat ein anderes KI-Konto.",
+  "hostError.workspaceConsent": "Dieser Chat enthält Google-Workspace-Daten ({apps}), und {name} braucht deine Erlaubnis, um sie zu erhalten.",
   "hostError.wrongFrame": "Der Host antwortete mit einem falschen Frame."
 }

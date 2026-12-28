@@ -85,26 +85,13 @@ pub async fn is_hung(window_id: u64, deadline: tokio::time::Instant) -> bool {
 /// The window a driver call works on. Reads name it themselves, most inputs in their "target". None for a call that only
 /// reads the driver's own state or its last picture.
 pub fn target_of(tool: &str, args: &Value) -> Option<u64> {
-    if tool == "zoom" || only_asks_for_the_window(tool, args) {
+    if tool == "zoom" {
         return None;
     }
     [args.get("window_id"), args.pointer("/target/window_id")]
         .into_iter()
         .flatten()
         .find_map(window_id_from_json)
-}
-
-/// Whether a verify_state only asks if the window exists. An app that hangs while it closes must not end such a wait.
-fn only_asks_for_the_window(tool: &str, args: &Value) -> bool {
-    let expected = args.get("expect").and_then(Value::as_array);
-    tool == "verify_state"
-        && expected.is_some_and(|all| {
-            !all.is_empty()
-                && all.iter().all(|one| {
-                    one.as_object()
-                        .is_some_and(|fields| fields.keys().all(|key| key == "window"))
-                })
-        })
 }
 
 /// The driver envelope of a refused call.

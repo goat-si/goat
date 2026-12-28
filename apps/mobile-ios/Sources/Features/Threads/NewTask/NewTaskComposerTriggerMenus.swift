@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Desktop application candidate surfaced by `@app:` in the New Task composer.
 public struct NewTaskMentionApp: Sendable, Equatable, Hashable, Identifiable {
@@ -6,11 +9,13 @@ public struct NewTaskMentionApp: Sendable, Equatable, Hashable, Identifiable {
     public let bundleID: String
     public let name: String
     public let aliases: [String]
+    public let windows: [ComposerDesktopWindow]
 
-    public init(bundleID: String, name: String, aliases: [String] = []) {
+    public init(bundleID: String, name: String, aliases: [String] = [], windows: [ComposerDesktopWindow] = []) {
         self.bundleID = bundleID
         self.name = name
         self.aliases = aliases
+        self.windows = windows
     }
 }
 
@@ -78,33 +83,21 @@ public enum NewTaskComposerTriggerLogic {
         ]
     }
 
-    public static func skillCandidates(_ skills: [GlobalSkillRecord]) -> [ComposerTriggerCandidate] {
-        var seen: Set<String> = []
-        return skills.compactMap { skill in
-            guard skill.enabled else { return nil }
-            let key = skill.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !key.isEmpty, seen.insert(key).inserted else { return nil }
-            let aliases = [skill.displayName, skill.slug, skill.pluginName]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            return ComposerTriggerCandidate(
-                id: "skill:\(skill.name)",
-                kind: .skill,
-                title: skill.name,
-                subtitle: skill.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? skill.displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                symbol: "cube",
-                aliases: aliases,
-                action: .insert("$\(skill.name)")
-            )
+    public static func skillCandidates(_ skills: [GlobalSkillRecord]) -> [ComposerTriggerCandidate] { skillCandidates(skills, provider: []) }
+
+    static func skillCandidates(_ skills: [GlobalSkillRecord], provider: [LiveProviderSkillRecord]) -> [ComposerTriggerCandidate] {
+        ComposerSkillCatalogCache.mergeSkills(globalSkills: skills, providerSkills: provider, includeBuiltIns: false).map { skill in
+            var candidate = skill.triggerCandidate()
+            if candidate.subtitle == nil, skill.displayName != skill.name { candidate.subtitle = skill.displayName }
+            return candidate
         }
     }
 
     public static func appCandidates(_ apps: [NewTaskMentionApp]) -> [ComposerTriggerCandidate] {
         let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "()"))
-        return apps.compactMap { app in
+        return apps.flatMap { app -> [ComposerTriggerCandidate] in
             let bundle = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundle.isEmpty else { return nil }
+            guard !bundle.isEmpty else { return [] }
             let label = app.name.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? bundle
             let safeLabel = label.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
                 .replacingOccurrences(of: "`", with: "'")
@@ -116,7 +109,7 @@ public enum NewTaskComposerTriggerLogic {
                     aliases.append(trimmed)
                 }
             }
-            return ComposerTriggerCandidate(
+            return [ComposerTriggerCandidate(
                 id: "app:\(bundle)",
                 kind: .app,
                 title: label,
@@ -124,16 +117,19 @@ public enum NewTaskComposerTriggerLogic {
                 symbol: "desktopcomputer",
                 aliases: aliases,
                 action: .insert("[\(safeLabel)](goat-context://v1/app/\(encoded))")
-            )
+            )] + ComposerMentionSource.windowCandidates(appName: label, bundleID: bundle, windows: app.windows)
         }
     }
 
-    public static func skillRows(
-        trigger: ComposerTrigger,
-        skills: [GlobalSkillRecord]
+    public static func skillRows(trigger: ComposerTrigger, skills: [GlobalSkillRecord]) -> [ComposerTriggerRow] {
+        skillRows(trigger: trigger, skills: skills, provider: [], place: .none)
+    }
+
+    static func skillRows(
+        trigger: ComposerTrigger, skills: [GlobalSkillRecord], provider: [LiveProviderSkillRecord], place: FfiSkillRankContext
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .skill else { return [] }
-        return rankComposerTriggerRows(trigger: trigger, candidates: skillCandidates(skills))
+        return rankComposerTriggerRows(trigger: trigger, candidates: skillCandidates(skills, provider: provider), place: place)
     }
 
     public static func mentionRows(
@@ -145,14 +141,24 @@ public enum NewTaskComposerTriggerLogic {
         computerUnavailableReason: String?,
         bots: [ComposerTriggerCandidate] = []
     ) -> [ComposerTriggerRow] {
+        mentionRows(
+            trigger: trigger, skills: skills, apps: apps, files: files, threads: threads, computerUnavailableReason: computerUnavailableReason,
+            bots: bots, provider: [], place: .none
+        )
+    }
+
+    static func mentionRows(
+        trigger: ComposerTrigger, skills: [GlobalSkillRecord], apps: [NewTaskMentionApp], files: [FileSearchMatchItem], threads: [ThreadSummary],
+        computerUnavailableReason: String?, bots: [ComposerTriggerCandidate], provider: [LiveProviderSkillRecord], place: FfiSkillRankContext
+    ) -> [ComposerTriggerRow] {
         guard trigger.kind == .path else { return [] }
         var candidates = bots
         candidates.append(contentsOf: capabilityCandidates(computerUnavailableReason: computerUnavailableReason))
-        candidates.append(contentsOf: skillCandidates(skills))
+        candidates.append(contentsOf: skillCandidates(skills, provider: provider))
         candidates.append(contentsOf: appCandidates(apps))
         candidates.append(contentsOf: ComposerMentionSource.fileCandidates(files))
         candidates.append(contentsOf: ComposerMentionSource.threadCandidates(threads))
-        return rankComposerTriggerRows(trigger: trigger, candidates: candidates)
+        return rankComposerTriggerRows(trigger: trigger, candidates: candidates, place: place)
     }
 
     public static func slashRows(
@@ -160,6 +166,13 @@ public enum NewTaskComposerTriggerLogic {
         skills: [GlobalSkillRecord],
         providerCommands: [(name: String, description: String?)],
         providerDriver: String? = nil
+    ) -> [ComposerTriggerRow] {
+        slashRows(trigger: trigger, skills: skills, providerCommands: providerCommands, providerDriver: providerDriver, provider: [], place: .none)
+    }
+
+    static func slashRows(
+        trigger: ComposerTrigger, skills: [GlobalSkillRecord], providerCommands: [(name: String, description: String?)],
+        providerDriver: String?, provider: [LiveProviderSkillRecord], place: FfiSkillRankContext
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .slashCommand else { return [] }
         let commands = composerSlashCommandCandidates(
@@ -169,8 +182,7 @@ public enum NewTaskComposerTriggerLogic {
             providerDriver: providerDriver,
             providerCommands: providerCommands
         )
-        let skillCands = skillCandidates(skills)
-        return rankComposerTriggerRows(trigger: trigger, candidates: commands + skillCands)
+        return rankComposerTriggerRows(trigger: trigger, candidates: commands + skillCandidates(skills, provider: provider), place: place)
     }
 
     public static func needsSkills(for trigger: ComposerTrigger) -> Bool {
@@ -187,8 +199,8 @@ public enum NewTaskComposerTriggerLogic {
 
     public static func needsDesktopApps(for trigger: ComposerTrigger) -> Bool {
         guard trigger.kind == .path else { return false }
-        // Seq 877 ground truth: never fetch desktop apps on bare `@`; only on explicit `@app:`.
-        return parseMentionQuery(trigger.query).prefix == .app
+        // Seq 877 ground truth: never fetch desktop apps on bare `@`. Typed text finds apps without a prefix too.
+        return ComposerMentionSource.shouldFetchApps(for: trigger)
     }
 
     public static func fileSearchQuery(for trigger: ComposerTrigger) -> String? {
@@ -199,72 +211,6 @@ public enum NewTaskComposerTriggerLogic {
     public static func threadSearchQuery(for trigger: ComposerTrigger) -> String? {
         guard trigger.kind == .path else { return nil }
         return ComposerMentionSource.threadSearchQuery(for: trigger)
-    }
-}
-
-/// 30-second TTL cache for `rescan_global_skills` matching Desktop `composerSkillCatalogFeed.ts:10`.
-@MainActor
-final class NewTaskComposerSkillCache {
-    static let shared = NewTaskComposerSkillCache()
-    private static let ttl: TimeInterval = 30
-
-    private struct Entry {
-        let fetchedAt: Date
-        let skills: [GlobalSkillRecord]
-    }
-
-    private var entries: [String: Entry] = [:]
-
-    func skills(
-        environmentID: String,
-        cwd: String?,
-        client: any GoatCoreClientProtocol,
-        forceRefresh: Bool = false
-    ) async throws -> [GlobalSkillRecord] {
-        let key = "\(environmentID)|\(cwd ?? "")"
-        let now = Date()
-        if !forceRefresh, let cached = entries[key], now.timeIntervalSince(cached.fetchedAt) < Self.ttl {
-            return cached.skills
-        }
-        guard let secClient = client as? any GoatSecondarySettingsClientProtocol else {
-            return entries[key]?.skills ?? []
-        }
-        let inv = try await secClient.rescanGlobalSkills(
-            environmentID: environmentID,
-            threadID: nil,
-            cwd: cwd,
-            includeBuiltIn: true
-        )
-        entries[key] = Entry(fetchedAt: now, skills: inv.skills)
-        return inv.skills
-    }
-}
-
-/// 15-second TTL cache for `list_desktop_apps` so typing `@app:Safari` never fires an RPC per keystroke.
-@MainActor
-final class NewTaskComposerDesktopAppsCache {
-    static let shared = NewTaskComposerDesktopAppsCache()
-    private static let ttl: TimeInterval = 15
-
-    private struct Entry {
-        let fetchedAt: Date
-        let listing: NewTaskDesktopAppsListing
-    }
-
-    private var entries: [String: Entry] = [:]
-
-    func listing(
-        environmentID: String,
-        client: any NewTaskMentionAppsClientProtocol,
-        forceRefresh: Bool = false
-    ) async throws -> NewTaskDesktopAppsListing {
-        let now = Date()
-        if !forceRefresh, let cached = entries[environmentID], now.timeIntervalSince(cached.fetchedAt) < Self.ttl {
-            return cached.listing
-        }
-        let fetched = try await client.listNewTaskDesktopAppsListing(environmentID: environmentID)
-        entries[environmentID] = Entry(fetchedAt: now, listing: fetched)
-        return fetched
     }
 }
 
@@ -344,17 +290,27 @@ extension NewTaskComposerTriggerLogic {
         client: any GoatCoreClientProtocol, environmentID: String, configuration: ComposerConfiguration?,
         models: [ComposerModelOption], cwd: String?
     ) -> (commands: [(name: String, description: String?)], driver: String?) {
-        guard let configuration, let catalog = client as? any GoatCoreComposerCatalogProviding else { return ([], nil) }
+        let found = providerCatalog(client: client, environmentID: environmentID, configuration: configuration, models: models, cwd: cwd)
+        return (found.commands, found.driver)
+    }
+
+    /// Those commands, and the skills of every provider, with the ones of the selected model's provider first.
+    static func providerCatalog(
+        client: any GoatCoreClientProtocol, environmentID: String, configuration: ComposerConfiguration?,
+        models: [ComposerModelOption], cwd: String?
+    ) -> (commands: [(name: String, description: String?)], driver: String?, skills: [LiveProviderSkillRecord]) {
+        guard let configuration, let catalog = client as? any GoatCoreComposerCatalogProviding else { return ([], nil, []) }
         let model = ComposerModelOption.resolve(
             in: models, modelID: configuration.modelID, providerInstanceID: configuration.providerInstanceID
         )
         let instance = (model?.providerInstanceID ?? configuration.providerInstanceID)?.nilIfEmpty
         let driver = (model?.providerDriver ?? model?.providerLabel)?.lowercased().nilIfEmpty
-        guard instance != nil || driver != nil else { return ([], nil) }
+        let skills = catalog.cachedProviderSkills(environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd)
+        guard instance != nil || driver != nil else { return ([], nil, skills) }
         let commands = catalog.cachedProviderSlashCommands(
             environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd
         )
-        return (commands.map { (name: $0.name, description: $0.description) }, instance == "codex" ? "codex" : driver)
+        return (commands.map { (name: $0.name, description: $0.description) }, instance == "codex" ? "codex" : driver, skills)
     }
 }
 
@@ -389,40 +345,48 @@ struct NewTaskComposerFloatingMenus: View {
 
     private var rows: [ComposerTriggerRow] {
         guard let trigger else { return [] }
+        let environmentID = viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+        let provider = NewTaskComposerTriggerLogic.providerCatalog(
+            client: viewModel.flow.client, environmentID: environmentID, configuration: viewModel.configuration,
+            models: viewModel.availableModels, cwd: viewModel.workspaceCwd
+        )
+        let place = ComposerMentionPicks.shared.place(driver: provider.driver)
         switch trigger.kind {
         case .skill:
-            return NewTaskComposerTriggerLogic.skillRows(trigger: trigger, skills: skills)
+            return NewTaskComposerTriggerLogic.skillRows(trigger: trigger, skills: skills, provider: provider.skills, place: place)
         case .path:
             return NewTaskComposerTriggerLogic.mentionRows(
                 trigger: trigger,
                 skills: skills,
                 apps: apps,
                 files: files,
-                threads: threads,
+                threads: threads + recentThreads(trigger),
                 computerUnavailableReason: computerUnavailableReason,
-                bots: ComposerMentionSource.botCandidates(
-                    workspace?.bots ?? [], environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
-                )
+                bots: ComposerMentionSource.botCandidates(workspace?.bots ?? [], environmentID: environmentID),
+                provider: provider.skills,
+                place: place
             )
         case .slashCommand:
-            let provider = NewTaskComposerTriggerLogic.providerCommands(
-                client: viewModel.flow.client,
-                environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? "",
-                configuration: viewModel.configuration,
-                models: viewModel.availableModels,
-                cwd: viewModel.workspaceCwd
-            )
             return NewTaskComposerTriggerLogic.slashRows(
                 trigger: trigger,
                 skills: skills,
                 providerCommands: provider.commands,
-                providerDriver: provider.driver
+                providerDriver: provider.driver,
+                provider: provider.skills,
+                place: place
             )
         case .pullRequest:
             return NewTaskComposerTriggerLogic.pullRequestRows(
                 trigger: trigger, entries: pullRequests, projectID: viewModel.project?.id ?? ""
             )
         }
+    }
+
+    /// The threads picked before, which a bare `@` lists as recent.
+    private func recentThreads(_ trigger: ComposerTrigger) -> [ThreadSummary] {
+        guard trigger.query.isEmpty, let known = workspace?.threads else { return [] }
+        let picked = Set(ComposerMentionPicks.shared.place(driver: nil).usage.map(\.id))
+        return known.filter { picked.contains("thread:\($0.id)") }
     }
 
     private var loadKey: String {
@@ -464,6 +428,7 @@ struct NewTaskComposerFloatingMenus: View {
     }
 
     private func handleSelect(_ row: ComposerTriggerRow, trigger: ComposerTrigger) {
+        ComposerMentionPicks.shared.record(row)
         let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: viewModel.composerText)
         onApplyText(applied.text, applied.cursorUTF16)
         if case .clearToken(let command) = row.action {
@@ -488,6 +453,7 @@ struct NewTaskComposerFloatingMenus: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let needsSkills = NewTaskComposerTriggerLogic.needsSkills(for: trigger)
+            || (trigger.kind == .path && trigger.query.isEmpty && ComposerMentionPicks.shared.hasPicked("skill"))
         let needsApps = NewTaskComposerTriggerLogic.needsDesktopApps(for: trigger)
         let fileQuery = NewTaskComposerTriggerLogic.fileSearchQuery(for: trigger)
         let threadQuery = NewTaskComposerTriggerLogic.threadSearchQuery(for: trigger)
@@ -507,23 +473,6 @@ struct NewTaskComposerFloatingMenus: View {
         if !force, fileQuery != nil || threadQuery != nil {
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
-        }
-
-        if needsApps, !logicalEnvID.isEmpty, let appsClient = client as? any NewTaskMentionAppsClientProtocol {
-            do {
-                let listing = try await NewTaskComposerDesktopAppsCache.shared.listing(
-                    environmentID: logicalEnvID,
-                    client: appsClient,
-                    forceRefresh: force
-                )
-                guard !Task.isCancelled else { return }
-                apps = listing.apps
-                computerUnavailableReason = listing.unavailableReason
-            } catch is CancellationError {
-                return
-            } catch {
-                errorMessage = error.localizedDescription
-            }
         }
 
         if needsSkills, !transportEnvID.isEmpty {
@@ -584,7 +533,25 @@ struct NewTaskComposerFloatingMenus: View {
                 }
             }
         }
+
+        if needsApps, !logicalEnvID.isEmpty, let appsClient = client as? any NewTaskMentionAppsClientProtocol {
+            do {
+                let listing = try await NewTaskComposerDesktopAppsCache.shared.listing(
+                    environmentID: logicalEnvID,
+                    client: appsClient,
+                    forceRefresh: force
+                )
+                guard !Task.isCancelled else { return }
+                apps = listing.apps
+                computerUnavailableReason = listing.unavailableReason
+            } catch is CancellationError {
+                return
+            } catch {
+                if fileQuery == nil { errorMessage = error.localizedDescription }
+            }
+        }
     }
+
     private func loadPullRequests(query: String, force: Bool) async {
         guard let project = viewModel.project, project.isGitRepository, !viewModel.isScratchDraft, !viewModel.isFleetDraft else {
             isLoading = false

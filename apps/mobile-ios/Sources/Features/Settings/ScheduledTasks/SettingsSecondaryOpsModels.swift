@@ -84,15 +84,38 @@ public struct GlobalSkillRecord: Identifiable, Sendable, Equatable, Hashable {
     public var id: String { "\(scope)::\(name)::\(path)" }
     public let name, path, scope: String
     public let enabled: Bool
+    /// False for a skill that only the model may load.
+    public let userInvocable: Bool
     public let displayName, description, slug, pluginName: String?
+    public let source, harnessID: String?
+    public let alsoIn, alsoInHarnesses, aliases: [String]
 
     public init(
         name: String, path: String, scope: String, enabled: Bool,
-        displayName: String? = nil, description: String? = nil, slug: String? = nil, pluginName: String? = nil
+        displayName: String? = nil, description: String? = nil, slug: String? = nil, pluginName: String? = nil,
+        userInvocable: Bool = true, source: String? = nil, harnessID: String? = nil,
+        alsoIn: [String] = [], alsoInHarnesses: [String] = [], aliases: [String] = []
     ) {
         self.name = name; self.path = path; self.scope = scope; self.enabled = enabled
         self.displayName = displayName; self.description = description; self.slug = slug; self.pluginName = pluginName
+        self.userInvocable = userInvocable; self.source = source; self.harnessID = harnessID
+        self.alsoIn = alsoIn; self.alsoInHarnesses = alsoInHarnesses; self.aliases = aliases
     }
+
+    /// One entry of `rescan_global_skills`. A host from before a field leaves it out.
+    init?(wire item: [String: Any]) {
+        guard let name = item["name"] as? String, !name.isEmpty else { return nil }
+        self.init(
+            name: name, path: (item["path"] as? String) ?? "", scope: (item["scope"] as? String) ?? "global",
+            enabled: (item["enabled"] as? Bool) ?? true, displayName: item["displayName"] as? String,
+            description: item["description"] as? String, slug: item["slug"] as? String, pluginName: item["pluginName"] as? String,
+            userInvocable: (item["userInvocable"] as? Bool) ?? true, source: item["source"] as? String, harnessID: item["harnessId"] as? String,
+            alsoIn: Self.texts(item["alsoIn"]), alsoInHarnesses: Self.texts(item["alsoInHarnesses"]), aliases: Self.texts(item["aliases"])
+        )
+    }
+
+    /// The texts of a list. Anything else in it is left out.
+    static func texts(_ raw: Any?) -> [String] { (raw as? [Any] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty } }
 }
 
 public struct GlobalSkillsInventorySnapshot: Sendable, Equatable, Hashable {

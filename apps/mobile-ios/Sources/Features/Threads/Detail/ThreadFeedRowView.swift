@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 struct ThreadFeedTopEdgeEffectModifier: ViewModifier {
     func body(content: Content) -> some View {
@@ -148,13 +151,19 @@ public struct ThreadFeedRowView: View {
             workLog(model)
                 .padding(.bottom, model.continuesWorkLog ? 0 : ThreadWorkLogMetrics.blockBottomMargin)
         case .subagents(let model):
-            ThreadSubagentGroupView(
-                model: model,
-                isExpanded: feedState.isRowExpanded(model.id),
-                onToggle: { disclose { feedState.toggleWorkRow(model.id, standInGroupID: nil) } },
-                onOpenThread: onOpenThread,
-                transcript: { [viewModel] in viewModel.subagentTranscript($0) }
-            )
+            ThreadLiveWorkReader(environmentID: viewModel.resolvedComposerEnvironmentID, threadID: viewModel.threadID) { work in
+                let parts = ThreadWorkflowRowParts(model, work: work)
+                ForEach(parts.runs, id: \.taskId) { ThreadWorkflowCardHost(run: $0, viewModel: viewModel) }
+                if !parts.agents.subagents.isEmpty {
+                    ThreadSubagentGroupView(
+                        model: parts.agents,
+                        isExpanded: feedState.isRowExpanded(model.id),
+                        onToggle: { disclose { feedState.toggleWorkRow(model.id, standInGroupID: nil) } },
+                        onOpenThread: onOpenThread,
+                        transcript: { [viewModel] in viewModel.subagentTranscript($0) }
+                    )
+                }
+            }
         case .thinking(_, let label):
             ThreadThinkingRowView(
                 label: (label == "Thinking" ? viewModel.turnStatusLabel(locale: GoatL10n.activeLocale) : nil)
@@ -462,6 +471,8 @@ public struct ThreadFeedRowView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         if SessionClearedDividerLogic.isSessionClearedEntryID(message.id) {
             SessionClearedDividerView(entryID: message.id)
+        } else if let wake = message.wake {
+            ThreadWakeDividerView(trigger: wake)
         } else {
         let standingSplit: (block: StandingInstructionsBlock?, text: String) = (message.role == .user || message.role == .system)
             ? StandingInstructionsParser.split(message.body)

@@ -1171,4 +1171,5 @@
     <string name="b23_pair_server_unreachable">Impossible de joindre la machine pour l’appairage. Vérifiez que votre téléphone est en ligne et que GOAT Desktop est actif, puis réessayez.</string>
     <string name="b23_pair_connection_dropped">La connexion a été coupée avant la réponse de la machine. Si vous avez changé de réseau, scannez ou collez à nouveau.</string>
     <string name="b23_state_open">En attente</string>
+    <string name="b23_prov_aside_uses_cli_or_token">Utilise votre connexion Aside CLI (aside login) ou un jeton API Remote Control dans les réglages de bureau.</string>
 </resources>

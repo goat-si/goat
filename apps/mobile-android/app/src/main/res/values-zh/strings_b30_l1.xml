@@ -87,5 +87,8 @@
         <item>清除模型搜索</item>
         <item>筛选模型</item>
         <item>运行 {0} 可能未送达引擎。请重新发送或丢弃。</item>
+        <item>{0} 模型来源</item>
+        <item>{0} 来源：{1}</item>
+        <item>剩余 {0}%</item>
     </string-array>
 </resources>

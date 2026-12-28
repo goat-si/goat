@@ -227,24 +227,13 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
         .unwrap();
     let log = dir.path().join("calls.jsonl");
     let extra = r#"
-        if name == "verify_state":
+        if name == "get_window_state" and str(args.get("session")).endswith("-wait"):
             count_file = LOG_PATH + ".verify_count"
             n = int(open(count_file).read().strip()) if os.path.exists(count_file) else 0
-            n += 1
             with open(count_file, "w") as cf:
-                cf.write(str(n))
-            expect = (args.get("expect") or [{}])[0]
-            label = ((expect.get("element") or {}).get("selector") or {}).get("label_contains")
-            if label == "Instant":
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":"satisfied"})})
-            elif label == "PollOnce":
-                status = "satisfied" if n < 3 else "unsatisfied"
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":status})})
-            elif label == "Later":
-                status = "unsatisfied" if os.path.exists(LOG_PATH + ".ready") else "satisfied"
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":status})})
-            else:
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":"satisfied"})})
+                cf.write(str(n + 1))
+            labels = ["Instant"] + ([] if os.path.exists(LOG_PATH + ".ready") else ["Later"])
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"elements_complete":True,"observations":[],"elements":[{"role":"AXButton","label":l} for l in labels]})})
             handled = True
         elif name == "list_windows":
             listed = [] if os.path.exists(LOG_PATH + ".gone") else [{"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}}]
@@ -496,11 +485,20 @@ async fn check_owner_refusal(
         .await
         .expect("same lease, explicit effect wins over status");
 
+    engine.self_ui_leases().turn_on(FakeWindows::isolated("offer-1"));
+    accept_lease(&engine);
     let err = hub.send_input(77, &tid, text(terminal)).await.unwrap_err();
     assert_eq!(err.code, expected_code, "{terminal}: {terminal_code}");
     assert!(!err.message.contains("raw detail"));
     assert!(revoked.load(Ordering::SeqCst));
     assert!(!engine.live_control_state.has_thread_lease(&tid));
+    // A person's stop or a locked screen that the driver reports ends the lease on GOAT's own window too.
+    let args = json!({});
+    let click = crate::cua::self_ui_lease::SelfUiCall {
+        thread: &tid, window_id: 7, method: AppMethod::Click, args: &args,
+    };
+    let ended = engine.self_ui_leases().judge(&click, self_ui_now()).unwrap().is_err();
+    assert_eq!(ended, matches!(expected_code, "paused" | "stopped"), "{terminal_code}");
     let calls: Vec<Value> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()

@@ -3,6 +3,26 @@ import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
 
 /**
+ * The programs in the install folder that GOAT itself starts and that can outlive the app. The helper ends these, by
+ * their whole path, and waits for every other program there, so a shipped program missing here can hold an update back
+ * until the helper gives up. The packager refuses a program in neither this list nor the one of the programs a person
+ * runs (scripts/release/windows-update-programs.ts).
+ */
+export const WINDOWS_HELPER_OWNED_PROGRAMS: readonly string[] = [
+  "resources\\bin\\goat2-host.exe",
+  "resources\\bin\\goat2-screen-cell.exe",
+  "resources\\bin\\goat2-acp-mcp-bridge.exe",
+  "resources\\bin\\aside-acp.exe",
+  "resources\\bin\\goat2-pen.exe",
+  "resources\\bin\\goat2-pen-rust.exe",
+  "resources\\bin\\cua-driver.exe",
+  "resources\\bin\\cua-driver-uia.exe",
+  "resources\\bin\\cua-cursor-theme.exe",
+  "resources\\bin\\hc.exe",
+  "resources\\bin\\conpty\\x64\\OpenConsole.exe",
+];
+
+/**
  * The Windows update helper. A constant: every value reaches it as a separate `-File` parameter,
  * so names such as "GOAT 2 (Nightly).exe" are bound as plain strings and never parsed as PowerShell code.
  */
@@ -297,7 +317,7 @@ function Test-OwnedPath([string[]]$Paths, [string]$Path) {
 
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $root = $Dir.TrimEnd('\')
-  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\goat2-pen-rust.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $owned = @(@@OWNED_PROGRAMS@@)
   $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
   foreach ($p in (Get-Process)) {
     $path = $null
@@ -638,4 +658,5 @@ try {
   Start-Previous
   exit 9
 }
-`.replace("@@BACKGROUND_RELAUNCH_FLAG@@", BACKGROUND_RELAUNCH_FLAG);
+`.replace("@@BACKGROUND_RELAUNCH_FLAG@@", BACKGROUND_RELAUNCH_FLAG)
+  .replace("@@OWNED_PROGRAMS@@", () => WINDOWS_HELPER_OWNED_PROGRAMS.map((rel) => "'" + rel + "'").join(", "));

@@ -968,6 +968,17 @@ const ECHOED_KEY: &str = "sk-test-echoed-secret-9999";
 /// key was refused (CodexErrorInfo "unauthorized"), `delay_ms` after it started.
 #[cfg(unix)]
 fn session_with_refused_key(delay_ms: Option<u64>) -> Vec<Entry> {
+    session_with_failed_turn(
+        json!({
+        "message": format!("unexpected status 401 Unauthorized: Incorrect API key provided: {ECHOED_KEY}"),
+        "codexErrorInfo": "unauthorized", "additionalDetails": null}),
+        delay_ms,
+    )
+}
+
+/// A session whose first turn fails with `error`.
+#[cfg(unix)]
+fn session_with_failed_turn(error: Value, delay_ms: Option<u64>) -> Vec<Entry> {
     let t = load("codex-0.167.0/basic.json");
     let mut entries: Vec<Entry> = t.entries[..12].to_vec();
     let Entry::EmitInbound {
@@ -977,9 +988,7 @@ fn session_with_refused_key(delay_ms: Option<u64>) -> Vec<Entry> {
         panic!("entry 22 is turn/completed")
     };
     done["params"]["turn"]["status"] = json!("failed");
-    done["params"]["turn"]["error"] = json!({
-        "message": format!("unexpected status 401 Unauthorized: Incorrect API key provided: {ECHOED_KEY}"),
-        "codexErrorInfo": "unauthorized", "additionalDetails": null});
+    done["params"]["turn"]["error"] = error;
     entries.push(Entry::EmitInbound {
         label: None,
         frame: done,
@@ -1127,6 +1136,90 @@ async fn a_refused_key_on_a_turn_shows_on_the_provider_until_sign_out() {
     let p = f.probe_instance(&target).await.unwrap();
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
     assert_eq!(p.auth.status, ServerProviderAuthStatus::Authenticated);
+}
+
+/// A sign-in that ended for good asks for a new one at once, also when Codex files it under
+/// "other". A turn that failed for another reason and only names such a code keeps its own reason.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ended_sign_in_asks_for_a_new_one_and_a_quoted_code_does_not() {
+    use goat2_engine_api::{EngineEvent, TurnOutcome};
+    let failed = |message: &str, info: Value, details: Value| json!({"message": message, "codexErrorInfo": info, "additionalDetails": details});
+    let cases = [
+        (
+            true,
+            failed("refresh_token_reused", json!("other"), Value::Null),
+        ),
+        (
+            true,
+            failed(
+                "Failed to refresh token",
+                json!("other"),
+                json!("{\"error\":{\"code\":\"refresh_token_reused\"}}"),
+            ),
+        ),
+        (
+            true,
+            failed("token refresh: invalid_grant", Value::Null, Value::Null),
+        ),
+        (
+            true,
+            failed(
+                "sign-in ended",
+                json!({"other": {"code": "invalid_grant"}}),
+                Value::Null,
+            ),
+        ),
+        (
+            false,
+            failed(
+                "the log says invalid_grant",
+                json!("sandboxError"),
+                Value::Null,
+            ),
+        ),
+        (
+            false,
+            failed(
+                "MCP server linear failed to start: invalid_grant",
+                json!("other"),
+                Value::Null,
+            ),
+        ),
+        (false, failed("stream closed", json!("other"), Value::Null)),
+    ];
+    for (index, (asks, error)) in cases.into_iter().enumerate() {
+        let (_multi, options) = Multi::new(
+            &format!("ended-sign-in-{index}"),
+            vec![session_with_failed_turn(error.clone(), None)],
+        );
+        let f = CodexEngineFactory::new(options);
+        let mut h = start_turn_on(&f).await;
+        let seen = until_finished(&mut h).await;
+        let asked = seen.iter().any(|e| {
+            matches!(
+                e,
+                EngineEvent::AuthRequired {
+                    turn_id: Some(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(asked, asks, "{error}: {seen:#?}");
+        let Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Failed { reason },
+            ..
+        }) = seen.last()
+        else {
+            panic!("{seen:#?}")
+        };
+        assert_eq!(
+            reason != error["message"].as_str().unwrap(),
+            asks,
+            "{reason}"
+        );
+        h.session.shutdown().await;
+    }
 }
 
 /// Review r1 P1: a turn that started on the old key and is refused after a new key was saved

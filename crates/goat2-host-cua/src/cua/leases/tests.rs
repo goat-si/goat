@@ -117,7 +117,10 @@ fn needs_follow_v1_call_resources() {
         AppNeed::Every,
         "pid without window_id"
     );
-    assert_eq!(need_for("run_script", &json!({}), None), AppNeed::Every);
+    assert_eq!(
+        need_for("a_tool_of_tomorrow", &json!({}), None),
+        AppNeed::Every
+    );
     assert_eq!(
         need_for("move_cursor", &json!({"pid": 7, "window_id": 3}), None),
         AppNeed::Every,
@@ -630,10 +633,10 @@ fn background_batch_with_app_scope_leases_only_that_app() {
         }
     );
 
-    // run_script ALWAYS gets AppNeed::Every, even when app_scope is supplied.
+    // Only run_steps is judged by its app_scope.
     assert_eq!(
         need_for(
-            "run_script",
+            "a_tool_of_tomorrow",
             &json!({
                 "app_scope": {"pid": 7, "window_id": 3, "bundle_id": "com.apple.TextEdit"},
                 "steps": [{"tool": "click", "x": 10, "y": 10}]
@@ -643,7 +646,7 @@ fn background_batch_with_app_scope_leases_only_that_app() {
         AppNeed::Every
     );
     assert_eq!(
-        need_for("run_script", &json!({"app_scope": "bad"}), None),
+        need_for("a_tool_of_tomorrow", &json!({"app_scope": "bad"}), None),
         AppNeed::Every
     );
 
@@ -690,7 +693,7 @@ fn background_batch_with_app_scope_leases_only_that_app() {
         }),
         json!({
             "app_scope": {"pid": 7, "window_id": 3},
-            "steps": [{"tool": "run_script", "script": "click()"}]
+            "steps": [{"tool": "a_tool_of_tomorrow", "script": "click()"}]
         }),
         json!({
             "app_scope": {"pid": 7, "window_id": 3},

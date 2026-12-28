@@ -77,7 +77,8 @@ impl StderrLineParser {
             return Vec::new();
         }
 
-        if let Some(output) = line.strip_prefix(" > ") {
+        // An empty line of output may have lost the space after its mark.
+        if let Some(output) = line.strip_prefix(" > ").or((line == " >").then_some("")) {
             return self.output_line(output);
         }
         // Inside a tool's text an indented line is part of it, whatever it says.

@@ -175,6 +175,8 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         if let shellStorePath, !shellStorePath.isEmpty { config.shellStorePath = shellStorePath }
         config.penTransport.channel = penChannel == .dev ? .dev : .release
         config.includeSchemaBinary = includeSchemaBinary
+        // The app removes the saved threads that a host's answer and pages did not have. The core still clears those of an older host.
+        config.keepSavedCardsOnReset = true
         if let directHintsPath = Self.directHintsPath(channel: penChannel) {
             config.directHintsPath = directHintsPath
             config.penTransport.directHintsPath = directHintsPath

@@ -329,6 +329,10 @@
           "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
           "type": "boolean"
         },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Whether Google Workspace data is also checked against the AI account it goes to in chats that run\nin full access. Off by default: full access then never stops it, for a model, another chat or\nanother machine. The other runtime modes always check. A person's setting, never an agent's. Left\nout of the JSON while off.",
+          "type": "boolean"
+        },
         "excludeApiKeysFromAutoSwitch": {
           "description": "Never choose an account that signs in with an API key in place of a closed one, since it bills per\nuse. Default true.",
           "type": "boolean"

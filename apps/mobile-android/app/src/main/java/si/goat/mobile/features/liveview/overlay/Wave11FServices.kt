@@ -22,6 +22,9 @@ data class Wave11FBrowserTab(
     val tabId: String,
     val machine: String? = null,
     val owner: RemoteBrowserTabOwner = RemoteBrowserTabOwner.AGENT,
+    /** Only for a tab of an agent, and without what the host took out of the address. */
+    val title: String? = null,
+    val url: String? = null,
 )
 
 /** The Thread actions menu's Board subtitle counts (RN `lib/threadBoardEntry.ts:54-64`). */

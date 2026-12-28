@@ -29,6 +29,8 @@ mod tests_message_delivery;
 mod tests_outbox;
 #[cfg(test)]
 mod tests_roster_view;
+#[cfg(test)]
+mod tests_seq_order;
 
 pub use approvals::parse_approvals_from_page_json;
 pub use frames::{

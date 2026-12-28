@@ -18,7 +18,10 @@ extension LiveGoatCoreClientFrames {
     /// The connection is gone. The last counts stay, and those of a linked copy go before them.
     func groupsWentAway(environmentID: String) {
         groupsAndJobs.disconnect(environmentID: environmentID, catalog: catalog)
+        mainListFills.stop(environmentID: environmentID)
         groupCountsChanged()
+        // Nothing more comes from there, so the list does not wait for it.
+        onMainListDue?(environmentID, false)
     }
 
     /// Drops the held cards that the answer did not have, except a thread that is open. True when a card went. The first
@@ -32,13 +35,21 @@ extension LiveGoatCoreClientFrames {
         ) else { return false }
         defer { groupsAndJobs.onAnswerComplete?(environmentID, answered, complete) }
         let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).keys) }
+        let keepsMainRows = mainListFills.planner != nil && fleetPages.supportsZeroIdle(for: environmentID)
         let gone = held.filter { id in
             guard !answered.contains(id) else { return false }
+            // Page reads follow, and say whether a quiet row of the main list is still there.
+            if keepsMainRows, let thread = lock.withLock({ cardsByEnv[environmentID]?[id]?.summary }), isQuietMainRow(thread) { return false }
             let machineID = HostScopedThreadID.environmentID(from: id) ?? environmentID
             guard complete.contains(machineID) else { return false }
             return shouldNotifyCardThreadChanged?(machineID, HostScopedThreadID.rawThreadID(from: id)) != true
         }
         guard !gone.isEmpty else { return false }
+        removeHeldCards(gone, environmentID: environmentID)
+        return true
+    }
+
+    func removeHeldCards(_ gone: [String], environmentID: String) {
         let survivors: [String: LiveThreadCardLifecycleRecord] = lock.withLock {
             var cards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
             for id in gone {
@@ -54,6 +65,5 @@ extension LiveGoatCoreClientFrames {
         for id in gone {
             if let record = survivors[id] { threadList.recordLifecycle(record, forScopedID: id) } else { threadList.removeLifecycle(forScopedID: id) }
         }
-        return true
     }
 }

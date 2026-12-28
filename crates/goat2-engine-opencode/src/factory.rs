@@ -776,7 +776,7 @@ impl EngineFactory for OpencodeFactory {
     }
 
     /// Both generations have a plan agent. A version that could not be read counts as neither.
-    fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
+    fn supports_plan_mode(&self, _instance_id: &str, probe: &ProviderProbeResult) -> bool {
         probe
             .version
             .as_deref()

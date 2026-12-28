@@ -15,12 +15,12 @@ final class FirstCardsUpgradeTests: XCTestCase {
         let host = try await Host.connect()
         host.fake.shellCards = ["first", "saved"].map {
             NativeShellCardRecord(
-                environmentID: Host.env, threadID: $0, title: "", projectName: "", previewText: "", status: "idle", running: false, needsYou: false,
+                environmentID: Host.env, threadID: $0, title: "", projectName: "", previewText: "", status: "running", running: true, needsYou: false,
                 archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
             )
         }
         XCTAssertTrue(host.client.sendHeldFirstCards(environmentID: Host.env, socketID: host.socketID))
-        await host.emit(["type": "cards_changed", "subId": "sub-cards", "cards": [Host.card("first")]])
+        await host.emit(["type": "cards_changed", "subId": "sub-cards", "cards": [Host.card("first", running: true)]])
         return host
     }
 
@@ -69,7 +69,7 @@ final class FirstCardsUpgradeTests: XCTestCase {
     func testTheAnswerToTheSecondRequestCountsAlreadyDuringItsSend() async throws {
         let host = try await askedWithoutHello(), fake = host.fake, socketID = host.socketID
         let frames = [
-            ["type": "cards_changed", "subId": "sub-cards", "cards": [Host.card("late")]],
+            ["type": "cards_changed", "subId": "sub-cards", "cards": [Host.card("late", running: true)]],
             ["type": "cards_changed", "subId": "SECOND", "cards": [Host.card("running", running: true)]],
             ["type": "cards_caught_up", "subId": "sub-cards"],
         ].map(LiveGoatCoreClientProjections.encodeJSON)
@@ -83,7 +83,7 @@ final class FirstCardsUpgradeTests: XCTestCase {
         XCTAssertEqual(shown(host), ["first", "late", "running"].map(Host.scoped), "the end of the first answer says nothing about the second")
 
         await host.emit(["type": "cards_caught_up", "subId": fake.cardsSubID, "cursor": ["epoch": "e", "cardSeq": 1] as [String: Any]])
-        XCTAssertEqual(shown(host), [Host.scoped("running")], "the threads that the second answer left out are finished")
+        XCTAssertEqual(shown(host), [Host.scoped("running")], "the runs that the second answer left out are finished")
         XCTAssertEqual(saved(host), [])
         XCTAssertEqual(host.frames("unsubscribe").compactMap { $0["subId"] as? String }, ["sub-cards"])
     }

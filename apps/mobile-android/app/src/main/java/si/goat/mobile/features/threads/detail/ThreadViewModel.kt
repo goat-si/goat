@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -292,6 +293,8 @@ class ThreadViewModel(
         dismissPromptSuggestion()
         updateDraftText(suggestion.text, cursor = suggestion.text.length)
     }
+
+    internal fun updateBrowserTabs(tabs: List<Wave11FBrowserTab>) = triggerCoordinator.updateBrowserTabs(tabs)
 
     fun dismissPopover() { uiState.value.activeTrigger?.let { t -> chrome.update { it.copy(dismissedPopoverTrigger = t) } } }
 

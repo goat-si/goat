@@ -82,6 +82,7 @@ fun GoatNavigationHost(
     val below = stack.take(opaqueIndex.coerceAtLeast(0)).lastOrNull { it.route.presentation !is GoatRoutePresentation.FormSheet }
     val sheets = stack.drop(opaqueIndex + 1)
     val backProgress = router.popProgress
+    val shown = remember { PagesOnScreen() }
     LaunchedEffect(top?.key) { router.poppedByGesture = false }
 
     // While the back gesture runs, the screen it returns to shows under the moving card.
@@ -117,7 +118,8 @@ fun GoatNavigationHost(
                     holder.SaveableStateProvider(HOME_KEY) { home() }
                 }
             }
-            if (top != null && pageGesture && below != null) {
+            // While it is still sliding out from the last push, it is on screen already.
+            if (top != null && pageGesture && below != null && below.key !in shown) {
                 EntryContent(below, navigator, holder, router, fill = true)
             }
             AnimatedContent(
@@ -128,6 +130,7 @@ fun GoatNavigationHost(
                 label = "goat-stack",
             ) { entry ->
                 if (entry != null) {
+                    shown.Track(entry.key)
                     Box(
                         Modifier.fillMaxSize().then(if (sheets.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
                             if (entry.key == top?.key && pageGesture) {

@@ -7,7 +7,7 @@
 //! Every operation takes this process's lock for the folder, then `vault.lock` for other
 //! processes, and reads the state only after that.
 //!
-//! Not covered: putting a complete older copy of the folder back is not noticed.
+//! An older copy of the folder is refused ([generation]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -22,9 +22,14 @@ use zeroize::Zeroizing;
 
 use super::VaultError;
 use super::envelope::{self, Binding, SCHEMA_VERSION};
-use crate::keyring::{KeySlot, KeyStoreUnavailable, VaultKeys, VaultMasterKey, blocking};
+use crate::keyring::{
+    KeySlot, KeyStoreUnavailable, StagedKey, VaultKeys, VaultMasterKey, blocking, is_plain_id,
+};
+use crate::keyring_wrapped::WrappedKeyStore;
 use crate::migration;
 use crate::store::{read_value, write_verified};
+
+mod generation;
 
 pub(crate) const STATE_FILE: &str = "vault-state.json";
 const LOCK_FILE: &str = "vault.lock";
@@ -84,8 +89,7 @@ pub(crate) struct VaultState {
 impl EpochKey {
     /// The id names a file under some backends, and is read before the state is checked.
     fn id_is_ours(&self) -> bool {
-        let id = self.key_id.as_bytes();
-        id.len() == 32 && id.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        is_plain_id(&self.key_id)
     }
 }
 
@@ -306,7 +310,11 @@ impl VaultCore {
     /// yet and `create` is false. Call with the locks held.
     fn unlock(&self, create: bool) -> Result<Option<Unlocked<'_>>, VaultError> {
         let mut unlocked = match self.read_state()? {
-            Some(state) => Unlocked::existing(self, state)?,
+            Some(state) => {
+                let unlocked = Unlocked::existing(self, state)?;
+                unlocked.check_generation()?;
+                unlocked
+            }
             None => {
                 let plaintext = !migration::plaintext_names(&self.dir)?.is_empty();
                 if self.is_ephemeral() && (plaintext || self.dir.join(STATE_FILE).exists()) {
@@ -324,6 +332,11 @@ impl VaultCore {
                 Unlocked::new_vault(self, plaintext)?
             }
         };
+        if unlocked.state.migration == MigrationState::InProgress
+            || unlocked.state.retiring.is_some()
+        {
+            unlocked.begin_change()?;
+        }
         if unlocked.state.migration == MigrationState::InProgress {
             migration::seal_plaintext(&mut unlocked)?;
         }
@@ -335,7 +348,26 @@ impl VaultCore {
 
     /// The vault, made when there is none yet, for changes under locks the caller holds.
     pub(crate) fn unlock_to_write(&self, _held: &Held<'_>) -> Result<Unlocked<'_>, VaultError> {
-        self.unlock(true)?.ok_or(VaultError::Unavailable)
+        let unlocked = self.unlock(true)?.ok_or(VaultError::Unavailable)?;
+        unlocked.begin_change()?;
+        Ok(unlocked)
+    }
+
+    /// Whether `candidate` is the passphrase the vault's key is sealed under. It is tried on the key file itself: a key in
+    /// memory and the configured passphrase count for nothing, and no lock, failure or file changes.
+    pub(crate) fn verify_passphrase(
+        &self,
+        candidate: HostSecret<String>,
+    ) -> Result<bool, VaultError> {
+        if self.kind() != VaultBackendKind::PassphraseKdf {
+            return Err(VaultError::Unavailable);
+        }
+        let state = self.read_state()?.ok_or(VaultError::Unavailable)?;
+        let slot = self.slot(&state.vault_id, state.active.epoch, &state.active.key_id);
+        // The derivation takes a while on purpose.
+        Ok(blocking(|| {
+            WrappedKeyStore::passphrase(candidate).opens(slot)
+        })?)
     }
 
     /// The record's value; `None` when there is none.
@@ -369,7 +401,11 @@ impl VaultCore {
                 Some(value) => value,
                 None => {
                     let key = VaultMasterKey::random().ok_or(VaultError::Unavailable)?;
+                    unlocked.begin_change()?;
                     unlocked.seal_record(record, key.expose_master_key())?;
+                    unlocked.commit_generation().inspect_err(|_| {
+                        let _ = unlocked.drop_record(&record.name);
+                    })?;
                     unlocked
                         .open_sealed_record(record)?
                         .ok_or(VaultError::Storage)?
@@ -415,6 +451,7 @@ impl VaultCore {
             let Some(mut unlocked) = self.unlock(false)? else {
                 return Ok(());
             };
+            unlocked.begin_change()?;
             migration::start_rotation(&mut unlocked)?;
             migration::finish_rotation(&mut unlocked)
         })
@@ -529,7 +566,7 @@ impl<'a> Unlocked<'a> {
 
     fn new_vault(core: &'a VaultCore, plaintext: bool) -> Result<Self, VaultError> {
         let (vault_id, key_id) = (new_id(), new_id());
-        let (active, keychain_tier) = core.keys.create(core.slot(&vault_id, 1, &key_id))?;
+        let (active, keychain_tier) = core.make_key(&vault_id, 1, &key_id)?;
         migration::crash_point("key-stored")?;
         let mut unlocked = Self {
             core,
@@ -555,6 +592,8 @@ impl<'a> Unlocked<'a> {
         };
         unlocked.write_state()?;
         migration::crash_point("state-created")?;
+        unlocked.unstage_named_keys()?;
+        unlocked.commit_generation()?;
         Ok(unlocked)
     }
 
@@ -604,22 +643,32 @@ impl<'a> Unlocked<'a> {
         self.core.files.write(&sealed_name(&record.name), &sealed)
     }
 
-    /// Replaces the record together with what `then` writes about it: when a later step fails, the
-    /// previous sealed bytes go back. They were read after any rotation ended, so a key for them
-    /// stays. A plaintext file under the same name goes: the value the person just set wins.
+    /// Replaces the record together with what `then` writes about it, and counts the change: when a
+    /// later step fails, `undo` takes back what `then` began and the previous sealed bytes go back.
+    /// They were read after any rotation ended, so a key for them stays. A plaintext file under the
+    /// same name goes: the value the person just set wins.
     pub(crate) fn replace_record(
         &self,
         record: &RecordRef,
         plain: &[u8],
         then: impl FnOnce() -> Result<(), VaultError>,
+        undo: impl FnOnce(),
     ) -> Result<(), VaultError> {
         let previous = self.sealed_bytes(&record.name)?;
+        let mut described = false;
         let result = self
             .seal_record(record, plain)
             .and_then(|()| migration::remove_plaintext(&self.core.dir, &record.name))
             .and_then(|()| migration::crash_point("value-replaced"))
-            .and_then(|()| then());
+            .and_then(|()| {
+                described = true;
+                then()
+            })
+            .and_then(|()| self.commit_generation());
         if result.is_err() {
+            if described {
+                undo();
+            }
             let undone = match &previous {
                 Some(sealed) => self.core.files.write(&sealed_name(&record.name), sealed),
                 None => self.drop_record(&record.name),
@@ -678,8 +727,7 @@ impl<'a> Unlocked<'a> {
             .checked_add(1)
             .ok_or(VaultError::Storage)?;
         let key_id = new_id();
-        let slot = self.core.slot(&self.state.vault_id, epoch, &key_id);
-        let (key, keychain_tier) = self.core.keys.create(slot)?;
+        let (key, keychain_tier) = self.core.make_key(&self.state.vault_id, epoch, &key_id)?;
         migration::crash_point("next-key-stored")?;
         let old = std::mem::replace(&mut self.active, key);
         self.retiring = Some(old);
@@ -690,26 +738,54 @@ impl<'a> Unlocked<'a> {
         };
         self.state.retiring = Some(std::mem::replace(&mut self.state.active, next));
         self.write_state()?;
-        migration::crash_point("next-key-active")
+        migration::crash_point("next-key-active")?;
+        self.unstage_named_keys()?;
+        // Counted here too: a rotation that has to keep the old key ends without another commit.
+        self.commit_generation()
     }
 
-    /// Forgets the retiring key: first in the state, then where it is kept.
+    /// Forgets the retiring key: first in the state, then where it is kept. Nothing is sealed under
+    /// it any more, except the generation, which the commit seals again.
     pub(crate) fn drop_retiring_key(&mut self) -> Result<(), VaultError> {
-        let Some(old) = self.state.retiring.take() else {
+        let Some(old) = self.state.retiring.clone() else {
             return Ok(());
         };
+        self.commit_generation()?;
+        self.core.stage_key(StagedKey {
+            vault_id: self.state.vault_id.clone(),
+            epoch: old.epoch,
+            key_id: old.key_id.clone(),
+            keychain_tier: old.keychain_tier,
+        })?;
+        self.state.retiring = None;
         self.write_state()?;
         self.retiring = None;
         migration::crash_point("old-key-unnamed")?;
-        let slot = self.core.slot(&self.state.vault_id, old.epoch, &old.key_id);
-        if self.core.keys.delete(slot, old.keychain_tier).is_err() {
-            tracing::warn!("a retired secret vault key could not be deleted");
+        // While the old key exists, an older copy could still be opened with it, so its counter stays too.
+        if self.delete_unnamed_keys() {
+            self.drop_counter_beside(&old);
         }
         Ok(())
     }
 }
 
 impl VaultCore {
+    /// A new key, on the staging list until a durable state names it.
+    fn make_key(
+        &self,
+        vault_id: &str,
+        epoch: u64,
+        key_id: &str,
+    ) -> Result<(Arc<VaultMasterKey>, Option<KeychainTier>), VaultError> {
+        self.stage_key(StagedKey {
+            vault_id: vault_id.to_owned(),
+            epoch,
+            key_id: key_id.to_owned(),
+            keychain_tier: None,
+        })?;
+        Ok(self.keys.create(self.slot(vault_id, epoch, key_id))?)
+    }
+
     fn slot<'s>(&'s self, vault_id: &'s str, epoch: u64, key_id: &'s str) -> KeySlot<'s> {
         KeySlot {
             dir: &self.dir,

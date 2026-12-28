@@ -34,6 +34,31 @@ pub(super) fn acp_tool_hint(has_tool_search: bool, has_bridge_call: bool) -> Opt
     }
 }
 
+/// True when the agent's shell/tool runtime inherits `$GOAT_ACP_MCP_CALL` from the spawned ACP
+/// bridge child environment. Aside executes tools inside Aside's own background daemon / browser
+/// process rather than as children of `aside-acp`, so `$GOAT_ACP_MCP_CALL` is unreachable there.
+pub(super) fn driver_inherits_bridge_call_env(driver: &str) -> bool {
+    driver != "aside"
+}
+
+/// [with_acp_tool_fallback] gated by whether `driver` inherits `$GOAT_ACP_MCP_CALL`.
+pub(super) fn with_acp_tool_fallback_for_driver(
+    driver: &str,
+    append: Option<String>,
+    preamble: Option<String>,
+    has_mcp: bool,
+    has_tool_search: bool,
+    has_bridge_call: bool,
+) -> (Option<String>, Option<String>) {
+    with_acp_tool_fallback(
+        append,
+        preamble,
+        has_mcp,
+        has_tool_search,
+        has_bridge_call && driver_inherits_bridge_call_env(driver),
+    )
+}
+
 /// Append [acp_tool_hint] to ACP instructions when GOAT MCP is active and the session carries
 /// GOAT orchestration instructions. Each sentence is deduplicated on its own: instructions that
 /// already name `search_tool` skip the search hint, ones that name `acp-mcp-call` skip the
@@ -413,4 +438,57 @@ pub(super) fn signin_links(
         }
     }
     links
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aside_suppresses_unreachable_bridge_call_hint_while_other_drivers_keep_it() {
+        let orchestration = "## GOAT orchestration\n\nFind GOAT paths with `goat_describe`.";
+
+        // Aside daemon does not inherit aside-acp child env vars: omit `$GOAT_ACP_MCP_CALL` hint
+        // on both append_system_prompt and first_message_preamble paths.
+        assert!(!driver_inherits_bridge_call_env("aside"));
+        let (aside_append, aside_preamble) = with_acp_tool_fallback_for_driver(
+            "aside",
+            Some(orchestration.into()),
+            None,
+            true,
+            false,
+            true,
+        );
+        assert_eq!(aside_append.as_deref(), Some(orchestration));
+        assert!(aside_preamble.is_none());
+
+        let (aside_append2, aside_preamble2) = with_acp_tool_fallback_for_driver(
+            "aside",
+            None,
+            Some(orchestration.into()),
+            true,
+            false,
+            true,
+        );
+        assert!(aside_append2.is_none());
+        assert_eq!(aside_preamble2.as_deref(), Some(orchestration));
+
+        // Other ACP drivers inherit the child environment and retain the bridge call hint.
+        for driver in ["grok", "antigravity", "fx", "acpRegistry"] {
+            assert!(driver_inherits_bridge_call_env(driver), "{driver}");
+            let (append, _) = with_acp_tool_fallback_for_driver(
+                driver,
+                Some(orchestration.into()),
+                None,
+                true,
+                driver == "grok",
+                true,
+            );
+            let text = append.expect("append");
+            assert!(
+                text.contains(GOAT_ACP_BRIDGE_CALL_HINT),
+                "{driver} must keep bridge call hint: {text}"
+            );
+        }
+    }
 }

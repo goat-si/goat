@@ -62,6 +62,7 @@ private struct ProviderEntry: Decodable {
         }
         let installed: Bool
         let status: String
+        let message: String?
         let auth: Auth
         let catalogFreshness: String?
         let checkedAt: String?
@@ -97,7 +98,7 @@ private struct ProviderEntry: Decodable {
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
             canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
-            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId, accountName: accountName,
+            status: probe.status, message: probe.message, freshness: freshness, authSourceInstanceID: authSourceInstanceId, accountName: accountName,
             accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys)
     }
 

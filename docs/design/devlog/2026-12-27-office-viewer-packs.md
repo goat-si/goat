@@ -354,6 +354,27 @@ Review (gpt-6.1-terra, xhigh), two rounds: three P1, all fixed. The fix for the 
 
 NOT RUN: a disk that really stops answering, the installed app, Windows, Linux, a real published pack.
 
+## First signed Nightly with the packs (2026-12-29)
+
+Observed on `goat2-v0.1.1-nightly.20261228.2` (`14b7f8f9d9a6`), macOS arm64, without starting the app:
+
+- The release job published `office-pack-office-a3a0ce2441e4c25c` as a prerelease 3 min 35 s before the app. It has 10 files with
+  46,099,404 bytes.
+- The packaged app names the same 10 files. The names, which are the SHA-256 of the unpacked files, and the download sizes match the
+  release file by file. None is missing or extra. The page's workers pin all 10 hashes and sizes.
+- `app.asar` has 85,269,719 bytes and holds no file of the pack and no engine under another name. The relay
+  (`dist/officePackProtocol-*.js`) and `officePack.worker` are in it. The WebAssembly that remains belongs to the PDF viewer, the
+  terminal, code highlighting and a font helper.
+- The relay of that commit ran in Node 26 against the real release. All 10 files arrived with the right size and hash. Every file was
+  also resumed from its middle (206), and one after a real break at 3.0 MB. Each request went from github.com to
+  release-assets.githubusercontent.com, and the range survived that redirect. 24 requests in all.
+- A resume at the very end of a file gets 416. The page then loads that file again from the start, as read in `officePackStore.ts`.
+- The zip matches `SHA256SUMS`. `codesign --verify --deep --strict` and `spctl --assess` accept the app, notarization ticket stapled.
+
+NOT RUN: anything in the window of the packaged app, so the download screen, opening files, a second open and a start without a network.
+GOAT's computer use refuses to control GOAT's own apps, and nobody works around that guard. **The owner's check in the installed Nightly
+is open.** Also NOT RUN: Electron's own network code against the real release (Node's was used), Windows and Linux.
+
 ## PR B on `2c7df66849`, with `goat2` at `8c16219bb7` merged (2026-12-29)
 
 `goat2` held PR A as a squash, so git saw most shared files as added twice. Each was merged against `8e2de7fd97`, the last commit of
@@ -372,7 +393,8 @@ NOT RUN: the installed app, a download from the published packs, hosted sign-in,
 
 ## Open Gaps
 
-1. The Hangul pack is published by the first release that contains PR B. The installed app has not been checked with it.
+1. The Office pack is published since `goat2-v0.1.1-nightly.20261228.2`. The Hangul pack is published by the first release that contains
+   PR B. The installed app has not been checked with either of them.
 2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions and no longer applied. They are removed
    instead of corrected: the packages now ship their own texts, and the generator reads every file in a `LICENSES` folder.
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The

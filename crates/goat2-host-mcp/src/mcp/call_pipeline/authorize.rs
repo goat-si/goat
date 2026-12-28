@@ -1,6 +1,7 @@
 //! Caller authorization for thread, project and remote dispatch.
 
 use super::*;
+use goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target;
 
 impl Service {
     pub(super) async fn authorize_call(
@@ -219,6 +220,9 @@ pub(super) fn control_write_gate_target(
         let decoded: api::MachineForgetArgs = serde_json::from_value(args.clone())
             .map_err(|err| invalid_args(e, args, err.to_string()))?;
         Ok(Some(decoded.node_id))
+    } else if path == "provider.update" && args["shareActiveThreadMcp"] == true {
+        let instance = args["instanceId"].as_str().unwrap_or_default();
+        Ok(Some(aside_thread_mcp_gate_target(instance)))
     } else if matches!(
         path,
         "environment.settings_update"

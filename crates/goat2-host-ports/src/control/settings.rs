@@ -152,7 +152,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 77] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 78] = [
     SettingDescriptor {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -466,6 +466,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 77] = [
         description: "Start agents behind the Vault fence, which keeps them out of GOAT's data folders and the Keychain (default false).",
     },
     SettingDescriptor {
+        key: "enforceWorkspaceTransferInFullAccess",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Check Google Workspace data before it reaches an AI account in full access too (default false).",
+    },
+    SettingDescriptor {
         key: "promptSuggestions",
         value_type: "boolean",
         agent_writable: true,
@@ -693,6 +699,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
             "A person chooses whether agents pause for final confirmation before external actions."
         }
         "vaultFenceEnabled" => "A person chooses whether agents run behind the Vault fence.",
+        "enforceWorkspaceTransferInFullAccess" => {
+            "A person decides whether Google Workspace data is checked before it reaches an AI account in full access."
+        }
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
         "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
         "browserCaptureRedaction" => {
@@ -1426,6 +1435,7 @@ pub fn build_update_frame(
         enable_computer_screen_capture: None,
         final_confirm: None,
         vault_fence_enabled: None,
+        enforce_workspace_transfer_in_full_access: None,
         default_execution_machine: None,
         prompt_suggestions,
         enable_agent_browser_access: None,
@@ -1512,6 +1522,7 @@ pub fn text_generation_update_frame(
         enable_computer_screen_capture: None,
         final_confirm: None,
         vault_fence_enabled: None,
+        enforce_workspace_transfer_in_full_access: None,
         default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
@@ -1690,6 +1701,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "enableComputerScreenCapture"
         | "finalConfirm"
         | "vaultFenceEnabled"
+        | "enforceWorkspaceTransferInFullAccess"
         | "enableAgentBrowserAccess"
         | "showAgentCursor"
         | "cursorWindowBorder"
@@ -1904,6 +1916,7 @@ pub fn build_human_update_frame(
     let mut enable_computer_screen_capture = None;
     let mut final_confirm = None;
     let mut vault_fence_enabled = None;
+    let mut enforce_workspace_transfer_in_full_access = None;
     let mut default_execution_machine = None;
     let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
@@ -2048,6 +2061,9 @@ pub fn build_human_update_frame(
             }
             "vaultFenceEnabled" => {
                 vault_fence_enabled = Some(parse_bool_value(key, value)?);
+            }
+            "enforceWorkspaceTransferInFullAccess" => {
+                enforce_workspace_transfer_in_full_access = Some(parse_bool_value(key, value)?);
             }
             "defaultExecutionMachine" => {
                 default_execution_machine = Some(
@@ -2234,6 +2250,7 @@ pub fn build_human_update_frame(
         enable_computer_screen_capture,
         final_confirm,
         vault_fence_enabled,
+        enforce_workspace_transfer_in_full_access,
         default_execution_machine,
         prompt_suggestions,
         enable_agent_browser_access,
@@ -2443,6 +2460,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "enableComputerScreenCapture"
             | "finalConfirm"
             | "vaultFenceEnabled"
+            | "enforceWorkspaceTransferInFullAccess"
             | "enableAgentBrowserAccess"
             | "showAgentCursor"
             | "cursorWindowBorder"

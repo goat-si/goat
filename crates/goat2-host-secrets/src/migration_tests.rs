@@ -140,7 +140,7 @@ impl Folder {
 
 use crate::vault::records::VaultCore;
 
-fn stop_at(name: &'static str, after: usize) {
+pub(crate) fn stop_at(name: &'static str, after: usize) {
     STOP.with_borrow_mut(|stop| *stop = Some((name, after)));
 }
 
@@ -321,19 +321,24 @@ fn other_processes_wait_until_the_metadata_is_written() {
     let record = oauth_key_record();
     core.unlock_to_write(&held)
         .unwrap()
-        .replace_record(&record, &SEAL_KEY, || {
-            let other = std::fs::File::options()
-                .read(true)
-                .append(true)
-                .open(folder.dir.join("vault.lock"))
-                .unwrap();
-            // Held, and not merely refused: Windows denies a lock on an append-only handle.
-            assert!(matches!(
-                other.try_lock(),
-                Err(std::fs::TryLockError::WouldBlock)
-            ));
-            Ok(())
-        })
+        .replace_record(
+            &record,
+            &SEAL_KEY,
+            || {
+                let other = std::fs::File::options()
+                    .read(true)
+                    .append(true)
+                    .open(folder.dir.join("vault.lock"))
+                    .unwrap();
+                // Held, and not merely refused: Windows denies a lock on an append-only handle.
+                assert!(matches!(
+                    other.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                Ok(())
+            },
+            || panic!("nothing failed"),
+        )
         .unwrap();
 }
 

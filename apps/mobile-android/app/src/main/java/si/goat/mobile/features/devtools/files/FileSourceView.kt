@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.rememberGuardedClipboard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.FileLineItem
@@ -73,7 +73,7 @@ internal fun copyableText(preview: FilePreviewResult, file: WorkspaceFileText?):
         slice != null && slice.startLine <= 1 && !slice.hasMore -> slice.lines.joinToString("\n") { it.text }
         else -> null
     }
-    return text?.takeIf { it.isNotEmpty() && it.length <= MAX_CLIPBOARD_CHARS }
+    return text?.takeIf { it.isNotEmpty() && it.length <= MAX_CLIPBOARD_CHARS && it.toByteArray().size <= MAX_CLIPBOARD_BYTES }
 }
 
 /** [text] with the characters of the current match inverted, which reads in every palette. */
@@ -88,8 +88,11 @@ private fun markMatch(text: AnnotatedString, range: IntRange, background: Color,
 
 internal const val MAX_RENDERED_CHARS = 512 * 1024
 
-/** A clipboard entry travels in one binder call, which holds about 1 MB of two-byte characters. */
+/** A clipboard entry travels in one binder call, which holds about 1 MB. Before Android 11 a character takes two bytes there. */
 internal const val MAX_CLIPBOARD_CHARS = 400_000
+
+/** Newer versions send UTF-8, where a Hangul syllable takes three bytes. */
+internal const val MAX_CLIPBOARD_BYTES = 800_000
 
 /** Word wrap and copy for the open file. Wrap is offered where source lines are drawn. */
 @Composable
@@ -102,7 +105,7 @@ internal fun FileSourceMenu(
     tools: FilePreviewTools? = null,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberGuardedClipboard()
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {

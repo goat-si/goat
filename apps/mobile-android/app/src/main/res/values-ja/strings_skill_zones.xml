@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">このスレッドで利用可能</string>
+    <string name="skill_zones_other">その他のハーネス</string>
+    <string name="skill_zones_recent">最近</string>
+    <string name="skill_zones_windows">ウィンドウ</string>
+    <string name="skill_zones_open_tabs">開いているタブ</string>
+    <string name="skill_zones_tabs">タブ</string>
+    <string name="skill_zones_tabs_hint">開いているブラウザタブを参照</string>
+    <string name="skill_zones_built_in">組み込み</string>
+    <string name="skill_zones_project">プロジェクト</string>
+    <string name="skill_zones_global">グローバル</string>
+    <string name="skill_zones_also_in">ほか%1$dか所にもあり</string>
+</resources>
