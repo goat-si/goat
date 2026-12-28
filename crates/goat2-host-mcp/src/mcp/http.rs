@@ -19,6 +19,27 @@ impl std::fmt::Debug for VerifiedMcpToken {
     }
 }
 
+/// Headers a proxy adds to what it passes on.
+const PROXY_HEADERS: &[&str] = &[
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+];
+
+/// Whether the request names this computer itself and no proxy passed it on. The listener is on loopback only, so what
+/// comes from elsewhere came through something on this computer. A raw tunnel that keeps the address looks local.
+fn is_from_this_computer(headers: &axum::http::HeaderMap) -> bool {
+    let named = headers
+        .get(axum::http::header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| crate::http_guard::parse_host_header(host).ok());
+    named.is_some_and(|(host, _)| crate::http_guard::DEFAULT_ALLOWED_HOSTS.contains(&host.as_str()))
+        && !PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
 async fn auth(
     axum::extract::State(state): axum::extract::State<AuthState>,
     mut req: Request<Body>,
@@ -36,6 +57,12 @@ async fn auth(
     };
     let Some(grant) = state.host.grant(&token) else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let grant = match &grant.client {
+        Some(client) if is_from_this_computer(req.headers()) => {
+            state.host.aside_turn_grant(client).unwrap_or(grant)
+        }
+        _ => grant,
     };
     let path = req.uri().path().to_owned();
     if path == crate::http_guard::MCP_RUNTIME_CHALLENGE_PATH {

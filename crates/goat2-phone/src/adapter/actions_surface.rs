@@ -99,7 +99,28 @@ impl Goat2PhoneAdapter {
     ///
     /// With `may_reread` a frame that was only not attested is read once more. The check after a
     /// clipboard read must judge the first frame: whatever covered the app then counts.
+    ///
+    /// A lock remembered from an earlier read also has to be over (see [super::lock_gate]).
     async fn verify_sidecar_live_surface_clear(
+        &self,
+        target: &CommandTarget,
+        method: &'static str,
+        is_mutating: bool,
+        forbid_password_fields: bool,
+        may_reread: bool,
+    ) -> Result<(String, UdsPeerIdentity), CommandReceipt> {
+        let look = self.look_for_clear_surface(
+            target,
+            method,
+            is_mutating,
+            forbid_password_fields,
+            may_reread,
+        );
+        self.behind_lock_gate(&target.device_id, method, look, |(_, peer)| Some(*peer))
+            .await
+    }
+
+    async fn look_for_clear_surface(
         &self,
         target: &CommandTarget,
         method: &'static str,
@@ -113,6 +134,12 @@ impl Goat2PhoneAdapter {
         } else {
             self.sidecar.observe_background_with_identity(target).await
         };
+        if let Err(err) = &look
+            && super::lock_gate::error_names_lock(err)
+        {
+            self.note_error_lock(device_id, err);
+            return Err(sidecar_refused(method, "device_locked"));
+        }
         let (obs, peer_id) = look.map_err(|err| match err {
             PhoneError::PolicyDenied { code, .. }
                 if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
@@ -121,6 +148,7 @@ impl Goat2PhoneAdapter {
             }
             _ => sidecar_refused(method, "foreground_app_unknown"),
         })?;
+        self.note_receipt_lock(device_id, &obs);
         if obs.verdict != CommandVerdict::Confirmed {
             let code = obs
                 .error_code
@@ -456,6 +484,7 @@ impl Goat2PhoneAdapter {
                     if r.effect.is_tainting() {
                         self.mark_adapter_tainted(device_id);
                     }
+                    self.note_receipt_lock(device_id, &r);
                     // Scrub any plaintext a sidecar might echo on write.
                     r.detail = if r.verdict == CommandVerdict::Confirmed {
                         json!({

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{DenylistPolicyGuard, detect_sensitive_surface_leak};
+use super::{DenylistPolicyGuard, SYSTEM_SURFACES, detect_sensitive_surface_leak};
 
 const DENIED: &str = "com.kakaobank.channel";
 const SYSTEM_UI: &str = "com.android.systemui";
@@ -186,5 +186,74 @@ fn a_denied_app_is_found_under_any_identity_key() {
     });
     for list in ["visibleWindows", "recentApps", "notifications", "elements"] {
         assert!(leaks(&screen(list, window.clone())), "{list}");
+    }
+}
+
+/// A new system surface cannot ship half registered. Every host in the table is on both protected
+/// lists, is refused in front and over an app, and tells people why. Every Apple host on either
+/// list has its row.
+#[test]
+fn every_system_surface_is_registered_everywhere() {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use super::super::{
+        DEFAULT_SENSITIVE_PHONE_BUNDLES, IMMUTABLE_PROTECTED_PHONE_BUNDLES, PhoneGuardToggles,
+    };
+    use crate::protocol::{Platform, PolicyContext, PolicyDecision, PolicyGuard};
+
+    // The person's protected-app choice is off here, so only the floor counts.
+    let guard =
+        DenylistPolicyGuard::default_sensitive().gated_by(Arc::new(PhoneGuardToggles::default()));
+    let mut rows = BTreeSet::new();
+    let mut reasons = BTreeSet::new();
+    for surface in SYSTEM_SURFACES {
+        assert!(!surface.hosts.is_empty(), "{}", surface.reason);
+        assert!(reasons.insert(surface.reason), "{} twice", surface.reason);
+        assert!(!surface.reason.contains("com."), "{}", surface.reason);
+        for host in surface.hosts {
+            assert!(rows.insert(*host), "{host} twice");
+            assert_eq!(*host, host.to_ascii_lowercase());
+            assert!(DEFAULT_SENSITIVE_PHONE_BUNDLES.contains(host), "{host}");
+            assert!(IMMUTABLE_PROTECTED_PHONE_BUNDLES.contains(host), "{host}");
+            for is_mutating in [true, false] {
+                let decision = guard.evaluate(&PolicyContext {
+                    device_id: "dev-1".to_owned(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: Some((*host).to_owned()),
+                    allow_control: true,
+                    method: "phone.tap".to_owned(),
+                    is_mutating,
+                    secret_handle: None,
+                });
+                assert!(
+                    matches!(&decision, PolicyDecision::Deny { code, .. } if code == "hard_denied_app"),
+                    "{host}: {decision:?}"
+                );
+            }
+            for key in ["allBundles", "all_bundles"] {
+                let over_app = json!({
+                    "foregroundBundle": "com.example.shop", "surfaceAttested": true,
+                    key: ["com.example.shop", host.to_ascii_uppercase()]
+                });
+                let leak = detect_sensitive_surface_leak(&guard, &over_app);
+                assert_eq!(
+                    leak.map(|leak| (leak.code, leak.reason)),
+                    Some(("hard_denied_app", surface.reason)),
+                    "{host}"
+                );
+            }
+        }
+    }
+    for list in [
+        DEFAULT_SENSITIVE_PHONE_BUNDLES,
+        IMMUTABLE_PROTECTED_PHONE_BUNDLES,
+    ] {
+        let listed: BTreeSet<&str> = list
+            .iter()
+            .copied()
+            .filter(|bundle| bundle.starts_with("com.apple."))
+            .collect();
+        assert_eq!(rows, listed);
     }
 }

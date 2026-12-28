@@ -23,6 +23,7 @@ pub mod external_jobs;
 pub mod forge;
 pub mod google_disconnect;
 pub mod grants;
+pub mod human_approval;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod opencodex_child_link;

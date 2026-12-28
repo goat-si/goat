@@ -49,6 +49,7 @@ extension ComposerPickerState {
     /// another one of its provider, and a provider that is gone to the selected model's.
     mutating func keepAccounts(of old: ComposerPickerState) {
         openedAccountIDs = old.openedAccountIDs
+        chosenProviderSourceIDs = old.chosenProviderSourceIDs
         if selectedAccount?.id != old.selectedAccount?.id { rememberSelectedAccount() }
         chosenTab = nil
         guard case .provider(let key)? = old.chosenTab else {

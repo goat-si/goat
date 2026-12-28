@@ -12,11 +12,11 @@ pub(super) const NOW: i64 = 1_797_900_000_000;
 const ORIGIN: &str = "https://example.com";
 const VALUE: &[u8] = b"canary-7f3a-value";
 
-fn person(seed: u8) -> PenIdentity {
+pub(super) fn person(seed: u8) -> PenIdentity {
     PenIdentity::from_seeds([seed; 32], [seed + 100; 32]).unwrap()
 }
 
-fn sign_pub(id: &PenIdentity) -> String {
+pub(super) fn sign_pub(id: &PenIdentity) -> String {
     URL_SAFE_NO_PAD.encode(id.sign_pub())
 }
 
@@ -37,14 +37,14 @@ impl IntakeKeys for Keys {
     }
 }
 
-fn phone(id: &str) -> Ingress<'_> {
+pub(super) fn phone(id: &str) -> Ingress<'_> {
     Ingress::PairedDevice {
         id,
         noise_pub: "noise",
     }
 }
 
-fn intake(dir: &Path) -> SecretIntake {
+pub(super) fn intake(dir: &Path) -> SecretIntake {
     SecretIntake::open_in(dir, Box::new(Keys))
 }
 

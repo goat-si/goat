@@ -2,6 +2,7 @@
 //! telemetry, and the keyed-record store, held once as `Inner.mcp` (PART_HOT W4 A4).
 
 use super::*;
+use goat2_host_ports::mcp::aside_turns::{AsideTurnLease, AsideTurns};
 
 /// MCP state, held once as `Inner.mcp` (PART_HOT W4 A4). The fields and their five locks
 /// (`tokens`, `turn_code_task_counts`, `reply_inbox`, `keys`, `keys_refusal`) are private to
@@ -11,6 +12,7 @@ pub struct McpState {
     mcp_url: OnceLock<String>,
     agent_mcp_url: OnceLock<String>,
     tokens: Mutex<HashMap<String, McpGrant>>,
+    aside_turns: Arc<AsideTurns>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
     remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
     /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
@@ -65,6 +67,7 @@ impl McpState {
             mcp_url: OnceLock::new(),
             agent_mcp_url: OnceLock::new(),
             tokens: Mutex::new(HashMap::new()),
+            aside_turns: Arc::default(),
             remote_mcp,
             code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
             turn_code_task_counts: Mutex::new(HashMap::new()),
@@ -140,6 +143,22 @@ impl McpState {
             }
         }
         matched
+    }
+
+    pub fn aside_turns(&self) -> &AsideTurns {
+        &self.aside_turns
+    }
+
+    /// Notes a turn that starts now with the thread's grant, when Aside runs it.
+    pub(super) fn begin_aside_turn(
+        &self,
+        id: &ThreadId,
+        run: &RunId,
+        driver: &goat2_contracts::EngineDriver,
+    ) -> Option<AsideTurnLease> {
+        let tokens = self.tokens.lock().expect("tokens");
+        let grant = tokens.values().find(|grant| &grant.thread_id == id);
+        self.aside_turns.begin(driver, run, grant.cloned())
     }
 
     /// The Remote MCP Connect controller.

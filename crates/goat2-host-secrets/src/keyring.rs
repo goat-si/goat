@@ -24,6 +24,9 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::keyring_wrapped::WrappedKeyStore;
 use crate::process_hardening::{LockedKey, harden_process};
 
+mod notes;
+pub(crate) use notes::{Note, NoteKeychain, StagedKey, is_plain_id};
+
 #[cfg(target_os = "linux")]
 use crate::keyring_linux as platform;
 #[cfg(target_os = "macos")]
@@ -427,6 +430,13 @@ pub(crate) trait KeyStore: Send + Sync {
         slot: KeySlot<'_>,
         tier: Option<KeychainTier>,
     ) -> Result<(), KeyStoreUnavailable>;
+    /// [Self::delete] for a key whose keychain is not known: Ok only when no keychain holds it any more.
+    fn delete_everywhere(&self, slot: KeySlot<'_>) -> Result<(), KeyStoreUnavailable>;
+    /// None only when the place answers and has no such entry.
+    fn load_note(&self, note: Note<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable>;
+    /// Replaces the entry in one step: a crash leaves the old one or the new one.
+    fn store_note(&self, note: Note<'_>, bytes: &[u8]) -> Result<(), KeyStoreUnavailable>;
+    fn delete_note(&self, note: Note<'_>) -> Result<(), KeyStoreUnavailable>;
 }
 
 /// Which place to use, for [crate::ManagedSecretsVault::open_with_backend].
@@ -558,6 +568,10 @@ pub(crate) struct VaultKeys {
     loaded: Mutex<HashMap<String, Arc<VaultMasterKey>>>,
     /// Last classified keychain/wallet probe failure observed on a real key operation.
     last_failure: Mutex<Option<KeychainProbeFailure>>,
+    /// The highest generation seen, by the name of its counter.
+    generations: Mutex<HashMap<String, u64>>,
+    /// Staging entries this process has dealt with, each with the active key's id at that time.
+    quiet_staging: Mutex<HashMap<String, String>>,
 }
 
 impl VaultKeys {
@@ -566,6 +580,8 @@ impl VaultKeys {
             store,
             loaded: Mutex::default(),
             last_failure: Mutex::new(None),
+            generations: Mutex::default(),
+            quiet_staging: Mutex::default(),
         }
     }
 
@@ -822,6 +838,67 @@ impl KeyStore for SystemKeyring {
             platform::delete(&account, tier)
         })
     }
+
+    fn delete_everywhere(&self, slot: KeySlot<'_>) -> Result<(), KeyStoreUnavailable> {
+        let account = account(slot);
+        bounded(KEYRING_WAIT, &GIVEN_UP, move || {
+            note_entries::delete_everywhere(&account)
+        })
+    }
+
+    fn load_note(&self, note: Note<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
+        let (name, keychain) = (note.name.to_owned(), note.keychain);
+        bounded(KEYRING_WAIT, &GIVEN_UP, move || {
+            note_entries::load_note(&name, keychain)
+        })
+    }
+
+    fn store_note(&self, note: Note<'_>, bytes: &[u8]) -> Result<(), KeyStoreUnavailable> {
+        let (name, keychain) = (note.name.to_owned(), note.keychain);
+        let bytes = bytes.to_vec();
+        bounded(KEYRING_WAIT, &GIVEN_UP, move || {
+            note_entries::store_note(&name, &bytes, keychain)
+        })
+    }
+
+    fn delete_note(&self, note: Note<'_>) -> Result<(), KeyStoreUnavailable> {
+        let (name, keychain) = (note.name.to_owned(), note.keychain);
+        bounded(KEYRING_WAIT, &GIVEN_UP, move || {
+            note_entries::delete_note(&name, keychain)
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+use platform as note_entries;
+
+/// Where there is one keyring, a note is an entry like a key. Storing one replaces it in one step.
+#[cfg(not(target_os = "macos"))]
+mod note_entries {
+    use super::*;
+
+    pub(super) fn delete_everywhere(account: &str) -> Result<(), KeyStoreUnavailable> {
+        platform::delete(account, None)
+    }
+
+    pub(super) fn load_note(
+        name: &str,
+        _: NoteKeychain,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
+        platform::load(name, None)
+    }
+
+    pub(super) fn store_note(
+        name: &str,
+        bytes: &[u8],
+        _: NoteKeychain,
+    ) -> Result<(), KeyStoreUnavailable> {
+        platform::store(name, bytes).map(|_| ())
+    }
+
+    pub(super) fn delete_note(name: &str, _: NoteKeychain) -> Result<(), KeyStoreUnavailable> {
+        platform::delete(name, None)
+    }
 }
 
 /// Systems without a keyring this build knows.
@@ -890,6 +967,23 @@ impl KeyStore for EphemeralKeys {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(slot.key_id);
+        Ok(())
+    }
+
+    fn delete_everywhere(&self, slot: KeySlot<'_>) -> Result<(), KeyStoreUnavailable> {
+        self.delete(slot, None)
+    }
+
+    // Nothing of this vault outlives the process, so there is no older copy and no key to clean up.
+    fn load_note(&self, _: Note<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
+        Ok(None)
+    }
+
+    fn store_note(&self, _: Note<'_>, _: &[u8]) -> Result<(), KeyStoreUnavailable> {
+        Ok(())
+    }
+
+    fn delete_note(&self, _: Note<'_>) -> Result<(), KeyStoreUnavailable> {
         Ok(())
     }
 }

@@ -74,6 +74,7 @@ pub(super) fn entry(
         code_mode: None,
         code_mode_note: None,
         auto_compact_window: None,
+        share_active_thread_mcp: false,
         account_health: None,
         capability_manifest: None,
     }

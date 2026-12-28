@@ -24,6 +24,110 @@ const LAUNCHER_OR_SWITCHER_PREFIXES: &[&str] = &[
     "com.apple.springboard",
 ];
 
+/// A system surface that iOS draws from a process of its own, often over the app that asked for it.
+/// That app then stays the foreground app, and only the list of all apps on screen names the host.
+struct SystemSurface {
+    /// The processes that draw it, in lowercase. Each one is on the immutable protected floor.
+    hosts: &'static [&'static str],
+    /// What the refusal tells the agent and the person.
+    reason: &'static str,
+}
+
+/// Every iOS system surface on the protected floor.
+const SYSTEM_SURFACES: &[SystemSurface] = &[
+    SystemSurface {
+        hosts: &["com.apple.ios.storekituiservice"],
+        reason: "an App Store purchase sheet is on screen",
+    },
+    SystemSurface {
+        hosts: &["com.apple.passbookuiservice"],
+        reason: "an Apple Pay or Wallet sheet is on screen",
+    },
+    SystemSurface {
+        hosts: &["com.apple.passbook", "com.apple.wallet"],
+        reason: "Wallet is on screen",
+    },
+    SystemSurface {
+        hosts: &[
+            "com.apple.authkitui",
+            "com.apple.coreauthui",
+            "com.apple.localauthentication",
+            "com.apple.localauthenticationui",
+            "com.apple.securityagent",
+        ],
+        reason: "a system sign-in or authentication prompt is on screen",
+    },
+    SystemSurface {
+        hosts: &["com.apple.keychainaccess", "com.apple.passwords"],
+        reason: "a system password manager is on screen",
+    },
+];
+
+/// The system surface drawn over the foreground app. One that is itself the foreground app is left
+/// to the app policy, which refuses it under the same code.
+fn system_surface_over_app(
+    obj: &serde_json::Map<String, Value>,
+    fg: Option<&str>,
+) -> Option<&'static SystemSurface> {
+    ["allBundles", "all_bundles"]
+        .iter()
+        .filter_map(|key| obj.get(*key)?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|bundle| !fg.is_some_and(|fg| fg.eq_ignore_ascii_case(bundle)))
+        .find_map(|bundle| {
+            SYSTEM_SURFACES.iter().find(|surface| {
+                surface
+                    .hosts
+                    .iter()
+                    .any(|host| host.eq_ignore_ascii_case(bundle))
+            })
+        })
+}
+
+const DISPLAY_STATE_KEYS: &[&str] = &[
+    "displayState",
+    "display_state",
+    "backlightState",
+    "backlight_state",
+];
+
+/// Whether the frame says that the display shows no interactive screen: it is off, dimmed or on its
+/// always-on clock. The accessibility tree can still list the app that was open before, so this
+/// overrides it. A missing, empty or unknown state says nothing. Any other value that does not clearly mean
+/// an interactive screen counts as none, and of several layers the darkest one decides.
+fn display_not_interactive(obj: &serde_json::Map<String, Value>) -> bool {
+    let signals = ["lockStateSignals", "lock_state_signals"]
+        .iter()
+        .filter_map(|key| obj.get(*key)?.as_object());
+    std::iter::once(obj)
+        .chain(signals)
+        .flat_map(|layer| DISPLAY_STATE_KEYS.iter().filter_map(|key| layer.get(*key)))
+        .any(|state| match state {
+            Value::Null => false,
+            Value::String(state) => {
+                let state: String = state
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                !matches!(
+                    state.as_str(),
+                    "activeon" | "active" | "on" | "unknown" | ""
+                )
+            }
+            _ => true,
+        })
+}
+
+/// Whether a live read shows a locked phone, by its lock flag or by its display.
+pub(crate) fn reports_device_locked(detail: &Value) -> bool {
+    detail.as_object().is_some_and(|obj| {
+        obj.get("locked") == Some(&Value::Bool(true)) || display_not_interactive(obj)
+    })
+}
+
 const SENSITIVE_NOTIFICATION_TOKENS: &[&str] = &[
     "verification code",
     "one-time passcode",
@@ -502,6 +606,8 @@ pub fn detail_has_attested_surface_metadata(detail: &Value) -> bool {
 /// Inspects an observation `detail` object for secondary sensitive-surface leaks:
 /// - explicitly-negative (`surfaceAttested: false`) or malformed (`null` / wrong JSON type)
 ///   surface metadata fields fail closed with `surface_metadata_invalid`
+/// - a display that shows no interactive screen, whatever else the frame says (`device_locked`)
+/// - a system purchase, payment, authentication or password surface over the app in front
 /// - split-screen / multi-window / PiP / Recents preview cards showing a sensitive or secure app
 /// - SystemUI notification shade / secure overlay exposing sensitive app metadata or OTP/2FA text
 pub fn detect_sensitive_surface_leak(
@@ -563,10 +669,23 @@ fn detect_sensitive_surface_leak_inner(
     reject_explicit_false_attestation: bool,
 ) -> Option<SensitiveSurfaceLeak> {
     let obj = detail.as_object()?;
+    if display_not_interactive(obj) {
+        return Some(SensitiveSurfaceLeak {
+            code: "device_locked",
+            reason: "the display is off, dimmed or on its always-on screen, so the phone counts as locked",
+        });
+    }
     if has_malformed_surface_field(obj) {
         return Some(SensitiveSurfaceLeak {
             code: "surface_metadata_invalid",
             reason: "surface metadata field had a null or unexpected JSON type",
+        });
+    }
+    let fg = str_field(obj, &["foregroundBundle", "foreground_bundle"]);
+    if let Some(surface) = system_surface_over_app(obj, fg) {
+        return Some(SensitiveSurfaceLeak {
+            code: "hard_denied_app",
+            reason: surface.reason,
         });
     }
     if reject_explicit_false_attestation && has_explicit_false_surface_attestation(obj) {
@@ -575,7 +694,6 @@ fn detect_sensitive_surface_leak_inner(
             reason: "surface metadata was explicitly reported as unattested",
         });
     }
-    let fg = str_field(obj, &["foregroundBundle", "foreground_bundle"]);
 
     // 1. Explicit secure overlay flag.
     if bool_field(
