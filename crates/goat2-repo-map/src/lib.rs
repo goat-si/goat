@@ -208,7 +208,8 @@ impl RepoMapper {
             return Err(RepoMapError::SensitivePath);
         }
         let (target, scope) = resolve_target(&root, &request.root, request.path.as_deref(), deny)?;
-        let (candidates, scan_truncated) = walk::walk(&root, &target, deny);
+        let keep = std::collections::HashSet::new();
+        let (candidates, scan_truncated) = walk::walk(&root, &target, deny, &keep, MAX_SCAN_FILES);
 
         if let Some(dir) = &self.config.disk_dir
             && self.lock().first_visit(&root)
@@ -720,7 +721,7 @@ mod race_tests {
         std::fs::write(outside.join("top.rs"), "pub fn outside_top_function() {}\n").unwrap();
 
         let deny: DenyFn = Arc::new(|_: &Path, _| false);
-        let (candidates, _) = walk::walk(&root, &root, &deny);
+        let (candidates, _) = walk::walk(&root, &root, &deny, &Default::default(), MAX_SCAN_FILES);
         assert_eq!(candidates.len(), 2);
         // The swap: the folder becomes a link to the outside, the file a link to an outside file.
         std::fs::rename(root.join("src"), outer.path().join("moved")).unwrap();

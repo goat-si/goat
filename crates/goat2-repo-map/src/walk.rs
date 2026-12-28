@@ -1,7 +1,7 @@
 //! Finding the source files to map: `ignore` rules, hidden entries, never-followed symlinks, the
 //! crate's own sensitive-name and generated-file rules, and the caller's deny policy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -9,7 +9,7 @@ use ignore::{DirEntry, WalkBuilder};
 
 use crate::lang::Lang;
 use crate::rank::is_test_path;
-use crate::{DenyFn, MAX_FILE_BYTES, MAX_SCAN_FILES, rel_string};
+use crate::{DenyFn, MAX_FILE_BYTES, rel_string};
 
 /// A source file to map, with the stamp its cache entry is keyed by.
 #[derive(Debug, Clone)]
@@ -130,7 +130,13 @@ fn generated_name(name: &str) -> bool {
 
 /// The source files under `target` (a folder or one file) in name order, and whether some were left
 /// out: past [MAX_SCAN_FILES] they are picked, and ordered, as [fair_cut] says.
-pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>, bool) {
+pub(crate) fn walk(
+    root: &Path,
+    target: &Path,
+    deny: &DenyFn,
+    _keep: &HashSet<String>,
+    cap: usize,
+) -> (Vec<Candidate>, bool) {
     let filter_deny = deny.clone();
     let mut builder = WalkBuilder::new(target);
     builder
@@ -182,7 +188,7 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
         };
         found.push((candidate, entry));
     }
-    let cut = fair_cut(&mut found, MAX_SCAN_FILES);
+    let cut = fair_cut(&mut found, cap);
     let out = found.into_iter().filter_map(|(c, entry)| stamp(c, &entry));
     (out.collect(), cut || entries.next().is_some())
 }
@@ -316,6 +322,43 @@ mod tests {
             )
         );
         assert!(!cut(8).0, "nothing to cut");
+    }
+
+    /// What `walk` keeps of the files under `root` with a small cap.
+    fn walked(root: &Path, keep: &[&str], cap: usize) -> (Vec<String>, bool) {
+        let deny: DenyFn = std::sync::Arc::new(|_: &Path, _| false);
+        let keep = keep.iter().map(|k| (*k).to_owned()).collect();
+        let (files, truncated) = walk(root, root, &deny, &keep, cap);
+        (files.into_iter().map(|c| c.rel).collect(), truncated)
+    }
+
+    fn put(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn focus_files_survive_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for rel in ["a/1.rs", "b/1.rs", "c/NOTES.md", "c/tests/t.rs"] {
+            put(dir.path(), rel, "fn f() {}\n");
+        }
+        let (files, truncated) = walked(dir.path(), &["c/NOTES.md", "c/tests/t.rs"], 3);
+        assert_eq!(files, ["c/NOTES.md", "c/tests/t.rs", "a/1.rs"]);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn an_oversized_file_takes_no_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = "x\n".repeat(usize::try_from(MAX_FILE_BYTES).unwrap());
+        put(dir.path(), "a/0_big.rs", &big);
+        put(dir.path(), "a/1.rs", "fn f() {}\n");
+        put(dir.path(), "a/2.rs", "fn g() {}\n");
+        let (files, truncated) = walked(dir.path(), &[], 2);
+        assert_eq!(files, ["a/1.rs", "a/2.rs"]);
+        assert!(!truncated, "nothing readable was left out");
     }
 
     #[test]

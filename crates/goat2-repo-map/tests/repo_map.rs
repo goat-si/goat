@@ -730,6 +730,125 @@ fn a_name_with_several_definers_splits_its_weight() {
     assert_eq!(file_order(&map.map)[0], "src/z_only.rs", "{}", map.map);
 }
 
+#[test]
+fn kotlin_and_swift_member_accesses_are_member_references() {
+    let kotlin = extract(
+        Path::new("a.kt"),
+        b"fun f() {\n    Type.create()\n    x?.name\n}\n",
+    );
+    for name in ["create", "name"] {
+        assert!(
+            has_member_ref(&kotlin, name) && !has_ref(&kotlin, name),
+            "{kotlin:?}"
+        );
+    }
+    assert!(has_ref(&kotlin, "Type"));
+    let swift = extract(
+        Path::new("a.swift"),
+        b"func f() {\n    g(x: .shared)\n    let all = [.one]\n    switch s { case .idle: break }\n    for i in 0...count {}\n}\n",
+    );
+    for name in ["shared", "one", "idle"] {
+        assert!(
+            has_member_ref(&swift, name) && !has_ref(&swift, name),
+            "{swift:?}"
+        );
+    }
+    assert!(
+        has_ref(&swift, "count"),
+        "the end of a range is not a member"
+    );
+}
+
+/// Companion functions, none of them used but the one at the end.
+fn companion_class(name: &str, used: &str) -> String {
+    let unused: String = (0..40)
+        .map(|i| format!("        fun unusedHelper{i}(value: String): Int = 0\n"))
+        .collect();
+    format!(
+        "class {name} {{\n    companion object {{\n{unused}        fun {used}(value: String): Int = 1\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_call_on_a_type_reaches_its_companion() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "Terminology.kt",
+        &companion_class("Terminology", "forProvider"),
+    );
+    write(
+        dir.path(),
+        "Caller.kt",
+        "fun caller(): Int = Terminology.forProvider(\"x\")\n",
+    );
+    let mut req = request(dir.path());
+    req.budget_tokens = Some(256);
+    let map = mapper().map(&req, &allow()).unwrap();
+    assert!(map.map.contains("fun forProvider"), "{}", map.map);
+}
+
+#[test]
+fn an_unnamed_companion_is_reached_through_its_own_class() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "Alpha.kt",
+        &companion_class("Alpha", "buildThing"),
+    );
+    // Its own companion, and a `buildThing` that is not Alpha's.
+    write(
+        dir.path(),
+        "Beta.kt",
+        "class Beta {\n    companion object {\n        fun run(): Int = buildThing()\n    }\n}\n",
+    );
+    let mut req = request(dir.path());
+    req.exclude_unranked = true;
+    let map = mapper().map(&req, &allow()).unwrap();
+    assert!(!map.map.contains("Alpha.kt"), "{}", map.map);
+    write(
+        dir.path(),
+        "Gamma.kt",
+        "fun gamma(): Int = with(Alpha) { buildThing(\"x\") }\n",
+    );
+    req.budget_tokens = Some(256);
+    let map = mapper().map(&req, &allow()).unwrap();
+    assert!(map.map.contains("fun buildThing"), "{}", map.map);
+}
+
+#[test]
+fn kotlin_reaches_java_and_swift_reaches_objective_c() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "a/SessionStore.java",
+        "public class SessionStore {}\n",
+    );
+    write(dir.path(), "b/Use.kt", "fun use(): SessionStore? = null\n");
+    write(
+        dir.path(),
+        "c/bridge.h",
+        "struct BridgeHandle { int id; };\n",
+    );
+    write(
+        dir.path(),
+        "c/Legacy.m",
+        "@interface LegacyBridge : NSObject\n@end\n",
+    );
+    write(
+        dir.path(),
+        "d/Use.swift",
+        "func use(handle: BridgeHandle, legacy: LegacyBridge) {}\n",
+    );
+    let mut req = request(dir.path());
+    req.exclude_unranked = true;
+    let map = mapper().map(&req, &allow()).unwrap();
+    let order = file_order(&map.map);
+    for file in ["a/SessionStore.java", "c/bridge.h", "c/Legacy.m"] {
+        assert!(order.contains(&file), "{file}: {}", map.map);
+    }
+}
+
 fn big_repo(root: &Path, files: usize, fns: usize) {
     for f in 0..files {
         let mut src = format!("pub struct Widget{f} {{\n    pub id: u64,\n}}\n\n");
