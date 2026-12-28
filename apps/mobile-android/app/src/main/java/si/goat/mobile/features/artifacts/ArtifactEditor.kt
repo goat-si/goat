@@ -1,7 +1,6 @@
 package si.goat.mobile.features.artifacts
 
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +30,8 @@ import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.components.GuardedClipboard
+import si.goat.mobile.designsystem.components.rememberGuardedClipboard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -58,33 +59,37 @@ internal fun ArtifactEditor(draft: ArtifactDraft, controller: ArtifactsControlle
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
-                SelectionContainer {
-                    Text(
-                        latest.text,
-                        style = GoatTokens.MonoStyle,
-                        color = colors.foregroundMuted,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.groupedCard)
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
-                    )
+                GuardedClipboard {
+                    SelectionContainer {
+                        Text(
+                            latest.text,
+                            style = GoatTokens.MonoStyle,
+                            color = colors.foregroundMuted,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.groupedCard)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        )
+                    }
                 }
                 GoatSecondaryButton(stringResource(R.string.b25_a4_art_use_latest), onClick = controller::useLatestText, fullWidth = true)
                 GoatSecondaryButton(stringResource(R.string.b25_a4_art_keep_mine), onClick = controller::keepDraftText, fullWidth = true)
             }
-            GoatTextField(
-                value = draft.text,
-                onValueChange = controller::setDraftText,
-                placeholder = stringResource(R.string.b25_a4_art_edit),
-                enabled = !draft.saving,
-                singleLine = false,
-                minLines = 8,
-                monospace = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-            )
+            GuardedClipboard {
+                GoatTextField(
+                    value = draft.text,
+                    onValueChange = controller::setDraftText,
+                    placeholder = stringResource(R.string.b25_a4_art_edit),
+                    enabled = !draft.saving,
+                    singleLine = false,
+                    minLines = 8,
+                    monospace = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth().background(colors.screen).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -118,16 +123,18 @@ internal fun ArtifactEditor(draft: ArtifactDraft, controller: ArtifactsControlle
 @Composable
 internal fun GoneArtifactText(text: String, onDiscard: () -> Unit) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberGuardedClipboard()
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GoatFeedbackBanner(message = stringResource(R.string.b25_a4_art_gone), isDanger = true)
-        SelectionContainer(modifier = Modifier.weight(1f)) {
-            Text(
-                text,
-                style = GoatTokens.MonoStyle,
-                color = colors.foreground,
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            )
+        GuardedClipboard {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text(
+                    text,
+                    style = GoatTokens.MonoStyle,
+                    color = colors.foreground,
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                )
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
             GoatSecondaryButton(stringResource(R.string.b25_a4_art_discard), onClick = onDiscard, destructive = true)
