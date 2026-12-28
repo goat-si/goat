@@ -32,8 +32,14 @@ enum Fault {
     UnknownAt(usize),
     /// The driver never answers this piece.
     HangsAt(usize),
-    /// The tree shows the text cut off after this many characters.
-    ShowsCut(usize),
+    /// The focus goes to a second field after this many pieces. It holds the same text already.
+    TwinField,
+    /// The text shows up in a field of another place after this many pieces.
+    MovesAsideAfter(usize),
+    /// Another app with the same field comes to the front as soon as the first piece is in.
+    OtherAppAtOnce,
+    /// The app drops white space at the end.
+    Trims,
     /// The tree shows the last piece only on the second look.
     ShowsLate,
 }
@@ -41,6 +47,7 @@ enum Fault {
 struct Sim {
     platform: &'static str,
     fault: Fault,
+    filled: bool,
     field: String,
     pieces: usize,
     looks_since_input: usize,
@@ -54,24 +61,35 @@ impl Sim {
         let after = |n: usize| self.pieces >= n;
         let app = match self.fault {
             Fault::OtherAppAfter(n) if after(n) => "com.example.chat",
+            Fault::OtherAppAtOnce if self.filled => "com.example.chat",
             _ => APP,
         };
         let secure = matches!(self.fault, Fault::SecureAfter(n) if after(n));
         let shown = match self.fault {
-            Fault::ShowsCut(n) if self.field.len() > n => format!("{}…", &self.field[..n]),
             Fault::ShowsLate if self.looks_since_input == 0 => self.before_input.clone(),
             _ => self.field.clone(),
         };
+        let x = match self.fault {
+            Fault::MovesAsideAfter(n) if after(n) => 60.0,
+            _ => 20.0,
+        };
+        let field = |id: &str, x: f64, y: f64| {
+            json!({
+                "elementRef": { "snapshotId": "s", "refId": id }, "role": "text_field",
+                "label": "Pairing link", "value": shown, "enabled": true, "isSecure": false,
+                "bounds": { "x": x, "y": y, "width": 360.0, "height": 44.0 }
+            })
+        };
+        let mut elements = vec![field("@e1", x, 200.0)];
+        if self.fault == Fault::TwinField {
+            elements.push(field("@e2", x, 300.0));
+        }
         json!({
             "deviceId": DEVICE, "platform": self.platform, "orientation": "portrait",
             "foregroundBundle": app, "locked": false, "secureScreenDetected": secure,
             "privacyCurtainActive": false, "hasPasswordField": secure, "surfaceAttested": true,
             "viewportWidth": 402.0, "viewportHeight": 874.0,
-            "elements": [{
-                "elementRef": { "snapshotId": "s", "refId": "@e1" }, "role": "text_field",
-                "label": "Pairing link", "value": shown, "enabled": true, "isSecure": false,
-                "bounds": { "x": 20.0, "y": 200.0, "width": 360.0, "height": 44.0 }
-            }]
+            "elements": elements
         })
     }
 
@@ -87,6 +105,7 @@ impl Sim {
             });
         }
         self.field = text.to_owned();
+        self.filled = true;
         confirmed(json!({ "method": "phone.fill" }))
     }
 
@@ -98,6 +117,9 @@ impl Sim {
         self.field.push_str(text);
         if let Fault::KeepsOnly(n) = self.fault {
             self.field.truncate(n);
+        }
+        if self.fault == Fault::Trims {
+            self.field.truncate(self.field.trim_end().len());
         }
         json!({ "effect": if self.fault == Fault::UnknownAt(self.pieces) { "unknown" } else { "done" } })
     }
@@ -131,6 +153,7 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
     let sim = Arc::new(Mutex::new(Sim {
         platform,
         fault,
+        filled: false,
         field: "https://old.example.com".to_owned(),
         pieces: 0,
         looks_since_input: 0,
@@ -332,6 +355,7 @@ async fn text_the_app_does_not_keep_is_reported_and_no_more_is_sent() {
 async fn the_rest_never_goes_to_an_app_or_a_password_screen_that_came_up() {
     for (fault, code) in [
         (Fault::OtherAppAfter(1), "foreground_changed"),
+        (Fault::OtherAppAtOnce, "foreground_changed"),
         (Fault::SecureAfter(1), "secure_screen_detected"),
     ] {
         let phone = phone_on("ios_simulator", fault);
@@ -339,7 +363,19 @@ async fn the_rest_never_goes_to_an_app_or_a_password_screen_that_came_up() {
         assert_eq!(stopped.code(), code);
         assert_eq!(stopped.effect(), Effect::Started, "{code}");
         assert!(!stopped.message().contains("nothing was sent"), "{code}");
-        assert_eq!(phone.sent().len(), 2, "{code}");
+        let sent = if fault == Fault::OtherAppAtOnce { 1 } else { 2 };
+        assert_eq!(phone.sent().len(), sent, "{code}");
+    }
+}
+
+/// Text in some field is not proof that the field it belongs to has it, nor that this one has the focus.
+#[tokio::test]
+async fn the_rest_goes_only_to_the_field_that_got_the_beginning() {
+    for (fault, sent) in [(Fault::TwinField, 1), (Fault::MovesAsideAfter(1), 2)] {
+        let phone = phone_on("ios_simulator", fault);
+        let stopped = phone.type_text(&pairing_link()).await.unwrap_err();
+        assert_eq!(stopped.code(), "text_not_confirmed");
+        assert_eq!(phone.sent().len(), sent);
     }
 }
 
@@ -378,19 +414,32 @@ async fn a_tree_that_is_late_is_read_again() {
     assert_eq!(phone.field(), link);
 }
 
-/// The tree may cut a long value off. The text is sent whole, and the reply says that it is not proven.
+/// An app that keeps 210 of 320 characters must not get the rest, and the text is not called whole.
 #[tokio::test]
-async fn a_value_the_tree_cuts_off_is_not_called_verified() {
-    let phone = phone_on("ios_simulator", Fault::ShowsCut(256));
-    let text = "abcdefgh".repeat(40);
+async fn a_long_beginning_is_not_the_text() {
+    let phone = phone_on("ios_simulator", Fault::KeepsOnly(210));
+    let stopped = phone.type_text(&"abcdefgh".repeat(40)).await.unwrap_err();
+    assert_eq!(stopped.code(), "text_not_confirmed");
+    assert_eq!(phone.field().len(), 210);
+    assert_eq!(
+        phone.sent().len(),
+        9,
+        "nine pieces are the first to pass 210"
+    );
+}
+
+/// Drivers and apps may drop white space at the end. That is said, not hidden.
+#[tokio::test]
+async fn white_space_that_does_not_show_at_the_end_is_not_called_verified() {
+    let text = format!("{}  ", "word and ".repeat(8).trim_end());
+    let phone = phone_on("ios_simulator", Fault::Trims);
     let reply = phone.type_text(&text).await.unwrap();
-    assert_eq!(phone.field(), text);
+    assert_eq!(phone.field(), text.trim_end());
     assert_eq!(reply.value["screenVerified"], false, "{}", reply.value);
     assert_eq!(reply.value["verdict"], "delivered");
-    // A short remainder is no cut: the field really holds less.
-    let phone = phone_on("ios_simulator", Fault::ShowsCut(40));
-    let stopped = phone.type_text(&text).await.unwrap_err();
-    assert_eq!(stopped.code(), "text_not_confirmed");
+    let phone = phone_on("ios_simulator", Fault::None);
+    let reply = phone.type_text(&text).await.unwrap();
+    assert_eq!(reply.value["screenVerified"], true, "{}", reply.value);
 }
 
 #[tokio::test]

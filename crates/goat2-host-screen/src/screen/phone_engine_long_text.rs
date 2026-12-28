@@ -2,13 +2,13 @@
 //! `goat2-phone`).
 //!
 //! The driver fills in the first piece, which replaces what the field holds. Every further piece is
-//! typed behind it, and only after a look that shows all text so far in a text field of the same app.
+//! typed behind it, and only after a look that shows all text so far in the same field of the same app.
 //! A piece never goes out on the word of the previous call alone: the field may have lost the focus,
 //! or the app may keep less text.
 
 use std::time::Duration;
 
-use goat2_phone::{TypedText, find_typed_text};
+use goat2_phone::{TypedField, find_typed_text};
 
 use super::*;
 
@@ -75,15 +75,21 @@ impl Goat2PhoneEngine {
                 "Nothing was typed: long text takes about one second for every 24 characters. Type it in a cell of its own with a higher limits.cellWallMs.",
             ));
         }
+        // The app the field was seen in. The text goes to this one or stops.
+        let app = self
+            .adapter
+            .last_foreground_bundle(device_id)
+            .ok_or_else(|| refusal("no_active_snapshot"))?;
         self.fill_ref(binding, ref_id, snapshot_id, first).await?;
 
-        let mut app = None;
+        let mut field = None;
         let mut typed = first.len();
         for piece in rest {
-            self.typed_so_far(binding, &text[..typed], &mut app).await?;
+            let seen = self.typed_so_far(binding, &text[..typed], &app, field.as_ref());
+            field = Some(seen.await?);
             let sent = self
                 .adapter
-                .send_text_to_app(device_id, epoch, piece, app.as_deref().unwrap_or_default())
+                .send_text_to_app(device_id, epoch, piece, &app)
                 .await
                 .map_err(|err| after_first_piece(map_adapter_error(&err, Effect::NotSent)))?;
             match sent {
@@ -92,8 +98,10 @@ impl Goat2PhoneEngine {
                 ActionEffect::Unknown => return Err(unknown_phone_error("unknown_action_effect")),
             }
         }
-        let shown = self.typed_so_far(binding, text, &mut app).await?;
-        let verified = shown == TypedText::Shown;
+        let verified = self
+            .typed_so_far(binding, text, &app, field.as_ref())
+            .await?
+            .exact;
         Ok(PhoneReply {
             value: json!({
                 "method": "phone.type",
@@ -107,13 +115,15 @@ impl Goat2PhoneEngine {
         })
     }
 
-    /// Reads the screen until a text field of `app` shows `typed`. The first look names the app.
+    /// Reads the screen until `field` of `app` shows `typed`. The first look, right after the driver
+    /// filled the field, finds out which one it is.
     async fn typed_so_far(
         &self,
         binding: &PhoneBinding,
         typed: &str,
-        app: &mut Option<String>,
-    ) -> Result<TypedText, PhoneError> {
+        app: &str,
+        field: Option<&TypedField>,
+    ) -> Result<TypedField, PhoneError> {
         let device_id = &binding.device_id;
         for look in 0..MAX_LOOKS {
             if look > 0 {
@@ -128,13 +138,10 @@ impl Goat2PhoneEngine {
             self.require_collab(device_id).map_err(after_first_piece)?;
             self.check_privacy_curtain(device_id)
                 .map_err(after_first_piece)?;
-            let front = self.adapter.last_foreground_bundle(device_id);
-            if front.is_none() || app.as_ref().is_some_and(|app| front.as_ref() != Some(app)) {
+            if self.adapter.last_foreground_bundle(device_id).as_deref() != Some(app) {
                 return Err(after_first_piece(refusal("foreground_changed")));
             }
-            let shown = find_typed_text(&seen, typed);
-            if shown != TypedText::Missing {
-                *app = front;
+            if let Some(shown) = find_typed_text(&seen, typed, field) {
                 return Ok(shown);
             }
         }

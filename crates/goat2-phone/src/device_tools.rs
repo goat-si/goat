@@ -114,4 +114,10 @@ pub trait PhoneDeviceTools: Send + Sync {
         call: PhoneToolCall,
         request: PhoneToolRequest,
     ) -> Result<Value, PhoneToolError>;
+
+    /// Every app on the phone that registers `scheme` for links. None when nobody can tell, or when an
+    /// app may be missing from the list. It sends no input and shows nothing of the screen.
+    async fn scheme_apps(&self, _device_id: &str, _scheme: &str) -> Option<Vec<String>> {
+        None
+    }
 }

@@ -466,7 +466,7 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
             "The URL is malformed or contains disallowed characters; nothing was sent. Provide a valid https:// or http:// URL, or a link of a GOAT app such as goat2://pair?pen=...",
         ),
         "url_handler_blocked" => Some(
-            "The URL handler resolves to a protected app or could not be verified; nothing was sent. For a GOAT app link, install the GOAT build that registers its scheme. Otherwise ask the person to open it on the phone.",
+            "The URL handler resolves to a protected app or could not be verified; nothing was sent. For a GOAT app link, install the GOAT build that registers its scheme, and remove any other app that does. Otherwise ask the person to open it on the phone.",
         ),
         "clipboard_scope_denied" => Some(
             "Phone clipboard access is not granted for this action; nothing was sent. Use phone.type() or request explicit clipboard capability scope.",

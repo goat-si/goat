@@ -118,7 +118,7 @@ pub use ios_diagnostics::{
     is_ddi_not_mounted_code, is_developer_mode_disabled_code, is_developer_mode_disabled_error,
     is_developer_mode_disabled_text, parse_developer_mode_value,
 };
-pub use keyed_text::{TypedText, find_typed_text, keyed_pieces};
+pub use keyed_text::{TypedField, find_typed_text, keyed_pieces};
 pub use pin::{
     ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,
     RELEASE_DOWNLOAD_BASE_URL, RELEASE_TAG, RELEASES_REPO, SIDECAR_VERSION, WINDOWS_ARM64,

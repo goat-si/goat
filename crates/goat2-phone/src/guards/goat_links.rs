@@ -1,7 +1,12 @@
 //! GOAT's own app links in `phone.openUrl` (owner decision, #7409).
 //!
 //! A custom scheme belongs to nobody: any app can register it. So the list is short and fixed, a link
-//! has a strict shape, and it is sent only when a GOAT app that registers its scheme takes it.
+//! has a strict shape, and it is sent only when no app but a GOAT app can take it.
+
+use serde_json::{Value, json};
+
+use super::ValidatedOpenUrl;
+use crate::protocol::CommandReceipt;
 
 /// Every scheme the GOAT apps register, with the bundle or package IDs that register it
 /// (`apps/mobile-ios/Configs/*.xcconfig`, `apps/mobile-android/app/build.gradle.kts`; a test compares
@@ -56,17 +61,30 @@ fn has_only_url_characters(text: &str) -> bool {
     })
 }
 
-/// Takes a link out of every text in `detail`. A pairing link lets a phone in, and drivers repeat the
-/// address in answers and errors.
-pub(crate) fn redact_link(detail: &mut serde_json::Value, url: &str) {
-    use serde_json::Value;
-    match detail {
-        Value::String(text) if text.contains(url) => *text = text.replace(url, "[app link]"),
-        Value::Array(items) => items.iter_mut().for_each(|item| redact_link(item, url)),
-        Value::Object(fields) => fields
-            .values_mut()
-            .for_each(|field| redact_link(field, url)),
-        _ => {}
+/// The receipt of a sent GOAT link without a word of the driver's own. A pairing link lets a phone in,
+/// and drivers repeat the address, or a part of it, in answers and errors. Only codes stay.
+pub(crate) fn goat_link_receipt(
+    method: &str,
+    link: &ValidatedOpenUrl,
+    receipt: CommandReceipt,
+) -> CommandReceipt {
+    let code_only = |code: &str| {
+        let plain = (1..=48).contains(&code.len())
+            && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        (plain && !link.normalized.contains(code)).then(|| code.to_owned())
+    };
+    let mut detail = json!({ "method": method, "scheme": link.scheme });
+    let given = receipt.detail.get("code").and_then(Value::as_str);
+    if let Some(code) = given.and_then(code_only) {
+        detail["code"] = code.into();
+    }
+    let error_code = receipt
+        .error_code
+        .map(|code| code_only(&code).unwrap_or_else(|| "phone_refused".to_owned()));
+    CommandReceipt {
+        detail,
+        error_code,
+        ..receipt
     }
 }
 

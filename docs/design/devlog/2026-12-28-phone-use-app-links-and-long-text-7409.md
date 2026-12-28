@@ -22,18 +22,22 @@ Long text:
 ## Decisions
 1. **GOAT links are allowed (owner, #7409).** The list is fixed: the five schemes of L4. A test reads the iOS configs and the Gradle file and fails when they differ from the list.
 2. **Shape.** `scheme://name`, where the name is a plain word without port or user, then URL characters only, at most 2048 bytes. Everything else is `invalid_url`.
-3. **Handler.** A GOAT link goes to a GOAT app that registers its scheme, or nowhere. If the driver can name the handler, that answer decides. If it answers `method_not_found`, a GOAT app that registers the scheme has to be in the phone's app list. Any other answer is `url_handler_blocked`. A `targetBundleId` outside those apps is refused too. All installed candidates pass the protected-app and policy checks.
+3. **Handler.** A GOAT link goes to a GOAT app that registers its scheme, or nowhere. If the driver can name the handler, that answer decides. If it answers `method_not_found`, the host lists every app that registers the scheme (`PhoneDeviceTools::scheme_apps`): on a simulator from the `Info.plist` of each installed app, on Android over adb with `cmd package query-activities`. One other app in that list, an empty list or an app that cannot be read means `url_handler_blocked`. So do a physical iPhone, where nobody can tell, and a `targetBundleId` outside the GOAT apps. All candidates pass the protected-app and policy checks.
 4. **All older checks stay**: lease, taint, curtain, live unlocked and clear screen, foreground binding, cell time. Web links keep needing a driver that names the handler.
-5. **The link stays out of receipts.** A pairing link lets a phone in, so it is replaced by `[app link]` in what the sidecar returns.
-6. **Long text is typed in pieces**, on an iOS Simulator and for printable ASCII above 30 characters only. The driver fills the first 24 characters, which replaces the old text. Each further piece is typed behind it, after a look that shows all text so far in a text field of the same app. The keys are bound to that app. 24 is below the shortest failure and was measured to work.
-7. **No claim without a look.** A last look has to show the whole text. A value that the tree cuts off after 200 characters or more is reported as `delivered` with `screenVerified: false`. Any other difference stops with `text_not_confirmed` and no more is sent.
+5. **The link stays out of receipts.** A pairing link lets a phone in, and a driver may repeat it whole or in part. The receipt of a GOAT link is written anew: method, scheme and plain codes. No text of the driver is kept.
+6. **Long text is typed in pieces**, on an iOS Simulator and for printable ASCII above 30 characters only. The driver fills the first 24 characters, which replaces the old text. 24 is below the shortest failure and was measured to work.
+7. **No piece without a look.** Before each further piece, and at the end, one text field has to show exactly the text so far. The app is fixed before the fill, and the field by the first look after it (kind and place from side to side). Two fields with the text, another field, another app or a reported focus elsewhere stop the call with `text_not_confirmed` or `foreground_changed`. White space that does not show at the end is reported as `delivered` with `screenVerified: false`. A piece without an answer taints the session.
 8. **Time.** The call needs 2 s and 1 s per further piece, or it is refused before the first key.
 
 ## Known limits
-- A custom scheme belongs to nobody. If another app on the phone registers `goat2` too, the system decides who gets the link, and the pinned driver cannot tell. The app list only proves that a GOAT app is there.
+- The list of apps is read just before the link is sent. An app installed in between is not seen.
+- The driver reports no focus today. If the focus moves to another field of the same app while the first one still shows the text, one piece of up to 24 characters goes there before the next look stops the call.
 - iOS may ask "Open in ...?" first. The driver cannot read that dialog in every case (`system_layer_unread`, see the Build 31 entry).
 - Android phones paired through the companion app refuse a GOAT link: `BridgeRpcDispatcher.resolveUrl` takes web addresses only.
 - Autocorrection can change prose while it is typed. The call then stops with `text_not_confirmed`.
+
+## Code review
+Round 1 (independent, `gpt-6.1-terra`, xhigh, by reading, commit `a5022a76f7`): 3 P1, 3 P2, all fixed. P1: an installed GOAT app did not prove that it gets the link (now every app with the scheme counts), the field and the app were taken from the first look alone (now fixed as in decision 7), and only the exact address was taken out of receipts (now decision 5). P2: a long beginning passed for the text, the scheme table mixes iOS and Android (now the phone itself says who registers a scheme, the table only says who may), and white space at the end was ignored without a word.
 
 ## iPad in a small window (#7409, part 2)
 Not changed. `surface_metadata_invalid` is the host's answer to a frame that the driver does not attest or marks unreadable, and it keeps failing closed. The host computes no window positions for iOS: the driver moves elements to the screen (`locateWindow` in its Simulator bridge). So neither the refusals nor the tab bar that was reported 128 points too low could be shown to be a fault of `crates/goat2-phone`.
