@@ -311,9 +311,10 @@ where
         if cancel.is_cancelled() {
             return Err(LinkError::Failed(CANCELED.into()));
         }
+        let standby = from.standby.dial(&encode_b64url(&peer.noise_pub));
         let racer = Racer {
             roles: from.standby.roles(),
-            standby: Some(from.standby.dial(&encode_b64url(&peer.noise_pub))),
+            standby: Some(Arc::clone(&standby)),
             ..Racer::default()
         };
         let dialed = tokio::select! {
@@ -339,7 +340,10 @@ where
                 s.close(close_code::NORMAL).await;
                 return Err(LinkError::Failed(CANCELED.into()));
             }
-            Some(Ok(s)) => return Ok(s),
+            Some(Ok(s)) => {
+                standby.reached();
+                return Ok(s);
+            }
             Some(Err(e)) => {
                 conn.close(close_code::NORMAL).await;
                 let e = start_link_error(e);

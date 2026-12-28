@@ -117,3 +117,56 @@ async fn standby_uplinks_open_only_in_a_lasting_outage_and_close_1000_once_a_pri
     d.stop().await;
     assert_eq!(links.running_tasks(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_under_way_ends_with_the_standby_uplink_it_renews() {
+    let signer = Signer::new();
+    let key = signer.key_flag();
+    let flags = ["--require-entitlement", "--entitlement-key", key.as_str()];
+    let relays = [PenRelay::spawn(&flags), PenRelay::spawn(&flags)];
+    let p = Front::start(&relays[0].url()).await;
+    let s = Front::start(&relays[1].url()).await;
+    p.down();
+    let home = scratch(&[p.url.clone(), s.url.clone()]);
+    set_relay_role(&home.home, &s.url, RelayRole::Standby).unwrap();
+    let clock = ManualClock::new();
+    let node = home.identity().node_id();
+    let token = Arc::new(TestToken(signer.token(&node, 1200).into()));
+    let mut o = link_options(Some(Arc::clone(&clock) as SharedClock));
+    o.net.jitter = fixed_jitter(0);
+    o.entitlement = Some(Arc::clone(&token) as _);
+    let l = lane(o);
+    let links = Arc::clone(l.links());
+    let logs = Logs::default();
+    let d = start(options(&home, false, &logs), &[&l]).await;
+    // the wake and standby timers
+    sleepers(&clock, 2).await;
+    clock.advance(30 * SEC);
+    until("the standby is up", || state_of(&d.core, &s.url) == "up").await;
+    p.back();
+    until("the primary is up", || state_of(&d.core, &p.url) == "up").await;
+    sleepers(&clock, 2).await;
+    clock.advance(45 * SEC);
+
+    // 15 s before the close comes a token with an earlier end, which a relay takes on a new socket only: the primary's
+    // uplink is renewed, the standby's new socket hears nothing
+    s.stall();
+    *token.0.lock().unwrap() = signer.token(&node, 600);
+    links.renew_uplinks();
+    // the primary's renewal is taken, then the gap before the next one waits on the clock
+    until("the primary's uplink was renewed", || {
+        logs.has("uplink renewed with")
+    })
+    .await;
+    sleepers(&clock, 3).await;
+    clock.advance(3 * SEC);
+    until("the standby's renewal is under way", || s.dials() == 2).await;
+    sleepers(&clock, 3).await;
+    clock.advance(12 * SEC);
+    until("only the primary's uplink still runs", || {
+        links.running_tasks() == 1
+    })
+    .await;
+    assert_eq!(state_of(&d.core, &s.url), "standby");
+    d.stop().await;
+}

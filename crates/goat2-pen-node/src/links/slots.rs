@@ -398,6 +398,21 @@ impl Links {
         }
     }
 
+    /// Closes the current slots `which` selects, with the renewals under way for them: a renewal has a socket and a
+    /// cancel of its own and would come up after its slot is gone.
+    pub(super) fn retire_locked(&self, st: &mut State, which: impl Fn(&Slot) -> bool) {
+        for s in st.slots.extract_if(.., |s| which(s)) {
+            s.retired.store(true, Ordering::SeqCst);
+            s.cancel.cancel();
+        }
+        for s in st.renewing.extract_if(.., |s| which(s)) {
+            s.retired.store(true, Ordering::SeqCst);
+            s.cancel.cancel();
+            s.mark_dropped();
+            st.abandoned.insert(s.url.clone(), Instant::now());
+        }
+    }
+
     /// `cancelRenewalsLocked`.
     pub(super) fn cancel_renewals_locked(&self, st: &mut State) {
         for s in st.renewing.drain(..) {

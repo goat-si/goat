@@ -6,7 +6,6 @@
 //! that was up between two looks still restarts the wait. Time asleep does not count: the links' clock stands still.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::Links;
@@ -162,14 +161,7 @@ impl Links {
             }
             Some(Turn::Close) => {
                 core.log("a primary relay uplink holds again; closing the standby relays");
-                let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut st.slots)
-                    .into_iter()
-                    .partition(|s| s.standby);
-                st.slots = kept;
-                for s in gone {
-                    s.retired.store(true, Ordering::SeqCst);
-                    s.cancel.cancel();
-                }
+                self.retire_locked(&mut st, |s| s.standby);
             }
         }
         self.reopen_locked(core, &mut st);

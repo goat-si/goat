@@ -228,8 +228,8 @@ async fn a_member_that_comes_in_ends_its_standby_wait() {
         .as_secs()
         + 3000;
     let saved = serde_json::json!({"peers": [
-        {"peer": key, "waitSecs": 3600, "nextAllowedUnixSecs": soon},
-        {"peer": "another", "waitSecs": 3600, "nextAllowedUnixSecs": soon},
+        {"peer": key, "epoch": 1, "waitSecs": 3600, "nextAllowedUnixSecs": soon},
+        {"peer": "another", "epoch": 2, "waitSecs": 3600, "nextAllowedUnixSecs": soon},
     ]});
     std::fs::write(a.home.path(STANDBY_OFFLINE_FILE), saved.to_string()).unwrap();
 

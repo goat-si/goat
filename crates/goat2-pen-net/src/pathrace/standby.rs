@@ -82,7 +82,7 @@ impl PrimaryWatch {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .offline;
-        if backoff.is_none_or(|b| b.allows(offline)) {
+        if backoff.is_none_or(|b| b.start(offline)) {
             StandbyTurn::Dial
         } else {
             StandbyTurn::CoolingDown

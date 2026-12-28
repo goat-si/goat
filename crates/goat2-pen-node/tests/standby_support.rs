@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 pub struct Front {
     pub url: String,
     up: Arc<AtomicBool>,
+    stalled: Arc<AtomicBool>,
     dropped: Arc<Notify>,
     dials: Arc<AtomicUsize>,
     closes: Arc<Mutex<Vec<u16>>>,
@@ -31,12 +32,13 @@ impl Front {
         let me = Self {
             url: format!("http://{}", l.local_addr().unwrap()),
             up: Arc::new(AtomicBool::new(true)),
+            stalled: Arc::default(),
             dropped: Arc::default(),
             dials: Arc::default(),
             closes: Arc::default(),
         };
         let relay = relay.trim_start_matches("http://").to_owned();
-        let (up, dropped) = (me.up.clone(), me.dropped.clone());
+        let (up, stalled, dropped) = (me.up.clone(), me.stalled.clone(), me.dropped.clone());
         let (dials, closes) = (me.dials.clone(), me.closes.clone());
         tokio::spawn(async move {
             while let Ok((client, _)) = l.accept().await {
@@ -45,7 +47,12 @@ impl Front {
                 }
                 dials.fetch_add(1, Ordering::SeqCst);
                 let (relay, dropped, closes) = (relay.clone(), dropped.clone(), closes.clone());
+                let stall = stalled.load(Ordering::SeqCst);
                 tokio::spawn(async move {
+                    if stall {
+                        let _held = client;
+                        return dropped.notified().await;
+                    }
                     let server = TcpStream::connect(&relay).await.unwrap();
                     let (mut cr, mut cw) = client.into_split();
                     let (mut sr, mut sw) = server.into_split();
@@ -84,6 +91,11 @@ impl Front {
     pub fn down(&self) {
         self.up.store(false, Ordering::SeqCst);
         self.dropped.notify_waiters();
+    }
+
+    /// New connections open and hear nothing.
+    pub fn stall(&self) {
+        self.stalled.store(true, Ordering::SeqCst);
     }
 
     pub fn back(&self) {

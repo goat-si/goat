@@ -500,7 +500,8 @@ pub struct Racer {
     pub trace: Option<Trace>,
     /// Which relays are standby.
     pub roles: Arc<RelayRoles>,
-    /// This dial's handle into the peer's standby backoff.
+    /// This dial's handle into the peer's standby backoff. The caller tells it when the peer's handshake finished: a pong
+    /// is the relay's word only.
     pub standby: Option<Arc<StandbyDial>>,
 }
 
@@ -735,9 +736,6 @@ impl Racer {
             {
                 tracer.emit("winner", &r.url);
                 decided.cancel();
-                if let Some(s) = &self.standby {
-                    s.reached();
-                }
                 c.start_watchdog(PING_INTERVAL);
                 guard.0 = None;
                 let left = relays.len() - i - 1;

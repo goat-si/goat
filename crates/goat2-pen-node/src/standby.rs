@@ -6,6 +6,7 @@
 //! nor an invite changes its shape for a role.
 
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use goat2_pen_net::pathrace::standby_backoff::{
     STANDBY_MAX_PEERS, StandbyBackoff, StandbyDial, StandbyEntry, StandbyStore, WallClock,
@@ -20,6 +21,8 @@ pub const RELAY_ROLES_FILE: &str = "relay-roles.json";
 /// The peers that were offline on a standby relay.
 pub const STANDBY_OFFLINE_FILE: &str = "standby-offline.json";
 const STANDBY_OFFLINE_LOCK: &str = "standby-offline.lock";
+const LOCK_TRIES: u32 = 40;
+const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// The roles `relay-roles.json` sets (none without the file).
 fn own_roles(home: &Home) -> Result<RelayRoles, String> {
@@ -74,9 +77,10 @@ impl OfflineFile {
         let v = self.0.read_json(STANDBY_OFFLINE_FILE).ok()??;
         let f = Fields::of(&v, &["peers"]).ok()?;
         f.list("peers", |p| {
-            let f = Fields::of(p, &["peer", "waitSecs", "nextAllowedUnixSecs"])?;
+            let f = Fields::of(p, &["peer", "epoch", "waitSecs", "nextAllowedUnixSecs"])?;
             Ok(StandbyEntry {
                 peer: f.string("peer")?,
+                epoch: f.u64("epoch")?,
                 wait_secs: f.u64("waitSecs")?,
                 next_allowed_unix_secs: f.u64("nextAllowedUnixSecs")?,
             })
@@ -93,15 +97,18 @@ impl StandbyStore for OfflineFile {
     }
 
     fn update(&self, change: &mut dyn FnMut(Vec<StandbyEntry>) -> Vec<StandbyEntry>) -> bool {
-        // Another writer holds the lock for one small write. Without it the change still lands whole (the file is
-        // replaced), and at worst one of two changes made at the same moment is lost.
-        let _lock = (0..20).find_map(|_| {
-            let g = goat2_pen_store::lock::try_lock(&self.0.path(STANDBY_OFFLINE_LOCK)).ok();
-            if g.is_none() {
-                std::thread::yield_now();
+        // Another writer holds the lock for one small write. The wait is bounded: a stopped process that holds it must
+        // not stop this one, which then keeps the change and tries again with its next one.
+        let path = self.0.path(STANDBY_OFFLINE_LOCK);
+        let lock = (0..LOCK_TRIES).find_map(|i| {
+            if i > 0 {
+                std::thread::sleep(LOCK_RETRY);
             }
-            g
+            goat2_pen_store::lock::try_lock(&path).ok()
         });
+        let Some(_lock) = lock else {
+            return false;
+        };
         let next = change(self.load());
         if next.is_empty() {
             return self.0.remove(STANDBY_OFFLINE_FILE).is_ok();
@@ -111,6 +118,7 @@ impl StandbyStore for OfflineFile {
             .map(|e| {
                 Value::Object(vec![
                     ("peer".into(), Value::str(&e.peer)),
+                    ("epoch".into(), Value::int(e.epoch)),
                     ("waitSecs".into(), Value::int(e.wait_secs)),
                     (
                         "nextAllowedUnixSecs".into(),
@@ -182,5 +190,42 @@ impl StandbyPolicy {
     /// The backoff of the peers that were offline on a standby relay.
     pub fn backoff(&self) -> &StandbyBackoff {
         &self.backoff
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writers_of_one_home_lose_no_change_and_a_held_lock_fails_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pen");
+        let home = Home::open_dir_with(ChannelTag::Release, &path, Some(dir.path())).unwrap();
+        let entry = |peer: String| StandbyEntry {
+            peer,
+            epoch: 1,
+            wait_secs: 60,
+            next_allowed_unix_secs: 1,
+        };
+        std::thread::scope(|s| {
+            for w in 0..4 {
+                let file = OfflineFile(home.clone());
+                s.spawn(move || {
+                    for i in 0..10 {
+                        let mut add = |mut e: Vec<StandbyEntry>| {
+                            e.push(entry(format!("{w}-{i}")));
+                            e
+                        };
+                        while !file.update(&mut add) {}
+                    }
+                });
+            }
+        });
+        let file = OfflineFile(home.clone());
+        assert_eq!(file.load().len(), 40);
+        let _held = goat2_pen_store::lock::try_lock(&home.path(STANDBY_OFFLINE_LOCK)).unwrap();
+        assert!(!file.update(&mut |_| Vec::new()));
+        assert_eq!(file.load().len(), 40);
     }
 }

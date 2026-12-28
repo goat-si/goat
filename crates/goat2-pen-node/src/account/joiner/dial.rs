@@ -244,9 +244,10 @@ impl NetAccountDialer {
             if cancel.is_cancelled() {
                 return Err(last.unwrap_or_else(|| SessionError::other("context canceled")));
             }
+            let standby = self.standby.dial(&encode_b64url(&target.noise_pub));
             let racer = Racer {
                 roles: self.standby.roles(),
-                standby: Some(self.standby.dial(&encode_b64url(&target.noise_pub))),
+                standby: Some(Arc::clone(&standby)),
                 ..Racer::default()
             };
             let (conn, used) = match racer.dial(&self.env, &left, &target.node_id, &opts).await {
@@ -254,7 +255,10 @@ impl NetAccountDialer {
                 Err(e) => return Err(last.unwrap_or_else(|| e.into())),
             };
             match initiate(dc, id, conn.clone(), KIND_ACCOUNT, target, payload.clone()).await {
-                Ok(sec) => return Ok(Arc::new(sec)),
+                Ok(sec) => {
+                    standby.reached();
+                    return Ok(Arc::new(sec));
+                }
                 Err(e) => {
                     conn.close(close_code::NORMAL).await;
                     let err = start_err(&e);

@@ -11,7 +11,6 @@
 //! `forgetLearnedRelays`, `setFallback`, `relayFallbackAfter`, `relayRecoveryLoop`).
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_pen_net::direct::DIRECT_LABEL;
@@ -184,14 +183,7 @@ impl Links {
                 }
             }
         } else {
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut st.slots)
-                .into_iter()
-                .partition(|s| s.source() == SOURCE_FALLBACK && !s.standby);
-            st.slots = kept;
-            for s in gone {
-                s.retired.store(true, Ordering::SeqCst);
-                s.cancel.cancel();
-            }
+            self.retire_locked(&mut st, |s| s.source() == SOURCE_FALLBACK && !s.standby);
         }
         self.reopen_locked(core, &mut st);
     }

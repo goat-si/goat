@@ -103,7 +103,9 @@ pub(super) fn run(verb: &str, args: &[String], io: &mut Io<'_>) -> i32 {
         Err(e) => return io.fail(e),
         Ok(Dialed::Rust(mut conn)) => {
             let r = edit(&home, &change, &cfg);
-            if let Ok((list, false)) = &r {
+            // An add is sent even when nothing changes here: an earlier one may have recorded its role and not reached the
+            // node, for which a list and roles it already has change nothing.
+            if let Ok((list, already)) = &r {
                 let saved = home
                     .lock()
                     .map_err(|e| e.to_string())
@@ -130,7 +132,9 @@ pub(super) fn run(verb: &str, args: &[String], io: &mut Io<'_>) -> i32 {
                     }
                     Err(e) => return io.fail(e),
                 }
-                let _ = writeln!(io.out, "the running node now uses:");
+                if !already {
+                    let _ = writeln!(io.out, "the running node now uses:");
+                }
             }
             r
         }
