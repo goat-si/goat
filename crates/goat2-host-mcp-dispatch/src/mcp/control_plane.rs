@@ -175,23 +175,32 @@ async fn snapshots(host: &Host, targets: Vec<Option<&MachineRef>>) -> Snapshots 
     join_all(reads).await.into_iter().collect()
 }
 
-/// What an agent may see of a setting: None when the value belongs to the person. A cleanup patch is compared with the
-/// same fields only.
+/// What an agent may see of a setting: None when the value belongs to the person. The two cleanup settings are changed
+/// field by field, so theirs holds only the fields the patch names.
 fn shown_value(settings: &HostSettings, key: &str, patch: Option<&Value>) -> Option<Value> {
     if !rules::is_agent_writable(key) {
         return None;
     }
     let value = rules::agent_setting_value(settings, key).unwrap_or(Value::Null);
-    match (key, &value, patch.and_then(Value::as_object)) {
-        ("storageCleanup", Value::Object(now), Some(patch)) => {
-            let fields = patch.keys().map(|field| {
-                let now = now.get(field).cloned().unwrap_or(Value::Null);
-                (field.clone(), now)
-            });
-            Some(Value::Object(fields.collect()))
+    Some(match (key, patch) {
+        ("storageCleanup", Some(patch)) => named_fields(&value, patch),
+        ("worktreeCleanup", Some(patch))
+            if patch["rules"].is_object() && value["rules"].is_object() =>
+        {
+            json!({ "mode": value["mode"], "rules": named_fields(&value["rules"], &patch["rules"]) })
         }
-        _ => Some(value),
-    }
+        _ => value,
+    })
+}
+
+/// The fields of now that patch names. One that now leaves out is null.
+fn named_fields(now: &Value, patch: &Value) -> Value {
+    let names = patch.as_object().into_iter().flat_map(Map::keys);
+    Value::Object(
+        names
+            .map(|name| (name.clone(), now[name].clone()))
+            .collect(),
+    )
 }
 
 async fn review(host: &Host, resolved: &Resolved) -> ControlPlanReview {

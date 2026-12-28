@@ -530,10 +530,7 @@ pub fn open(
     Ok(SurfaceResult::needs_human(
         Handoff {
             handoff_id: request_id.to_string(),
-            approval: Some(HandoffApproval::message(
-                request_id.as_str(),
-                approval_digest,
-            )),
+            approval: HandoffApproval::message(request_id.as_str(), approval_digest),
             kind: "approval".into(),
             title: "A person must approve this message before delivery.".into(),
             state: "pending".into(),

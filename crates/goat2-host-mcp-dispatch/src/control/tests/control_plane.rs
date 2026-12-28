@@ -228,7 +228,7 @@ async fn every_routine_setting_can_be_taken_back() {
             "textGenerationModelSelection",
             json!({"instanceId": "codex", "model": "gpt-6-luna"}),
         ),
-        ("sourceControlWritingStyle", json!("conventional")),
+        ("sourceControlWritingStyle", json!("conventional_commits")),
         ("sourceControlCustomInstructions", json!("Short.")),
         ("disabledGlobalSkills", json!(["goat:a"])),
         ("agentToolListing", json!("full")),
@@ -238,14 +238,17 @@ async fn every_routine_setting_can_be_taken_back() {
         ("automaticGitFetchInterval", json!(60000)),
     ];
     let before = host.settings_store().get();
-    let styles = serde_json::to_value(&before.source_control_writing_style).unwrap();
     let steps: Vec<Value> = (changes.iter())
-        .filter(|(key, value)| *key != "sourceControlWritingStyle" || *value != styles)
         .map(|(key, value)| set(key, key, value.clone()))
         .collect();
     let out = ok_val(run(&host, &caller, run_args(&steps, "all")).await);
     assert_eq!(out["state"], "applied", "{out}");
     assert_ne!(host.settings_store().get(), before);
+    let again = ok_val(run(&host, &caller, run_args(&steps, "again")).await);
+    let states = again["steps"].as_array().unwrap().iter();
+    for step in states.filter(|step| step["control"] == "worktreeCleanup") {
+        assert_eq!(step["state"], "unchanged", "{again}");
+    }
     let undo = call(
         &host,
         &caller,

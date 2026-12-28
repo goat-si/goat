@@ -103,11 +103,12 @@ pub enum HandoffApproval {
 }
 
 impl HandoffApproval {
-    pub fn message(request_id: impl Into<String>, approval_digest: String) -> Box<Self> {
-        Box::new(Self::Message {
+    /// The approval field of a handoff for a message.
+    pub fn message(request_id: impl Into<String>, approval_digest: String) -> Option<Box<Self>> {
+        Some(Box::new(Self::Message {
             request_id: request_id.into(),
             approval_digest,
-        })
+        }))
     }
 }
 
@@ -371,7 +372,7 @@ mod tests {
         assert_eq!(decoded, nh);
         let approval = Handoff {
             handoff_id: "escalation-id".into(),
-            approval: Some(HandoffApproval::message("escalation-id", "digest".into())),
+            approval: HandoffApproval::message("escalation-id", "digest".into()),
             kind: "approval".into(),
             title: "Approve message".into(),
             state: "pending".into(),
