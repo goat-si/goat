@@ -72,6 +72,55 @@ describe("threadComposerBanners pure derivations", () => {
     expect(deriveComposerTasksPresentation(doneLines, {}, true)?.progress.completedSteps).toBe(1);
   });
 
+  it("persists settled unfinished todo_lists across turns for all providers until completed, switched, or superseded", () => {
+    const unfinishedTodo: TurnItem = item("t-multi", "r1", "todo-1", T, {
+      type: "todo_list",
+      planId: "p-1",
+      steps: [
+        { id: "1", text: "Step A", status: "completed" },
+        { id: "2", text: "Step B", status: "pending" },
+      ],
+    });
+    const providers = [
+      { instanceId: "codex", driver: "codex" },
+      { instanceId: "antigravity", driver: "antigravity" },
+      { instanceId: "aside", driver: "aside" },
+      { instanceId: "acp:goose", driver: { acpRegistry: { agentId: "goose" } } },
+    ] as const;
+
+    for (const provider of providers) {
+      const driverKey = typeof provider.driver === "string" ? provider.driver : provider.driver.acpRegistry.agentId;
+      const lines: LogLine[] = [
+        {
+          type: "run.started",
+          seq: 1,
+          at: T,
+          runId: "r1",
+          inputIds: [],
+          generation: 1,
+          engineRef: { driver: driverKey, id: `sess-${driverKey}` },
+        } as unknown as LogLine,
+        { type: "item.completed", seq: 2, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
+        { type: "run.finished", seq: 3, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
+      ];
+
+      expect(
+        deriveComposerTasksPresentation(lines, {}, false, {
+          providerDriver: provider.driver,
+          currentProviderInstanceId: provider.instanceId,
+          currentProviderThreadId: `sess-${driverKey}`,
+          providers,
+        }),
+      ).toEqual({
+        progress: { step: "Step B", completedSteps: 1, totalSteps: 2, live: false },
+        steps: [
+          { step: "Step A", status: "completed" },
+          { step: "Step B", status: "pending" },
+        ],
+      });
+    }
+  });
+
   it("derives pending background work only when parent is idle and unfenced, and builds stop_agents targets", () => {
     const cards: Record<string, ThreadCard> = {
       parent: makeCard("parent"),

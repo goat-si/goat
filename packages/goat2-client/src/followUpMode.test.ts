@@ -43,4 +43,39 @@ describe("followUpModeOf", () => {
       followUpModeOf({ followUpMode: "collect" }, { running: false, followUpBehavior: "steer" }),
     ).toBe("collect");
   });
+
+  it("falls back to followup while running when canPromoteToSteer is false on the card or options", () => {
+    expect(
+      followUpModeOf(
+        { followUpMode: "steer", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "steer" },
+      ),
+    ).toBe("followup");
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "queue", alternateModifier: true },
+      ),
+    ).toBe("followup");
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup", canPromoteToSteer: true },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: false } as never,
+      ),
+    ).toBe("followup");
+    // Collect mode is always preserved even when steering is unavailable.
+    expect(
+      followUpModeOf(
+        { followUpMode: "collect", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "steer" },
+      ),
+    ).toBe("collect");
+    // Idle threads keep their durable followUpMode rule.
+    expect(
+      followUpModeOf(
+        { followUpMode: "steer", canPromoteToSteer: false },
+        { running: false, followUpBehavior: "steer" },
+      ),
+    ).toBe("steer");
+  });
 });

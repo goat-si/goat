@@ -24,7 +24,7 @@ export function runStopBannerItem(input: Goat2RunStopBannerInput): ComposerBanne
   if (
     input.stop.state === "unresponsive" &&
     !input.stop.cloud &&
-    !input.stop.forceStopSupported &&
+    (!input.stop.forceStopSupported || !input.canForceStop) &&
     !isOpenCode
   ) {
     return {

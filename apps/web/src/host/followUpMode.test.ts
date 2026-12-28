@@ -53,5 +53,19 @@ describe("followUpSendButtonLabels", () => {
       ariaLabel: "Send (steers the running turn)",
       title: "Click to steer, Ctrl-click to queue",
     });
+
+    // When canPromoteToSteer is false, show queue-only label with no misleading steer hint.
+    expect(
+      followUpSendButtonLabels({
+        editing: false,
+        running: true,
+        card: { followUpMode: "steer", canPromoteToSteer: false } as never,
+        followUpBehavior: "steer",
+        macPlatform: true,
+        locale: "en",
+      }),
+    ).toEqual({
+      ariaLabel: "Send (queues behind the running turn)",
+    });
   });
 });
