@@ -222,6 +222,38 @@ class IdleHomeReturnTest {
     }
 
     @Test
+    fun aPersonWhoTakesThePhoneDuringASwipeIsNotSentHome() = runTest {
+        val drag = arrayOf<Pair<String, Any>>("x1" to 5, "y1" to 900, "x2" to 5, "y2" to 500, "durationMs" to 300)
+        fun Rig.finger(atMs: Long) = control.use.personTouched(atMs)
+        val overlap = rig()
+        overlap.device.onTouch = {
+            overlap.finger(testScheduler.currentTime)
+            overlap.finger(testScheduler.currentTime)
+        }
+        assertTrue(overlap.call("swipe", *drag).getBoolean("ok"))
+        val ended = rig()
+        ended.device.onSwipe = { _, _ ->
+            ended.finger(testScheduler.currentTime)
+            false
+        }
+        assertEquals("Android ends the gesture for a real finger", "gesture_failed", ended.call("swipe", *drag).code)
+        val late = rig()
+        late.device.onTouch = { late.finger(testScheduler.currentTime) }
+        val at = testScheduler.currentTime
+        late.call("swipe", *drag)
+        pass(100)
+        late.finger(at)
+        val alone = rig()
+        alone.device.onTouch = { alone.finger(testScheduler.currentTime) }
+        alone.call("swipe", *drag)
+        pass(2 * IDLE)
+        for ((name, rig) in mapOf("overlap" to overlap, "ended" to ended, "told late" to late)) {
+            assertFalse(name, "press home" in rig.device.log)
+        }
+        assertTrue("one finger is the one of the host", "press home" in alone.device.log)
+    }
+
+    @Test
     fun aTouchDuringAnOperationThatTouchesNothingIsOneOfThePerson() = runTest {
         val rig = rig()
         rig.touch()

@@ -6,7 +6,11 @@ import ai.trygoat.bridge.code
 import ai.trygoat.bridge.result
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.ErrorCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -90,6 +94,22 @@ class BoundedPassTest {
         assertEquals("deadline_exceeded", answer.code)
         letGo()
         assertFalse("the field that came back takes nothing", typed.await(500, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun aFieldThatComesBackAfterTheConnectionEndedTakesNoText() = runBlocking {
+        // The clock of this pass stands still, so only the end of the connection can stop it.
+        val rig = Rig(passes = BoundedPass())
+        val typed = CountDownLatch(1)
+        rig.device.focused = FakeNode(isEditable = true, isFocused = true)
+        rig.device.onBeforeCommit = { hang() }
+        rig.device.onTyped = { typed.countDown() }
+        val call = launch(Dispatchers.IO) { rig.call("type", "text" to "hello") }
+        assertTrue(withContext(Dispatchers.IO) { started.await(PATIENCE_MS, TimeUnit.MILLISECONDS) })
+        call.cancelAndJoin()
+        letGo()
+        assertFalse(typed.await(500, TimeUnit.MILLISECONDS))
+        assertNull(rig.control.use.msUntilIdle())
     }
 
     @Test

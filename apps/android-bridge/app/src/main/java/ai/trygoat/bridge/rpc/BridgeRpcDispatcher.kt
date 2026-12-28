@@ -307,7 +307,7 @@ class BridgeRpcDispatcher(
         }
         presence()?.showTouch(x, y)
         val fence = control.touchFence(generation)
-        if (!control.use.gesture { port.tap(x, y, fence) }) throw unfinished(fence, "tap")
+        if (!control.use.gesture(fence) { port.tap(x, y, fence) }) throw unfinished(fence, "tap")
         return JSONObject().put("pausedCheckPassed", true)
     }
 
@@ -329,7 +329,7 @@ class BridgeRpcDispatcher(
         presence()?.glideTo(x1, y1)
         recheckAfterGlide(port, generation, start, listOf(x1 to y1, x2 to y2), limit)
         val fence = control.touchFence(generation)
-        if (!control.use.gesture { port.swipe(x1, y1, x2, y2, duration, hold, fence) }) throw unfinished(fence, "swipe")
+        if (!control.use.gesture(fence) { port.swipe(x1, y1, x2, y2, duration, hold, fence) }) throw unfinished(fence, "swipe")
         return JSONObject()
     }
 
@@ -372,8 +372,11 @@ class BridgeRpcDispatcher(
             }
         } catch (error: BridgeException) {
             // Only an entry that never began can be tried again. The other one may have left its text.
-            if (error.code != ErrorCode.DEADLINE_EXCEEDED || entry.compareAndSet(Entry.WAITING, Entry.GIVEN_UP)) throw error
+            if (error.code != ErrorCode.DEADLINE_EXCEEDED || entry.getAndSet(Entry.GIVEN_UP) == Entry.WAITING) throw error
             throw BridgeException(ErrorCode.INPUT_FAILED, "The app took too long, so the text may be there. Observe again.")
+        } finally {
+            // Also when the connection ended. An app that answers after that finds nobody who still wants the text.
+            entry.set(Entry.GIVEN_UP)
         }
         return JSONObject().put("submitted", result.submitted).put("method", result.method)
     }

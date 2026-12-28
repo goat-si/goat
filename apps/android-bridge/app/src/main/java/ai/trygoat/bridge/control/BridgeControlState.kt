@@ -165,10 +165,20 @@ class RemoteUse(private val nowMs: () -> Long) {
 
     private var running = 0
     private var isUsed = false
-    private var isGesturing = false
-    private var usedAtMs = -1L
+    private var finger: Finger? = null
     private var endedAtMs = 0L
     private var homeReturn: HomeReturn? = null
+
+    /**
+     * One gesture of the host. Android reports its finger like one of the person, once. A second finger in that time is one of the
+     * person, and so is the only one when Android ended the gesture, which it does when a real finger comes down.
+     */
+    private class Finger(val fromMs: Long) {
+        var untilMs = Long.MAX_VALUE
+        var downs = 0
+        var wasEnded = false
+        val isJoined: Boolean get() = downs > 1 || (wasEnded && downs > 0)
+    }
 
     /** Runs one operation of a host. Refuses it while the phone goes back to its home screen, so no touch lands on the way. */
     suspend fun <T> work(block: suspend () -> T): T {
@@ -187,25 +197,27 @@ class RemoteUse(private val nowMs: () -> Long) {
         }
     }
 
-    /** The host is about to change what the screen shows. Called inside [work]. */
+    /** The host is about to change what the screen shows. Counts only inside [work]: a pass that was left behind changes nothing. */
     @Synchronized
     fun touches() {
-        isUsed = true
-        usedAtMs = nowMs()
+        if (running > 0) isUsed = true
     }
 
-    /** Like [touches], for a finger of the host. Android reports that one like a finger of the person. */
-    suspend fun <T> gesture(block: suspend () -> T): T {
-        synchronized(this) {
+    /** Like [touches], for a finger of the host. [block] says whether the gesture ran to its end. A pause that ends it is no finger. */
+    suspend fun gesture(fence: TouchFence, block: suspend () -> Boolean): Boolean {
+        val mine = synchronized(this) {
             isUsed = true
-            isGesturing = true
+            Finger(nowMs()).also { finger = it }
         }
+        var isDone = false
         try {
-            return block()
+            isDone = block()
+            return isDone
         } finally {
             synchronized(this) {
-                isGesturing = false
-                usedAtMs = nowMs()
+                mine.untilMs = nowMs()
+                mine.wasEnded = !isDone && !fence.isLost
+                if (mine.isJoined) giveToPerson() else isUsed = true
             }
         }
     }
@@ -216,10 +228,14 @@ class RemoteUse(private val nowMs: () -> Long) {
         turn.update { it + 1 }
     }
 
-    /** Android reported a touch at [atMs], which is one of the host while its finger is down. */
+    /** Android reported a finger that came down at [atMs]. See [Finger] for the one of the host. */
     fun personTouched(atMs: Long) {
         synchronized(this) {
-            if (isGesturing || atMs <= usedAtMs) return
+            val host = finger?.takeIf { atMs >= it.fromMs - CLOCK_SLACK_MS && atMs <= it.untilMs }
+            if (host != null) {
+                host.downs++
+                if (!host.isJoined) return
+            }
             giveToPerson()
         }
         turn.update { it + 1 }
@@ -269,6 +285,9 @@ class RemoteUse(private val nowMs: () -> Long) {
 
     companion object {
         const val IDLE_MS = 5 * 60_000L
+
+        /** The time of a touch comes from another clock and is rounded. */
+        private const val CLOCK_SLACK_MS = 5L
     }
 }
 

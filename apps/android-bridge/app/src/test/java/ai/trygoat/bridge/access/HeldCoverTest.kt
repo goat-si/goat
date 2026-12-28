@@ -106,7 +106,7 @@ class HeldCoverTest {
         overlay.setConnected(true)
         val params = pill.layoutParams as WindowManager.LayoutParams
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0)
-        fun work() = runBlocking { control.use.work { control.use.touches() } }
+        fun work() = runBlocking { control.use.work { control.use.gesture(control.touchFence(0)) { true } } }
         fun touch(at: Long) = pill.dispatchTouchEvent(MotionEvent.obtain(at, at, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0))
         work()
         touch(SystemClock.uptimeMillis())
