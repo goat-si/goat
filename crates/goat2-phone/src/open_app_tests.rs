@@ -159,13 +159,12 @@ async fn confirmed_open_app_reports_activation_ms() {
     let r = adapter.act(target(), open_app()).await;
     assert_eq!(r.verdict, CommandVerdict::Confirmed, "{r:?}");
     assert!(r.detail["activationMs"].is_u64(), "{r:?}");
-    assert!(
-        !methods
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|m| m.starts_with("probe_foreground")),
-        "a confirmed launch needs no extra foreground read"
+    let mut order = methods.lock().unwrap().clone();
+    order.retain(|m| !m.starts_with("status"));
+    assert_eq!(
+        order,
+        ["probe_foreground:", "act:open_app"],
+        "one look for a lock before the launch, and no foreground read after a confirmed one"
     );
     server.abort();
 }
