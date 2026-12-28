@@ -291,10 +291,11 @@ impl super::grok::Grok {
             cwd.to_owned()
         } else {
             let env = target.launch.as_ref().map(|launch| launch.env.clone());
-            let Some(home) = launch_home(&env.unwrap_or_default()) else {
+            let home = launch_home(&env.unwrap_or_default()).map(PathBuf::from);
+            let Some(home) = home.filter(|home| !trust.refuses(home)) else {
                 return Some(Vec::new());
             };
-            PathBuf::from(home)
+            home
         };
         let mut spec = crate::probe::probe_spec(&folder, None);
         spec.engine.provider_instance_id = target.instance_id.clone();

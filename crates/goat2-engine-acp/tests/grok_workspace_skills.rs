@@ -106,7 +106,7 @@ async fn a_trusted_workspace_lists_its_skills_beside_the_persons() {
     let rig = Rig::new();
     let skills = rig.workspace(WorkspaceTrust::new(|_| true)).await;
     assert_eq!(names(&skills), ["mine", "tools:review", "theirs"]);
-    assert_eq!(rig.inspected(), [rig.work.clone()]);
+    assert_eq!(rig.inspected(), std::slice::from_ref(&rig.work));
     let mine = &skills[0];
     assert_eq!(mine.description.as_deref(), Some("My skill"));
     assert_eq!(mine.scope.as_deref(), Some("user"));
@@ -137,5 +137,20 @@ async fn the_machine_row_lists_the_persons_skills_without_a_projects() {
     let row = factory.probe_instance(&rig.target).await.expect("a row");
     let skills = row.skills.expect("skills");
     assert_eq!(names(&skills), ["mine", "tools:review"]);
-    assert_eq!(rig.inspected(), [rig.home.clone()]);
+    assert_eq!(rig.inspected(), std::slice::from_ref(&rig.home));
+}
+
+/// A home folder kept inside a workspace that is not trusted is no way around it.
+#[tokio::test]
+async fn grok_does_not_run_in_a_home_that_is_not_trusted() {
+    let rig = Rig::new();
+    let home = rig.home.clone();
+    let trust = WorkspaceTrust::new(move |path: &Path| !path.starts_with(&home));
+    let factory = rig.factory(trust.clone());
+    let row = factory.probe_instance(&rig.target).await.expect("a row");
+    assert_eq!(row.skills, Some(Vec::new()));
+    let (home, work) = (rig.home.clone(), rig.work.clone());
+    let none = WorkspaceTrust::new(move |p: &Path| !p.starts_with(&home) && !p.starts_with(&work));
+    assert!(rig.workspace(none).await.is_empty());
+    assert!(rig.inspected().is_empty(), "{:?}", rig.inspected());
 }

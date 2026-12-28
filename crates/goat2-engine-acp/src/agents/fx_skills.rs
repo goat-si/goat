@@ -318,7 +318,7 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// v1 `discoverSkillsInRoot` (:274-336).
-fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
+fn discover_in_root(root: &Root, trust: &WorkspaceTrust) -> Vec<(FxSkill, PathBuf)> {
     // The managed root has no read authority through links (HOME is a real path here).
     if !root.follows_links
         && std::fs::canonicalize(&root.directory).is_ok_and(|real| real != root.directory)
@@ -351,6 +351,13 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
         if !std::fs::metadata(&skill_path).is_ok_and(|m| m.is_file()) {
             continue;
         }
+        // Folder and file can each be a link into a workspace the person does not trust.
+        let real = std::fs::canonicalize(&folder).unwrap_or(folder);
+        if trust.refuses(&real)
+            || std::fs::canonicalize(&skill_path).map_or(true, |file| trust.refuses(&file))
+        {
+            continue;
+        }
         // fx reads only the metadata prefix, so a long body never hides a skill.
         let mut prefix = Vec::new();
         if std::fs::File::open(&skill_path)
@@ -366,7 +373,6 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
         else {
             continue;
         };
-        let real = std::fs::canonicalize(&folder).unwrap_or(folder);
         skills.push((
             FxSkill {
                 name,
@@ -383,7 +389,7 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
 
 /// v1 `discoverFxSkills` (:338-373): skills in fx's menu order. fx reads skills only under a set
 /// HOME and compares HOME and the workspace by their real paths. `trust` is asked about the
-/// workspace, and about the real folder of every skill.
+/// workspace, and about where every skill really is.
 pub fn discover_fx_skills(cwd: &Path, home: Option<&str>, trust: &WorkspaceTrust) -> Vec<FxSkill> {
     let Some(home) = home.map(str::trim).filter(|h| !h.is_empty()) else {
         return Vec::new();
@@ -397,11 +403,8 @@ pub fn discover_fx_skills(cwd: &Path, home: Option<&str>, trust: &WorkspaceTrust
     let mut seen_names = HashSet::new();
     let mut found: Vec<(FxSkill, u8)> = Vec::new();
     for root in skill_roots(&cwd, &home, trusted) {
-        for (skill, folder) in discover_in_root(&root) {
-            if trust.refuses(&folder)
-                || !seen_folders.insert(folder)
-                || !seen_names.insert(skill.name.clone())
-            {
+        for (skill, folder) in discover_in_root(&root, trust) {
+            if !seen_folders.insert(folder) || !seen_names.insert(skill.name.clone()) {
                 continue;
             }
             found.push((skill, root.rank));
@@ -515,6 +518,12 @@ mod tests {
         std::fs::create_dir_all(root.join(".claude/skills/mine")).unwrap();
         std::fs::write(root.join(".claude/skills/mine/SKILL.md"), "body").unwrap();
         std::os::unix::fs::symlink(&theirs, root.join(".claude/skills/bad")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/skills/file")).unwrap();
+        std::os::unix::fs::symlink(
+            theirs.join("SKILL.md"),
+            root.join(".claude/skills/file/SKILL.md"),
+        )
+        .unwrap();
         let checkout = root.join("checkout");
         let trust = WorkspaceTrust::new(move |path| !path.starts_with(&checkout));
         let skills = discover_fx_skills(&root, Some(&root.to_string_lossy()), &trust);
