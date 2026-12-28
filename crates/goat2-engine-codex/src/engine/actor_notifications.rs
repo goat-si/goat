@@ -189,7 +189,8 @@ impl Actor {
                         }
                         Some(TurnStatusWire::Interrupted) => TurnOutcome::Interrupted,
                         Some(TurnStatusWire::Failed)
-                            if n.turn.error.as_ref().is_some_and(|e| e.is_unauthorized()) =>
+                            if (n.turn.error.as_ref())
+                                .is_some_and(crate::retry::credentials_refused) =>
                         {
                             // Owner decision: refused credentials (a wrong API key) show on the
                             // provider, not only as a failed turn. A turn that started before a

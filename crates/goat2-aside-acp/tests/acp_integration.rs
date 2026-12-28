@@ -366,7 +366,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
         )
         .await;
     assert!(upd_resp.get("error").is_none());
-    let updated = state.updated_payloads.lock().await;
+    let updated = updates_sent(&state, 1).await;
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0]["sessionId"], "ses_rc_101");
     assert_eq!(updated[0]["model"]["provider"], "aside");
@@ -734,7 +734,7 @@ async fn an_option_changed_during_a_turn_stays_applied_after_it() {
     let effort = json!({ "sessionId": sid, "configId": "thought_level", "value": "low" });
     let (set, _) = client.call("session/set_config_option", effort).await;
     assert!(set.get("error").is_none(), "{set}");
-    assert_eq!(state.updated_payloads.lock().await.len(), 1);
+    assert_eq!(updates_sent(&state, 1).await.len(), 1);
     client
         .send_raw(json!({ "jsonrpc": "2.0", "id": asked, "result": allow("", &Value::Null) }))
         .await;
@@ -747,6 +747,19 @@ async fn an_option_changed_during_a_turn_stays_applied_after_it() {
     assert_eq!(updated.len(), 1, "{updated:?}");
     client.shutdown().await;
     srv.abort();
+}
+
+/// The options and folders the mock was sent, once there are so many.
+async fn updates_sent(state: &MockRemoteState, count: usize) -> Vec<Value> {
+    for _ in 0..1500 {
+        let sent = state.updated_payloads.lock().await.clone();
+        if sent.len() >= count {
+            return sent;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll for a call the bridge makes
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no {count} updates");
 }
 
 /// A bridge on the mock's Remote Control.

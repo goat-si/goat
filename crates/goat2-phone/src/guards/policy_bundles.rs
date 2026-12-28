@@ -19,7 +19,7 @@ fn default_protected_apps_schema_version() -> u32 {
 }
 
 /// Default Tier-A sensitive mobile bundle denylist (password managers, Apple Passwords,
-/// Passbook/Wallet, Keychain, AuthKit/LocalAuthentication prompts, authenticators, and
+/// Passbook/Wallet, the App Store purchase and Apple Pay sheets, Keychain, AuthKit/LocalAuthentication prompts, authenticators, and
 /// Korean & Chinese banking, payments, identity, exchanges and mobile wallets).
 /// General system settings (`com.apple.Preferences`) and messaging apps stay allowed.
 pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
@@ -124,10 +124,12 @@ pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
     "com.android.keychain",
     "com.apple.authkitui",
     "com.apple.coreauthui",
+    "com.apple.ios.storekituiservice",
     "com.apple.keychainaccess",
     "com.apple.localauthentication",
     "com.apple.localauthenticationui",
     "com.apple.passbook",
+    "com.apple.passbookuiservice",
     "com.apple.passwords",
     "com.apple.securityagent",
     "com.apple.wallet",
@@ -162,7 +164,8 @@ pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
 ];
 
 /// Immutable Tier-0 security bundles (OS authentication prompts, keychains, password managers,
-/// authenticators, and OS payment wallets) that owner exclusions can NEVER remove.
+/// authenticators, OS payment wallets, and OS purchase and payment sheets) that owner exclusions
+/// can NEVER remove.
 pub const IMMUTABLE_PROTECTED_PHONE_BUNDLES: &[&str] = &[
     "com.1password.1password",
     "com.8bit.bitwarden",
@@ -171,10 +174,12 @@ pub const IMMUTABLE_PROTECTED_PHONE_BUNDLES: &[&str] = &[
     "com.android.keychain",
     "com.apple.authkitui",
     "com.apple.coreauthui",
+    "com.apple.ios.storekituiservice",
     "com.apple.keychainaccess",
     "com.apple.localauthentication",
     "com.apple.localauthenticationui",
     "com.apple.passbook",
+    "com.apple.passbookuiservice",
     "com.apple.passwords",
     "com.apple.securityagent",
     "com.apple.wallet",
@@ -443,3 +448,7 @@ pub fn migrate_protected_apps_once(
         skipped_invalid_count,
     }
 }
+
+#[cfg(test)]
+#[path = "policy_bundles_tests.rs"]
+mod tests;

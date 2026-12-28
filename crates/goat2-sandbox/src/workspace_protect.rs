@@ -216,20 +216,27 @@ pub(crate) fn real_root(path: &Path) -> Result<PathBuf, SandboxError> {
     }
     #[cfg(windows)]
     if foreign_unix_path(path).is_none() {
-        return Ok(on_this_disk(path));
+        return on_this_disk(path);
     }
     Ok(path.to_path_buf())
 }
 
-/// The real path, as far as it exists, with the rest behind it.
+/// The real path, as far as it exists, with the rest behind it. A path that leads to another computer is refused before
+/// anything looks there, so what the system is asked for below has no link in it.
 #[cfg(windows)]
-fn on_this_disk(path: &Path) -> PathBuf {
+fn on_this_disk(path: &Path) -> Result<PathBuf, SandboxError> {
+    use crate::windows_links::{Leads, resolve_whole};
+
+    let walked = match resolve_whole(path)? {
+        Leads::Here(real) | Leads::Missing(real) => PathBuf::from(real),
+        // Nothing on a locked drive can be looked at.
+        Leads::Locked | Leads::Nowhere => return Ok(path.to_path_buf()),
+    };
+    let path = walked.as_path();
     let found = path
         .ancestors()
         .find_map(|up| Some((up, std::fs::canonicalize(up).ok()?)));
-    let Some((up, real)) = found else {
-        return path.to_path_buf();
-    };
+    let (up, real) = found.unwrap_or((path, path.to_path_buf()));
     let rest = path.strip_prefix(up).unwrap_or(Path::new(""));
     let real = if rest.as_os_str().is_empty() {
         real
@@ -239,17 +246,25 @@ fn on_this_disk(path: &Path) -> PathBuf {
     let plain = real.to_str().and_then(windows_drive_path);
     // Only behind the prefix can a name end like this. Without it, it would be another file.
     let same = |plain: &&str| !plain.split('\\').any(|name| name.ends_with(['.', ' ']));
-    plain
+    Ok(plain
         .filter(same)
-        .map_or_else(|| real.clone(), PathBuf::from)
+        .map_or_else(|| real.clone(), PathBuf::from))
 }
 
 /// A path whose links were followed already. On Windows it can still be written in several ways.
-fn in_one_form(path: PathBuf) -> PathBuf {
+fn in_one_form(path: PathBuf) -> Result<PathBuf, SandboxError> {
     #[cfg(windows)]
     return on_this_disk(&path);
     #[cfg(not(windows))]
-    path
+    Ok(path)
+}
+
+/// Where the link at "path" leads. On Windows one that leads to another computer is refused.
+fn link_target(path: &Path) -> Result<PathBuf, SandboxError> {
+    #[cfg(windows)]
+    return crate::windows_links::link_target(path);
+    #[cfg(not(windows))]
+    std::fs::read_link(path).map_err(|err| io_failed(path, &err))
 }
 
 fn check_scratch(root: &Path) -> Result<(), SandboxError> {
@@ -328,11 +343,19 @@ fn is_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-fn is_git_dir(path: &Path) -> bool {
+fn is_git_dir(path: &Path) -> Result<bool, SandboxError> {
+    if std::fs::symlink_metadata(join(path, "HEAD")).is_err() {
+        return Ok(false);
+    }
     // `objects` may be a link to a shared store.
-    let objects = std::fs::metadata(join(path, "objects")).is_ok_and(|meta| meta.is_dir());
-    std::fs::symlink_metadata(join(path, "HEAD")).is_ok()
-        && (objects || is_file(&join(path, "commondir")))
+    let objects = join(path, "objects");
+    #[cfg(windows)]
+    let objects = match crate::windows_links::resolve(&objects)? {
+        crate::windows_links::Leads::Here(real) => PathBuf::from(real),
+        _ => return Ok(is_file(&join(path, "commondir"))),
+    };
+    Ok(std::fs::metadata(objects).is_ok_and(|meta| meta.is_dir())
+        || is_file(&join(path, "commondir")))
 }
 
 /// The path a small pointer file (`commondir`, or `.git` with its `gitdir:` prefix) names in its first
@@ -389,7 +412,7 @@ impl Resolver {
             // One file: nothing can be created next to it.
             return Ok(());
         }
-        if is_git_dir(root) {
+        if is_git_dir(root)? {
             if self.whole_git_dirs {
                 return Err(SandboxError::InvalidPath {
                     field: "write_paths",
@@ -417,12 +440,13 @@ impl Resolver {
                 let placeholder = Some(Placeholder::EmptyDir);
                 self.push_missing(path, ProtectedKind::Directory, placeholder, dangling);
             }
-            Resolved::Present(path, ProtectedKind::Directory) if is_git_dir(&path) => {
-                self.add_git_dir(&path)?;
-            }
-            // Git ignores the folder, so nothing in it needs to stay writable.
             Resolved::Present(path, ProtectedKind::Directory) => {
-                self.push(path, ProtectedKind::Directory, ProtectedState::Present);
+                if is_git_dir(&path)? {
+                    self.add_git_dir(&path)?;
+                } else {
+                    // Git ignores the folder, so nothing in it needs to stay writable.
+                    self.push(path, ProtectedKind::Directory, ProtectedState::Present);
+                }
             }
             Resolved::Present(path, ProtectedKind::File) => {
                 let target = pointer(&path, b"gitdir:");
@@ -599,6 +623,16 @@ impl Resolver {
                     continue;
                 }
                 Some(Component::Prefix(_) | Component::RootDir) => {
+                    // A drive can stand for a share, and a prefix can be one.
+                    #[cfg(windows)]
+                    if matches!(
+                        Path::new(&part).components().next(),
+                        Some(Component::Prefix(_))
+                    ) {
+                        let mut root = part.clone();
+                        root.push(r"\");
+                        crate::windows_links::resolve_whole(Path::new(&root))?;
+                    }
                     current.push(&part);
                     continue;
                 }
@@ -611,9 +645,9 @@ impl Resolver {
                     if hops > MAX_LINK_HOPS {
                         return Err(failed(format!("too many links at {path:?}")));
                     }
-                    let target = std::fs::read_link(&next).map_err(|err| io_failed(&next, &err))?;
+                    let target = link_target(&next)?;
                     self.push(
-                        in_one_form(current.clone()).join(&part),
+                        in_one_form(current.clone())?.join(&part),
                         ProtectedKind::File,
                         ProtectedState::Link,
                     );
@@ -638,12 +672,12 @@ impl Resolver {
                 {
                     let mut missing = next;
                     missing.extend(rest);
-                    return Ok(Resolved::Missing(in_one_form(missing), hops > 0));
+                    return Ok(Resolved::Missing(in_one_form(missing)?, hops > 0));
                 }
                 Err(err) => return Err(io_failed(&next, &err)),
             }
         }
-        Ok(Resolved::Present(in_one_form(current), kind))
+        Ok(Resolved::Present(in_one_form(current)?, kind))
     }
 
     fn finish(self) -> Result<WorkspaceProtection, SandboxError> {

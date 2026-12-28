@@ -178,7 +178,7 @@ function parseScreenRun(raw: unknown): ScreenRunMeta | undefined {
 
 function extractToolRowDecoration(item: TurnItemKnown): ToolRowDecoration | null {
   const ref = item.nativeItemRef;
-  const decision = ref?.driver === "antigravity" ? ref.autoReview : undefined;
+  const decision = ref?.autoReview;
   const audit = decision === "approved" || decision === "denied" || decision === "escalated"
     ? { autoReview: decision }
     : null;

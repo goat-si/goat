@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Turn item kinds the feed groups and folds (RN `OrchestrationV2TurnItem["type"]`, `apps/mobile/src/lib/threadActivity.ts`).
 public enum ThreadFeedItemKind: String, Sendable, Equatable, Hashable, Codable {
@@ -115,6 +118,8 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
     public let detail: String?
     public let startedAt: Date?
     public let completedAt: Date?
+    /// Set when this agent is a workflow run.
+    var workflow: FfiWorkflowRunView?
 
     public init(
         id: String,

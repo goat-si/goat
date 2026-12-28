@@ -199,7 +199,13 @@ pub fn intake_error(error: IntakeError) -> CommandError {
             (Code::FailedPrecondition, "secret_request_not_open")
         }
         IntakeError::TooManyOffers => (Code::ResourceExhausted, "resource_exhausted"),
-        IntakeError::Envelope(_) => (Code::InvalidRequest, "invalid_request"),
+        IntakeError::RouteRefused => (Code::PermissionDenied, "route_refused"),
+        IntakeError::OutcomeUnknown => (Code::UnknownOutcome, "unknown_outcome"),
+        IntakeError::PeerDowngraded => (Code::FailedPrecondition, "peer_downgraded"),
+        IntakeError::PeerOutdated => (Code::FailedPrecondition, "remote_outdated"),
+        IntakeError::Envelope(_) | IntakeError::InvalidBinding => {
+            (Code::InvalidRequest, "invalid_request")
+        }
     };
     refusal(code, reason, &error.to_string())
 }

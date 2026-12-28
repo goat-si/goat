@@ -5,14 +5,15 @@
 //! decision takes the time as an argument (`now_ms`), so a test drives it with a fake clock and
 //! gets the same answer every run.
 //!
-//! - **maxLanes**: a bot runs at most `max_lanes` pieces of work at once (default 4, per bot
-//!   configurable). Past it a request waits in a first-in first-out queue; when a running piece
-//!   ends, is stopped or is abandoned, exactly one queued piece is promoted.
+//! - **Lanes**: every admitted piece of work starts at once and holds a lane (its entry) until it
+//!   ends, is stopped or is abandoned. The ledger does not limit how many a bot holds. Work that
+//!   an earlier version left waiting for a lane starts with the first watchdog round
+//!   ([WorkLedger::release_queued]).
 //! - **STOPPED_AGAIN**: when the person stops a piece of work, its key is blocked for 24 hours.
 //!   A bot's retry or a routine asking for the same key gets `StoppedAgain { until_ms }`. Only
 //!   the person's explicit resume (`origin: Person, resume: true`, or [WorkLedger::resume])
 //!   lifts it early.
-//! - **JOINED_NOTE**: a request for a key that is already queued or running starts nothing; it
+//! - **JOINED_NOTE**: a request for a key that is already starting or running starts nothing; it
 //!   returns `JoinedNote { existing_thread_id }` so the caller adds its text to that work.
 //! - **Runaway fan-out**: more than `fanout_limit` new pieces of work inside `fanout_window_ms`
 //!   pauses the bot's automatic delegation for `fanout_pause_ms` (the person's own requests
@@ -21,7 +22,7 @@
 //! GOAT 1 has no work ledger: its channel tasks (`apps/server/src/channels/ChannelChildWork.ts`
 //! @ 916b5ccc1b2) start every child at once and its only cap is the per-parent lane budget
 //! (`goatclaw/PermissionProfiles.ts:237-240`, GOAT 2 `core::DEFAULT_MAX_CHILDREN_PER_PARENT`),
-//! which refuses instead of queueing. The ledger is stored in `<dataDir>/bot-work-ledger.json`.
+//! which refuses a start past it. The ledger is stored in `<dataDir>/bot-work-ledger.json`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -140,8 +141,7 @@ pub fn change<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> std::io::
 }
 
 /// Host integration point for a bot's delegation (the bot's `task.create` / `thread.start`
-/// path): decide a request against the host's ledger and keep the decision on disk. A
-/// [Promotion] that a later stop, end or abandon makes is delivered to the bot by the watchdog.
+/// path): decide a request against the host's ledger and keep the decision on disk.
 pub fn admit(host: &Host, req: WorkRequest, now_ms: i64) -> std::io::Result<Admission> {
     change(host, |l| l.request(req, now_ms))
 }
@@ -157,21 +157,17 @@ pub fn bind(
     change(host, |l| l.bind(bot, work_key, thread, now_ms))
 }
 
-/// An admitted piece of work could not start; the next queued one is promoted.
-pub fn abandon(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::Result<()> {
+/// An admitted piece of work could not start: it leaves the ledger.
+pub fn abandon(host: &Host, bot: &BotId, work_key: &str) -> std::io::Result<()> {
     change(host, |l| {
-        if let Some(p) = l.abandon(bot, work_key, now_ms) {
-            super::watchdog::enqueue_promotion(l, p, now_ms);
-        }
+        l.abandon(bot, work_key);
     })
 }
 
 /// The person stopped a bot's work (24-hour STOPPED_AGAIN block).
 pub fn stop(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::Result<()> {
     change(host, |l| {
-        for p in l.stop_by_person(bot, work_key, None, now_ms) {
-            super::watchdog::enqueue_promotion(l, p, now_ms);
-        }
+        l.stop_by_person(bot, work_key, None, now_ms);
     })
 }
 
@@ -290,10 +286,7 @@ fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce
         .entry_for_thread(child)
         .is_some_and(|e| e.state == WorkState::Running && e.run.is_none());
     if admitted && alone && unstarted && free() {
-        let now = super::watchdog::now_ms();
-        if let Some(p) = book.ledger.ended(child, true, now) {
-            super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
-        }
+        book.ledger.ended(child, true, super::watchdog::now_ms());
         book.write(host);
     }
     book.unmark(child);
@@ -308,7 +301,7 @@ pub(super) fn live_local_entry(host: &Host, thread: &ThreadId) -> Option<WorkEnt
     book(host)
         .ledger
         .entry_for_thread(thread)
-        .filter(|e| e.remote.is_none() && matches!(e.state, WorkState::Running | WorkState::Queued))
+        .filter(|e| e.remote.is_none() && e.state == WorkState::Running)
         .cloned()
 }
 
@@ -317,8 +310,10 @@ pub(super) fn commit_dismiss_if_unchanged(
     entry: &WorkEntry,
     expected_seq: u64,
     now: i64,
-) -> Option<bool> {
-    let thread = entry.thread_id.as_ref()?;
+) -> bool {
+    let Some(thread) = entry.thread_id.as_ref() else {
+        return false;
+    };
     let mut book = book(host);
     if book.starting.contains_key(thread)
         || book.ledger.entry_for_thread(thread) != Some(entry)
@@ -327,17 +322,11 @@ pub(super) fn commit_dismiss_if_unchanged(
             .card(thread)
             .is_none_or(|current| current.applied_seq != expected_seq)
     {
-        return None;
+        return false;
     }
-    let queued = dismiss_entry(&mut book.ledger, thread, now).is_some();
+    book.ledger.dismissed(thread, now);
     book.write(host);
-    Some(queued)
-}
-
-fn dismiss_entry(ledger: &mut WorkLedger, thread: &ThreadId, now: i64) -> Option<()> {
-    let promotion = ledger.dismissed(thread, now)?;
-    super::watchdog::enqueue_promotion(ledger, promotion, now);
-    Some(())
+    true
 }
 
 /// A start dropped while its task was under way: once `child` answered a later message every
@@ -404,7 +393,7 @@ impl LaneHold {
     }
 
     /// The start failed for certain (the worker, if made, never got its task or refused it):
-    /// an admitted lane goes to the next queued piece.
+    /// an admitted lane is freed.
     pub fn failed(mut self) {
         self.settled = true;
         safety::release(&self.host, self.claim.take());
@@ -415,13 +404,8 @@ impl LaneHold {
         match &self.child {
             Some(child) => settle_start(&self.host, child, self.admitted, || true),
             None if self.admitted => {
-                let now = super::watchdog::now_ms();
                 let (bot, request_id) = (&self.bot, self.request_id.as_str());
-                change_or_later(&self.host, |l| {
-                    if let Some(p) = l.abandon_request(bot, request_id, now) {
-                        super::watchdog::enqueue_promotion(l, p, now);
-                    }
-                });
+                change_or_later(&self.host, |l| l.abandon_request(bot, request_id));
             }
             None => {}
         }
@@ -533,14 +517,14 @@ fn decide(
                     .card(thread)
                     .is_some_and(|card| card.applied_seq == seq)
             {
-                dismiss_entry(&mut next, thread, now);
+                next.dismissed(thread, now);
                 dismissed = true;
             }
         }
         let admission = next.request_with(req, now, |id| flying.contains(id));
         if let Err(err) = next.save(&path(host)) {
             if remote {
-                book.give_up_remote(host, bot, request_id, now);
+                book.give_up_remote(host, bot, request_id);
             }
             return Err(Box::new(SurfaceResult::err(
                 ErrorCode::Unavailable,
@@ -552,7 +536,7 @@ fn decide(
         book.ledger = next;
         book.dirty = false;
         if remote && !matches!(admission, Admission::Start { .. }) {
-            book.give_up_remote(host, bot, request_id, now);
+            book.give_up_remote(host, bot, request_id);
         }
         let existing_host = match &admission {
             Admission::JoinedNote {
@@ -566,23 +550,8 @@ fn decide(
         super::watchdog::publish_rows(host);
     }
     let quoted = serde_json::to_string(&key).unwrap_or_default();
-    let again = match remote_host {
-        Some(machine) => format!(
-            "call task.create again with title {quoted} and host {}",
-            serde_json::to_string(machine).unwrap_or_default()
-        ),
-        None => format!("call task.create again with title {quoted}"),
-    };
     let answer = match admission {
         Admission::Start { .. } => return Ok(true),
-        Admission::Queued { position } => SurfaceResult::ok(serde_json::json!({
-            "admission": "QUEUED",
-            "workKey": key,
-            "position": position,
-            "next": format!(
-                "Every lane of this bot is busy: nothing started and this work waits in its queue (position {position}). GOAT wakes this thread when a lane is free; then {again}."
-            ),
-        })),
         Admission::JoinedNote {
             existing_thread_id: Some(existing),
         } => match existing_host {
@@ -611,7 +580,7 @@ fn decide(
         } => SurfaceResult::ok(serde_json::json!({
             "admission": "JOINED_NOTE",
             "workKey": key,
-            "next": "This work is already queued or starting: nothing new started. This request's text was added to it and goes with it when it starts.",
+            "next": "This work is already starting: nothing new started. This request's text was added to it and goes with it when it starts.",
         })),
         Admission::StoppedAgain { until_ms } => SurfaceResult::err(
             ErrorCode::FailedPrecondition,
@@ -638,7 +607,7 @@ fn decide(
 /// The ledger's decision for a local child start (`task.create` / `thread.start`) from a bot's
 /// own thread, keyed by the child's title (the key the supervisor tracks its worker under):
 /// `Ok(Some(hold))` starts it with a lane held, `Ok(None)` leaves the ledger out (not a bot's
-/// thread), `Err(answer)` starts nothing: queued (maxLanes FIFO), joined to the same
+/// thread), `Err(answer)` starts nothing: joined to the same
 /// work (JOINED_NOTE), stopped by the person within a day (STOPPED_AGAIN), runaway fan-out
 /// paused, or the ledger file could not be written (no decision kept). The request's durable
 /// key is its `clientRequestId`, so a retry, also after a restart, gets the same decision.
@@ -741,15 +710,10 @@ impl Book {
     /// A call of remote request `request_id` ends without using its lane (refused, no frame
     /// sent): its count goes, and when it was the last call under way a lane its request holds
     /// with nothing sent is freed ([WorkLedger::abandon_remote]).
-    fn give_up_remote(&mut self, host: &Host, bot: &BotId, request_id: &str, now_ms: i64) {
+    fn give_up_remote(&mut self, host: &Host, bot: &BotId, request_id: &str) {
         let alone = self.unmark_remote(request_id);
         let before = self.ledger.entries.len();
-        if let Some(p) = self
-            .ledger
-            .abandon_remote(bot, request_id, None, alone, now_ms)
-        {
-            super::watchdog::enqueue_promotion(&mut self.ledger, p, now_ms);
-        }
+        self.ledger.abandon_remote(bot, request_id, None, alone);
         if self.ledger.entries.len() != before {
             self.write(host);
         }
@@ -801,16 +765,11 @@ impl RemoteLaneHold {
         if !self.admitted {
             return;
         }
-        let now = super::watchdog::now_ms();
         let mut book = book(&self.host);
         let alone = book.unmark_remote(&self.request_id);
         let (bot, request_id) = (&self.bot, self.request_id.as_str());
-        if let Some(p) =
-            book.ledger
-                .abandon_remote(bot, request_id, self.sent.as_deref(), alone, now)
-        {
-            super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
-        }
+        book.ledger
+            .abandon_remote(bot, request_id, self.sent.as_deref(), alone);
         book.write(&self.host);
     }
 }
@@ -901,12 +860,7 @@ pub fn remote_reported(
         None => {}
         // A sign of life: written with the next tick, as a card's progress is.
         Some(RemoteSettled::Alive) => book.dirty = true,
-        Some(RemoteSettled::Done(promotion)) => {
-            if let Some(p) = promotion {
-                super::watchdog::enqueue_promotion(&mut book.ledger, p, now);
-            }
-            book.write(host);
-        }
+        Some(RemoteSettled::Done) => book.write(host),
     }
 }
 
@@ -978,9 +932,7 @@ pub(crate) fn release_if_never_started(
     if book.starting.contains_key(thread) || !unstarted || !never_ran() {
         return false;
     }
-    if let Some(p) = book.ledger.ended(thread, true, now_ms) {
-        super::watchdog::enqueue_promotion(&mut book.ledger, p, now_ms);
-    }
+    book.ledger.ended(thread, true, now_ms);
     book.write(host);
     true
 }

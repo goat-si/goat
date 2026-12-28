@@ -9,20 +9,22 @@
 //!   `HostSettings.disabled_built_in_skills`.
 //! - Named skills (`goat-discipline`, `goat-docs`) load on-demand when mentioned with `$` in a
 //!   non-slash message AND not disabled.
-//! - Built-in skill guides are materialized atomically under `<dataDir>/builtin-skills/<name>/`
+//! - Built-in skill guides are installed folder by folder under `<dataDir>/builtin-skills/<name>/`
+//!   (`skill_tree.rs`: staged swap, crash recovery, a person's edits kept)
 //!   (never `<dataDir>/skills/`, which belongs to user-managed `GlobalSkills`).
 //! - Every instruction section stays under Codex's 4,000-byte entry cap (tested).
 //! - No currency-sigil skill token appears inside `GOAT_DISCIPLINE_SKILL` or `goat_docs_skill`
 //!   so downstream adapters never misread skill text as a skill mention.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::BuiltInSkillName;
 use goat2_contracts::ProviderCodeMode;
 use goat2_engine_api::SessionSkills;
+
+use super::skill_tree::{Installer, SkillFiles};
 
 mod computer_use;
 mod guides;
@@ -199,8 +201,6 @@ pub fn effective_code_mode(setting: ProviderCodeMode, disabled: &[String]) -> Pr
 pub fn code_mode_off(setting: ProviderCodeMode, disabled: &[String]) -> bool {
     effective_code_mode(setting, disabled) == ProviderCodeMode::Off
 }
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Directory name under `<dataDir>` for host-materialized built-in skills.
 pub const BUILTIN_SKILLS_DIR_NAME: &str = "builtin-skills";
@@ -511,74 +511,93 @@ pub fn named_built_in_skill_body_by_name(
     named_built_in_skill_body(skill, listed)
 }
 
-/// Atomically writes `content` to `<dir>/<relative>` only when missing or different.
-pub(crate) fn install_file_if_changed(
-    dir: &Path,
-    relative: &str,
-    content: &str,
-) -> Option<PathBuf> {
-    let target = dir.join(relative);
-    if fs::read_to_string(&target).ok().as_deref() == Some(content) {
-        return Some(target);
-    }
-    let parent = target.parent()?;
-    fs::create_dir_all(parent).ok()?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(
-        ".{}.tmp-{}-{}",
-        target.file_name()?.to_string_lossy(),
-        std::process::id(),
-        seq
-    ));
-    if fs::write(&tmp, content).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    if fs::rename(&tmp, &target).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    Some(target)
+/// Which shared references a skill comes with besides `errors.md` and `workflows.md`.
+#[derive(Debug, Clone, Copy, Default)]
+struct References {
+    sites: bool,
+    apps: bool,
+    playbooks: bool,
+    phone: bool,
 }
 
-/// Single canonical materializer for shared skill references and L3 playbooks (zero drift across
-/// `screen-code/`, `browser/`, `computer-use/`, `phone-use/`, and mid-session capability deltas).
-fn materialize_skill_references(
-    dir: &Path,
+/// The files of a skill that comes with the shared references and L3 playbooks. This is their only list (zero drift
+/// across `screen-code/`, `browser/`, `computer-use/`, `phone-use/`, and mid-session capability deltas).
+fn skill_with_references(
+    guide: impl Into<Cow<'static, str>>,
     profile: HostOsProfile,
-    include_sites: bool,
-    include_apps: bool,
-    include_playbooks: bool,
-    include_phone: bool,
-) {
-    let _ = install_file_if_changed(dir, "references/errors.md", SCREEN_ERRORS_REFERENCE_MD);
-    let _ = install_file_if_changed(
-        dir,
-        "references/workflows.md",
-        SCREEN_WORKFLOWS_REFERENCE_MD,
-    );
-    if include_sites {
-        let _ = install_file_if_changed(dir, "references/sites.md", BROWSER_SITES_REFERENCE_MD);
+    with: References,
+) -> SkillFiles {
+    let mut files = SkillFiles::from([
+        ("SKILL.md", guide.into()),
+        ("references/errors.md", SCREEN_ERRORS_REFERENCE_MD.into()),
+        (
+            "references/workflows.md",
+            SCREEN_WORKFLOWS_REFERENCE_MD.into(),
+        ),
+    ]);
+    if with.sites {
+        files.insert("references/sites.md", BROWSER_SITES_REFERENCE_MD.into());
     }
-    if include_apps {
+    if with.apps {
         let apps_md = computer_use_apps_reference_for_os(profile);
-        let _ = install_file_if_changed(dir, "references/apps.md", &apps_md);
+        files.insert("references/apps.md", apps_md.into());
     }
-    if include_playbooks {
+    if with.playbooks {
         for &(rel, body) in CUA_PLAYBOOK_FILES {
-            let _ = install_file_if_changed(dir, rel, body);
+            files.insert(rel, body.into());
         }
     }
-    if include_phone {
-        let _ = install_file_if_changed(dir, "references/phone.md", PHONE_USE_REFERENCE_MD);
+    if with.phone {
+        files.insert("references/phone.md", PHONE_USE_REFERENCE_MD.into());
     }
+    files
+}
+
+fn screen_code_files(profile: HostOsProfile) -> SkillFiles {
+    let with = References {
+        sites: true,
+        apps: true,
+        playbooks: true,
+        phone: true,
+    };
+    skill_with_references(SCREEN_CODE_SKILL_MD, profile, with)
+}
+
+fn phone_use_files(profile: HostOsProfile) -> SkillFiles {
+    let with = References {
+        phone: true,
+        ..Default::default()
+    };
+    skill_with_references(PHONE_USE_SKILL_MD, profile, with)
+}
+
+fn browser_files(profile: HostOsProfile, listed: impl Fn(&str) -> bool) -> SkillFiles {
+    let with = References {
+        sites: true,
+        ..Default::default()
+    };
+    skill_with_references(browser_skill_md(listed), profile, with)
+}
+
+fn computer_use_files(profile: HostOsProfile) -> SkillFiles {
+    let with = References {
+        apps: true,
+        playbooks: true,
+        ..Default::default()
+    };
+    skill_with_references(computer_use_skill_md_for_os(profile), profile, with)
+}
+
+fn code_mode_files() -> SkillFiles {
+    SkillFiles::from([("SKILL.md", CODE_MODE_SKILL_MD.into())])
 }
 
 /// Materializes active built-in capability skill files under `<dataDir>/builtin-skills/<name>/`
 /// and constructs the session's [SessionSkills] with allowlisted `GOAT_*` runtime env flags.
 ///
 /// Safe by construction:
-/// - Write failures degrade gracefully (omit the file path, never fail session start).
+/// - Write failures degrade gracefully (a guide already on disk is still used, a missing one is left out, and the
+///   session starts either way).
 /// - `runtime_env` is populated exclusively via [SessionSkills::set_safe_env].
 pub fn build_session_skills(
     data_dir: &Path,
@@ -594,6 +613,7 @@ pub fn build_session_skills(
         .collect();
     let builtin_root = data_dir.join(BUILTIN_SKILLS_DIR_NAME);
     let os_profile = HostOsProfile::current();
+    let installer = Installer::new();
 
     // B-14: drivers check a skill in this folder by its GOAT name (`goat:<folder>`).
     let goat_skills_dir = super::GlobalSkills::for_data_dir(data_dir)
@@ -630,31 +650,25 @@ pub fn build_session_skills(
 
     if has_screen_code {
         let dir = builtin_root.join("screen-code");
-        materialize_skill_references(&dir, os_profile, true, true, true, true);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", SCREEN_CODE_SKILL_MD) {
+        if let Some(path) = installer.install(&dir, &screen_code_files(os_profile)) {
             out.set_safe_env("GOAT_SCREEN_CODE_SKILL_PATH", path.to_string_lossy());
             out.screen_code_skill_path = Some(path);
         }
     }
     if has_phone_use {
         let dir = builtin_root.join("phone-use");
-        materialize_skill_references(&dir, os_profile, false, false, false, true);
-        out.phone_use_skill_path = install_file_if_changed(&dir, "SKILL.md", PHONE_USE_SKILL_MD);
+        out.phone_use_skill_path = installer.install(&dir, &phone_use_files(os_profile));
     }
     if has_browser {
         let dir = builtin_root.join("browser");
-        materialize_skill_references(&dir, os_profile, true, false, false, false);
-        let md = browser_skill_md(&listed);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
+        if let Some(path) = installer.install(&dir, &browser_files(os_profile, &listed)) {
             out.set_safe_env("GOAT_BROWSER_SKILL_PATH", path.to_string_lossy());
             out.browser_skill_path = Some(path);
         }
     }
     if has_cua {
         let dir = builtin_root.join("computer-use");
-        materialize_skill_references(&dir, os_profile, false, true, true, false);
-        let md = computer_use_skill_md_for_os(os_profile);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
+        if let Some(path) = installer.install(&dir, &computer_use_files(os_profile)) {
             out.set_safe_env("GOAT_CUA_SKILL_PATH", path.to_string_lossy());
             out.computer_use_skill_path = Some(path);
         }
@@ -669,14 +683,14 @@ pub fn build_session_skills(
             builtin_root.join("artifacts")
         };
         let md = artifacts_skill_md(has_code_mode);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
+        if let Some(path) = installer.install(&dir, &SkillFiles::from([("SKILL.md", md.into())])) {
             out.set_safe_env("GOAT_ARTIFACTS_SKILL_PATH", path.to_string_lossy());
             out.artifacts_skill_path = Some(path);
         }
     }
     if has_code_mode {
         let dir = builtin_root.join("code-mode");
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", CODE_MODE_SKILL_MD) {
+        if let Some(path) = installer.install(&dir, &code_mode_files()) {
             out.set_safe_env("GOAT_CODE_MODE_SKILL_PATH", path.to_string_lossy());
             out.code_mode_skill_path = Some(path);
         }
@@ -762,6 +776,7 @@ pub fn materialize_capability_delta_in_scope(
 
     let builtin_root = data_dir.join(BUILTIN_SKILLS_DIR_NAME);
     let os_profile = HostOsProfile::current();
+    let installer = Installer::new();
 
     let mut enabled_names: Vec<&'static str> = Vec::new();
     if added_cua {
@@ -787,10 +802,8 @@ pub fn materialize_capability_delta_in_scope(
 
     if added_cua {
         let dir = builtin_root.join("computer-use");
-        materialize_skill_references(&dir, os_profile, false, true, true, false);
-        let md = computer_use_skill_md_for_os(os_profile);
         let mut section = computer_use_skill_core(os_profile);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
+        if let Some(path) = installer.install(&dir, &computer_use_files(os_profile)) {
             let clean_path = crate::skills::compress_path_for_prompt(&path);
             if !clean_path.is_empty() {
                 section.push_str(&format!(
@@ -803,10 +816,8 @@ pub fn materialize_capability_delta_in_scope(
 
     if added_browser {
         let dir = builtin_root.join("browser");
-        materialize_skill_references(&dir, os_profile, true, false, false, false);
-        let md = browser_skill_md(&listed);
         let mut section = browser_skill_core(&listed);
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
+        if let Some(path) = installer.install(&dir, &browser_files(os_profile, &listed)) {
             let clean_path = crate::skills::compress_path_for_prompt(&path);
             if !clean_path.is_empty() {
                 section.push_str(&format!(
@@ -819,9 +830,8 @@ pub fn materialize_capability_delta_in_scope(
 
     if (added_cua || added_browser || added_screen) && scope.allows("screen-code") {
         let dir = builtin_root.join("screen-code");
-        materialize_skill_references(&dir, os_profile, true, true, true, true);
         let mut section = SCREEN_CODE_SKILL_CORE.to_owned();
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", SCREEN_CODE_SKILL_MD) {
+        if let Some(path) = installer.install(&dir, &screen_code_files(os_profile)) {
             let clean_path = crate::skills::compress_path_for_prompt(&path);
             if !clean_path.is_empty() {
                 section.push_str(&format!(
@@ -834,14 +844,13 @@ pub fn materialize_capability_delta_in_scope(
 
     if added_phone {
         let dir = builtin_root.join("phone-use");
-        materialize_skill_references(&dir, os_profile, false, false, false, true);
-        let path = install_file_if_changed(&dir, "SKILL.md", PHONE_USE_SKILL_MD);
+        let path = installer.install(&dir, &phone_use_files(os_profile));
         sections.push(phone_use_skill_pointer(path.as_deref()));
     }
 
     if added_code_mode {
         let dir = builtin_root.join("code-mode");
-        let path = install_file_if_changed(&dir, "SKILL.md", CODE_MODE_SKILL_MD);
+        let path = installer.install(&dir, &code_mode_files());
         sections.push(code_mode_skill_pointer(path.as_deref()));
     }
 
@@ -851,6 +860,8 @@ pub fn materialize_capability_delta_in_scope(
     ))
 }
 
+#[cfg(test)]
+mod install_tests;
 #[cfg(test)]
 #[path = "builtin/phone_contract_tests.rs"]
 mod phone_contract_tests;

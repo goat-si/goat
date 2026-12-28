@@ -367,7 +367,9 @@ fn forbidden_windows_source(source: &Path) -> Option<&'static str> {
 
     let folder = |key: &str| {
         let value = std::env::var_os(key).filter(|value| !value.is_empty())?;
-        Some(std::fs::canonicalize(&value).unwrap_or_else(|_| PathBuf::from(value)))
+        let value = PathBuf::from(value);
+        let real = crate::windows_paths::stays_here(&value).then(|| std::fs::canonicalize(&value));
+        Some(real.and_then(Result::ok).unwrap_or(value))
     };
     if folder("SystemRoot").is_some_and(|root| contains(&root, source) || contains(source, &root)) {
         return Some("the Windows folder or a drive that holds it cannot be bind-mounted");

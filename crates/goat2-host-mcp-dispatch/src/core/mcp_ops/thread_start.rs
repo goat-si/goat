@@ -509,7 +509,7 @@ impl McpSurface {
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         // A bot's own delegation (GOAT2_BOT_WATCHDOG, on by default): its work ledger decides first
-        // (maxLanes FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
+        // (STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
         // return before the child accepted its task.
         let mut lane = match crate::bot::work_ledger::admit_child_start(
             self,
