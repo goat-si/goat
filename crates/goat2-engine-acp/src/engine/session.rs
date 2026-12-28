@@ -297,11 +297,11 @@ impl AcpSession {
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
                 settled_tx,
-                resend: Some(shared_resend::Resend {
+                resend: shared_resend::ResendState::Ready(Box::new(shared_resend::Resend {
                     blocks: blocks.clone(),
                     gate: gate.clone(),
                     replay_id: replay_id.clone(),
-                }),
+                })),
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,

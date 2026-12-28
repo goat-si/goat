@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,8 +15,8 @@ use goat2_contracts::{
 use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, LaunchCommand, McpBridgeCommand};
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint,
-    POLICY_REFUSAL, SendGate, SendPermit, SendRefused, SessionSpec, TurnOutcome, TurnSettings,
-    TurnStartResult,
+    POLICY_REFUSAL, SendGate, SendPermit, SendRefused, SessionSpec, SteerResult, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Value, json};
 
@@ -38,10 +39,31 @@ impl AcpFlavor for Flavor {
         command.env = self.0.clone();
         Ok(command)
     }
+    fn steers_with_prompt(&self, _init: &goat2_engine_acp::wire::InitializeInfo) -> bool {
+        true
+    }
 }
 
 /// Answers each write with the next verdict, then allows.
 struct Gate(Mutex<VecDeque<bool>>);
+
+/// Allows the first write, says when the second asks, and never answers it.
+#[derive(Default)]
+struct Stuck {
+    asked: AtomicUsize,
+    second: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl SendGate for Stuck {
+    async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+        if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(SendPermit::new(()));
+        }
+        self.second.notify_one();
+        std::future::pending().await
+    }
+}
 
 #[async_trait]
 impl SendGate for Gate {
@@ -106,6 +128,19 @@ fn prompts(log: &Path) -> Vec<Value> {
         .collect()
 }
 
+fn prompt(text: &str) -> EngineInput {
+    EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        input_id: goat2_contracts::InputId::new("in-1"),
+        text: text.into(),
+        attachments: vec![],
+    }
+}
+
 impl Agent {
     async fn start(env: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -146,17 +181,8 @@ impl Agent {
         }
     }
 
-    async fn turn(&mut self, gate: Option<Arc<dyn SendGate>>) -> Seen {
-        let input = EngineInput {
-            kind: goat2_engine_api::EngineInputKind::Prompt,
-            authored_text: None,
-            authored_range: None,
-            source_range: None,
-            native_skills: None,
-            input_id: goat2_contracts::InputId::new("in-1"),
-            text: "hello".into(),
-            attachments: vec![],
-        };
+    async fn start_turn(&self, gate: Option<Arc<dyn SendGate>>) -> String {
+        let input = prompt("hello");
         let mut settings = TurnSettings::new(selection(), RuntimeMode::FullAccess);
         settings.run_id = Some(RunId::from("run-1"));
         let session = &self.handle.session;
@@ -168,7 +194,18 @@ impl Agent {
             }
             None => session.start_turn(vec![input], &settings).await,
         };
-        assert!(matches!(started, TurnStartResult::Accepted { .. }));
+        match started {
+            TurnStartResult::Accepted { turn_id } => turn_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn turn(&mut self, gate: Option<Arc<dyn SendGate>>) -> Seen {
+        self.start_turn(gate).await;
+        self.finished().await
+    }
+
+    async fn finished(&mut self) -> Seen {
         let mut events = Vec::new();
         loop {
             let next = tokio::time::timeout(Duration::from_secs(15), self.handle.events.recv());
@@ -247,6 +284,20 @@ async fn a_specific_error_is_never_sent_again() {
         assert_eq!(seen.retries(), 0, "{error}");
         agent.handle.session.shutdown().await;
     }
+    // A reason in either place is a reason.
+    for (error, wrapper) in [
+        (CATCH_ALL, "The model is not available"),
+        ("the model is unknown", CATCH_ALL),
+    ] {
+        let mut agent = Agent::start(&[
+            ("GOAT_ACP_PROMPT_ERROR", error),
+            ("GOAT_ACP_PROMPT_ERROR_DETAILS", wrapper),
+        ])
+        .await;
+        agent.turn(None).await;
+        assert_eq!(prompts(&agent.log).len(), 1, "{wrapper}: {error}");
+        agent.handle.session.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -278,6 +329,42 @@ async fn the_second_write_asks_the_send_gate_again() {
     let gate = Gate(Mutex::new(VecDeque::from([true, false])));
     let seen = agent.turn(Some(Arc::new(gate))).await;
     assert!(matches!(seen.outcome, TurnOutcome::Failed { .. }));
+    assert_eq!(prompts(&agent.log).len(), 1);
+    agent.handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_request_of_the_agent_is_work_too() {
+    let mut agent = Agent::start(&[
+        ("GOAT_ACP_PROMPT_ERROR", CATCH_ALL),
+        ("GOAT_ACP_PROMPT_ERROR_AFTER_REQUEST", "1"),
+    ])
+    .await;
+    let seen = agent.turn(None).await;
+    assert!(matches!(seen.outcome, TurnOutcome::Failed { .. }));
+    assert_eq!(prompts(&agent.log).len(), 1);
+    agent.handle.session.shutdown().await;
+}
+
+/// While the second write waits for its permit, a steer may not overtake it and a stop ends the turn.
+#[tokio::test]
+async fn a_steer_waits_for_the_second_write_and_a_stop_prevents_it() {
+    let mut agent = Agent::start(&[("GOAT_ACP_PROMPT_ERROR", CATCH_ALL)]).await;
+    let gate = Arc::new(Stuck::default());
+    let turn = agent.start_turn(Some(gate.clone())).await;
+    let second = gate.second.notified();
+    tokio::time::timeout(Duration::from_secs(15), second)
+        .await
+        .expect("the second write asks");
+    let steered = agent.handle.session.steer(&turn, vec![prompt("and")]).await;
+    assert!(
+        matches!(&steered, SteerResult::Declined { reason } if reason.contains("sent again")),
+        "{steered:?}"
+    );
+    // Whatever the agent makes of the cancel, the turn ends as stopped.
+    let _ = agent.handle.session.interrupt(&turn).await;
+    let seen = agent.finished().await;
+    assert_eq!(seen.outcome, TurnOutcome::Interrupted);
     assert_eq!(prompts(&agent.log).len(), 1);
     agent.handle.session.shutdown().await;
 }

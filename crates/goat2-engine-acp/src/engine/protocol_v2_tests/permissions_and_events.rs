@@ -541,7 +541,7 @@ fn usage_update_does_not_bump_deferred_finalize_generation() {
             prompt_seq: 1,
             interrupted: false,
             settled_tx,
-            resend: None,
+            resend: Default::default(),
             work_accepted: true,
             prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
             finalize_generation: 7,

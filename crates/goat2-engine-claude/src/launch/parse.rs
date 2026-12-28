@@ -214,15 +214,16 @@ impl<'a> ConfiguredEnv<'a> {
         }
     }
 
+    fn in_settings<'b>(&'b self, name: &'b str) -> impl Iterator<Item = &'b Value> {
+        let values = self.settings.iter();
+        values.filter_map(move |settings| settings.get("env")?.get(name))
+    }
+
+    /// The first text value.
     pub(super) fn get(&self, name: &str) -> Option<String> {
-        let from_settings = self.settings.iter().find_map(|settings| {
-            match settings.get("env").and_then(|env| env.get(name))? {
-                Value::String(text) => Some(text.clone()),
-                Value::Number(number) => Some(number.to_string()),
-                _ => None,
-            }
-        });
-        from_settings
+        self.in_settings(name)
+            .find_map(Value::as_str)
+            .map(str::to_owned)
             .or_else(|| {
                 let set = self.instance.iter().rev();
                 set.clone()
@@ -230,6 +231,18 @@ impl<'a> ConfiguredEnv<'a> {
                     .map(|(_, v)| v.clone())
             })
             .or_else(|| std::env::var(name).ok())
+    }
+
+    /// Whether `name` is set to anything, text or not.
+    pub(super) fn is_set(&self, name: &str) -> bool {
+        self.in_settings(name).any(|value| !value.is_null()) || self.get(name).is_some()
+    }
+
+    /// `name` as a count, written as a number or as text.
+    pub(super) fn count(&self, name: &str) -> Option<u64> {
+        self.in_settings(name)
+            .find_map(Value::as_u64)
+            .or_else(|| self.get(name)?.trim().parse().ok())
     }
 }
 

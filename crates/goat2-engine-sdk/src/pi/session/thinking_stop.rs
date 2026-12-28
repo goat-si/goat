@@ -22,7 +22,18 @@ pub(super) fn stop_thinking_loop(
                 .await?;
             Ok::<_, CallError>(())
         };
-        if asked.await.is_ok() {
+        let asked = asked.await.is_ok();
+        {
+            let mut state = shared.lock().await;
+            if state.turn.as_deref() != Some(turn.as_str()) {
+                return;
+            }
+            state.abort_pending = false;
+            if state.settled.is_some() && state.pending_prompts.is_empty() {
+                start_probe(&mut state, shared.clone(), client.clone(), tx.clone()).await;
+            }
+        }
+        if asked {
             let ended = async {
                 while shared.lock().await.turn.as_deref() == Some(turn.as_str()) {
                     tokio::time::sleep(POLL).await;

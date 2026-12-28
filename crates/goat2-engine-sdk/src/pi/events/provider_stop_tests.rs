@@ -76,6 +76,29 @@ fn every_providers_policy_stop_is_the_same_failure() {
 }
 
 #[test]
+fn an_answer_after_a_refused_one_is_an_answer() {
+    let mut t = translator();
+    let role = |more: Value| {
+        let mut message = json!({"role":"assistant"});
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        message
+    };
+    let refused = role(json!({"stopReason":"length","rawStopReason":"incomplete.content_filter"}));
+    t.translate(&json!({"type":"message_end","message":refused}), "turn");
+    t.translate(
+        &json!({"type":"message_start","message":role(json!({}))}),
+        "turn",
+    );
+    let answer = role(json!({"stopReason":"stop","rawStopReason":"completed"}));
+    t.translate(&json!({"type":"message_end","message":answer}), "turn");
+    let events = t.translate(&json!({"type":"agent_settled"}), "turn");
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+}
+
+#[test]
 fn other_stops_are_not_policy_refusals() {
     for text in [
         "Provider finish_reason: network_error",

@@ -464,6 +464,10 @@ impl Translator {
     pub(super) fn interrupt(&mut self) {
         self.interrupted = true;
     }
+    /// The turn ends for its loop of empty thinking, whatever the engine still does in it.
+    pub(super) fn is_looping(&self) -> bool {
+        self.looping
+    }
     /// True once when the engine has to be told to stop its loop of empty thinking.
     pub(super) fn take_thinking_stop(&mut self) -> bool {
         std::mem::take(&mut self.thinking_stop)

@@ -119,6 +119,10 @@ for line in sys.stdin:
         event({"type": "message_delta", "delta": {"stop_reason": "refusal"}, "usage": {"output_tokens": 1}})
         model([], None)
         result([uuid], stop_reason=None)
+    elif step == "refused-after-retry":
+        out({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 3, "retry_delay_ms": 1, "error_status": 429, "error": "rate_limit_error"})
+        model([], "refusal")
+        result([uuid], stop_reason="refusal")
     elif step == "refused-then-answer":
         event({"type": "message_start", "message": {"id": "m1"}})
         event({"type": "message_delta", "delta": {"stop_reason": "refusal"}})
@@ -355,7 +359,12 @@ async fn other_empty_results_are_left_alone() {
 /// Claude ends a refused turn as a success, so only the stop reason tells it from an answer.
 #[tokio::test]
 async fn a_refused_turn_fails_with_the_policy_failure() {
-    for step in ["refusal", "refused-result", "refused-stream"] {
+    for step in [
+        "refusal",
+        "refused-result",
+        "refused-stream",
+        "refused-after-retry",
+    ] {
         let mut fake = Fake::start(step).await;
         fake.send("hello").await;
         let seen = fake.finished().await;

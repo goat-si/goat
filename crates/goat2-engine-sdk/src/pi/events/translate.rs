@@ -14,6 +14,11 @@ impl Translator {
             "message_start" if s(&record["message"], "role") == Some("assistant") => {
                 self.message += 1;
                 self.streams.clear();
+                // The model went on after a refused answer.
+                let refusal = goat2_engine_api::policy_refusal_message(self.name());
+                if self.failure.as_ref() == Some(&refusal) {
+                    self.failure = None;
+                }
             }
             "message_update" => {
                 let usage = &record["usage"];

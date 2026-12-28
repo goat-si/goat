@@ -33,10 +33,8 @@ const LONG_BUDGET: u64 = 16_384;
 /// Whether to ask for the one-hour cache for a launch with this effort.
 pub(super) fn wants_one_hour(effort: Option<&str>, env: &ConfiguredEnv) -> bool {
     let long = matches!(effort, Some("high" | "xhigh" | "max"))
-        || BUDGETS.iter().any(|name| {
-            env.get(name)
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .is_some_and(|tokens| tokens >= LONG_BUDGET)
-        });
-    long && !CHOICES.iter().any(|name| env.get(name).is_some())
+        || BUDGETS
+            .iter()
+            .any(|name| env.count(name).is_some_and(|tokens| tokens >= LONG_BUDGET));
+    long && !CHOICES.iter().any(|name| env.is_set(name))
 }

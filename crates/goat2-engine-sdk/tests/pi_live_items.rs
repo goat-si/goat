@@ -396,7 +396,19 @@ async fn a_loop_of_empty_thinking_is_stopped() {
         }
         let spec = host.spec(FULL, &[], &[]);
         let mut handle = host.factory_for(PiProfile::Pi).start(spec).await.unwrap();
-        turn(&handle, FULL).await;
+        let running = turn(&handle, FULL).await;
+        if !obeys {
+            // Told to stop, but still in the turn: a message sent now must not vanish with it.
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            while host.sent("abort").is_empty() {
+                assert!(tokio::time::Instant::now() < deadline, "told to stop"); // discipline-allow: test-wall-clock upper bound of a readiness wait
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of that bounded wait
+            }
+            let late = vec![omo_rpc_support::input("late", "steer me")];
+            let steered = handle.session.steer(&running, late).await;
+            let declined = matches!(steered, goat2_engine_api::SteerResult::Declined { .. });
+            assert!(declined, "{steered:?}");
+        }
         let events = until(&mut handle, finished).await;
         let failed = events.iter().any(|event| {
             matches!(event, EngineEvent::TurnFinished {

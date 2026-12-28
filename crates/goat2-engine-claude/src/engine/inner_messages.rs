@@ -793,11 +793,13 @@ impl Inner {
         let stopped = turn.thinking.stopped.clone();
         let refused = turn.refused || names_policy_refusal(message.get("stop_reason"));
         let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
-        // A failure of the account explains the turn better than the stop reason that came with it.
+        // A failure of the account explains the turn better than the stop reason that came with it. A
+        // limit that a retry got over is not one.
+        let failed = matches!(outcome, TurnOutcome::Failed { .. });
         let refused = refused
             && stopped.is_none()
             && !(auth_failure || api_key_refused || account_switch_refusal)
-            && !(billing_failure || usage_limit)
+            && !(failed && (billing_failure || usage_limit))
             && !matches!(outcome, TurnOutcome::Interrupted);
         if refused {
             outcome = TurnOutcome::Failed {

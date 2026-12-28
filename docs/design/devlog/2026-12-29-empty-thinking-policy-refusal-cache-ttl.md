@@ -28,10 +28,14 @@ reports or accepts it.
 - Claude's process is ended on a loop, as a stop does. Pi is told to abort and is ended after 5 s without an end.
 - The retry needs the whole text to match, and is given up at the first update, request or extension notification
   of the agent. The second write asks the memory send gate again.
+- While Pi stops for a loop, and while an ACP prompt goes out again, a steer is declined, so the host queues it.
 - `ENABLE_PROMPT_CACHING_1H=1` is a launch variable. It also covers subagent requests.
 - A policy refusal is `provider_error` with code `policy_refusal`, not retryable.
 
 ## Verification Proofs
+
+An independent review (Claude Opus 5.6, high) approved `3026f8d7` without a P0 or P1. Its four P2 findings and the three P3
+findings about the second ACP prompt are fixed in the commit after it.
 
 The results are in the pull request body, by command and commit.
 

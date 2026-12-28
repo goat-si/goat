@@ -1010,6 +1010,14 @@ fn a_configured_cache_choice_is_left_alone() {
         let own = long_cache(Some("max"), &[], Some(&settings));
         assert!(own.is_empty(), "{name} in settings");
     }
+    for settings in [
+        r#"{"env":{"DISABLE_PROMPT_CACHING":true}}"#,
+        r#"{"env":{"FORCE_PROMPT_CACHING_5M":1}}"#,
+    ] {
+        assert!(long_cache(Some("max"), &[], Some(settings)).is_empty());
+    }
+    let budget = r#"{"env":{"MAX_THINKING_TOKENS":20000}}"#;
+    assert_eq!(long_cache(None, &[], Some(budget)), ["1"]);
     let own = long_cache(Some("max"), &[("ENABLE_PROMPT_CACHING_1H", "0")], None);
     assert_eq!(own, ["0"]);
 }

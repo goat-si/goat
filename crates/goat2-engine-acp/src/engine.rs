@@ -402,8 +402,8 @@ struct ActiveTurn {
     prompt_seq: u64,
     interrupted: bool,
     settled_tx: watch::Sender<bool>,
-    /// The start's prompt while it may go out again: gone once the agent does anything, or a steer follows it.
-    resend: Option<shared_resend::Resend>,
+    /// The start's prompt while it may go out again.
+    resend: shared_resend::ResendState,
     /// v1 `workAccepted`: the agent reported foreground work running during this turn.
     work_accepted: bool,
     /// The prompt answered while background work ran (v1 `promptSettled` with
