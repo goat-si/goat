@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{LogLine, ThreadId};
-use goat2_host_store::StoreError;
+use goat2_host_store::{StoreError, ThreadStore};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -73,12 +73,31 @@ pub async fn pause_until(at: Instant, rx: &mut broadcast::Receiver<Arc<LogLine>>
     }
 }
 
-/// The lines the watcher of `id` missed, from `read` off the runtime. A failed read is tried again after `backoff`:
-/// going on without the lines would lose a run end. A damaged log stays damaged, so its watcher goes on with the lines
-/// that still come. None: the thread was deleted.
+/// The lines after `after` that the watcher of `id` missed. A failed read is tried again after `backoff`: going on
+/// without the lines would lose a run end. A damaged log stays damaged, so its watcher goes on with the lines that still
+/// come. None: the thread was deleted.
 pub async fn read_missed(
+    store: &Arc<dyn ThreadStore>,
     id: &ThreadId,
-    rx: &mut broadcast::Receiver<Arc<LogLine>>,
+    after: u64,
+    rx: &broadcast::Receiver<Arc<LogLine>>,
+    backoff: impl Fn(usize) -> Duration,
+) -> Option<Vec<LogLine>> {
+    let (store, thread) = (store.clone(), id.clone());
+    let read = move || {
+        store.read_after(&thread, after).map_err(|err| match err {
+            // The store calls a thread it knows to be damaged missing too.
+            StoreError::ThreadMissing(_) => store.card_checked(&thread).err().unwrap_or(err),
+            err => err,
+        })
+    };
+    retried(id, rx, backoff, read).await
+}
+
+/// [read_missed] over any `read`, which runs off the runtime. What comes meanwhile stays in `rx`.
+async fn retried(
+    id: &ThreadId,
+    rx: &broadcast::Receiver<Arc<LogLine>>,
     backoff: impl Fn(usize) -> Duration,
     read: impl Fn() -> Result<Vec<LogLine>, StoreError> + Clone + Send + 'static,
 ) -> Option<Vec<LogLine>> {
@@ -99,7 +118,8 @@ pub async fn read_missed(
                 return Some(Vec::new());
             }
         }
-        if !pause_until(Instant::now() + backoff(attempt), rx).await {
+        tokio::time::sleep(backoff(attempt)).await;
+        if rx.is_closed() {
             break;
         }
     }
@@ -164,7 +184,7 @@ mod tests {
     async fn a_failed_read_is_tried_again_until_the_thread_is_deleted() {
         let all = LaunchLines::default();
         let id = ThreadId::new("a");
-        let mut rx = all.watch(&id);
+        let rx = all.watch(&id);
         let backoff = |attempt| Duration::from_secs(1u64 << attempt);
         let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = tries.clone();
@@ -173,30 +193,68 @@ mod tests {
             _ => Ok(lines(4..=5)),
         };
         let started = Instant::now();
-        let got = read_missed(&id, &mut rx, backoff, read).await.unwrap();
+        let got = retried(&id, &rx, backoff, read).await.unwrap();
         assert_eq!((got.len(), started.elapsed().as_secs()), (2, 3));
 
         all.forget(&id);
         let gone = || Err(StoreError::ThreadMissing("a".into()));
-        assert!(read_missed(&id, &mut rx, backoff, gone).await.is_none());
+        assert!(retried(&id, &rx, backoff, gone).await.is_none());
     }
 
-    #[tokio::test(start_paused = true)]
+    /// The store finds the damage in a read of its own, or knew of it, or a read failed for another reason before.
+    #[tokio::test]
     async fn a_damaged_log_does_not_silence_its_watcher() {
-        let all = LaunchLines::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = goat2_host_store::LaneAStore::open(dir.path()).unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(store);
+        let created = serde_json::from_value(serde_json::json!({
+            "kind": "user", "title": "Lane", "followUpMode": "steer",
+            "engine": {
+                "providerInstanceId": "codex", "modelSelection": { "instanceId": "codex", "model": "m" },
+                "runtimeMode": "full-access", "cwd": "/tmp"
+            }
+        }));
         let id = ThreadId::new("a");
+        store.create(&id, created.unwrap()).unwrap();
+        let event = || LogEvent::GoalUpdated(GoalUpdated { goal: None });
+        store.append(&id, vec![event()]).unwrap();
+        std::fs::write(log_file(dir.path()), b"").unwrap();
+
+        let all = LaunchLines::default();
         let mut rx = all.watch(&id);
         all.send(&id, &lines(9..=9));
-        let damaged = || {
-            Err(StoreError::CorruptLog {
-                thread: "a".into(),
-                detail: "line 4".into(),
-            })
+        let long = |_| Duration::from_secs(600);
+        for state in ["found now", "known"] {
+            let missed = read_missed(&store, &id, 0, &rx, long);
+            let got = tokio::time::timeout(Duration::from_secs(10), missed).await;
+            assert!(got.expect(state).unwrap().is_empty());
+            let read = store.read_after(&id, 0);
+            assert!(matches!(read, Err(StoreError::ThreadMissing(_))));
+        }
+
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let (tries, known) = (Arc::new(tries), store.clone());
+        let read = move || match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Err(StoreError::Locked),
+            _ => Err(known.card_checked(&ThreadId::new("a")).unwrap_err()),
         };
-        let backoff = |_| Duration::from_secs(60);
-        let missed = read_missed(&id, &mut rx, backoff, damaged);
-        let got = tokio::time::timeout(Duration::from_secs(1), missed).await;
-        assert!(got.expect("tried again").unwrap().is_empty());
+        let got = retried(&id, &rx, |_| Duration::from_millis(1), read).await;
+        assert!(got.unwrap().is_empty());
         assert_eq!(rx.try_recv().unwrap().seq, 9);
+    }
+
+    fn log_file(dir: &std::path::Path) -> std::path::PathBuf {
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.ends_with("goat.jsonl") {
+                    return path;
+                }
+            }
+        }
+        panic!("no log");
     }
 }

@@ -37,7 +37,7 @@ Defects found, read in the code at the baseline:
    the log from its position, as before.
    Found with it and fixed: when that read failed, the watcher went on without the lines and could lose a run end. It
    now tries again with the backoff of refused wakes. A damaged log does not get better, so there the watcher logs a
-   warning and goes on with the lines that still come, as before (found by the review of this change).
+   warning and goes on with the lines that still come, as before (found by the reviews of this change).
    A launched thread that nobody views no longer counts as viewed, so its idle engine stops after the normal time and
    does not take the warm slot.
 2. **The inbox reads each line once for an open request.** `goat2-host-mcp` `asked_items` keeps the item, the opening time and
