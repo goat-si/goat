@@ -30,6 +30,8 @@ enum Fault {
     SecureAfter(usize),
     /// The driver does not know whether this piece landed.
     UnknownAt(usize),
+    /// The driver never answers this piece.
+    HangsAt(usize),
     /// The tree shows the text cut off after this many characters.
     ShowsCut(usize),
     /// The tree shows the last piece only on the second look.
@@ -110,6 +112,7 @@ fn confirmed(detail: Value) -> Value {
 
 struct Phone {
     engine: Goat2PhoneEngine,
+    adapter: Arc<Goat2PhoneAdapter>,
     sim: Arc<Mutex<Sim>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
@@ -137,6 +140,7 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
     let state = Arc::clone(&sim);
     let server = tokio::spawn(async move {
         let mut looks = 0;
+        let mut unanswered = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             let (read, mut write) = stream.into_split();
             let mut line = String::new();
@@ -145,6 +149,7 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
             }
             let req: Value = serde_json::from_str(line.trim()).unwrap();
             let params = &req["params"];
+            let mut hangs = false;
             let result = {
                 let mut sim = state.lock().unwrap();
                 match req["method"].as_str().unwrap_or_default() {
@@ -164,12 +169,18 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
                     "act" => Some(sim.fill(params["command"]["text"].as_str().unwrap())),
                     "live_input" => {
                         assert_eq!(params["expectedForegroundBundle"], APP);
-                        Some(sim.append(params["event"]["text"].as_str().unwrap()))
+                        let reply = sim.append(params["event"]["text"].as_str().unwrap());
+                        hangs = sim.fault == Fault::HangsAt(sim.pieces);
+                        Some(reply)
                     }
                     "clear_taint" => Some(json!(true)),
                     _ => None,
                 }
             };
+            if hangs {
+                unanswered.push(write);
+                continue;
+            }
             let out = match result {
                 Some(result) => json!({ "id": req["id"], "ok": true, "result": result }),
                 None => {
@@ -181,7 +192,11 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
     });
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock));
     Phone {
-        engine: Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy)),
+        engine: Goat2PhoneEngine::with_access_policy(
+            Arc::clone(&adapter),
+            Arc::new(AllowAllPhonePolicy),
+        ),
+        adapter,
         sim,
         server,
         _dir: dir,
@@ -335,6 +350,24 @@ async fn an_unknown_piece_ends_the_call_as_unknown() {
     assert_eq!(stopped.code(), "unknown_outcome");
     assert_eq!(stopped.effect(), Effect::Unknown);
     assert_eq!(phone.sent().len(), 3);
+    assert!(phone.adapter.is_tainted(DEVICE).await.unwrap());
+}
+
+/// The cell ends while a piece is on its way: it may still land, so the next input waits for a look.
+#[tokio::test]
+async fn a_call_cut_off_in_a_piece_leaves_the_session_tainted() {
+    let phone = phone_on("ios_simulator", Fault::HangsAt(1));
+    let link = pairing_link();
+    let sent = async {
+        while phone.sent().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        ended = phone.type_text(&link) => panic!("no answer came, but the call ended: {ended:?}"),
+        () = sent => {}
+    }
+    assert!(phone.adapter.is_tainted(DEVICE).await.unwrap());
 }
 
 #[tokio::test]
