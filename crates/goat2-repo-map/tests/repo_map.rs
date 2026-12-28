@@ -643,7 +643,11 @@ fn exclude_unranked_drops_files_outside_the_reference_graph() {
 #[test]
 fn names_never_link_across_language_families() {
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "src/registry.rs", "pub struct SessionRegistry;\n");
+    write(
+        dir.path(),
+        "src/registry.rs",
+        "pub struct SessionRegistry;\n",
+    );
     for i in 0..12 {
         write(
             dir.path(),
@@ -653,7 +657,11 @@ fn names_never_link_across_language_families() {
             ),
         );
     }
-    write(dir.path(), "zz/Results.kt", "class Option\n\nobject NotFound\n");
+    write(
+        dir.path(),
+        "zz/Results.kt",
+        "class Option\n\nobject NotFound\n",
+    );
     // TypeScript and JavaScript are one family.
     write(
         dir.path(),
@@ -708,7 +716,11 @@ fn a_name_with_several_definers_splits_its_weight() {
             "pub fn shared_helper_name() {}\n",
         );
     }
-    write(dir.path(), "src/z_only.rs", "pub fn unique_helper_name() {}\n");
+    write(
+        dir.path(),
+        "src/z_only.rs",
+        "pub fn unique_helper_name() {}\n",
+    );
     write(
         dir.path(),
         "src/user.rs",

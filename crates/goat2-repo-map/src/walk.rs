@@ -1,12 +1,14 @@
 //! Finding the source files to map: `ignore` rules, hidden entries, never-followed symlinks, the
 //! crate's own sensitive-name and generated-file rules, and the caller's deny policy.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use ignore::WalkBuilder;
 
 use crate::lang::Lang;
+use crate::rank::is_test_path;
 use crate::{DenyFn, MAX_FILE_BYTES, MAX_SCAN_FILES, rel_string};
 
 /// A source file to map, with the stamp its cache entry is keyed by.
@@ -126,8 +128,8 @@ fn generated_name(name: &str) -> bool {
         || lower.contains("_generated.")
 }
 
-/// The source files under `target` (a folder or one file) in name order, and whether the walk
-/// stopped at [MAX_SCAN_FILES].
+/// The source files under `target` (a folder or one file) in name order, and whether some were left
+/// out: past [MAX_SCAN_FILES] they are picked, and ordered, as [fair_cut] says.
 pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>, bool) {
     let filter_deny = deny.clone();
     let mut builder = WalkBuilder::new(target);
@@ -136,7 +138,6 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
         .git_global(false)
         .require_git(false)
         .follow_links(false)
-        .max_filesize(Some(MAX_FILE_BYTES))
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
             if entry.depth() == 0 {
@@ -150,9 +151,11 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
             !filter_deny(entry.path(), is_dir)
         });
     let mut out = Vec::new();
+    let mut unvisited = false;
     for (visited, entry) in builder.build().enumerate() {
         if visited >= MAX_VISITED_ENTRIES {
-            return (out, true);
+            unvisited = true;
+            break;
         }
         let Ok(entry) = entry else {
             continue;
@@ -204,14 +207,33 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
         });
     }
     let cut = fair_cut(&mut out, MAX_SCAN_FILES);
-    (out, cut)
+    (out, cut || unvisited)
 }
 
-/// Cuts `files` (in name order) to `cap`.
+/// Cuts `files` (in name order) to `cap`, so no folder is lost for sorting last: code goes before
+/// tests and tests before Markdown, and within each the first file of every folder goes before any
+/// folder's second. The kept files stay in that order, so a later cap drops the same ones first.
 fn fair_cut(files: &mut Vec<Candidate>, cap: usize) -> bool {
-    let cut = files.len() > cap;
-    files.truncate(cap);
-    cut
+    if files.len() <= cap {
+        return false;
+    }
+    let mut turns: HashMap<(u8, String), usize> = HashMap::new();
+    let mut keyed: Vec<((u8, usize), Candidate)> = files
+        .drain(..)
+        .map(|c| {
+            let class = match c.lang {
+                Lang::Markdown => 2,
+                _ => u8::from(is_test_path(&c.rel)),
+            };
+            let folder = c.rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let turn = turns.entry((class, folder.to_owned())).or_default();
+            *turn += 1;
+            ((class, *turn), c)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.rel.cmp(&b.1.rel)));
+    files.extend(keyed.into_iter().take(cap).map(|(_, c)| c));
+    true
 }
 
 /// Bytes the map does not read: binary (a NUL in the first 8 KiB) or minified (a line over 4,000 bytes).

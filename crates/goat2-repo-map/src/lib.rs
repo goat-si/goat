@@ -4,13 +4,16 @@
 //!
 //! 1. **Walk** the requested folder with the `ignore` crate (`.gitignore`, `.ignore` and git excludes
 //!    are honoured, symlinks are never followed), skipping hidden, sensitive, lock, minified, binary and
-//!    oversized files, and every path the caller's `deny` policy refuses.
+//!    oversized files, and every path the caller's `deny` policy refuses. Past [MAX_SCAN_FILES] the
+//!    files are picked in turns across folders, code before tests and Markdown.
 //! 2. **Extract** definitions (functions, methods, types, traits/interfaces/protocols, impl/extension
 //!    blocks, exported constants) and identifier references with tree-sitter for Rust,
 //!    TypeScript/TSX (JavaScript through the TSX grammar), Swift, Kotlin, Go and Python; Markdown
 //!    headings and a keyword outline cover other text sources. Signatures never carry a value.
 //! 3. **Rank** files with a bounded PageRank over the cross-file reference graph, personalised by
-//!    `focus_files` and `focus_idents`, and spread each file's rank over the definitions it uses.
+//!    `focus_files` and `focus_idents`, and spread each file's rank over the definitions it uses. A
+//!    name resolves within its language family, a member only from files that name its container,
+//!    and a name with several definers splits its weight between them.
 //! 4. **Pack** the best definitions into `budget_tokens` (a binary search over a monotone render, so the
 //!    estimate of the returned text never exceeds the budget).
 //!
@@ -48,7 +51,7 @@ pub const MAX_FILES_LIMIT: u32 = 1000;
 pub const MAX_FOCUS_ENTRIES: usize = 64;
 /// Longest accepted `path` or focus entry, in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
-/// Most files one map reads; a larger tree answers `scan_truncated`.
+/// Most files one map reads; a larger tree answers `scan_truncated` and keeps a share of every folder.
 pub const MAX_SCAN_FILES: usize = 20_000;
 /// Files above this size are skipped as generated or data.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -244,7 +247,7 @@ impl RepoMapper {
             && let Some(dir) = &self.config.disk_dir
         {
             // A walk of the whole root replaces the saved set (deleted files drop out); a scoped or
-            // truncated one only updates what it saw.
+            // truncated one only updates what it saw (a file past the cap keeps its saved tags).
             let keep: Box<dyn Fn(&str) -> bool> = if scan_truncated {
                 Box::new(|_| true)
             } else if scope == "." {
