@@ -2535,6 +2535,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "snoozePresets" => Some(json!(settings.snooze_presets)),
         "snoozeLimitedThreads" => Some(json!(settings.snooze_limited_threads)),
         "autoResumeLimitedThreads" => Some(json!(settings.auto_resume_limited_threads)),
+        "automaticGitFetchInterval" => Some(json!(settings.automatic_git_fetch_interval)),
         "sidebarAutoSettleOnMerge" => Some(json!(settings.sidebar_auto_settle_on_merge)),
         "sidebarAutoSettleKeepPullRequests" => {
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
@@ -2564,6 +2565,15 @@ mod registry_tests {
         }
         assert!(!is_known_key("pullRequestWatchPolicySupported"));
         assert!(!is_known_key("delete_thread"));
+    }
+
+    /// A setting agents may write shows its value: a missing arm would read as null.
+    #[test]
+    fn every_agent_setting_can_be_read() {
+        let settings = HostSettings::default();
+        for key in known_setting_keys().filter(|key| is_agent_writable(key)) {
+            assert!(agent_setting_value(&settings, key).is_some(), "{key}");
+        }
     }
 
     /// What an agent is refused today is what the registry calls more than routine.
