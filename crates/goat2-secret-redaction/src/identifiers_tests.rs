@@ -226,6 +226,14 @@ fn a_hostile_text_costs_no_more_than_its_length() {
         "C0",
         "-100",
         "0000:",
+        "deviceIds=[",
+        r#"deviceIds=["a"#,
+        r#"deviceIds=["0Z1", "#,
+        "deviceIds=0Z1,",
+        "deviceIds=",
+        "deviceIds:",
+        r#"[""#,
+        r"deviceIds=[\\",
         "commit ",
         "commit a483e7129b0c ",
         "t.me/c/12345/",
@@ -597,4 +605,122 @@ fn a_mac_address_with_dots_is_replaced_after_a_network_card() {
     for text in ["sizes 1234.5678.9012", "eth0: 123456789012 bytes"] {
         assert_eq!(scrub(text), text);
     }
+}
+
+#[test]
+fn ids_in_a_list_inside_a_text_are_replaced() {
+    for (text, want) in [
+        (
+            r#"deviceIds=["001E", "00AF"] left"#,
+            r#"deviceIds=["[DEVICE_1]", "[DEVICE_2]"] left"#,
+        ),
+        (
+            r#"Hub { device_ids: ["001E", "00AF"], n: 2 }"#,
+            r#"Hub { device_ids: ["[DEVICE_1]", "[DEVICE_2]"], n: 2 }"#,
+        ),
+        (
+            r#"channelIds=[98765, "eng-private"]"#,
+            r#"channelIds=[[CHAT_1], "[CHAT_2]"]"#,
+        ),
+        (
+            r#"{"channelIds":["98765","eng-private"]}"#,
+            r#"{"channelIds":["[CHAT_1]","[CHAT_2]"]}"#,
+        ),
+        (
+            r#"{\"channelIds\":[\"98765\",\"eng-private\"]}"#,
+            r#"{\"channelIds\":[\"[CHAT_1]\",\"[CHAT_2]\"]}"#,
+        ),
+        (
+            r#"\\\"deviceIds\\\":[\\\"001E\\\"]"#,
+            r#"\\\"deviceIds\\\":[\\\"[DEVICE_1]\\\"]"#,
+        ),
+        (
+            "device_ids: [\n    \"001E\",\n    \"00AF\",\n]",
+            "device_ids: [\n    \"[DEVICE_1]\",\n    \"[DEVICE_2]\",\n]",
+        ),
+        (
+            r#"device_ids: [\n    \"001E\",\n]"#,
+            r#"device_ids: [\n    \"[DEVICE_1]\",\n]"#,
+        ),
+        (
+            r#"device_ids: Some([DeviceId("001E"), DeviceId("00AF")])"#,
+            r#"device_ids: Some([DeviceId("[DEVICE_1]"), DeviceId("[DEVICE_2]")])"#,
+        ),
+        (
+            r#"user_ids: {"alice", "bob"}"#,
+            r#"user_ids: {"[PERSON_1]", "[PERSON_2]"}"#,
+        ),
+        ("deviceIds=[001E 00AF]", "deviceIds=[[DEVICE_1] [DEVICE_2]]"),
+        (
+            "deviceIds=['001E', None, '00AF']",
+            "deviceIds=['[DEVICE_1]', None, '[DEVICE_2]']",
+        ),
+        (
+            "macAddresses=[001122334455, 001122334466]",
+            "macAddresses=[[MAC_1], [MAC_2]]",
+        ),
+        // Other signs between the name and the list, or none.
+        (
+            r#"found deviceIds ["001E", "00AF"]"#,
+            r#"found deviceIds ["[DEVICE_1]", "[DEVICE_2]"]"#,
+        ),
+        ("deviceIds => [001E]", "deviceIds => [[DEVICE_1]]"),
+        (
+            r#"channel_ids -> ["eng-private"]"#,
+            r#"channel_ids -> ["[CHAT_1]"]"#,
+        ),
+        // A list that a log line cut off.
+        (
+            r#"deviceIds=["001E", "00A"#,
+            r#"deviceIds=["[DEVICE_1]", "[DEVICE_2]"#,
+        ),
+        // No brackets.
+        (
+            "deviceIds=001E,00AF left",
+            "deviceIds=[DEVICE_1],[DEVICE_2] left",
+        ),
+        ("userIds=alice,bob", "userIds=[PERSON_1],[PERSON_2]"),
+        ("deviceIds: 001E, 00AF", "deviceIds: [DEVICE_1], [DEVICE_2]"),
+        (
+            r#"deviceIds: "001E, 00AF""#,
+            r#"deviceIds: "[DEVICE_1], [DEVICE_2]""#,
+        ),
+    ] {
+        assert_eq!(scrub(text), want);
+        assert!(has_identifiers(text), "{text}");
+    }
+    // The last of many items is as private as the first.
+    let long = format!("deviceIds=[{}\"00AF\"]", "\"none\", ".repeat(5_000));
+    assert!(!scrub(&long).contains("00AF"));
+}
+
+#[test]
+fn a_list_of_something_else_stays() {
+    for text in [
+        "counts=[123456789, 5] sizes: [1234, 5678]",
+        "devices: [ready, busy] channels: [\"nightly\", \"stable\"]",
+        "deviceIds=[] channelIds: [null, None] userIds: []",
+        "deviceIds: [none of them was found]",
+        "deviceId: [timeout] no answer",
+        "devices: {\"count\": 2, \"state\": \"ready\"}",
+        "commits=[\"a483e7129b0c\", \"b483e7129b0c\"]",
+        "deviceIds: missing, 3 retries",
+        "--device-ids [ids] channelIds (optional) userIds [required]",
+    ] {
+        assert_eq!(scrub(text), text);
+    }
+}
+
+#[test]
+fn a_json_field_with_ids_in_one_text_is_a_list_too() {
+    let mut names = Pseudonyms::new();
+    let out = names.scrub_json(json!({
+        "deviceIds": "001E, 00AF",
+        "channelIds": "eng-private",
+        "userIds": "none of them",
+    }));
+    assert_eq!(out["deviceIds"], "[DEVICE_1], [DEVICE_2]");
+    assert_eq!(out["channelIds"], "[CHAT_1]");
+    assert_eq!(out["userIds"], "none of them");
+    assert_eq!(names.scrub_json(out.clone()), out);
 }

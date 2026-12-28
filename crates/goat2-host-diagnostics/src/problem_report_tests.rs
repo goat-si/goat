@@ -507,7 +507,7 @@ fn a_report_names_an_old_iphone_and_a_list_of_ids_by_markers() {
         ),
         json!({
             "recentLogs": [{ "level": "warn", "message": format!("iPhone {OLD_PHONE}, ether 001122334455, [fe80::1]:8080") }],
-            "deviceIds": ["00AF", OLD_PHONE],
+            "deviceIds": ["Q0AF", OLD_PHONE],
             "channelIds": ["98765"],
             "wifiMac": "001122334455",
         }),
@@ -531,7 +531,7 @@ fn a_report_names_an_old_iphone_and_a_list_of_ids_by_markers() {
             "001122334455",
             "fe80::1",
             "98765\"",
-            "00AF",
+            "Q0AF",
             "123456789012345678",
             "987654321098765432",
         ] {
@@ -566,6 +566,55 @@ fn a_value_that_can_be_a_key_or_an_address_is_not_kept_as_a_commit_or_version() 
             "73.162.42.17",
             "private-build",
         ] {
+            assert!(!text.contains(id), "{id} is left in {name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
+    // No hex digits, so no digest or report id can hold them by chance.
+    const IDS: [&str; 6] = ["Q01E", "Q0AF", "Q7ZT", "eng-private", "ops-hidden", "QX98"];
+    let lists = [
+        r#"deviceIds=["Q01E", "Q0AF"]"#,
+        r#"Hub { device_ids: ["Q01E", "Q7ZT"] }"#,
+        r#"{"channelIds":["98765","eng-private"]}"#,
+        r#"{\"channelIds\":[\"ops-hidden\",\"98765\"]}"#,
+        "deviceIds=[QX98, Q01E] counts=[123456789, 5]",
+    ];
+    for list in lists {
+        // The check of a share finds each of them by itself.
+        assert!(
+            !crate::support_share::verify_no_residual_leaks(list, &[], &str::to_owned),
+            "{list}"
+        );
+    }
+    let mut bundle = report_of(
+        lists[0].into(),
+        json!({ "recentLogs": lists.map(|list| json!({ "level": "warn", "message": list })) }),
+    );
+    let phone = bundle.summary.split('"').nth(1).unwrap().to_owned();
+    assert!(phone.starts_with("[DEVICE_"), "{}", bundle.summary);
+    let log = &bundle.diagnostics.as_ref().unwrap()["recentLogs"];
+    assert!(
+        log[1]["message"].as_str().unwrap().contains(&phone),
+        "{log}"
+    );
+    let kept = log[4]["message"].as_str().unwrap();
+    assert!(kept.ends_with("counts=[123456789, 5]"), "{kept}");
+    // The same texts, when the report left them to the share.
+    let clean = every_text(&bundle);
+    bundle.diagnostics.as_mut().unwrap()["late"] = json!(lists);
+    let (share, zip) =
+        crate::support_share::build_support_share(bundle, None, &[], str::to_owned).unwrap();
+    let mut texts = clean;
+    texts.extend(zip_entries(&zip));
+    texts.push((
+        "late preview".into(),
+        serde_json::to_string(&share).unwrap(),
+    ));
+    for (name, text) in &texts {
+        for id in IDS {
             assert!(!text.contains(id), "{id} is left in {name}: {text}");
         }
     }
