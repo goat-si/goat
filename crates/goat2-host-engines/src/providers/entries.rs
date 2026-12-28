@@ -70,12 +70,20 @@ impl Providers {
         epoch: u64,
         producer: UsageProducer,
         session_id: String,
-        commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
+        mut commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
         mut skills: Vec<goat2_contracts::ServerProviderSkill>,
     ) {
         // Reads the disk, so not under the lock.
-        let driver = account_select::driver_of(&self.state.lock().expect("providers"), instance_id);
+        let (driver, harness, outside) = {
+            let state = self.state.lock().expect("providers");
+            (
+                account_select::driver_of(&state, instance_id),
+                registry_agents::harness_driver_of(&state, instance_id),
+                live_skills::names_outside(state.probes.get(instance_id)),
+            )
+        };
         live_skills::drop_distrusted(&mut skills, driver.as_deref(), cwd);
+        live_skills::drop_distrusted_commands(&mut commands, harness.as_deref(), cwd, &outside);
         let mut state = self.state.lock().expect("providers");
         if state
             .workspace_epochs
@@ -129,9 +137,9 @@ impl Providers {
                 skills: skills.clone(),
             },
         );
-        // A cwd no workspace probe has scanned yet gets the host's machine-wide skills.
-        let machine_host_skills = state
-            .host_skills
+        // A cwd no workspace probe has scanned yet gets the host's machine-wide lists.
+        let machine_lists = state
+            .host_lists
             .get(instance_id)
             .cloned()
             .unwrap_or_default();
@@ -154,7 +162,7 @@ impl Providers {
                 commands_inherited: false,
                 skills_inherited,
                 skills_from_session: true,
-                host_skills: machine_host_skills,
+                host_lists: machine_lists,
             });
         }
         let evicted = if inventories.len() > 16 {
@@ -218,13 +226,13 @@ impl Providers {
                     goat2_contracts::CatalogFreshness::CuratedFallback
                 });
             }
+            let machine_lists = state.host_lists.get(&instance.instance_id);
+            let machine_lists = machine_lists.cloned().unwrap_or_default();
+            let own_commands = probe.slash_commands.take();
+            probe.slash_commands =
+                with_file_commands(own_commands.clone(), &machine_lists.commands);
             let own_skills = probe.skills.take();
-            let machine_skills = state.host_skills.get(&instance.instance_id);
-            probe.skills = row_skills(
-                &instance.driver,
-                machine_skills.cloned().unwrap_or_default(),
-                own_skills.clone(),
-            );
+            probe.skills = row_skills(&instance.driver, machine_lists.skills, own_skills.clone());
             // v1 applyAcpRegistryUrlAuthAction (driverSnapshots.ts:108-120): a registry agent's
             // sign-in waiting for consent is the row's action.
             if let Some(registry) = self
@@ -272,7 +280,7 @@ impl Providers {
                                 let mut snapshot = inventory.snapshot.clone();
                                 if inventory.commands_inherited {
                                     snapshot.slash_commands =
-                                        probe.slash_commands.clone().unwrap_or_default();
+                                        own_commands.clone().unwrap_or_default();
                                 }
                                 let live = state
                                     .live_catalogs
@@ -297,9 +305,15 @@ impl Providers {
                                 } else {
                                     checked
                                 };
+                                // What a session or check listed stays, the files' commands follow.
+                                snapshot.slash_commands = with_file_commands(
+                                    Some(std::mem::take(&mut snapshot.slash_commands)),
+                                    &inventory.host_lists.commands,
+                                )
+                                .unwrap_or_default();
                                 snapshot.skills = row_skills(
                                     &instance.driver,
-                                    inventory.host_skills.clone(),
+                                    inventory.host_lists.skills.clone(),
                                     own,
                                 )
                                 .unwrap_or_default();
@@ -620,7 +634,7 @@ mod live_catalog_restamp_tests {
             commands_inherited: false,
             skills_inherited: false,
             skills_from_session: false,
-            host_skills: vec![],
+            host_lists: Default::default(),
         }
     }
 

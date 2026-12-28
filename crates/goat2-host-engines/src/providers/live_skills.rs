@@ -1,12 +1,14 @@
 //! The skills a live session reported, beside what a workspace check found.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use goat2_contracts::ServerProviderSkill;
+use goat2_contracts::{ProviderProbeResult, ServerProviderSkill, ServerProviderSlashCommand};
 use goat2_host_kit::workspace_policy::for_path;
 
 use super::{ACP_REGISTRY, WorkspaceInventory};
 use crate::engine::acp::{ANTIGRAVITY, FX, GROK};
+use crate::skills::commands::project_commands;
 
 /// Drivers whose sessions also list the skills of the workspace they run in.
 const WORKSPACE_SKILL_DRIVERS: &[&str] = &[GROK, FX, ANTIGRAVITY, ACP_REGISTRY];
@@ -44,6 +46,30 @@ pub(super) fn drop_distrusted(
         let theirs = workspace && !outside;
         !(theirs || path.is_absolute() && distrusted(path))
     });
+}
+
+/// The names a driver lists outside any folder.
+pub(super) fn names_outside(machine: Option<&ProviderProbeResult>) -> HashSet<String> {
+    let commands = machine.and_then(|probe| probe.slash_commands.as_ref());
+    let names = commands.into_iter().flatten().map(|c| c.name.clone());
+    names.collect()
+}
+
+/// In a workspace the person does not trust, drops the commands its own files give. A command says not
+/// where it comes from, so one the driver also lists outside the folder stays, and so does compact,
+/// which stands for what the driver can do.
+pub(super) fn drop_distrusted_commands(
+    commands: &mut Vec<ServerProviderSlashCommand>,
+    harness_driver: Option<&str>,
+    cwd: &str,
+    outside: &HashSet<String>,
+) {
+    let cwd = Path::new(cwd);
+    if commands.is_empty() || !for_path(cwd).untrusted_project {
+        return;
+    }
+    let theirs = project_commands(harness_driver.unwrap_or_default(), cwd);
+    commands.retain(|c| c.name == "compact" || outside.contains(&c.name) || !theirs(&c.name));
 }
 
 #[cfg(test)]

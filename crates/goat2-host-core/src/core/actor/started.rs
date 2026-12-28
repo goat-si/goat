@@ -1009,26 +1009,16 @@ impl Actor {
             .unwrap_or_default();
         let disabled_global = settings.disabled_global_skills.clone();
         let disabled_builtin = settings.disabled_built_in_skills.clone();
-        let active_driver = self
-            .host
-            .inner
-            .store
-            .card(&self.id)
+        let card = self.host.inner.store.card(&self.id);
+        let active_source = card
             .and_then(|card| {
-                self.host
-                    .inner
-                    .providers
-                    .instance(card.engine.provider_instance_id.as_str())
-                    .map(|inst| inst.driver)
+                let instance = card.engine.provider_instance_id.as_str();
+                self.host.inner.providers.harness_of(instance)
             })
             .or_else(|| {
-                self.session
-                    .as_ref()
-                    .map(|s| s.driver.driver_kind().to_owned())
+                let session = self.session.as_ref()?;
+                crate::skills::skill_source_for_driver(session.driver.driver_kind())
             });
-        let active_source = active_driver
-            .as_deref()
-            .and_then(crate::skills::skill_source_for_driver);
         let context_gate = super::ContextRecordGate::of(&self.host, &self.id);
         let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()

@@ -645,7 +645,7 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let folder = cwd_path.clone().unwrap_or_default();
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
-                    let active_source = crate::skills::skill_source_for_driver(&driver);
+                    let active_source = host.inner.providers.harness_of(&instance);
                     let capability_fence = host.inner.secrets.memory().send_fence_read().await;
                     let policy_generation = host
                         .inner
