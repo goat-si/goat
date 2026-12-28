@@ -103,15 +103,20 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
 
     let live_url = Arc::new(Mutex::new(SIGNIN_URL.to_owned()));
     let live_url_for_desktop = live_url.clone();
+    let live_surface_gen = Arc::new(Mutex::new(Some(7u64)));
+    let live_sg_for_desktop = live_surface_gen.clone();
     let sent_values: Arc<Mutex<Vec<String>>> = Arc::default();
     let sent_for_desktop = sent_values.clone();
     let relay = relay();
     let _desktop = FakeDesktop::attach(&relay, move |req| match req {
         ScreenTabRequest::Status { .. } => {
             let url = live_url_for_desktop.lock().unwrap().clone();
-            Some(ok(Some(
-                json!({"url": url, "title": "MFA", "phase": "loaded"}),
-            )))
+            let sg = *live_sg_for_desktop.lock().unwrap();
+            let mut obj = json!({"url": url, "title": "MFA", "phase": "loaded"});
+            if let Some(sg) = sg {
+                obj["surfaceGeneration"] = json!(sg);
+            }
+            Some(ok(Some(obj)))
         }
         ScreenTabRequest::FillSecret { value, .. } => {
             sent_for_desktop
@@ -237,6 +242,27 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
         "old approved pin must not replay after document snapshot changed: {forged_pin_res}"
     );
     assert!(sent_values.lock().unwrap().is_empty());
+
+    // R2 P1-3 regression: missing live `surfaceGeneration` MUST fail closed (`stale_generation`).
+    *live_surface_gen.lock().unwrap() = None;
+    let (missing_sg_res, missing_sg_started) = super::super::handle_secret_fill(
+        relay.as_ref(),
+        &ctx,
+        &thread,
+        super::super::TabMethod::FillOneTimeCode,
+        &json!({
+            "secretRef": token
+        }),
+        tab_ref.clone(),
+        Some(&host_snapshot),
+    )
+    .await;
+    assert!(!missing_sg_started);
+    assert_eq!(
+        missing_sg_res["error"]["code"], "stale_generation",
+        "missing live surfaceGeneration must fail closed: {missing_sg_res}"
+    );
+    *live_surface_gen.lock().unwrap() = Some(7);
 
     // Call 2: Cross-site live origin drift MUST reject fill and never release OTP bytes.
     *live_url.lock().unwrap() = "https://phishing.example.test/mfa".into();

@@ -139,11 +139,19 @@ pub(crate) async fn dispatch(
         dispatch_core(handle, op, request, upload_roots),
     );
     let outcome = if let Some((session, mut watcher)) = grant_context {
-        let out = tokio::select! {
-            biased;
-            () = watcher.wait_revoked() => {
+        let revoked_outcome = || {
+            if super::outcome::is_effecting(op) {
+                // An effecting op (e.g. `evaluate`) may already have mutated page state before
+                // revocation won the race: withhold its return value AND report `unknown` so
+                // callers never mistake it for "nothing sent".
+                super::outcome::lost_channel()
+            } else {
                 refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE)
             }
+        };
+        let out = tokio::select! {
+            biased;
+            () = watcher.wait_revoked() => revoked_outcome(),
             res = core_fut => res,
         };
         if out.get("kind").and_then(Value::as_str) == Some("ok") {
@@ -155,7 +163,7 @@ pub(crate) async fn dispatch(
                     .check_origin(&session, &live_url)
                     .is_err()
             {
-                refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE)
+                revoked_outcome()
             } else {
                 out
             }

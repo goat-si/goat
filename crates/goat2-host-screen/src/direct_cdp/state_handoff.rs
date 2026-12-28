@@ -21,8 +21,34 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
-use super::outcome::{dispatched_ok, ok_value, refused};
+use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
 use super::tab::TabHandle;
+
+/// Awaits revocation of ANY origin in `watchers`. Resolves immediately if any watcher is already
+/// revoked or becomes revoked mid-operation.
+async fn wait_any_origin_revoked(watchers: &mut [super::origin_grants::OriginRevocationWatcher]) {
+    if watchers.is_empty() {
+        std::future::pending::<()>().await;
+        return;
+    }
+    let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> =
+        watchers
+            .iter_mut()
+            .map(|w| {
+                Box::pin(w.wait_revoked())
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>
+            })
+            .collect();
+    std::future::poll_fn(|cx| {
+        for fut in &mut futs {
+            if fut.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await;
+}
 
 /// Refusal code when browser state export/import lacks valid host-issued consent.
 pub const STATE_HANDOFF_CONSENT_REQUIRED_CODE: &str = "state_handoff_consent_required";
@@ -427,41 +453,79 @@ pub(crate) async fn export_state(handle: &TabHandle, request: &Map<String, Value
         return refused(err.wire_code());
     }
 
-    let mut cookies = Vec::new();
-    if consent.include_cookies {
-        let urls: Vec<String> = allowed.iter().cloned().collect();
-        let Ok(raw_cookies) = handle
-            .cdp("Network.getCookies", json!({"urls": urls}))
-            .await
-        else {
-            return refused("unavailable");
-        };
-        cookies = filter_cookies_for_consented_origins(&parse_cdp_cookies(&raw_cookies), &allowed);
-    }
+    // Watch EVERY origin in `allowed` (not only the active tab's origin) through completion
+    // so revoking any consented origin mid-read immediately aborts export before sealing.
+    let mut origin_watchers: Vec<super::origin_grants::OriginRevocationWatcher> = allowed
+        .iter()
+        .map(|origin| {
+            handle
+                .browser
+                .origin_grants
+                .watch_origin(grant_session, origin)
+        })
+        .collect();
 
-    let mut storage = Vec::new();
-    if consent.include_storage {
-        // Storage must be captured faithfully for every consented origin; fail closed instead of
-        // silently omitting unreadable or non-active origins while reporting `ok: true`.
-        let Some(ref current_origin) = tab_origin else {
-            return refused("unavailable");
-        };
-        if allowed.len() != 1 || !allowed.contains(current_origin) {
-            return refused("unavailable");
+    let collect_fut = async {
+        let mut cookies = Vec::new();
+        if consent.include_cookies {
+            let urls: Vec<String> = allowed.iter().cloned().collect();
+            let Ok(raw_cookies) = handle
+                .cdp("Network.getCookies", json!({"urls": urls}))
+                .await
+            else {
+                return Err(refused("unavailable"));
+            };
+            cookies =
+                filter_cookies_for_consented_origins(&parse_cdp_cookies(&raw_cookies), &allowed);
         }
-        let Ok(val) = handle
-            .call_world(READ_ORIGIN_STORAGE_FN, &[json!(current_origin)])
-            .await
-        else {
-            return refused("unavailable");
-        };
-        let Ok(record) = serde_json::from_value::<OriginStorageRecords>(val) else {
-            return refused("unavailable");
-        };
-        if normalize_secret_origin(&record.origin).as_deref() != Some(current_origin.as_str()) {
-            return refused("unavailable");
+
+        let mut storage = Vec::new();
+        if consent.include_storage {
+            // Storage must be captured faithfully for every consented origin; fail closed instead of
+            // silently omitting unreadable or non-active origins while reporting `ok: true`.
+            let Some(ref current_origin) = tab_origin else {
+                return Err(refused("unavailable"));
+            };
+            if allowed.len() != 1 || !allowed.contains(current_origin) {
+                return Err(refused("unavailable"));
+            }
+            let Ok(val) = handle
+                .call_world(READ_ORIGIN_STORAGE_FN, &[json!(current_origin)])
+                .await
+            else {
+                return Err(refused("unavailable"));
+            };
+            let Ok(record) = serde_json::from_value::<OriginStorageRecords>(val) else {
+                return Err(refused("unavailable"));
+            };
+            if normalize_secret_origin(&record.origin).as_deref() != Some(current_origin.as_str()) {
+                return Err(refused("unavailable"));
+            }
+            storage.push(record);
         }
-        storage.push(record);
+        Ok((cookies, storage))
+    };
+
+    let (cookies, storage) = tokio::select! {
+        biased;
+        () = wait_any_origin_revoked(&mut origin_watchers) => {
+            return refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE);
+        }
+        collected = collect_fut => match collected {
+            Ok(pair) => pair,
+            Err(refusal) => return refusal,
+        },
+    };
+
+    // Final post-collection check across EVERY consented origin before sealing or returning.
+    for origin in &allowed {
+        if let Err(err) = handle
+            .browser
+            .origin_grants
+            .check_origin(grant_session, origin)
+        {
+            return refused(err.wire_code());
+        }
     }
 
     let storage_entry_count: u64 = storage
@@ -538,6 +602,32 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
         }
     }
 
+    // Preflight storage target origin BEFORE applying any cookie or navigation mutation so
+    // avoidable mismatches fail closed cleanly with nothing sent.
+    let filtered_storage = if consent.include_storage {
+        filter_storage_for_consented_origins(&payload.storage, &allowed)
+    } else {
+        Vec::new()
+    };
+    if !filtered_storage.is_empty() {
+        let expected_storage_origin = if let Some(ref nav_url) = target_nav_url {
+            normalize_secret_origin(nav_url)
+        } else {
+            handle
+                .with_tab(|t| t.url.clone())
+                .and_then(|u| normalize_secret_origin(&u))
+        };
+        let Some(ref expected_origin) = expected_storage_origin else {
+            return refused("unavailable");
+        };
+        if filtered_storage.iter().any(|record| {
+            normalize_secret_origin(&record.origin).as_deref() != Some(expected_origin.as_str())
+        }) {
+            return refused("unavailable");
+        }
+    }
+
+    let mut mutated = false;
     let mut applied_cookies = 0u64;
     let mut deleted_cookies = 0u64;
     if consent.include_cookies {
@@ -547,6 +637,7 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
             let expired = cookie
                 .expires
                 .is_some_and(|exp| exp > 0.0 && exp <= now_secs);
+            mutated = true;
             if expired {
                 if handle
                     .cdp(
@@ -560,7 +651,7 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
                     .await
                     .is_err()
                 {
-                    return refused("unavailable");
+                    return lost_channel();
                 }
                 deleted_cookies += 1;
                 continue;
@@ -584,7 +675,7 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
                 .await
                 .is_ok_and(|res| res.get("success").and_then(Value::as_bool) != Some(false));
             if !set_ok {
-                return refused("unavailable");
+                return lost_channel();
             }
             applied_cookies += 1;
         }
@@ -596,45 +687,51 @@ pub(crate) async fn import_state(handle: &TabHandle, request: &Map<String, Value
         nav_req.insert("url".into(), json!(nav_url));
         let nav_res = super::ops_nav::navigate(handle, &nav_req).await;
         if nav_res.get("kind").and_then(Value::as_str) != Some("ok") {
-            return nav_res;
+            // Once cookies were already mutated, NEVER report `refused` ("nothing sent").
+            return if mutated { lost_channel() } else { nav_res };
         }
+        mutated = true;
         navigated_url = Some(nav_url.clone());
     }
 
     let mut applied_storage = 0u64;
-    if consent.include_storage {
-        let filtered_storage = filter_storage_for_consented_origins(&payload.storage, &allowed);
-        if !filtered_storage.is_empty() {
-            let Some(current_origin) = handle
-                .with_tab(|t| t.url.clone())
-                .and_then(|u| normalize_secret_origin(&u))
-            else {
-                return refused("unavailable");
+    if !filtered_storage.is_empty() {
+        let Some(current_origin) = handle
+            .with_tab(|t| t.url.clone())
+            .and_then(|u| normalize_secret_origin(&u))
+        else {
+            return if mutated {
+                lost_channel()
+            } else {
+                refused("unavailable")
             };
-            for record in &filtered_storage {
-                if normalize_secret_origin(&record.origin).as_deref()
-                    != Some(current_origin.as_str())
-                {
-                    return refused("unavailable");
-                }
-                let Ok(Value::Number(n)) = handle
-                    .call_world(
-                        APPLY_ORIGIN_STORAGE_FN,
-                        &[
-                            json!(&current_origin),
-                            json!(record.local_storage),
-                            json!(record.session_storage),
-                        ],
-                    )
-                    .await
-                else {
-                    return refused("unavailable");
+        };
+        for record in &filtered_storage {
+            if normalize_secret_origin(&record.origin).as_deref() != Some(current_origin.as_str()) {
+                return if mutated {
+                    lost_channel()
+                } else {
+                    refused("unavailable")
                 };
-                let Some(count) = n.as_u64() else {
-                    return refused("unavailable");
-                };
-                applied_storage += count;
             }
+            mutated = true;
+            let Ok(Value::Number(n)) = handle
+                .call_world(
+                    APPLY_ORIGIN_STORAGE_FN,
+                    &[
+                        json!(&current_origin),
+                        json!(record.local_storage),
+                        json!(record.session_storage),
+                    ],
+                )
+                .await
+            else {
+                return lost_channel();
+            };
+            let Some(count) = n.as_u64() else {
+                return lost_channel();
+            };
+            applied_storage += count;
         }
     }
 

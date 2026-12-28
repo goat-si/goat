@@ -328,11 +328,11 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
         Some(KeychainProbeFailure::KeychainLocked)
     );
 
-    // Lifecycle-bound subscriber receives wait notices while alive and unregisters on drop.
-    let received: Arc<Mutex<Vec<KeychainWaitNotice>>> = Arc::default();
-    let sink = received.clone();
+    // Lifecycle-bound subscriber receives wait notices asynchronously via the bounded non-blocking
+    // dispatcher while alive and unregisters on drop.
+    let (notice_tx, notice_rx) = mpsc::channel::<KeychainWaitNotice>();
     let sub = subscribe_keychain_wait_notices(Arc::new(move |notice| {
-        sink.lock().unwrap().push(notice);
+        let _ = notice_tx.send(notice);
     }));
     let (tx, rx) = mpsc::channel::<()>();
     let (wait_tx, wait_rx) = mpsc::channel::<()>();
@@ -353,13 +353,16 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
         )
     });
     wait_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let first_notice = notice_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("expected Waiting notice via non-blocking subscriber");
+    assert_eq!(first_notice.phase, KeychainWaitPhase::Waiting);
     tx.send(()).unwrap();
     join.join().unwrap().unwrap();
-    let count_while_subscribed = received.lock().unwrap().len();
-    assert!(
-        count_while_subscribed >= 2,
-        "expected Waiting + Cleared notices while subscribed"
-    );
+    let second_notice = notice_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("expected Cleared notice via non-blocking subscriber");
+    assert_eq!(second_notice.phase, KeychainWaitPhase::Cleared);
 
     drop(sub);
     let (tx2, rx2) = mpsc::channel::<()>();
@@ -383,9 +386,8 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
     wait_rx2.recv_timeout(Duration::from_secs(3)).unwrap();
     tx2.send(()).unwrap();
     join2.join().unwrap().unwrap();
-    assert_eq!(
-        received.lock().unwrap().len(),
-        count_while_subscribed,
+    assert!(
+        notice_rx.try_recv().is_err(),
         "dropped KeychainWaitSubscription must receive no further notices"
     );
 }

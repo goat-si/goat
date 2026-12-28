@@ -644,10 +644,19 @@ pub(super) async fn handle_secret_fill(
                 false,
             );
         }
-        // Verify host-owned observation still matches the tab's live origin and surface generation.
-        if let Some(ref obs_url) = snapshot.observed_url
-            && crate::secrets::normalize_secret_origin(obs_url).as_deref()
-                != Some(page_origin.as_str())
+        // Fail closed: require both a trustworthy observed URL matching live page_origin AND
+        // matching non-null live document surfaceGeneration before releasing OTP bytes.
+        let Some(ref obs_url) = snapshot.observed_url else {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        };
+        if crate::secrets::normalize_secret_origin(obs_url).as_deref() != Some(page_origin.as_str())
         {
             diag.record_rejection(
                 SubmissionPhase::BeforeSubmit,
@@ -663,14 +672,31 @@ pub(super) async fn handle_secret_fill(
                 false,
             );
         }
-        let live_surface_generation = status_reply
+        let Some(obs_sg) = snapshot.surface_generation else {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        };
+        let Some(live_sg) = status_reply
             .value
             .get("surfaceGeneration")
-            .and_then(Value::as_u64);
-        if let (Some(obs_sg), Some(live_sg)) =
-            (snapshot.surface_generation, live_surface_generation)
-            && obs_sg != live_sg
-        {
+            .and_then(Value::as_u64)
+        else {
+            return (
+                attach_error_diagnostics(
+                    map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
+                    None,
+                    &diag.build(),
+                ),
+                false,
+            );
+        };
+        if obs_sg != live_sg {
             return (
                 attach_error_diagnostics(
                     map_otp_handle_error(crate::secrets::OtpHandleError::SnapshotMismatch),
@@ -758,11 +784,11 @@ pub(super) async fn handle_secret_fill(
                                         ));
                                     return Ok(crate::secrets::LoginDelivery::None);
                                 }
-                                if let (Some(exp_sg), Some(cur_sg)) = (
-                                    expected_obs_surface_gen,
-                                    recheck.value.get("surfaceGeneration").and_then(Value::as_u64),
-                                ) && exp_sg != cur_sg
-                                {
+                                let cur_sg = recheck
+                                    .value
+                                    .get("surfaceGeneration")
+                                    .and_then(Value::as_u64);
+                                if cur_sg != expected_obs_surface_gen {
                                     *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
                                         Some((
                                             map_otp_handle_error(

@@ -147,6 +147,31 @@ pub fn set_keychain_wait_callback(callback: Option<KeychainWaitCallback>) {
     }
 }
 
+/// Bounded non-blocking dispatcher for keychain wait notices so a slow subscriber never stalls
+/// a live OS keychain lookup or its auto-clear notification.
+static KEYCHAIN_WAIT_DISPATCH_TX: LazyLock<mpsc::SyncSender<KeychainWaitNotice>> =
+    LazyLock::new(|| {
+        let (tx, rx) = mpsc::sync_channel::<KeychainWaitNotice>(64);
+        let _ = std::thread::Builder::new()
+            .name("goat2-keyring-notices".into())
+            .spawn(move || {
+                while let Ok(notice) = rx.recv() {
+                    let callbacks: Vec<KeychainWaitCallback> = KEYCHAIN_WAIT_SUBSCRIBERS
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .iter()
+                        .map(|(_, cb)| cb.clone())
+                        .collect();
+                    for cb in callbacks {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            cb(notice.clone());
+                        }));
+                    }
+                }
+            });
+        tx
+    });
+
 fn emit_keychain_wait_notice(notice: KeychainWaitNotice) {
     match notice.phase {
         KeychainWaitPhase::Waiting => {
@@ -168,15 +193,7 @@ fn emit_keychain_wait_notice(notice: KeychainWaitNotice) {
             );
         }
     }
-    let callbacks: Vec<KeychainWaitCallback> = KEYCHAIN_WAIT_SUBSCRIBERS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .map(|(_, cb)| cb.clone())
-        .collect();
-    for cb in callbacks {
-        cb(notice.clone());
-    }
+    let _ = KEYCHAIN_WAIT_DISPATCH_TX.try_send(notice);
 }
 
 /// Classifies a macOS Security.framework / LocalAuthentication `OSStatus` code.
