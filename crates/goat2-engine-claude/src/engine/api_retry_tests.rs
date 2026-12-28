@@ -265,3 +265,141 @@ fn a_rejected_limit_stays_used_up_in_later_readings() {
     let freed = event("allowed", "seven_day", Some(0.3)).unwrap();
     assert_eq!(session(freed), None);
 }
+
+fn said(model: &str, text: &str) -> serde_json::Value {
+    json!({"type": "assistant", "message": {"id": format!("msg-{model}"), "model": model,
+        "content": [{"type": "text", "text": text}]}})
+}
+
+/// The result of a turn that ended as if it were done.
+fn done(text: &str) -> serde_json::Value {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": text})
+}
+
+fn events_of(frames: &[serde_json::Value]) -> Vec<EngineEvent> {
+    let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-quota".into(), None, None, None));
+    for frame in frames {
+        inner.on_message(&mut state, frame);
+    }
+    tool_redaction_tests::drain_events(&mut rx)
+}
+
+const SESSION_LIMIT: &str = "You've hit your session limit · resets 5:20pm (Europe/Berlin)";
+
+#[test]
+fn a_quota_notice_claude_code_wrote_as_the_answer_is_a_usage_limit() {
+    use goat2_engine_api::AccountErrorCode as C;
+    let own = "<synthetic>";
+    let mut refused = said(own, SESSION_LIMIT);
+    refused["error"] = json!("rate_limit");
+    for frames in [
+        vec![said(own, SESSION_LIMIT), done(SESSION_LIMIT)],
+        // The result alone, and one without its text.
+        vec![done("You've hit your weekly limit")],
+        vec![said(own, "Usage limit reached."), done("")],
+        vec![refused, done(SESSION_LIMIT)],
+        // After work of the model.
+        vec![
+            said("claude-opus-5-5", "I will look."),
+            said(own, SESSION_LIMIT),
+            done(SESSION_LIMIT),
+        ],
+    ] {
+        let events = events_of(&frames);
+        let at = |wanted: fn(&EngineEvent) -> bool| events.iter().position(wanted);
+        let limit = at(|e| {
+            matches!(
+                e,
+                EngineEvent::UsageLimited {
+                    turn_id: Some(_),
+                    ..
+                }
+            )
+        });
+        let end = at(|e| {
+            matches!(e, EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }
+                if reason.contains("limit"))
+        });
+        // The host drops a limit that comes after the end of its turn.
+        assert!(limit.is_some() && limit < end, "{frames:?}: {events:#?}");
+        let codes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::AccountSignal { signal } => Some(signal.code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(codes, [Some(C::UsageLimit)], "{frames:?}");
+    }
+}
+
+#[test]
+fn a_credit_notice_claude_code_wrote_as_the_answer_is_a_billing_stop() {
+    use goat2_engine_api::AccountErrorCode as C;
+    let text = "Credit balance is too low";
+    let events = events_of(&[said("<synthetic>", text), done(text)]);
+    assert!(
+        events.iter().any(|e| matches!(e,
+            EngineEvent::AccountSignal { signal } if signal.code == Some(C::BillingRequired))),
+        "{events:#?}"
+    );
+    assert!(
+        matches!(events.last(), Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. })
+            if reason.contains("Plans & Billing")),
+        "{events:#?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::UsageLimited { .. }))
+    );
+}
+
+#[test]
+fn an_answer_that_quotes_a_quota_notice_stays_an_answer() {
+    let model = "claude-opus-5-5";
+    let quoted = format!("The log ends with: {SESSION_LIMIT}");
+    let own = "<synthetic>";
+    for frames in [
+        // Asked to repeat the notice, the model writes exactly it.
+        vec![said(model, SESSION_LIMIT), done(SESSION_LIMIT)],
+        vec![
+            said(model, "Credit balance is too low"),
+            done("Credit balance is too low"),
+        ],
+        vec![said(model, &quoted), done(&quoted)],
+        // Claude Code's own text that is no quota stop, or says more than one.
+        vec![said(own, &quoted), done(&quoted)],
+        vec![
+            said(own, "You've hit your stride, no limit"),
+            done("You've hit your stride, no limit"),
+        ],
+        vec![done(&format!(
+            "{SESSION_LIMIT}\nI fixed the parser for it."
+        ))],
+        vec![done(
+            "Error during compaction: You've hit your session limit",
+        )],
+    ] {
+        let events = events_of(&frames);
+        assert!(
+            matches!(
+                events.last(),
+                Some(EngineEvent::TurnFinished {
+                    outcome: TurnOutcome::Done,
+                    ..
+                })
+            ),
+            "{frames:?}: {events:#?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                EngineEvent::UsageLimited { .. } | EngineEvent::AccountSignal { .. }
+            )),
+            "{frames:?}: {events:#?}"
+        );
+    }
+}

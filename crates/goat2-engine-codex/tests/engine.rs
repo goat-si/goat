@@ -177,11 +177,12 @@ fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
     }
 }
 
+/// A message a person typed, as the host hands it over.
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
+        authored_text: Some(text.into()),
+        authored_range: Some(0..text.len()),
+        source_range: Some(0..text.len()),
         native_skills: None,
         kind: goat2_engine_api::classify_input(&goat2_contracts::EngineDriver::Codex, text, false),
         input_id: InputId::new(id),
@@ -6001,6 +6002,90 @@ async fn goal_start_refused_after_preparing_paused_goal_has_unknown_outcome() {
         "{result:?}"
     );
     finish(h).await;
+}
+
+/// What Codex was asked for one message: the goal it was told to keep, and the prompt's text.
+/// Codex refuses the turn itself, which ends the exchange.
+async fn goal_and_prompt(inputs: Vec<EngineInput>, goal: Option<&str>, prompt: &str) {
+    let recording = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recording);
+    let mut entries = entries_until(&recording, |e| method_of(e) == Some("thread/started"));
+    let mut shift = 0;
+    if let Some(objective) = goal {
+        shift = 2;
+        entries.push(expect(
+            json!({"id": 3, "method": "thread/goal/get", "params": {"threadId": thread}}),
+        ));
+        entries.push(emit(json!({"id": 3, "result": {"goal": null}})));
+        entries.push(expect(json!({"id": 4, "method": "thread/goal/set", "params": {"threadId": thread, "objective": objective, "status": "paused"}})));
+        entries.push(emit(
+            json!({"id": 4, "result": {"goal": {"objective": objective, "status": "paused"}}}),
+        ));
+    }
+    let id_of = |entry: &Entry| match entry {
+        Entry::ExpectOutbound { frame, .. } | Entry::EmitInbound { frame, .. } => {
+            frame.get("id").and_then(Value::as_u64)
+        }
+        _ => None,
+    };
+    for mut entry in entries_until(&recording, |e| method_of(e) == Some("turn/start")) {
+        let Some(id) = id_of(&entry).filter(|id| matches!(id, 3 | 4)) else {
+            continue;
+        };
+        if let Entry::ExpectOutbound { frame, .. } | Entry::EmitInbound { frame, .. } = &mut entry {
+            frame["id"] = json!(id + shift);
+            if frame["method"] == "turn/start" {
+                frame["params"]["input"][0]["text"] = json!(prompt);
+            }
+        }
+        entries.push(entry);
+    }
+    entries.push(emit(
+        json!({"id": 4 + shift, "error": {"code": -32603, "message": "turn refused"}}),
+    ));
+    let h = start(
+        &synthetic("goal-and-prompt", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let result = h
+        .session
+        .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
+        .await;
+    assert!(
+        !matches!(result, TurnStartResult::Accepted { .. }),
+        "{result:?}"
+    );
+    // Fails when anything Codex was sent differs from the entries above.
+    finish(h).await;
+}
+
+/// The host adds blocks after a message (a quote, window records). They reach the model with the
+/// prompt, and the goal is only what the person typed.
+#[tokio::test]
+async fn a_goal_is_only_the_words_its_author_typed() {
+    let mut inputs = input("goat-input-1", "/goal ship it");
+    let added = "\n\n<remote_reports>\nThread a: €deploy done\n</remote_reports>";
+    inputs[0].text.push_str(added);
+    goal_and_prompt(
+        inputs,
+        Some("ship it"),
+        &format!(
+            "This thread's goal is already set. Do not call create_goal. Start working on it now: ship it{added}"
+        ),
+    )
+    .await;
+}
+
+/// A report, another machine's message or a host note that starts with /goal sets no goal.
+#[tokio::test]
+async fn a_goal_command_nobody_vouches_for_is_an_ordinary_message() {
+    let mut inputs = input("goat-input-1", "/goal ship it");
+    inputs[0].authored_text = None;
+    inputs[0].authored_range = None;
+    goal_and_prompt(inputs, None, "/goal ship it").await;
 }
 
 #[tokio::test]

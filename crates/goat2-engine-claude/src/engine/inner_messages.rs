@@ -18,9 +18,11 @@ impl Inner {
             }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
                 turn.billing_failure = error == "billing_error";
+                turn.model_quoted_quota = false;
                 return;
             }
         }
+        let synthetic = body.get("model").and_then(Value::as_str) == Some("<synthetic>");
         turn.empty.observe(&body, turn.prompt_started);
         self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
@@ -59,6 +61,8 @@ impl Inner {
                     if let Some(turn) = state.turn.as_mut() {
                         turn.held_text = Some((id, text.to_string()));
                         turn.saw_text = true;
+                        turn.model_quoted_quota =
+                            !synthetic && results::quota_notice(text).is_some();
                     }
                 }
                 Some("thinking") => {
@@ -770,6 +774,9 @@ impl Inner {
         };
         let turn_id = turn.id.clone();
         let interrupted = turn.interrupted;
+        let quota_stop = results::quota_stop(turn, message);
+        let message = quota_stop.as_ref().map_or(message, |(_, failed)| failed);
+        let quota_stop = quota_stop.as_ref().map(|(notice, _)| *notice);
         let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
         let result = message.get("result").and_then(Value::as_str);
         let auth_failure = turn.auth_failure
@@ -810,6 +817,12 @@ impl Inner {
                 billing_failure,
                 util::now_ms(),
             );
+            // The notice names a limit of the account, which a bare 429 does not.
+            if quota_stop == Some(results::QuotaNotice::Usage)
+                && let Some(signal) = signal.as_mut()
+            {
+                signal.code = Some(goat2_engine_api::AccountErrorCode::UsageLimit);
+            }
             // A limit already reported came with its own bucket and reset: a bare 429 adds nothing.
             let limit = signal.as_ref().is_some_and(|s| {
                 use goat2_engine_api::AccountErrorCode as C;

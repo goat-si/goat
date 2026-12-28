@@ -31,6 +31,73 @@ pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool)
     }
 }
 
+/// What Claude Code says is used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuotaNotice {
+    Usage,
+    Credits,
+}
+
+/// Longer than any notice.
+const MAX_QUOTA_NOTICE_BYTES: usize = 256;
+
+/// The quota notice `text` is, when it is nothing else: "You've hit your session limit · resets
+/// 5:20pm (Europe/Berlin)", "Usage limit reached.", "Credit balance is too low".
+pub(super) fn quota_notice(text: &str) -> Option<QuotaNotice> {
+    let text = text.trim();
+    if text.len() > MAX_QUOTA_NOTICE_BYTES || text.contains('\n') {
+        return None;
+    }
+    if is_credit_balance_error(text) {
+        return Some(QuotaNotice::Credits);
+    }
+    let text = text.replace('\u{2019}', "'");
+    if matches!(
+        text.as_str(),
+        "Usage limit reached" | "Usage limit reached."
+    ) {
+        return Some(QuotaNotice::Usage);
+    }
+    // One to three words name the limit ("session", "weekly", "Opus weekly").
+    let (name, rest) = text
+        .strip_prefix("You've hit your ")?
+        .split_once(" limit")?;
+    let named = (1..=3).contains(&name.split(' ').count())
+        && name.split(' ').all(|word| {
+            !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    let ends = matches!(rest, "" | ".") || rest.starts_with(" \u{b7} resets ");
+    (named && ends).then_some(QuotaNotice::Usage)
+}
+
+/// The quota stop Claude Code wrote as an ordinary answer, with the failed result it stands for.
+/// Only text the model did not write counts (Claude Code's own messages carry the model
+/// "<synthetic>", or the result comes without any message), so a reply that quotes or repeats a
+/// notice stays an answer.
+pub(super) fn quota_stop(turn: &Turn, message: &Value) -> Option<(QuotaNotice, Value)> {
+    if turn.model_quoted_quota
+        || !matches!(
+            result_outcome(message, turn.interrupted, false, false),
+            TurnOutcome::Done
+        )
+    {
+        return None;
+    }
+    let result = message.get("result").and_then(Value::as_str);
+    let text = result
+        .filter(|text| !text.trim().is_empty())
+        .or(turn.held_text.as_ref().map(|(_, text)| text.as_str()))?
+        .trim();
+    let notice = quota_notice(text)?;
+    let mut failed = message.clone();
+    failed["is_error"] = json!(true);
+    failed["result"] = json!(text);
+    if notice == QuotaNotice::Usage {
+        failed["api_error_status"] = json!(429);
+    }
+    Some((notice, failed))
+}
+
 /// What a failed result says about the account. Read only from Claude's own API failures: the text of
 /// another failed turn can quote anything.
 pub(super) fn account_signal(

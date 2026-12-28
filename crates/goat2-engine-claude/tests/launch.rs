@@ -227,6 +227,80 @@ fn thinking_off_drops_summaries() {
     );
 }
 
+/// The thread's mode is the most its launch arguments can give; they may still narrow it.
+#[test]
+fn launch_arguments_never_widen_the_threads_mode() {
+    use PermissionMode as P;
+    let model = model(None);
+    let identity = SessionIdentity::New("s".into());
+    let skip = "--dangerously-skip-permissions";
+    for (words, asked, expected) in [
+        (vec![skip], P::Default, P::Default),
+        (vec![skip], P::AcceptEdits, P::AcceptEdits),
+        (vec![skip], P::Auto, P::Auto),
+        (vec![skip], P::Plan, P::Plan),
+        (vec![skip], P::BypassPermissions, P::BypassPermissions),
+        (
+            vec!["--permission-mode=bypassPermissions"],
+            P::Auto,
+            P::Auto,
+        ),
+        (
+            vec!["--permission-mode", "auto"],
+            P::AcceptEdits,
+            P::AcceptEdits,
+        ),
+        (
+            vec!["--permission-mode", "acceptEdits"],
+            P::Default,
+            P::Default,
+        ),
+        (vec!["--permission-mode", "default"], P::Plan, P::Plan),
+        (vec!["--permission-mode", "default"], P::Auto, P::Default),
+        (vec!["--permission-mode", "dontAsk"], P::Default, P::DontAsk),
+        (
+            vec!["--permission-mode", "plan"],
+            P::BypassPermissions,
+            P::Plan,
+        ),
+        (
+            vec!["--allow-dangerously-skip-permissions"],
+            P::Auto,
+            P::Auto,
+        ),
+    ] {
+        let options = LaunchOptions {
+            launch_args: words.iter().map(|w| (*w).to_owned()).collect(),
+            ..LaunchOptions::default()
+        };
+        let (launch, _, mode) = build_launch(
+            &options,
+            &LaunchRequest {
+                cwd: "",
+                model: &model,
+                permission_mode: asked,
+                identity: &identity,
+                mcp_url: None,
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        assert_eq!(mode, expected, "{words:?} on {asked:?}");
+        let argv = args(&launch);
+        let modes: Vec<_> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--permission-mode")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(modes, [expected.as_str()], "{words:?} on {asked:?}");
+        assert_eq!(
+            argv.iter().any(|a| a.contains("skip-permissions")),
+            expected == P::BypassPermissions,
+            "{words:?} on {asked:?}: {argv:?}"
+        );
+    }
+}
+
 #[test]
 fn launch_args_fold_like_v1() {
     let dir = std::env::temp_dir().join(format!("goat2-claude-launch-{}", std::process::id()));

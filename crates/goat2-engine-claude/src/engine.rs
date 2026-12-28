@@ -229,6 +229,8 @@ struct Turn {
     /// answer decides whether the result is a completion or the interrupt.
     held_for_interrupt: Option<Value>,
     saw_text: bool,
+    /// The last text is the model's own and reads like a quota notice: an answer that quotes one.
+    model_quoted_quota: bool,
     auth_failure: bool,
     billing_failure: bool,
     usage_limit: bool,
@@ -294,6 +296,7 @@ impl Turn {
             auto_compact_window,
             held_for_interrupt: None,
             saw_text: false,
+            model_quoted_quota: false,
             auth_failure: false,
             billing_failure: false,
             usage_limit: false,
@@ -316,7 +319,8 @@ struct State {
     session_id: String,
     model: CompiledModel,
     permission_mode: PermissionMode,
-    /// The launch args pin the permission mode (v1 folds `--permission-mode`).
+    /// The mode the launch args name (v1 folds `--permission-mode`). It narrows the thread's mode and
+    /// never widens it ([PermissionMode::narrowed_to]).
     pinned_mode: Option<PermissionMode>,
     turn: Option<Turn>,
     pending: HashMap<String, Pending>,
