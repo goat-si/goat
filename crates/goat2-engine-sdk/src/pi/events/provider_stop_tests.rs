@@ -64,7 +64,11 @@ fn every_providers_policy_stop_is_the_same_failure() {
         let events = ended(
             json!({"role":"assistant","stopReason":"error","rawStopReason":raw,"errorMessage":text}),
         );
-        assert_eq!(failures(&events), [expected.clone()], "{raw:?} {text}");
+        assert_eq!(
+            failures(&events),
+            std::slice::from_ref(&expected),
+            "{raw:?} {text}"
+        );
         let reason = expected.message.clone();
         assert_eq!(outcome(&events), TurnOutcome::Failed { reason }, "{text}");
     }

@@ -190,13 +190,14 @@ impl TurnProjector {
         self.notice_preserving_segments(message, warning, out);
     }
 
-    /// Why the turn failed, as an error row.
-    pub fn failure(
-        &mut self,
-        failure: goat2_contracts::ProviderFailure,
-        out: &mut Vec<EngineEvent>,
-    ) {
+    /// The row for a stop reason with an [unfinished_stop_message]: an error for a content policy stop, a
+    /// warning for a limit.
+    pub fn unfinished_stop(&mut self, stop: &str, message: &str, out: &mut Vec<EngineEvent>) {
+        if !goat2_engine_api::is_policy_refusal(stop) {
+            return self.notice(message.to_owned(), true, out);
+        }
         self.close_segments(out);
+        let failure = goat2_engine_api::policy_refusal_failure(message.to_owned());
         let id = self.new_item_id("failure");
         let body = TurnItemBody::Error {
             failure,
