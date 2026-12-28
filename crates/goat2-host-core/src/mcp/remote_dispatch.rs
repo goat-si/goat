@@ -34,7 +34,7 @@ use tokio::task::AbortHandle;
 
 use crate::api::{
     Caller, ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
-    ThreadLive, ThreadReadArgs, ThreadStatusArgs, WsHost,
+    ThreadReadArgs, ThreadStatusArgs, WsHost,
 };
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
@@ -121,6 +121,8 @@ pub struct RemoteDispatchService {
     pub state: Mutex<DispatchState>,
     /// A person's attachments arriving from another machine for this host's threads.
     attachments: crate::mcp::remote_attachments::Receiver,
+    /// The new log lines of launched threads, for their completion watchers.
+    pub lines: goat2_host_mcp::launch_lines::LaunchLines,
     /// Artifact read and put sessions other machines hold here (lane AT PR 4).
     artifacts: artifact_transfer::Sessions,
     /// Tests only: act as if every peer lacked [goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL].

@@ -545,6 +545,7 @@ impl Host {
         self.inner.runtime.lock().expect("runtime").remove(id);
         self.inner.sessions.lock().expect("sessions").remove(id);
         self.inner.live.lock().expect("live").remove(id);
+        self.inner.mesh.remote_dispatch().lines.forget(id);
         self.inner
             .publish_order
             .threads

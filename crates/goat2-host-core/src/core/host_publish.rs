@@ -666,6 +666,8 @@ impl Host {
             self.outbound_webhooks()
                 .noted(id, &appended.card, &appended.lines);
         }
+        let watched = &self.inner.mesh.remote_dispatch().lines;
+        watched.send(id, &appended.lines);
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.live_threads().get_mut(id) {
