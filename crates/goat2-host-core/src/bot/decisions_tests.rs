@@ -383,7 +383,7 @@ async fn a_waiting_question_is_read_from_the_log_once() {
     assert_eq!(first[0].context, "Deploy?");
     store.take_read();
     assert_eq!(inbox(&host).unwrap().items, first);
-    assert_eq!(store.take_read(), 0, "nothing new in the log");
+    assert_eq!(store.take_read(), 1, "only the last line again");
     store
         .append(&tid, vec![done("run-1", "new", "text")])
         .unwrap();

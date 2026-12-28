@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{LogLine, ThreadId};
+use goat2_host_store::StoreError;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -72,16 +73,31 @@ pub async fn pause_until(at: Instant, rx: &mut broadcast::Receiver<Arc<LogLine>>
     }
 }
 
-/// The lines a watcher missed, from `read` off the runtime. A failed read is tried again after `backoff`: going on
-/// without the lines would lose a run end. None: the thread was deleted.
-pub async fn read_missed<E: Send + 'static>(
+/// The lines the watcher of `id` missed, from `read` off the runtime. A failed read is tried again after `backoff`:
+/// going on without the lines would lose a run end. A damaged log stays damaged, so its watcher goes on with the lines
+/// that still come. None: the thread was deleted.
+pub async fn read_missed(
+    id: &ThreadId,
     rx: &mut broadcast::Receiver<Arc<LogLine>>,
     backoff: impl Fn(usize) -> Duration,
-    read: impl Fn() -> Result<Vec<LogLine>, E> + Clone + Send + 'static,
+    read: impl Fn() -> Result<Vec<LogLine>, StoreError> + Clone + Send + 'static,
 ) -> Option<Vec<LogLine>> {
+    use StoreError as E;
     for attempt in 0.. {
-        if let Ok(Ok(lines)) = tokio::task::spawn_blocking(read.clone()).await {
-            return Some(lines);
+        match tokio::task::spawn_blocking(read.clone()).await {
+            Ok(Ok(lines)) => return Some(lines),
+            Ok(Err(err @ (E::CorruptLog { .. } | E::UnsupportedEvent { .. } | E::Json(_)))) => {
+                tracing::warn!(thread = %id, %err, "a launched thread's log is damaged: a wake may be missing");
+                return Some(Vec::new());
+            }
+            Ok(Err(err)) if attempt == 0 => {
+                tracing::warn!(thread = %id, %err, "a launched thread's log could not be read, trying again");
+            }
+            Ok(Err(_)) => {}
+            Err(err) => {
+                tracing::warn!(thread = %id, %err, "the read of a launched thread's log stopped");
+                return Some(Vec::new());
+            }
         }
         if !pause_until(Instant::now() + backoff(attempt), rx).await {
             break;
@@ -153,18 +169,34 @@ mod tests {
         let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = tries.clone();
         let read = move || match count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 | 1 => Err("busy"),
+            0 | 1 => Err(StoreError::Locked),
             _ => Ok(lines(4..=5)),
         };
         let started = Instant::now();
-        let got = read_missed(&mut rx, backoff, read).await.unwrap();
+        let got = read_missed(&id, &mut rx, backoff, read).await.unwrap();
         assert_eq!((got.len(), started.elapsed().as_secs()), (2, 3));
 
         all.forget(&id);
-        assert!(
-            read_missed(&mut rx, backoff, || Err("gone"))
-                .await
-                .is_none()
-        );
+        let gone = || Err(StoreError::ThreadMissing("a".into()));
+        assert!(read_missed(&id, &mut rx, backoff, gone).await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_damaged_log_does_not_silence_its_watcher() {
+        let all = LaunchLines::default();
+        let id = ThreadId::new("a");
+        let mut rx = all.watch(&id);
+        all.send(&id, &lines(9..=9));
+        let damaged = || {
+            Err(StoreError::CorruptLog {
+                thread: "a".into(),
+                detail: "line 4".into(),
+            })
+        };
+        let backoff = |_| Duration::from_secs(60);
+        let missed = read_missed(&id, &mut rx, backoff, damaged);
+        let got = tokio::time::timeout(Duration::from_secs(1), missed).await;
+        assert!(got.expect("tried again").unwrap().is_empty());
+        assert_eq!(rx.try_recv().unwrap().seq, 9);
     }
 }

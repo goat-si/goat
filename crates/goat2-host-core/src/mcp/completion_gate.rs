@@ -1144,6 +1144,28 @@ mod restart_tests {
         run(&host, lane, &RunId::new("run-unviewed"));
         until("the run end wakes", || wakes("local-complete:") == 1).await;
         assert!(!host.has_live_entry(lane));
+
+        // More lines at once than the watcher's channel holds: it reads them from the log.
+        let text = |n| {
+            let id = format!("t{n}").as_str().into();
+            crate::engine::fake::assistant_item(lane, &id, "turn", "")
+        };
+        let done = |n| goat2_contracts::ItemCompleted::new("run-burst".into(), text(n), None);
+        let burst = (0..100).map(|n| LogEvent::ItemCompleted(Box::new(done(n))));
+        host.append(lane, burst.collect()).unwrap();
+        run(&host, lane, &RunId::new("run-burst"));
+        until("the run end after a burst wakes", || {
+            wakes("local-complete:") == 2
+        })
+        .await;
+
+        // The watchers of a deleted thread end.
+        use tokio::sync::broadcast::error::RecvError;
+        let mut rx = host.inner.mesh.remote_dispatch().lines.watch(&lanes[0]);
+        host.delete_thread_hard(&lanes[0]).await.unwrap();
+        let ended = async { while !matches!(rx.recv().await, Err(RecvError::Closed)) {} };
+        let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+        ended.expect("the channel of a deleted thread is open");
         host.shutdown().await;
     }
 }

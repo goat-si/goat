@@ -40,7 +40,7 @@ pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding)
                 catch_up = false;
                 let (store, id) = (watched_host.inner.store.clone(), watched_tid.clone());
                 let read = move || store.read_after(&id, last_seq);
-                match read_missed(&mut rx, local_wake_backoff, read).await {
+                match read_missed(&watched_tid, &mut rx, local_wake_backoff, read).await {
                     Some(lines) => lines,
                     None => return,
                 }
@@ -477,7 +477,7 @@ pub fn spawn_local_completion_watcher(
                 catch_up = false;
                 let (store, id) = (watched_host.inner.store.clone(), watched.clone());
                 let read = move || store.read_after(&id, last_seq);
-                match read_missed(&mut rx, local_wake_backoff, read).await {
+                match read_missed(&watched, &mut rx, local_wake_backoff, read).await {
                     Some(lines) => lines,
                     None => return,
                 }

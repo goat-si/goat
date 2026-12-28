@@ -1,4 +1,4 @@
-//! [AskedItems] answers as a read of the whole log does, and reads each line once.
+//! [AskedItems] answers as a read of the whole log does, and reads only the last line again.
 
 use super::*;
 use goat2_contracts::{ItemCompleted, RequestKind};
@@ -94,7 +94,7 @@ impl Log {
 }
 
 #[test]
-fn each_line_is_read_once_and_the_answer_is_that_of_the_whole_log() {
+fn new_lines_are_read_once_and_the_answer_is_that_of_the_whole_log() {
     let mut log = Log::new();
     let in_run = request("in-run", Some("r1"), Some("x"));
     let no_run = request("no-run", None, Some("x"));
@@ -116,7 +116,7 @@ fn each_line_is_read_once_and_the_answer_is_that_of_the_whole_log() {
         let (_, read) = log.fill(&[in_run.clone(), no_run.clone(), signin.clone()]);
         assert_eq!(read, 1);
     }
-    assert_eq!(log.fill(&[in_run, no_run, signin]).1, 0);
+    assert_eq!(log.fill(&[in_run, no_run, signin]).1, 1);
 }
 
 #[test]
@@ -131,9 +131,22 @@ fn a_request_seen_later_is_searched_from_the_start() {
     log.add(LogEvent::RequestOpened(first.clone()));
     log.add(LogEvent::RequestOpened(second.clone()));
     // The fold was read before the second request opened, the log after it.
-    assert_eq!(log.fill(&[first.clone()]).1, 4);
+    assert_eq!(log.fill(std::slice::from_ref(&first)).1, 4);
     assert_eq!(log.fill(&[first.clone(), second.clone()]).1, 4);
-    assert_eq!(log.fill(&[first, second]).1, 0);
+    assert_eq!(log.fill(&[first, second]).1, 1);
+}
+
+#[test]
+fn a_log_that_fails_later_is_reported_though_nothing_is_new() {
+    let mut log = Log::new();
+    let open = request("a", Some("r"), Some("x"));
+    log.add(done("r", "x", "one"));
+    log.fill(std::slice::from_ref(&open));
+    let failed = log.asked.fill(&log.card, &mut [open], |after| {
+        assert_eq!(after, 0, "the last line");
+        Err("replaced")
+    });
+    assert_eq!(failed, Err("replaced"));
 }
 
 #[test]
@@ -145,12 +158,12 @@ fn a_new_epoch_and_a_failed_read_start_over() {
         .asked
         .fill(&log.card, &mut [open.clone()], |_| Err("no"));
     assert_eq!(failed, Err("no"));
-    assert_eq!(log.fill(&[open.clone()]).1, 1);
+    assert_eq!(log.fill(std::slice::from_ref(&open)).1, 1);
     // A purge rewrote the log: same thread, other lines.
     log.card.epoch = Epoch::from("e2");
     log.lines.clear();
     log.add(done("r", "x", "rewritten"));
-    assert_eq!(log.fill(&[open.clone()]).1, 1);
+    assert_eq!(log.fill(std::slice::from_ref(&open)).1, 1);
     log.asked.keep(&[]);
     assert_eq!(log.fill(&[open]).1, 1);
 }

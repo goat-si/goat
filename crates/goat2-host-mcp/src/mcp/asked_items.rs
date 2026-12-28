@@ -2,7 +2,8 @@
 //!
 //! A question or an approval of a run names its item (`itemId`), and the item is a line of the thread's log. The inbox is
 //! computed again at every status change of any thread, so without this one waiting question cost its thread's whole
-//! log each time. After the first look only the lines written since are read.
+//! log each time. After the first look only the lines written since are read, and always the last one: a log that was
+//! replaced or cannot be opened must still be reported.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
@@ -87,7 +88,8 @@ impl AskedItems {
                 )
             })
             .collect();
-        let from = found.values().map(|f| f.read_to).min().unwrap_or(0);
+        let read_to = found.values().map(|f| f.read_to).min().unwrap_or(0);
+        let from = read_to.min(card.applied_seq.saturating_sub(1));
         let lines = read(from)?;
         // The card is older than the read, which leaves out lines this build does not know.
         let read_to = lines
