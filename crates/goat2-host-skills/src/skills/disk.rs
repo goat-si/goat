@@ -10,7 +10,7 @@ use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GlobalSkillEntry, SkillSource};
 use sha2::{Digest, Sha256};
 
 use super::safe_fs::read_bounded_regular_file;
-use super::scan::{RootKey, find_skill};
+use super::scan::{NameMatch, RootKey, find_skill};
 use super::{DiscoveredSkillRoot, MAX_HEAD_SCAN};
 
 pub(super) struct FoundDiskSkill {
@@ -87,21 +87,46 @@ pub(super) fn merge_duplicate_entry(
     existing.aliases = (!merged.is_empty()).then_some(merged);
 }
 
-fn find_skill_in_root(token: &str, root: &DiscoveredSkillRoot) -> Option<FoundDiskSkill> {
-    let skill = find_skill(&RootKey::of(root), token, MAX_HEAD_SCAN)?;
+fn find_skill_in_root(
+    token: &str,
+    root: &DiscoveredSkillRoot,
+) -> Option<(NameMatch, FoundDiskSkill)> {
+    let (matched, skill) = find_skill(&RootKey::of(root), token, MAX_HEAD_SCAN)?;
     let slug = if root.source == SkillSource::Goat {
         format!("{GOAT_SKILL_NAME_PREFIX}{}", skill.folder)
     } else {
         skill.declared_name().unwrap_or(&skill.folder).to_owned()
     };
-    Some(FoundDiskSkill {
+    let found = FoundDiskSkill {
         slug: Some(slug),
         dir: skill.dir,
         folder: skill.folder,
         plugin_name: root.plugin_name.clone(),
         confinement_boundary: root.confinement_root.clone(),
         source: root.source,
-    })
+    };
+    Some((matched, found))
+}
+
+/// The first skill listed by this name in any root, else the first in a folder of the name: a name
+/// picked from a listing loads the skill it stood for.
+fn find_in_roots<'a>(
+    token: &str,
+    roots: impl IntoIterator<Item = &'a DiscoveredSkillRoot>,
+) -> Option<FoundDiskSkill> {
+    let mut by_folder = None;
+    for root in roots {
+        match find_skill_in_root(token, root) {
+            // GOAT's own skills are listed as goat:<name>. A bare name reaches one in root order.
+            Some((_, found)) if root.source == SkillSource::Goat => {
+                return by_folder.or(Some(found));
+            }
+            Some((NameMatch::Listed, found)) => return Some(found),
+            Some((NameMatch::Folder, found)) => by_folder = by_folder.or(Some(found)),
+            None => {}
+        }
+    }
+    by_folder
 }
 
 pub(super) fn find_plugin_skill_in_roots(
@@ -109,15 +134,8 @@ pub(super) fn find_plugin_skill_in_roots(
     token: &str,
     roots: &[DiscoveredSkillRoot],
 ) -> Option<FoundDiskSkill> {
-    for root in roots {
-        if root.plugin_name.as_deref() != Some(plugin) {
-            continue;
-        }
-        if let Some(found) = find_skill_in_root(token, root) {
-            return Some(found);
-        }
-    }
-    None
+    let of_plugin = |root: &&DiscoveredSkillRoot| root.plugin_name.as_deref() == Some(plugin);
+    find_in_roots(token, roots.iter().filter(of_plugin))
 }
 
 pub(super) fn find_skill_in_ordered_roots(
@@ -125,14 +143,9 @@ pub(super) fn find_skill_in_ordered_roots(
     roots: &[DiscoveredSkillRoot],
     host_root: &Path,
 ) -> Option<FoundDiskSkill> {
-    for root in roots {
-        if let Some(found) = find_skill_in_root(token, root) {
-            return Some(found);
-        }
-    }
-    // GOAT's own folder, when it is not among the roots.
+    // GOAT's own folder counts also when it is not among the roots.
     let goat = DiscoveredSkillRoot::new(host_root.to_path_buf(), SkillSource::Goat);
-    find_skill_in_root(token, &goat)
+    find_in_roots(token, roots.iter().chain([&goat]))
 }
 
 /// The file of a skill: SKILL.md in its folder, or the skill itself when it is a single .md file.

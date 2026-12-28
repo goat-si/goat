@@ -11,7 +11,7 @@ use super::harness::{ActiveHarness, HARNESS_ORDER, Places, home_roots};
 use super::plugins;
 use super::safe_fs::real_within;
 use super::scan::{SkillLayout, SkillRules};
-use super::workspace;
+use super::{read_entries_lenient, workspace};
 
 /// Named (on-demand) built-in skills surfaced in unified listings when `include_built_in` is true.
 pub(super) const NAMED_BUILT_IN_SKILL_META: &[(BuiltInSkillName, &str, &str)] = &[
@@ -72,13 +72,18 @@ impl DiscoveredSkillRoot {
         }
     }
 
-    /// A folder of skills, or one skill.
-    pub(super) fn at(path: PathBuf, source: SkillSource) -> Self {
+    /// A folder that a manifest names: one skill, or a folder of skills. None for one that holds no
+    /// skill, since sessions may read every root whole.
+    pub(super) fn at(path: PathBuf, source: SkillSource) -> Option<Self> {
+        let is_skill = |dir: &Path| dir.join("SKILL.md").symlink_metadata().is_ok();
         let mut root = Self::new(path, source);
-        if root.path.join("SKILL.md").symlink_metadata().is_ok() {
+        if is_skill(&root.path) {
             root.layout = SkillLayout::SINGLE;
+            return Some(root);
         }
-        root
+        let mut entries = read_entries_lenient(&root.path).into_iter();
+        let holds_skills = entries.any(|name| is_skill(&root.path.join(name)));
+        holds_skills.then_some(root)
     }
 }
 

@@ -96,7 +96,7 @@ pub(super) fn workspace_plugin_roots(
 }
 
 /// The skill folders of the plugin at dir, each confined to the plugin's real folder. None when the
-/// plugin switches itself off or lies in an untrusted workspace.
+/// plugin switches itself off, has a manifest that cannot be read, or lies in an untrusted workspace.
 fn roots_of(dir: &Path, name: Option<&str>, owner: Owner) -> Vec<DiscoveredSkillRoot> {
     let untrusted = |p: &Path| goat2_host_kit::workspace_policy::for_path(p).untrusted_project;
     let Ok(real) = fs::canonicalize(dir) else {
@@ -105,7 +105,9 @@ fn roots_of(dir: &Path, name: Option<&str>, owner: Owner) -> Vec<DiscoveredSkill
     if !real.is_dir() || untrusted(dir) || untrusted(&real) {
         return Vec::new();
     }
-    let manifest = manifest::read(dir);
+    let Ok(manifest) = manifest::read(dir) else {
+        return Vec::new();
+    };
     let manifest = manifest.as_ref();
     if manifest
         .and_then(|m| m.get("disabled"))
@@ -122,12 +124,17 @@ fn roots_of(dir: &Path, name: Option<&str>, owner: Owner) -> Vec<DiscoveredSkill
     };
     let folders = manifest::skill_folders(dir, manifest).into_iter();
     folders
-        .map(|folder| {
-            let mut root = DiscoveredSkillRoot::at(folder, owner.source);
+        .filter_map(|folder| {
+            // The usual folder counts while it is empty too, one the manifest names does not.
+            let usual = || {
+                let usual = folder == dir.join("skills");
+                usual.then(|| DiscoveredSkillRoot::new(folder.clone(), owner.source))
+            };
+            let mut root = DiscoveredSkillRoot::at(folder.clone(), owner.source).or_else(usual)?;
             root.harness_id = Some(owner.harness_id);
             root.plugin_name = Some(name.clone());
             root.confinement_root = Some(real.clone());
-            root
+            Some(root)
         })
         .collect()
 }

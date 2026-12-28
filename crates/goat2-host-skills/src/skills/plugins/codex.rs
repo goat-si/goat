@@ -9,9 +9,10 @@ use super::{Owner, cached_plugin, manifest, parse_plugin_key, roots_of};
 
 pub(super) fn roots(places: &Places, levels: &[PathBuf]) -> Vec<DiscoveredSkillRoot> {
     let codex = places.codex();
-    let Some(config) = read_user_config(&codex.join("config.toml"))
-        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
-    else {
+    let config = read_user_config(&codex.join("config.toml"), |raw| {
+        toml::from_str::<toml::Value>(raw).ok()
+    });
+    let Ok(Some(config)) = config else {
         return Vec::new();
     };
     let Some(plugins) = config.get("plugins").and_then(toml::Value::as_table) else {

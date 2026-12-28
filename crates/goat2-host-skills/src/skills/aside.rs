@@ -42,9 +42,11 @@ pub(super) fn roots(aside_home: &Path) -> Vec<DiscoveredSkillRoot> {
 }
 
 fn current_account(aside_home: &Path) -> Option<u64> {
-    let text = read_user_config(&aside_home.join("accounts.json"))?;
-    let accounts: serde_json::Value = serde_json::from_str(&text).ok()?;
-    accounts.get("currentAccountId")?.as_u64()
+    let file = aside_home.join("accounts.json");
+    let accounts = read_user_config(&file, |text| {
+        serde_json::from_str::<serde_json::Value>(text).ok()
+    });
+    accounts.ok()??.get("currentAccountId")?.as_u64()
 }
 
 /// Whether Aside itself keeps this skill off its list: switched off, for one site, or internal.

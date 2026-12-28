@@ -56,24 +56,54 @@ fn untrusted(path: &Path) -> bool {
     goat2_host_kit::workspace_policy::for_path(path).untrusted_project
 }
 
-/// A settings file in the person's own folders. It may be a link (dotfile managers make them); what
-/// it leads to is held to the same rules.
-pub(crate) fn read_user_config(path: &Path) -> Option<String> {
-    let real = fs::canonicalize(path).ok()?;
-    if untrusted(path) || untrusted(&real) {
-        return None;
+/// A settings file that is there but could not be read whole or parsed. It may have switched something
+/// off, so a caller that takes switches from it switches nothing on.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unusable;
+
+/// Reads a settings file in the person's own folders, None when there is none. It may be a link
+/// (dotfile managers make them); what it leads to is held to the same rules.
+pub(crate) fn read_user_config<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, Unusable> {
+    if is_absent(path) {
+        return Ok(None);
     }
-    whole_text(&real)
+    let real = fs::canonicalize(path).map_err(|_| Unusable)?;
+    if untrusted(path) || untrusted(&real) {
+        return Err(Unusable);
+    }
+    parse(&whole_text(&real).ok_or(Unusable)?)
+        .map(Some)
+        .ok_or(Unusable)
 }
 
-/// A manifest inside a workspace, plugin or marketplace. Neither it nor a folder on its way may lead
-/// out of boundary.
-pub(crate) fn read_confined_config(path: &Path, boundary: &Path) -> Option<String> {
-    let folder = real_within(path.parent()?, boundary)?;
-    if untrusted(path) || untrusted(&folder) {
-        return None;
+/// Reads a manifest inside a workspace, plugin or marketplace, None when there is none. Neither it
+/// nor a folder on its way may lead out of boundary.
+pub(crate) fn read_confined_config<T>(
+    path: &Path,
+    boundary: &Path,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, Unusable> {
+    if is_absent(path) {
+        return Ok(None);
     }
-    whole_text(&folder.join(path.file_name()?))
+    let folder = path.parent().and_then(|dir| real_within(dir, boundary));
+    let (Some(folder), Some(name)) = (folder, path.file_name()) else {
+        return Err(Unusable);
+    };
+    if untrusted(path) || untrusted(&folder) {
+        return Err(Unusable);
+    }
+    parse(&whole_text(&folder.join(name)).ok_or(Unusable)?)
+        .map(Some)
+        .ok_or(Unusable)
+}
+
+fn is_absent(path: &Path) -> bool {
+    let missing = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+    matches!(path.symlink_metadata(), Err(e) if missing.contains(&e.kind()))
 }
 
 fn whole_text(path: &Path) -> Option<String> {
@@ -159,12 +189,12 @@ mod tests {
             assert!(read_bounded_regular_file(path, 8).is_err(), "{path:?}");
         }
         // The person's own settings may be a link, a workspace's may not.
-        assert_eq!(read_user_config(&link).as_deref(), Some("x"));
-        assert_eq!(read_confined_config(&link, dir.path()), None);
-        assert_eq!(
-            read_confined_config(&file, dir.path()).as_deref(),
-            Some("x")
-        );
+        let text = |text: &str| Some(text.to_owned());
+        let inside = |path: &Path| read_confined_config(path, dir.path(), text);
+        assert_eq!(read_user_config(&link, text), Ok(Some("x".to_owned())));
+        assert_eq!(inside(&link), Err(Unusable));
+        assert_eq!(inside(&file), Ok(Some("x".to_owned())));
+        assert_eq!(inside(&dir.path().join("none")), Ok(None));
     }
 
     #[test]

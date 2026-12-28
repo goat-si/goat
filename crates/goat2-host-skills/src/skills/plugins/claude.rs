@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::harness::Places;
-use super::super::safe_fs::{plain_relative, read_user_config, real_within};
+use super::super::safe_fs::{Unusable, plain_relative, read_user_config, real_within};
 use super::super::{DiscoveredSkillRoot, MAX_SCAN};
 use super::manifest::{self, parse_json};
 use super::{Owner, cached_plugin, compare_versions, parse_plugin_key, roots_of, worktree};
@@ -40,21 +40,25 @@ impl Install {
 }
 
 /// The enabledPlugins switches of settings.json, None when it has none.
-fn switches(claude: &Path) -> Option<BTreeMap<String, bool>> {
-    let settings = parse_json(&read_user_config(&claude.join("settings.json"))?)?;
-    let switches = settings.get("enabledPlugins")?.as_object()?.iter();
-    Some(
-        switches
-            .filter_map(|(key, on)| Some((key.clone(), on.as_bool()?)))
-            .collect(),
-    )
+fn switches(claude: &Path) -> Result<Option<BTreeMap<String, bool>>, Unusable> {
+    let settings = read_user_config(&claude.join("settings.json"), parse_json)?;
+    match settings.as_ref().and_then(|s| s.get("enabledPlugins")) {
+        None => Ok(None),
+        Some(Value::Object(switches)) => {
+            let known = switches
+                .iter()
+                .filter_map(|(key, on)| Some((key.clone(), on.as_bool()?)));
+            Ok(Some(known.collect()))
+        }
+        Some(_) => Err(Unusable),
+    }
 }
 
 /// installed_plugins.json: version 2 has a list of installs for each plugin under plugins, version 1
 /// one install for each plugin, at the top or under plugins.
 fn installed(claude: &Path) -> BTreeMap<String, Vec<Install>> {
     let file = claude.join("plugins").join("installed_plugins.json");
-    let file = read_user_config(&file).and_then(|text| parse_json(&text));
+    let file = read_user_config(&file, parse_json).ok().flatten();
     let Some(file) = file.as_ref().and_then(Value::as_object) else {
         return BTreeMap::new();
     };
@@ -97,7 +101,9 @@ pub(super) fn roots(places: &Places, cwd: Option<&Path>) -> Vec<DiscoveredSkillR
     let claude = places.claude();
     let untrusted = |p: &Path| goat2_host_kit::workspace_policy::for_path(p).untrusted_project;
     let project = cwd.filter(|cwd| !untrusted(cwd)).map(worktree::project_of);
-    let switches = switches(&claude);
+    let Ok(switches) = switches(&claude) else {
+        return Vec::new();
+    };
     let is_on = |key: &str| switches.as_ref().is_none_or(|s| s.get(key) == Some(&true));
     let owner = Owner::home("claude");
     let mut installed = installed(&claude);
@@ -152,7 +158,7 @@ pub(super) fn roots(places: &Places, cwd: Option<&Path>) -> Vec<DiscoveredSkillR
 /// The marketplaces Claude Code knows, by name, with the folder each is kept in.
 fn marketplaces(claude: &Path) -> BTreeMap<String, PathBuf> {
     let file = claude.join("plugins").join("known_marketplaces.json");
-    let file = read_user_config(&file).and_then(|text| parse_json(&text));
+    let file = read_user_config(&file, parse_json).ok().flatten();
     let known = file.as_ref().and_then(Value::as_object);
     known
         .into_iter()

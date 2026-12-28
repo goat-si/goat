@@ -1,10 +1,11 @@
 //! Turn-time skill loading for [GlobalSkills]: the bounded `<goat_skill>` blocks and the
 //! skill prefix a turn's text gets (split out of `skills/mod.rs`, no behavior change).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource};
+use goat2_engine_api::SkillScope;
 
 use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
@@ -91,7 +92,7 @@ impl GlobalSkills {
     ///    `$codexclaw:loop`) searched across matching plugin roots in active-harness order.
     /// 3. Plain `$<token>` skills (e.g. `$cxc-loop`, `$aside-jun`, `$loop`) searched in ordered
     ///    roots (`workspace > goat > active harness (+ plugins) > agents > other harnesses`),
-    ///    matching direct folder name first and then frontmatter `name:` within each root.
+    ///    matching the name each skill is listed by first, and folder names after that.
     /// 4. Named built-in skills (`goat-discipline`, `goat-docs`) at lowest precedence.
     ///
     /// Enforces [MAX_SKILLS_PER_TURN], [MAX_FILE], [MAX_SKILL], and [MAX_TOTAL] across all
@@ -172,15 +173,21 @@ impl GlobalSkills {
         let in_scope = |names: &[&str]| ctx.skill_scope.is_none_or(|s| s.allows_any(names));
         let goat_ok =
             |folder: &str| in_scope(&[folder, &format!("{GOAT_SKILL_NAME_PREFIX}{folder}")]);
+        // Names of external skills differ by case only on some systems, so no spelling gets around it.
+        let external_ok = |name: &str| {
+            let has = |names: &BTreeSet<String>| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+            match ctx.skill_scope {
+                None | Some(SkillScope::All) => true,
+                Some(SkillScope::Only(names)) => has(names),
+                Some(SkillScope::Except(names)) => !has(names),
+            }
+        };
         // A disk hit that is a GOAT skill (by its slug, or a link to one) is checked as that skill.
         let disk_ok = |slug: Option<&str>, folder: &str, dir: &Path| {
             let linked = goat2_engine_api::goat_skill_folder(&self.root, &skill_file(dir));
             match linked.or_else(|| Some(slug?.strip_prefix(GOAT_SKILL_NAME_PREFIX)?.to_owned())) {
                 Some(goat) => goat_ok(&goat),
-                None => {
-                    let name = slug.unwrap_or(folder);
-                    in_scope(&[name, &name.to_ascii_lowercase()])
-                }
+                None => external_ok(slug.unwrap_or(folder)),
             }
         };
         let mut seen: HashSet<String> = HashSet::new();

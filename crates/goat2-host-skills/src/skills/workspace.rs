@@ -10,7 +10,9 @@ use serde_json::Value;
 use super::harness::{ActiveHarness, source_of};
 use super::plugins::manifest::parse_json;
 use super::roots::DiscoveredSkillRoot;
-use super::safe_fs::{plain_relative, read_confined_config, read_user_config, real_within};
+use super::safe_fs::{
+    Unusable, plain_relative, read_confined_config, read_user_config, real_within,
+};
 use super::scan::SkillLayout;
 use super::{MAX_SCAN, default_home_dir};
 
@@ -100,8 +102,8 @@ pub(super) fn roots(levels: &[PathBuf], active: Option<ActiveHarness>) -> Vec<Di
             roots.push(root);
         }
         let file = level.join(".agents/skills.json");
-        let text = read_confined_config(&file, level);
-        for mut root in registered(text, |raw| Some(level.join(plain_relative(raw)?))) {
+        let listed = read_confined_config(&file, level, parse_json);
+        for mut root in registered(listed, |raw| Some(level.join(plain_relative(raw)?))) {
             if real_within(&root.path, level).is_none() {
                 continue;
             }
@@ -116,7 +118,8 @@ pub(super) fn roots(levels: &[PathBuf], active: Option<ActiveHarness>) -> Vec<Di
 /// The folders the person registered for Antigravity in <gemini>/config/skills.json.
 pub(super) fn registered_by_person(gemini: &Path, home: &Path) -> Vec<DiscoveredSkillRoot> {
     let config = gemini.join("config");
-    registered(read_user_config(&config.join("skills.json")), |raw| {
+    let listed = read_user_config(&config.join("skills.json"), parse_json);
+    let mut roots = registered(listed, |raw| {
         if let Some(rest) = raw.strip_prefix("~/") {
             return Some(home.join(plain_relative(rest)?));
         }
@@ -128,22 +131,25 @@ pub(super) fn registered_by_person(gemini: &Path, home: &Path) -> Vec<Discovered
             return (!climbs && !raw.chars().any(char::is_control)).then_some(path);
         }
         Some(config.join(plain_relative(raw)?))
-    })
+    });
+    // Sessions may read a root, so the whole home folder is never one, whatever lies in it.
+    roots.retain(|root| real_within(home, &root.path).is_none());
+    roots
 }
 
 /// The entries of an Antigravity skills.json: a folder of skills or one skill, with the names to keep
 /// or leave out.
 fn registered(
-    text: Option<String>,
+    listed: Result<Option<Value>, Unusable>,
     resolve: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<DiscoveredSkillRoot> {
-    let file = text.and_then(|text| parse_json(&text)).unwrap_or_default();
+    let file = listed.ok().flatten().unwrap_or_default();
     let entries = file.get("entries").and_then(Value::as_array);
     let entries = entries.into_iter().flatten().take(MAX_SCAN);
     entries
         .filter_map(|entry| {
             let raw = entry.as_str().or_else(|| entry.get("path")?.as_str())?;
-            let mut root = DiscoveredSkillRoot::at(resolve(raw)?, source_of("antigravity"));
+            let mut root = DiscoveredSkillRoot::at(resolve(raw)?, source_of("antigravity"))?;
             root.harness_id = Some("antigravity");
             let names = |key: &str| -> Option<BTreeSet<String>> {
                 let list = entry.get(key)?.as_array()?.iter();

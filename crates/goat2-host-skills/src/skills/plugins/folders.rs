@@ -23,7 +23,7 @@ fn plugins_in(base: &Path, grouped: bool) -> Vec<PathBuf> {
             .filter(|p| p.is_dir() && real_within(p, base).is_some())
             .collect::<Vec<_>>()
     };
-    let is_plugin = |dir: &PathBuf| manifest::read(dir).is_some() || dir.join("skills").is_dir();
+    let is_plugin = |dir: &PathBuf| manifest::read(dir) != Ok(None) || dir.join("skills").is_dir();
     let mut found = Vec::new();
     for dir in children(base) {
         if is_plugin(&dir) {
@@ -54,8 +54,15 @@ pub(super) struct GrokSwitches {
 
 impl GrokSwitches {
     pub(super) fn read(places: &Places) -> Self {
-        let config = read_user_config(&places.grok().join("config.toml"))
-            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+        let config = read_user_config(&places.grok().join("config.toml"), |raw| {
+            toml::from_str::<toml::Value>(raw).ok()
+        });
+        let Ok(config) = config else {
+            return Self {
+                enabled: Some(Vec::new()),
+                disabled: Vec::new(),
+            };
+        };
         let plugins = config.as_ref().and_then(|c| c.get("plugins"));
         let list = |key: &str| -> Option<Vec<String>> {
             let list = plugins?.get(key)?.as_array()?.iter();
@@ -69,10 +76,13 @@ impl GrokSwitches {
 
     fn is_on(&self, dir: &Path) -> bool {
         let folder = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-        let names: Vec<String> = [plugin_name(dir, manifest::read(dir).as_ref()), folder]
-            .into_iter()
-            .flatten()
-            .collect();
+        let names: Vec<String> = [
+            plugin_name(dir, manifest::read(dir).ok().flatten().as_ref()),
+            folder,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         // A name in the lists may carry its marketplace: tools@market.
         let named = |list: &Vec<String>| {
             list.iter().any(|entry| {
@@ -97,10 +107,10 @@ pub(super) fn grok(bases: &[PathBuf], on: &GrokSwitches, owner: Owner) -> Vec<Di
 /// and is not opened.
 pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
     let copilot = places.copilot();
-    let settings = read_user_config(&copilot.join("settings.json"));
-    let settings = settings
-        .and_then(|text| parse_json(&text))
-        .unwrap_or_default();
+    let Ok(settings) = read_user_config(&copilot.join("settings.json"), parse_json) else {
+        return Vec::new();
+    };
+    let settings = settings.unwrap_or_default();
     let switches: BTreeMap<&str, bool> = settings
         .get("enabledPlugins")
         .and_then(Value::as_object)
@@ -110,7 +120,7 @@ pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
         .collect();
     let mut roots = Vec::new();
     for dir in plugins_in(&copilot.join("installed-plugins"), true) {
-        let name = plugin_name(&dir, manifest::read(&dir).as_ref());
+        let name = plugin_name(&dir, manifest::read(&dir).ok().flatten().as_ref());
         if name.is_some_and(|name| switches.get(name.as_str()) != Some(&false)) {
             roots.extend(roots_of(&dir, None, Owner::home("copilot")));
         }
@@ -122,8 +132,8 @@ pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
 /// the top.
 pub(super) fn kimi(places: &Places) -> Vec<DiscoveredSkillRoot> {
     let base = places.kimi().join("plugins");
-    let file = read_user_config(&base.join("installed.json"));
-    let file = file.and_then(|text| parse_json(&text)).unwrap_or_default();
+    let file = read_user_config(&base.join("installed.json"), parse_json);
+    let file = file.ok().flatten().unwrap_or_default();
     let listed = file.get("plugins").unwrap_or(&file);
     let entries: Vec<(Option<&str>, &Value)> = match listed {
         Value::Array(list) => list.iter().map(|entry| (None, entry)).collect(),

@@ -63,6 +63,16 @@ impl Machine {
     }
 
     fn turn(&self, driver: &str, text: &str, disabled: &[String]) -> String {
+        self.scoped_turn(driver, text, disabled, None)
+    }
+
+    fn scoped_turn(
+        &self,
+        driver: &str,
+        text: &str,
+        disabled: &[String],
+        skill_scope: Option<&goat2_engine_api::SkillScope>,
+    ) -> String {
         let (ws, home) = (self.path("ws"), self.path("home"));
         let roots = discover_skill_roots_for_driver(
             &self.path("data"),
@@ -75,6 +85,7 @@ impl Machine {
             disabled_global_skills: disabled,
             discovered_roots: &roots,
             workspace_boundary: Some(&ws),
+            skill_scope,
             ..TurnSkillContext::default()
         };
         self.skills.prepare_turn_text(text, &ctx, |_| false)
@@ -352,6 +363,119 @@ fn external_folder_names_are_relaxed_and_matched_without_case_but_goat_ones_are_
     assert!(mentioned_skill_names("for $1.5k or $2.50").is_empty());
     assert!(m.skills.remove("goat:Not_Goat").is_err());
     assert!(directory_name("goat:My_Skill").is_none());
+}
+
+#[test]
+fn a_bots_skill_limits_hold_in_any_spelling() {
+    use goat2_engine_api::SkillScope;
+    let m = Machine::new();
+    m.skill("home/.claude/skills/Foo");
+    let loads = |scope: SkillScope| {
+        let turn = m.scoped_turn("claudeAgent", "$foo", &[], Some(&scope));
+        turn.contains("BODY")
+    };
+    for name in ["Foo", "foo", "FOO"] {
+        assert!(
+            !loads(SkillScope::Except([name.to_owned()].into())),
+            "{name}"
+        );
+        assert!(loads(SkillScope::Only([name.to_owned()].into())), "{name}");
+    }
+    assert!(!loads(SkillScope::Only(["bar".to_owned()].into())));
+}
+
+#[test]
+fn a_listed_name_loads_the_file_it_is_listed_with() {
+    let m = Machine::new();
+    let named = |rel: &str, name: &str| {
+        let text = format!("---\nname: {name}\ndescription: x\n---\nBODY {rel}\n");
+        m.write(&format!("{rel}/SKILL.md"), &text);
+    };
+    // A folder called like another skill's declared name, in one root and across two.
+    named("home/.codex/skills/aaa", "target");
+    named("home/.codex/skills/target", "other");
+    named("home/.codex/skills/shared", "renamed");
+    m.skill("home/.claude/skills/shared");
+    named(
+        "home/.codex/plugins/cache/mp/kit/1.0.0/skills/loop",
+        "first",
+    );
+    named("home/.codex/plugins/cache/mp/kit/1.0.0/skills/zzz", "loop");
+    m.write(
+        "home/.codex/config.toml",
+        "[plugins.\"kit@mp\"]\nenabled = true\n",
+    );
+    let listed = m.list("codex");
+    assert_eq!(listed.len(), 6, "{listed:?}");
+    for skill in listed {
+        let turn = m.turn("codex", &format!("${}", skill.name), &[]);
+        let path = format!("path=\"{}\"", skill.path);
+        assert!(turn.contains(&path), "{} is not {path}: {turn}", skill.name);
+    }
+    // The folder's name still works where no skill goes by it.
+    assert!(m.turn("codex", "$aaa", &[]).contains("skills/aaa"));
+}
+
+#[test]
+fn settings_that_cannot_be_read_switch_nothing_on() {
+    let m = Machine::new();
+    m.skill("installs/kit/skills/claude-one");
+    let installed = serde_json::json!({ "plugins": { "kit@mp": [
+        { "installPath": m.path("installs/kit"), "scope": "user" },
+    ]}});
+    m.write(
+        "home/.claude/plugins/installed_plugins.json",
+        &installed.to_string(),
+    );
+    m.skill("home/.grok/plugins/g/skills/grok-one");
+    m.skill("home/.copilot/installed-plugins/c/skills/copilot-one");
+    m.write("home/.gemini/config/plugins/a/plugin.json", "{}");
+    m.skill("home/.gemini/config/plugins/a/skills/gemini-one");
+    let every = ["gemini-one", "claude-one", "grok-one", "copilot-one"];
+    assert_eq!(m.names("codex"), every, "no settings, nothing switched off");
+    let large = " ".repeat(1024 * 1024 + 1);
+    let settings = [
+        ("home/.gemini/config/plugins/a/plugin.json", "{}"),
+        ("home/.claude/settings.json", "{}"),
+        ("home/.grok/config.toml", ""),
+        ("home/.copilot/settings.json", "{}"),
+    ];
+    for (at, (file, empty)) in settings.into_iter().enumerate() {
+        for broken in [format!("{empty}{large}"), "{ not: [valid".to_owned()] {
+            m.write(file, &broken);
+            let left: Vec<_> = every.iter().filter(|name| **name != every[at]).collect();
+            assert_eq!(m.names("codex").iter().collect::<Vec<_>>(), left, "{file}");
+        }
+        m.write(file, empty);
+        assert_eq!(m.names("codex"), every, "{file}");
+    }
+}
+
+#[test]
+fn a_registered_folder_opens_only_when_it_is_one_of_skills() {
+    let m = Machine::new();
+    m.write("home/notes/private.txt", "x");
+    m.write("ws/data/private.txt", "x");
+    m.skill("home/stray");
+    m.write(
+        "home/.gemini/config/plugins/p/plugin.json",
+        r#"{"skills": ["./data", "./good"]}"#,
+    );
+    m.write("home/.gemini/config/plugins/p/data/private.txt", "x");
+    m.skill("home/.gemini/config/plugins/p/good/fine");
+    let entries = |paths: &[PathBuf]| {
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|p| serde_json::json!({ "path": p }))
+            .collect();
+        serde_json::json!({ "entries": entries }).to_string()
+    };
+    let wide = [m.path("home/notes"), m.path("home"), m.path("")];
+    m.write("home/.gemini/config/skills.json", &entries(&wide));
+    m.write("ws/.agents/skills.json", &entries(&["data".into()]));
+    let (ws, home) = (m.path("ws"), m.path("home"));
+    let roots = discover_skill_roots(&m.path("data"), Some(&ws), Some(&home), true);
+    assert_eq!(roots, [m.path("home/.gemini/config/plugins/p/good")]);
 }
 
 #[test]
