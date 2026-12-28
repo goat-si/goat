@@ -1,5 +1,6 @@
 package ai.trygoat.bridge.access
 
+import ai.trygoat.bridge.FakeNode
 import ai.trygoat.bridge.Rig
 import ai.trygoat.bridge.code
 import ai.trygoat.bridge.result
@@ -76,6 +77,19 @@ class BoundedPassTest {
             assertTrue(op, answer.getJSONObject("error").getBoolean("retryable"))
             assertTrue("$op: nothing was touched", rig.touches.isEmpty())
         }
+    }
+
+    @Test
+    fun aFieldThatHangsWhileItIsPreparedTakesNoText() = runBlocking {
+        val rig = Rig(passes = BoundedPass())
+        val typed = CountDownLatch(1)
+        rig.device.focused = FakeNode(isEditable = true, isFocused = true)
+        rig.device.onBeforeCommit = { hang() }
+        rig.device.onTyped = { typed.countDown() }
+        val answer = withTimeout(PATIENCE_MS / 2) { rig.call("type", "text" to "hello") }
+        assertEquals("deadline_exceeded", answer.code)
+        letGo()
+        assertFalse("the field that came back takes nothing", typed.await(500, TimeUnit.MILLISECONDS))
     }
 
     @Test

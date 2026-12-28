@@ -101,7 +101,7 @@ class AgentPresenceOverlay(
             // Android tells this window about every touch elsewhere, without saying where it was.
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE || event.actionMasked == MotionEvent.ACTION_DOWN) {
                 val ageMs = SystemClock.uptimeMillis() - event.eventTime
-                control.use.personActs(SystemClock.elapsedRealtime() - ageMs)
+                control.use.personTouched(SystemClock.elapsedRealtime() - ageMs)
             }
             false
         }
@@ -142,8 +142,7 @@ class AgentPresenceOverlay(
     override suspend fun holdCover(held: Boolean) = withContext(Dispatchers.Main.immediate) {
         setHeld(held)
         render()
-        if (held) withTimeoutOrNull(FRAME_TIMEOUT_MS) { nextFrame(cover).await() }
-        Unit
+        !held || withTimeoutOrNull(FRAME_TIMEOUT_MS) { nextFrame(cover).await() } != null
     }
 
     /** The app has its own Pause and Revoke all buttons, and a host cannot use its screens. The bar would only cover them. */

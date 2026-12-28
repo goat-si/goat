@@ -27,7 +27,8 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - The app has no Pen library yet. `BridgeTransport` is the interface a Pen 2 adapter implements, with the service `goat2`.
 - A pass over the screen has a deadline: 5 seconds for windows with their elements, 4 for the windows alone, 1.5 for one element and
   for health. All passes of a touch or a picture together get 10 seconds. An app that does not answer, or answers late, gives
-  `deadline_exceeded`, never a part of the screen. No touch and no text went out then, so the host may retry.
+  `deadline_exceeded`, never a part of the screen. No touch and no text went out then, so the host may retry. When typing had already
+  begun, the answer is `input_failed` and the host has to look first.
 - The title of a window is never sent. A window whose owner Android does not name gives no elements at all.
 - `swipe` takes an optional `holdMs` (3 seconds at most): the finger rests at the start for that time and then drags. A pause, a
   revoke or a lost connection takes the finger away, during the hold as well as during the move.
@@ -57,10 +58,12 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 
 Five minutes after the last operation of a computer that touched the screen, the phone goes back to its home screen, so that nothing the
 computer opened stays on the display. A black cover hides the way there. It goes away once the default home screen was seen in front twice
-in a row, with nothing above it but thin system bars and the bar of this app. If that does not happen within 8 seconds, the cover stays,
-also after a restart of the service, until the person taps Show screen or Pause. Meanwhile the computer gets `busy`.
+in a row, with nothing above it but thin system bars and the bar of this app. If that does not happen within 8 seconds, or the display
+never confirms the cover, the cover stays, also after a restart of the service, until the person taps Show screen or Pause. While the
+phone is on its way, the computer gets `busy`.
 
-Any touch of the person, a pause, this app in front or a lost connection ends the countdown. A locked phone waits.
+Any touch of the person, a pause, this app in front or a lost connection ends the countdown. A touch counts until the home key is pressed.
+A phone that is locked or dark waits.
 
 ## What the person can turn on
 

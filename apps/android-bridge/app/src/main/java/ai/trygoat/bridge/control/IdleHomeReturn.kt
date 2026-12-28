@@ -38,8 +38,8 @@ class IdleHomeReturn(
             val left = use.msUntilIdle() ?: return null
             when {
                 left > 0 -> delay(left)
-                // The lock hides the screen. The person who unlocks it touches it, and that ends the countdown.
-                device()?.isLocked() == true -> delay(LOCKED_RECHECK_MS)
+                // Nothing shows. The person who unlocks the phone touches it, and that ends the countdown.
+                device()?.let { it.isLocked() || it.isDisplayOff() } == true -> delay(LOCKED_RECHECK_MS)
                 else -> use.beginReturn()?.let { return it }
             }
         }
@@ -50,8 +50,10 @@ class IdleHomeReturn(
             val port = device() ?: return
             val cover = presence() ?: return
             if (begun.isCancelled) return
-            cover.holdCover(true)
-            val isHome = !begun.isCancelled && port.press(DeviceKey.HOME) && seesHome(port, begun)
+            val isCovered = cover.holdCover(true)
+            // Covering took a moment. What allowed the way home has to hold right before the key, or the cover stays without it.
+            val mayLeave = isCovered && device() === port && !port.isLocked() && use.leave(begun)
+            val isHome = mayLeave && port.press(DeviceKey.HOME) && seesHome(port, begun)
             if (isHome || begun.isCancelled) cover.holdCover(false)
         } finally {
             use.endReturn(begun)

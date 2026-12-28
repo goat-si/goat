@@ -89,6 +89,24 @@ class DeadlineTest {
     }
 
     @Test
+    fun textThatMayBeOutIsNeverReportedAsNotSent() = runTest {
+        val field = FakeNode(isEditable = true, isFocused = true)
+        val slowBefore = Rig(passes = passes)
+        slowBefore.device.focused = field
+        slowBefore.device.onBeforeCommit = { nowMs += 6000 }
+        val refused = slowBefore.call("type", "text" to "hi")
+        assertEquals("deadline_exceeded", refused.code)
+        assertTrue(refused.getJSONObject("error").getBoolean("retryable"))
+        assertNull(slowBefore.device.typed)
+        val slowAfter = Rig(passes = passes)
+        slowAfter.device.focused = field
+        slowAfter.device.onTyped = { nowMs += 6000 }
+        val unknown = slowAfter.call("type", "text" to "hi")
+        assertEquals("input_failed", unknown.code)
+        assertFalse("the host must look first", unknown.getJSONObject("error").getBoolean("retryable"))
+    }
+
+    @Test
     fun theServiceAsksNobodyAfterTheDeadline() = runTest {
         assertEquals("the windows", ErrorCode.DEADLINE_EXCEEDED, codeOf { service.readScreen(false, over) })
         assertEquals("the focus", ErrorCode.DEADLINE_EXCEEDED, codeOf { service.focusedInput(over) })

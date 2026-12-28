@@ -81,6 +81,17 @@ class HeldCoverTest {
     }
 
     @Test
+    fun aCoverWithoutAFrameIsNotConfirmedAndStays() {
+        val overlay = overlay()
+        var drawn: Boolean? = null
+        main.launch { drawn = overlay.holdCover(true) }
+        // Robolectric draws nothing by itself.
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertEquals(false, drawn)
+        assertTrue(overlay.isScreenCovered)
+    }
+
+    @Test
     fun theBlackScreenOfThePersonOutlivesIt() {
         val overlay = overlay()
         overlay.setCovered(true)

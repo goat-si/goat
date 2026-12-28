@@ -35,7 +35,7 @@ class IdleHomeReturnTest {
         val clock = { testScheduler.currentTime }
         val passes = BoundedPass(UnconfinedTestDispatcher(testScheduler), clock)
         val rig = Rig(passes = passes, clock = clock)
-        IdleHomeReturn(rig.control.use, { rig.device }, { rig.presence }, backgroundScope, passes).start()
+        IdleHomeReturn(rig.control.use, { rig.device.takeIf { rig.hasDevice } }, { rig.presence }, backgroundScope, passes).start()
         runCurrent()
         return rig
     }
@@ -140,7 +140,7 @@ class IdleHomeReturnTest {
         rig.touch()
         val touched = testScheduler.currentTime
         pass(100)
-        rig.control.use.personActs(touched)
+        rig.control.use.personTouched(touched)
         pass(IDLE)
         assertTrue("a touch from the time of the operation is the one of the host", "press home" in rig.device.log)
     }
@@ -181,6 +181,60 @@ class IdleHomeReturnTest {
         running.await()
         pass(IDLE)
         assertTrue("press home" in long.device.log)
+    }
+
+    @Test
+    fun aTouchBeforeTheHomeKeyLeavesThePersonWhereTheyAre() = runTest {
+        val rig = rig()
+        rig.touch()
+        rig.presence.onHold = { rig.control.use.personTouched(testScheduler.currentTime) }
+        pass(2 * IDLE)
+        assertEquals(listOf("cover true", "cover false"), rig.device.log)
+    }
+
+    @Test
+    fun nothingIsPressedWhenTheGroundsAreGoneAndTheCoverStays() = runTest {
+        val changes = mapOf<String, Rig.() -> Unit>(
+            "the display did not confirm the cover" to { presence.isDrawn = false },
+            "the service left" to { presence.onHold = { hasDevice = false } },
+            "the phone was locked" to { presence.onHold = { device.locked = true } },
+        )
+        for ((name, change) in changes) {
+            val rig = rig()
+            rig.change()
+            rig.touch()
+            pass(2 * IDLE)
+            assertEquals(name, listOf("cover true"), rig.device.log)
+            assertTrue(name, rig.presence.isHeld)
+        }
+    }
+
+    @Test
+    fun aDarkDisplayWaits() = runTest {
+        val rig = rig()
+        rig.touch()
+        rig.device.displayOff = true
+        pass(2 * IDLE)
+        assertTrue(rig.device.log.isEmpty())
+        rig.device.displayOff = false
+        pass(IdleHomeReturn.LOCKED_RECHECK_MS)
+        assertTrue("press home" in rig.device.log)
+    }
+
+    @Test
+    fun aTouchDuringAnOperationThatTouchesNothingIsOneOfThePerson() = runTest {
+        val rig = rig()
+        rig.touch()
+        pass(1000)
+        rig.device.onRead = { rig.control.use.personTouched(testScheduler.currentTime) }
+        rig.call("observe")
+        rig.device.onRead = {}
+        pass(2 * IDLE)
+        assertFalse("press home" in rig.device.log)
+        rig.device.onTouch = { rig.control.use.personTouched(testScheduler.currentTime) }
+        rig.touch()
+        pass(IDLE)
+        assertTrue("the gesture itself is one of the host", "press home" in rig.device.log)
     }
 
     private fun shows(vararg windows: UiWindow, home: String? = LAUNCHER) =

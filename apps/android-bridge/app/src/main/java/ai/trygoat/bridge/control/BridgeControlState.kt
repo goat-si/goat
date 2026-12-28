@@ -153,6 +153,9 @@ class RemoteUse(private val nowMs: () -> Long) {
         @Volatile
         var isCancelled = false
             internal set
+
+        /** The home key is on its way. From here on a touch no longer ends the return, because the screen changes anyway. */
+        internal var hasLeft = false
     }
 
     private val turn = MutableStateFlow(0L)
@@ -162,6 +165,8 @@ class RemoteUse(private val nowMs: () -> Long) {
 
     private var running = 0
     private var isUsed = false
+    private var isGesturing = false
+    private var usedAtMs = -1L
     private var endedAtMs = 0L
     private var homeReturn: HomeReturn? = null
 
@@ -186,15 +191,43 @@ class RemoteUse(private val nowMs: () -> Long) {
     @Synchronized
     fun touches() {
         isUsed = true
+        usedAtMs = nowMs()
     }
 
-    /** The person did something at [atMs]. Android also reports the touches of the host, and those lie inside its operations. */
-    fun personActs(atMs: Long = nowMs()) {
+    /** Like [touches], for a finger of the host. Android reports that one like a finger of the person. */
+    suspend fun <T> gesture(block: suspend () -> T): T {
         synchronized(this) {
-            if (running > 0 || atMs <= endedAtMs) return
-            isUsed = false
+            isUsed = true
+            isGesturing = true
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(this) {
+                isGesturing = false
+                usedAtMs = nowMs()
+            }
+        }
+    }
+
+    /** The person did something that only a person can do. */
+    fun personActs() {
+        synchronized(this, ::giveToPerson)
+        turn.update { it + 1 }
+    }
+
+    /** Android reported a touch at [atMs], which is one of the host while its finger is down. */
+    fun personTouched(atMs: Long) {
+        synchronized(this) {
+            if (isGesturing || atMs <= usedAtMs) return
+            giveToPerson()
         }
         turn.update { it + 1 }
+    }
+
+    private fun giveToPerson() {
+        isUsed = false
+        homeReturn?.takeUnless { it.hasLeft }?.isCancelled = true
     }
 
     /** There is no host any more, or no way to tell what the person does. */
@@ -215,7 +248,15 @@ class RemoteUse(private val nowMs: () -> Long) {
         return HomeReturn().also { homeReturn = it }
     }
 
-    /** The person wants the screen now. */
+    /** False when the person came first. Asked directly before the home key. */
+    @Synchronized
+    fun leave(begun: HomeReturn): Boolean {
+        if (begun.isCancelled) return false
+        begun.hasLeft = true
+        return true
+    }
+
+    /** The person wants the screen now, also when the phone is on its way home. */
     @Synchronized
     fun cancelReturn() {
         homeReturn?.isCancelled = true

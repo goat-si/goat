@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.KeyEvent
@@ -108,6 +109,8 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     }
 
     override fun isLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    override fun isDisplayOff(): Boolean = !getSystemService(PowerManager::class.java).isInteractive
 
     override suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead {
         val size = screenSize()
@@ -287,10 +290,13 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         beforeCommit: () -> Unit,
     ): TextResult {
         val info = (node as AndroidUiNode).info
-        beforeCommit()
         deadline.check()
-        if (!info.isFocused && !info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
-            info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!info.isFocused) {
+            beforeCommit()
+            if (!info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                deadline.check()
+                info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             typeWithInputMethod(info, text, submit, allowPassword, deadline, beforeCommit)?.let { return it }
@@ -303,9 +309,8 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
         }
-        beforeCommit()
-        // The host may have given up by now. From here on the text can be out, so a late answer is no longer a refusal.
         deadline.check()
+        beforeCommit()
         if (!info.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
             throw BridgeException(ErrorCode.INPUT_FAILED, "The text field did not take the text.")
         }
@@ -345,8 +350,8 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         }
         if (editorIsPassword != PasswordFields.isPassword(AndroidUiNode(info))) return null
         requirePlainOrAllowed(info, allowPassword)
-        beforeCommit()
         deadline.check()
+        beforeCommit()
         connection.commitText(text, 1, null)
         if (!submit) return TextResult(IME_COMMIT, false)
         delay(SUBMIT_DELAY_MS)

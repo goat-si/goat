@@ -127,6 +127,9 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     var onTouch: () -> Unit = {}
 
     override fun isLocked() = locked
+
+    var displayOff = false
+    override fun isDisplayOff() = displayOff
     /** Runs in each read, on the thread of the pass. */
     var onRead: (PassDeadline) -> Unit = {}
 
@@ -184,8 +187,12 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         beforeCommit()
         log += "type"
         typed = text
+        onTyped()
         return TextResult("ime_commit", submit)
     }
+
+    /** Runs after the text went out and before that is reported. */
+    var onTyped: () -> Unit = {}
 
     override fun press(key: DeviceKey, field: UiNode?): Boolean {
         log += "press " + key.wire
@@ -223,9 +230,14 @@ class FakePresence(private val log: MutableList<String>) : PresencePort {
 
     var isHeld = false
 
-    override suspend fun holdCover(held: Boolean) {
+    var onHold: () -> Unit = {}
+    var isDrawn = true
+
+    override suspend fun holdCover(held: Boolean): Boolean {
         log += "cover $held"
         isHeld = held
+        if (held) onHold()
+        return isDrawn
     }
 }
 

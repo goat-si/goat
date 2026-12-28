@@ -35,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Runs the operations of goat2-android-bridge/v1. Each one checks that control is allowed when it starts, directly before it
@@ -306,8 +307,7 @@ class BridgeRpcDispatcher(
         }
         presence()?.showTouch(x, y)
         val fence = control.touchFence(generation)
-        control.use.touches()
-        if (!port.tap(x, y, fence)) throw unfinished(fence, "tap")
+        if (!control.use.gesture { port.tap(x, y, fence) }) throw unfinished(fence, "tap")
         return JSONObject().put("pausedCheckPassed", true)
     }
 
@@ -329,8 +329,7 @@ class BridgeRpcDispatcher(
         presence()?.glideTo(x1, y1)
         recheckAfterGlide(port, generation, start, listOf(x1 to y1, x2 to y2), limit)
         val fence = control.touchFence(generation)
-        control.use.touches()
-        if (!port.swipe(x1, y1, x2, y2, duration, hold, fence)) throw unfinished(fence, "swipe")
+        if (!control.use.gesture { port.swipe(x1, y1, x2, y2, duration, hold, fence) }) throw unfinished(fence, "swipe")
         return JSONObject()
     }
 
@@ -360,13 +359,27 @@ class BridgeRpcDispatcher(
         requireTypingAllowed(now, fromVault)
         // Remembered before it is typed, so no later answer can show it.
         if (fromVault) matcher.rememberSecret(text)
-        control.use.touches()
-        val result = port.enterText(now, text, submit, allowPassword = fromVault, limit) {
-            control.requireActive(generation)
-            requireUnlocked(port)
+        val entry = AtomicReference(Entry.WAITING)
+        val result = try {
+            passes.run(TYPE_PASS_MS, limit) { deadline ->
+                port.enterText(now, text, submit, allowPassword = fromVault, deadline) {
+                    control.requireActive(generation)
+                    requireUnlocked(port)
+                    deadline.check()
+                    if (!entry.compareAndSet(Entry.WAITING, Entry.BEGUN) && entry.get() != Entry.BEGUN) throw PassDeadline.exceeded()
+                    control.use.touches()
+                }
+            }
+        } catch (error: BridgeException) {
+            // Only an entry that never began can be tried again. The other one may have left its text.
+            if (error.code != ErrorCode.DEADLINE_EXCEEDED || entry.compareAndSet(Entry.WAITING, Entry.GIVEN_UP)) throw error
+            throw BridgeException(ErrorCode.INPUT_FAILED, "The app took too long, so the text may be there. Observe again.")
         }
         return JSONObject().put("submitted", result.submitted).put("method", result.method)
     }
+
+    /** Who comes first: the app that takes the text, or the deadline. */
+    private enum class Entry { WAITING, BEGUN, GIVEN_UP }
 
     private fun requireTypingAllowed(node: UiNode, fromVault: Boolean) {
         val owner = node.packageName ?: throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The text field is gone. Observe again.")
@@ -717,6 +730,7 @@ class BridgeRpcDispatcher(
         const val READ_PASS_MS = 4000L
         const val LOOK_PASS_MS = 5000L
         const val NODE_PASS_MS = 1500L
+        const val TYPE_PASS_MS = 5000L
 
         /** All passes of one operation end here. Its host waits 10 seconds for a look and 15 for a picture or a touch. */
         const val PICTURE_LIMIT_MS = 10_000L

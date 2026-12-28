@@ -36,6 +36,9 @@ interface CapturedImage {
 interface DevicePort {
     fun isLocked(): Boolean
 
+    /** Nothing is on the display, so there is nothing to hide and no frame to wait for. */
+    fun isDisplayOff(): Boolean
+
     /** Android 10 has no screenshots for accessibility services. */
     val canCapture: Boolean
 
@@ -61,8 +64,8 @@ interface DevicePort {
     fun focusedInput(deadline: PassDeadline): UiNode?
 
     /**
-     * Types into [node]. [allowPassword] is false unless the text came from the vault. [beforeCommit] runs directly before the
-     * text is handed over and throws to stop it. After [deadline] no text is handed over any more.
+     * Types into [node]. [allowPassword] is false unless the text came from the vault. [beforeCommit] runs directly before anything
+     * that the app notices, the focus as well as the text, and throws to stop it. Runs in a [BoundedPass].
      */
     suspend fun enterText(
         node: UiNode,
@@ -101,8 +104,8 @@ interface PresencePort {
     suspend fun keepClear(path: TouchPath)
     suspend fun suppressForScreenshot(suppressed: Boolean)
 
-    /** Covers the display while the phone goes back to its home screen. Returns when the cover was handed to the display. */
-    suspend fun holdCover(held: Boolean)
+    /** Covers the display while the phone goes back to its home screen. False when the display did not confirm a new cover. */
+    suspend fun holdCover(held: Boolean): Boolean
 }
 
 class HealthInfo(
