@@ -237,7 +237,7 @@ async fn run_remote_turn(
     snap: &mut TurnSnapshot,
     prompt: &ExtractedPrompt,
     prompts: &Arc<TurnPrompts>,
-    cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
     let aside_sid = if let Some(existing_id) = snap.aside_session_id.clone() {
         let updating = ctx.option_updates.lock().await;
@@ -273,6 +273,14 @@ async fn run_remote_turn(
         ctx.record_observed_aside_session_id(&snap.acp_session_id, &created, None)
             .await?;
         created
+    };
+
+    // Before the journal: without a connection nothing was sent, so nothing is left to stop.
+    let Some(socket) = remote
+        .open_session_socket(host_id, &aside_sid, &mut cancel_rx)
+        .await?
+    else {
+        return Ok((String::new(), CANCELLED.to_owned()));
     };
 
     ctx.state
@@ -342,20 +350,23 @@ async fn run_remote_turn(
     };
     let turn = async {
         let res = remote
-            .run_streaming_turn(RemoteTurnRequest {
-                host_id,
-                acp_session_id: &snap.acp_session_id,
-                aside_session_id: &aside_sid,
-                prompt: &effective_prompt,
-                images: &prompt.images,
-                cancel_rx,
-                updates_tx,
-                suspensions_tx: susp_tx,
-                steers: SteerIntake {
-                    ready,
-                    prompts: Arc::clone(prompts),
+            .run_streaming_turn(
+                RemoteTurnRequest {
+                    host_id,
+                    acp_session_id: &snap.acp_session_id,
+                    aside_session_id: &aside_sid,
+                    prompt: &effective_prompt,
+                    images: &prompt.images,
+                    cancel_rx,
+                    updates_tx,
+                    suspensions_tx: susp_tx,
+                    steers: SteerIntake {
+                        ready,
+                        prompts: Arc::clone(prompts),
+                    },
                 },
-            })
+                socket,
+            )
             .await;
         let _ = over_tx.send(true);
         res
