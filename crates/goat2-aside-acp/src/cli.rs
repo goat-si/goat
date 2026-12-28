@@ -542,7 +542,7 @@ async fn steer_while_running(
         };
         lent.push(prompt);
         match sent {
-            Some(Ok(())) => steers.prompts.confirmed(),
+            Some(Ok(())) => {}
             Some(Err(error)) => {
                 steers.prompts.refused(&error);
                 continue;
@@ -555,6 +555,7 @@ async fn steer_while_running(
         // Aside confirms a steer on an idle session too, and runs it unattached. What the attached CLI
         // prints from here shows that the turn went on.
         printed.mark_unchanged();
+        steers.prompts.confirmed();
         let went_on = tokio::select! {
             biased;
             changed = printed.changed() => changed.is_ok(),

@@ -465,15 +465,18 @@ esac
 
     #[tokio::test]
     async fn a_steer_reaches_the_attached_cli_which_prints_its_answer() {
-        let cli = FakeCli::new("steered; (sleep 0.2; touch print) >/dev/null 2>&1 &");
+        let cli = FakeCli::new("steered");
         cli.touch("open");
         let mut client = cli.client(Some("local"));
         let session = open_session(&mut client).await;
         let first = prompt(&mut client, &session, "count").await;
         // Dashes in front are text, not options.
         let steer = prompt(&mut client, &session, "--say BANANA").await;
-        let (answered, text) = answers(&mut client, &[first, steer]).await;
-        assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+        let (answered, _) = answers(&mut client, &[first]).await;
+        assert_eq!(answered, all(&[(first, "end_turn")]));
+        cli.touch("print");
+        let (answered, text) = answers(&mut client, &[steer]).await;
+        assert_eq!(answered, all(&[(steer, "end_turn")]));
         assert_eq!(text, "BANANA");
         let log = cli.log();
         assert_eq!(log.len(), 2, "{log:?}");
@@ -487,15 +490,17 @@ esac
 
     #[tokio::test]
     async fn a_steer_the_cli_refuses_gets_the_error_and_the_turn_goes_on() {
-        let refuse = "echo 'steer rejects non-local hosts' >&2; touch print; exit 1";
-        let cli = FakeCli::new(refuse);
+        let cli = FakeCli::new("echo 'steer rejects non-local hosts' >&2; exit 1");
         cli.touch("open");
         let mut client = cli.client(Some("other-mac"));
         let session = open_session(&mut client).await;
         let first = prompt(&mut client, &session, "count").await;
         let steer = prompt(&mut client, &session, "say BANANA").await;
-        let (answered, text) = answers(&mut client, &[first, steer]).await;
-        assert_eq!(answered, all(&[(steer, "-32603"), (first, "end_turn")]));
+        let (answered, _) = answers(&mut client, &[steer]).await;
+        assert_eq!(answered, all(&[(steer, "-32603")]));
+        cli.touch("print");
+        let (answered, text) = answers(&mut client, &[first]).await;
+        assert_eq!(answered, all(&[(first, "end_turn")]));
         assert_eq!(text, "BANANA");
         client.shutdown().await;
     }
