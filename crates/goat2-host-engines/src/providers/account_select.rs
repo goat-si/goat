@@ -52,10 +52,11 @@ pub(super) fn note_sign_in(
     instance: &ProviderInstance,
     auth: &ServerProviderAuth,
 ) {
+    let id = instance.instance_id.as_str();
+    sign_in_check::forget_if_contradicted(state, id, auth);
     if auth.status != ServerProviderAuthStatus::Authenticated {
         return;
     }
-    let id = instance.instance_id.as_str();
     state.health.set_kind(id, Some(kind_now(auth)));
     if state
         .probes

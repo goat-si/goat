@@ -7,6 +7,8 @@
 
 /// Lists and imports the conversations of the Codex apps (#7315).
 pub mod codex_import;
+/// Local servers of projects that outlive the thread that started them.
+pub mod project_servers;
 mod projects;
 
 pub use projects::task_folder::check_secrets;

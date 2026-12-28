@@ -168,6 +168,11 @@ describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote
       "/dev/fd/3",
       "/proc/self/environ",
       "/Users/dev/.goat2/threads/t1/goat.jsonl",
+      "/Users/dev/service.macaroon",
+      "/Users/dev/vault.psafe3",
+      "/Users/dev/vault.enpassdb",
+      "/Users/dev/service-firebase-adminsdk-prod.json",
+      "/Users/dev/account-recovery-codes.txt",
     ]) {
       expect(isSensitiveLocalFilePath(secret), secret).toBe(true);
     }

@@ -102,11 +102,13 @@ async fn configure_byob_verifies_get_me_live_and_redacts_tokens_on_error() {
 async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles_409() {
     let delete_calls = Arc::new(AtomicUsize::new(0));
     let poll_calls = Arc::new(AtomicUsize::new(0));
+    let reconnect_calls = Arc::new(AtomicUsize::new(0));
     let seen_offsets = Arc::new(Mutex::new(Vec::<i64>::new()));
     let seen_allowed = Arc::new(Mutex::new(Vec::<Value>::new()));
 
     let dc = delete_calls.clone();
     let pc = poll_calls.clone();
+    let rc = reconnect_calls.clone();
     let so = seen_offsets.clone();
     let sa = seen_allowed.clone();
 
@@ -191,7 +193,7 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
     let ingested = Arc::new(Mutex::new(Vec::<i64>::new()));
     let ing_clone = ingested.clone();
     let res = client
-        .run_polling_loop(
+        .run_polling_loop_with_reconnect(
             "123456:ABCdefToken",
             0,
             Some(1),
@@ -209,11 +211,19 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             },
+            move || {
+                rc.fetch_add(1, Ordering::SeqCst);
+            },
         )
         .await;
 
     assert!(matches!(res, Err(TelegramApiError::PollingConflict { .. })));
     assert_eq!(delete_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        reconnect_calls.load(Ordering::SeqCst),
+        1,
+        "a confirmed polling transport wakes the outbox once"
+    );
     assert_eq!(*ingested.lock().unwrap(), vec![500, 501]);
     assert_eq!(*seen_offsets.lock().unwrap(), vec![0, 502]);
     assert_eq!(

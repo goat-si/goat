@@ -31,8 +31,8 @@ impl Host {
                             | "antigravity"
                             | "acpRegistry"
                             | "grok"
-                            | "cursor"
                             | "fx"
+                            | "aside"
                     )
                     .then(|| instance_id.to_owned())
                 });

@@ -3,7 +3,8 @@
 import type { UsageLedgerAggregate, UsageLedgerMachineReport, UsageLedgerScopeReport } from "@goat2/contracts-rs";
 import type { UsageLedgerRange } from "@goat2/usage-model";
 import { useWebT } from "../i18n/index.ts";
-import { formatCount, formatTokens, formatUsd } from "./usageNumberFormat";
+import { formatCount, formatUsd } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 
 export interface FleetLedgerMachinesProps {
   readonly report: UsageLedgerScopeReport;

@@ -6,6 +6,7 @@
     <string name="b29_composer_connect_host">メッセージを送るにはホストを接続してください</string>
     <string name="b29_account_add_another">別のアカウントを追加</string>
     <string name="b29_account_edit">アカウントを編集</string>
+    <string name="b29_account_name_after_signin">名前は任意です。サインイン後にアカウント名が表示されます。</string>
     <string name="b29_account_automatic_color">自動の色</string>
     <string name="b29_account_color_on_phone">色はこのスマートフォンに保存されます。</string>
     <string name="b29_account_name_taken">この名前は別のアカウントで使われています。</string>

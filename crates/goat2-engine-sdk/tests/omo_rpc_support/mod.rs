@@ -21,6 +21,8 @@ use std::time::Duration;
 /// folder are written after get_state, after a prompt and after the n-th dialog answer.
 /// HOST_STUBBORN ignores SIGTERM and the end of its input, with a child that does too. HOST_NO_SCOPE
 /// refuses a scoped thinking level as an unknown parameter, HOST_NO_LEVEL refuses every level.
+/// The file limits is the answer to get_subscription_limits, cancel the one to an extension request, which
+/// is refused without it, and cancelled is written after that. The file state holds more get_state fields. While the file mute exists get_state gets no answer.
 pub const HOST: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 5.1.0; exit 0; fi
 if [ -n "$HOST_STUBBORN" ]; then trap '' TERM; sleep 600 & fi
@@ -36,11 +38,17 @@ while IFS= read -r line; do
     case "$line" in
         *'"type":"get_protocol_info"'*|*'"type":"set_client_info"'*)
             if [ -n "$HOST_OLD" ]; then no 'Unknown command'; else
-                ok '{"protocolVersion":1,"mode":"classic","capabilities":["session_model_scope","set_permission_preset_v1"]}'; fi ;;
+                more=''; if [ -f "$HOST_DIR/limits" ]; then more=',"subscription_limits"'; fi
+                ok '{"protocolVersion":1,"mode":"classic","capabilities":["session_model_scope","set_permission_preset_v1"'"$more"']}'; fi ;;
+        *'"type":"get_subscription_limits"'*) ok "$(cat "$HOST_DIR/limits")" ;;
+        *'"type":"extension_request"'*)
+            if [ -f "$HOST_DIR/cancel" ]; then ok "$(cat "$HOST_DIR/cancel")"; else no 'No handler'; fi
+            play cancelled ;;
         *'"type":"set_permission_preset"'*)
             case "$line" in *"\"$HOST_REFUSES\""*) no 'invalid preset' ;; *) ok '{}' ;; esac ;;
         *'"type":"get_state"'*)
-            ok '{"sessionFile":"/s.jsonl","isStreaming":false,"thinkingLevel":"low","model":{"provider":"p","id":"a"}}'
+            if [ -f "$HOST_DIR/mute" ]; then continue; fi
+            ok '{"sessionFile":"/s.jsonl","isStreaming":false,"thinkingLevel":"low","model":{"provider":"p","id":"a"}'"$(play state)"'}'
             play start; rm -f "$HOST_DIR/start" ;;
         *'"type":"get_available_models"'*)
             ok '{"models":[{"provider":"p","id":"a"},{"provider":"p","id":"b"}]}' ;;

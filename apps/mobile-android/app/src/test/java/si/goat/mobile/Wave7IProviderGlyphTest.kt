@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.designsystem.components.GoatChannelKind
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.designsystem.components.GoatProviderVectorCatalog
 import si.goat.mobile.designsystem.components.GoatSvgPathCommand
 import si.goat.mobile.designsystem.components.GoatSvgPathParser
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
@@ -72,6 +73,18 @@ class Wave7IProviderGlyphTest {
     // --- 15 Provider Aliases & Vector Catalog ---
 
     @Test
+    fun retiredProvidersKeepReadableNamesAndGenericGlyphs() {
+        for (raw in listOf("cursor", "cursorCloud", "gemini-cli", "geminiCli", "acpRegistry_gemini")) {
+            assertEquals(raw, GoatProviderKind.GENERIC, GoatProviderKind.resolve(raw))
+        }
+        assertEquals(GoatProviderKind.GENERIC, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_gemini", "Gemini CLI"))
+        assertEquals(GoatProviderKind.GENERIC, GoatProviderKind.resolveInstance(null, "cursor", "Claude"))
+        assertEquals("Cursor", si.goat.mobile.features.threads.providerDriverLabel("cursor"))
+        assertEquals("Gemini CLI", si.goat.mobile.features.threads.providerDriverLabel("gemini-cli"))
+        assertEquals("Gemini CLI", si.goat.mobile.features.threads.providerInstanceDisplayName("acpRegistry", "acpRegistry_gemini", null))
+    }
+
+    @Test
     fun everyCoreProviderIdAndAliasResolvesToCanonicalKind() {
         val cases = listOf(
             "codex" to GoatProviderKind.CODEX,
@@ -87,10 +100,6 @@ class Wave7IProviderGlyphTest {
             "claude-code" to GoatProviderKind.CLAUDE,
             "anthropic" to GoatProviderKind.CLAUDE,
             "Anthropic" to GoatProviderKind.CLAUDE,
-            "cursor" to GoatProviderKind.CURSOR,
-            "cursorCloud" to GoatProviderKind.CURSOR,
-            "cursor-agent" to GoatProviderKind.CURSOR,
-            "Cursor" to GoatProviderKind.CURSOR,
             "grok" to GoatProviderKind.GROK,
             "xai" to GoatProviderKind.GROK,
             "xAI" to GoatProviderKind.GROK,
@@ -103,7 +112,6 @@ class Wave7IProviderGlyphTest {
             "Gemini" to GoatProviderKind.GEMINI,
             "Google" to GoatProviderKind.GEMINI,
             "google-ai" to GoatProviderKind.GEMINI,
-            "gemini-cli" to GoatProviderKind.GEMINI,
             "opencode" to GoatProviderKind.OPENCODE,
             "OpenCode" to GoatProviderKind.OPENCODE,
             "open-code" to GoatProviderKind.OPENCODE,
@@ -125,6 +133,8 @@ class Wave7IProviderGlyphTest {
             "devin" to GoatProviderKind.DEVIN,
             "devinCloud" to GoatProviderKind.DEVIN,
             "Devin Cloud" to GoatProviderKind.DEVIN,
+            "aside" to GoatProviderKind.ASIDE,
+            "Aside" to GoatProviderKind.ASIDE,
         )
 
         assertEquals("all 15 canonical provider kinds must exist", 15, GoatProviderKind.entries.size)
@@ -139,6 +149,19 @@ class Wave7IProviderGlyphTest {
         assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolve("", "claude-sonnet-4"))
         assertEquals(GoatProviderKind.GEMINI, GoatProviderKind.resolve("", "gemini-4-neon"))
         assertEquals(GoatProviderKind.GROK, GoatProviderKind.resolve("", "grok-4"))
+    }
+
+    @Test
+    fun asideProviderKindResolvesAndExposesOfficial138x138VectorAsset() {
+        assertEquals(GoatProviderKind.ASIDE, GoatProviderKind.resolve("aside"))
+        assertEquals("Aside", GoatProviderKind.ASIDE.displayName)
+        val asset = GoatProviderVectorCatalog.asset(GoatProviderKind.ASIDE)
+        assertEquals(0f, asset.viewBox.minX, 0f)
+        assertEquals(0f, asset.viewBox.minY, 0f)
+        assertEquals(138f, asset.viewBox.width, 0f)
+        assertEquals(138f, asset.viewBox.height, 0f)
+        assertTrue("Aside vector asset must define at least one layer", asset.layers.isNotEmpty())
+        assertTrue("Aside vector asset must parse cleanly: ${asset.parseIssues}", asset.parseIssues.isEmpty())
     }
 
     @Test
@@ -202,10 +225,6 @@ class Wave7IProviderGlyphTest {
         val opencodeBounds = GoatProviderKind.OPENCODE.vectorAsset.transformedBounds(size)!!
         assertEquals(0.8f, opencodeBounds.width / opencodeBounds.height, 0.05f)
         assertEquals(size / 2f, (opencodeBounds.minX + opencodeBounds.maxX) / 2f, 0.5f)
-
-        // Cursor: 466.73x532.09 portrait (aspect ~0.877)
-        val cursorBounds = GoatProviderKind.CURSOR.vectorAsset.transformedBounds(size)!!
-        assertTrue("Cursor must remain portrait", cursorBounds.width < cursorBounds.height)
 
         // Muse: 287.56x191 landscape (aspect ~1.505) -> width > height, centered vertically
         val museBounds = GoatProviderKind.MUSE.vectorAsset.transformedBounds(size)!!

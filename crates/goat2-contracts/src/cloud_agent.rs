@@ -89,7 +89,6 @@ crate::open_enum! {
         Codex => "codexCloud",
         Claude => "claudeCloud",
         Antigravity => "antigravityCloud",
-        Cursor => "cursorCloud",
     }
 }
 

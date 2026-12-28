@@ -632,6 +632,12 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "external_job_stop_running":
       case "external_job_archive":
         return this.fail("not_available", "This demo host keeps no external jobs.");
+      case "project_server_list":
+      case "project_server_logs":
+      case "project_server_action":
+      case "project_server_set_keep_running":
+      case "project_server_stop_all":
+        return this.fail("not_available", "This demo host keeps no project servers.");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
       case "delete_attachment_upload":

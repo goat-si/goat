@@ -5,7 +5,6 @@
 //! at compile time, installs lazily into `<dataDir>/tools/<pkg>/<ver>/` via atomic temp staging
 //! + `.install-complete` sentinel, and reports local host platform/tool diagnostics.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -702,14 +701,6 @@ pub fn diagnose_local_host() -> DeviceHostDiagnostics {
         platforms,
         detail,
     }
-}
-
-/// Environment overrides for child commands targeting local device tools.
-pub fn device_host_env_overrides() -> HashMap<String, String> {
-    device_host_env_overrides_os()
-        .into_iter()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect()
 }
 
 #[cfg(test)]

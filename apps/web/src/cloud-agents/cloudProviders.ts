@@ -7,13 +7,12 @@ interface CloudProviderMeta {
   readonly driver: string;
 }
 
-const META: Readonly<Record<CloudAgentProviderIdKnown, CloudProviderMeta>> = {
+const META: Readonly<Partial<Record<CloudAgentProviderIdKnown, CloudProviderMeta>>> = {
   devinCloud: { label: "Devin", driver: "devinCloud" },
   grokCloud: { label: "Grok", driver: "grok" },
   codexCloud: { label: "Codex", driver: "codex" },
   claudeCloud: { label: "Claude", driver: "claudeAgent" },
   antigravityCloud: { label: "Antigravity", driver: "antigravity" },
-  cursorCloud: { label: "Cursor", driver: "cursorCloud" },
 };
 
 /** The provider when this version can name it in a request. */
@@ -23,5 +22,5 @@ export function knownCloudProvider(id: string): CloudAgentProviderIdKnown | null
 
 export function cloudProviderMeta(id: string): CloudProviderMeta {
   const known = knownCloudProvider(id);
-  return known ? META[known] : { label: id, driver: id };
+  return (known ? META[known] : undefined) ?? { label: id === "cursorCloud" ? "Cursor" : id, driver: id };
 }

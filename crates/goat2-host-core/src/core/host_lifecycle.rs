@@ -70,6 +70,7 @@ impl Host {
         goat2_fleet::availability::start(&self.inner.opts.data_dir);
         crate::thread_actions::timers::start(self);
         commands::start_archive_teardown(self);
+        self.project_servers().start_looks();
         crate::artifacts::start_maintenance(self);
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
@@ -424,9 +425,21 @@ impl Host {
                 // All engines at once, within one budget; a group whose shutdown did not finish in
                 // time is killed (only those: a group that ended cleanly is never signalled again).
                 let mut set = tokio::task::JoinSet::new();
+                // Written beside the stops, apart from them: a slow store holds back no engine, and a
+                // group that ended is never taken for one that did not.
+                let mut notices = tokio::task::JoinSet::new();
                 let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
-                for (_, (_, session)) in sessions {
+                for (id, (_, session)) in sessions {
                     let group = session.process_group_id();
+                    if let Some(line) = goat2_host_kit::idle_reclaim::dropped_work_line(&*session) {
+                        let host = self.clone();
+                        // Every store access is in here, also this read of the card.
+                        notices.spawn(async move {
+                            if !host.is_bot_conversation(&id) {
+                                let _ = host.append_async(&id, vec![line]).await;
+                            }
+                        });
+                    }
                     let task = set.spawn(async move { session.shutdown().await });
                     pending.insert(task.id(), group);
                 }
@@ -443,6 +456,9 @@ impl Host {
                     }
                 }
                 set.abort_all();
+                let told = async { while notices.join_next().await.is_some() {} };
+                let _ = tokio::time::timeout_at(deadline, told).await;
+                notices.abort_all();
                 // Retirements in flight end within the same budget (their own bound may run
                 // longer); those that do not are taken over below: group killed, then task aborted.
                 let mut retiring_left = Vec::new();
@@ -568,6 +584,7 @@ impl Host {
 
         // Phase 2: abort tracked host tasks and wait briefly for them to drop their Host clones.
         self.inner.files.archive_teardown().shutdown();
+        self.project_servers().shutdown();
         let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();

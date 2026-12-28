@@ -7,7 +7,7 @@ use super::events::handle_transport_event;
 use super::lifecycle::{ExternalTabSummary, HeadlessChromiumLifecycle};
 use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::presence_lease::{LeaseOwnerKind, PRESENCE_LEASE_CONFLICT_CODE};
-use super::tab::{FileChooserEvent, TabHandle, TabLifecycleState};
+use super::tab::{PendingFileChooser, TabHandle, TabLifecycleState};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::ScreenBrowserPolicy;
@@ -193,11 +193,11 @@ fn remember_document(browser: &Browser) -> (u64, u64) {
         .with_tab(TAB, |t| {
             t.world = Some((String::new(), 5));
             t.pierced_closed_nodes.insert(3);
-            t.pending_file_chooser = Some(FileChooserEvent {
-                session_id: None,
+            t.pending_file_chooser = Some(PendingFileChooser {
+                accepting: false,
+                session_id: t.session_id.clone(),
                 frame_id: "REAL-MAIN".into(),
-                backend_node_id: 4,
-                mode: "selectSingle".into(),
+                selection: Some((4, "selectSingle".into())),
             });
             t.screenshot_scale = Some((2.0, 2.0, 0.0, 0.0));
             t.paint_state.mark_painted();

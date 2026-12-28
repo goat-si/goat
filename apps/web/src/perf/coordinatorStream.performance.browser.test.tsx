@@ -10,7 +10,8 @@ import { page } from 'vitest/browser'
 import { V1I18n } from '~/surfaces.ts'
 import { App } from '../App'
 import { HostProvider } from '../host/HostProvider'
-import { HostClient, localStorageCache } from '../host/client'
+import { HostClient } from "../host/client";
+import { localStorageCache } from "../host/client/cache.ts";
 import { memoryStorage } from '../host/outbox'
 import type { Transport } from '../host/transport'
 import type { HostFrame, LogLine, TurnItem } from '../host/wire'

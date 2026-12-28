@@ -16,7 +16,9 @@ use goat2_contracts::{WebhookIngressDecision, WebhookIngressVerdict};
 use rand::RngCore;
 use serde_json::{Value, json};
 
-use super::webhooks::{InboundWebhookRequest, WebhookGatewayError, WebhookIngressGateway};
+use super::webhooks::{
+    InboundWebhookRequest, WebhookGatewayError, WebhookIngressGateway, has_valid_percent_encoding,
+};
 
 /// A fresh opaque public webhook token: `whpub_` + 32 CSPRNG bytes as unpadded base64url (49 characters).
 pub fn generate_public_webhook_token() -> String {
@@ -160,6 +162,9 @@ pub fn handle_edge_delivery(
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));
+    }
+    if !has_valid_percent_encoding(&delivery.path) || !has_valid_percent_encoding(&delivery.query) {
+        return (WebhookEdgeAck::Rejected(400), None);
     }
     let Ok(body) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&delivery.body_b64)
     else {

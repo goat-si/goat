@@ -5,6 +5,7 @@ import java.util.Locale
 import org.json.JSONObject
 import si.goat.mobile.features.threads.ProviderAccountSeed
 import si.goat.mobile.features.threads.normalizeProviderAccent
+import si.goat.mobile.features.threads.maskProviderLabel
 import si.goat.mobile.features.threads.providerAccountLooks
 import si.goat.mobile.features.threads.providerInstanceDisplayName
 
@@ -173,6 +174,7 @@ data class ProviderAccountRecord(
     val endpoint: String? = null,
     /** The name as the computer sent it, null when it sent none; [displayName] fills that in. An edit writes this one back. */
     val wireDisplayName: String? = null,
+    val accountName: String? = null,
     val wireAccentColor: String? = null,
     /** The dot shown for the account: the computer's colour, one picked on this phone, or an automatic one. */
     val accentColor: String? = null,
@@ -238,7 +240,8 @@ object ProviderAuthWireCodec {
             val setup = obj.optJSONObject("setup")
             val manifest = obj.optJSONObject("capabilityManifest")
             val wireDisplayName = obj.optCleanString("displayName")
-            val displayName = providerInstanceDisplayName(driver, instanceId, wireDisplayName)
+            val accountName = maskProviderLabel(obj.optCleanString("accountName"))
+            val displayName = providerInstanceDisplayName(driver, instanceId, wireDisplayName, accountName)
             val enabled = if (obj.has("enabled") && !obj.isNull("enabled")) obj.optBoolean("enabled", true) else true
             val installed = probe?.optBoolean("installed", true) ?: true
             val probeStatus = probe?.optCleanString("status") ?: "ready"
@@ -280,6 +283,7 @@ object ProviderAuthWireCodec {
                     accountKey = probeAuth?.optCleanString("workspaceId") ?: probeAuth?.optCleanString("profileId"),
                     endpoint = probeAuth?.optCleanString("endpoint"),
                     wireDisplayName = wireDisplayName,
+                    accountName = accountName,
                     wireAccentColor = normalizeProviderAccent(obj.optCleanString("accentColor")),
                 ),
             )

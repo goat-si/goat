@@ -1,4 +1,4 @@
-//! P2-C live tests: `Daemon::install(&LinksLane)` against Go `relay serve --plain` built from this checkout. The
+//! P2-C live tests: `Daemon::install(&LinksLane)` against Rust `relay serve --plain`. The
 //! uplink comes up and is listed; the zero-relay gate holds and releases it; a second uplink with the node's identity
 //! makes the relay end the node's uplink 4409 and the node takes it back; op `relays` adds, removes and refuses relays;
 //! a wake jump on an injected clock redials every uplink, a normal tick and a 10 s step do not; renewal moves the
@@ -23,7 +23,7 @@ use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_uplink_comes_up_is_listed_and_ends_with_the_daemon() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let s = scratch(&[relay.url()]);
     let logs = Logs::default();
     let l = lane(link_options(None));
@@ -88,7 +88,7 @@ impl Lane for Reach {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_signed_out_node_nobody_reaches_stays_anonymous_until_a_reach_policy_opens_the_gate() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let s = scratch(&[relay.url()]);
     let logs = Logs::default();
     let l = lane(link_options(None));
@@ -124,7 +124,7 @@ async fn a_signed_out_node_nobody_reaches_stays_anonymous_until_a_reach_policy_o
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn another_uplink_with_this_identity_replaces_the_node_4409_and_the_node_takes_it_back() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let s = scratch(&[relay.url()]);
     let logs = Logs::default();
     let mut o = link_options(None);
@@ -162,7 +162,7 @@ async fn another_uplink_with_this_identity_replaces_the_node_4409_and_the_node_t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn op_relays_adds_removes_and_refuses_relays_and_the_uplinks_follow() {
-    let (a, b) = (GoRelay::spawn(&[]), GoRelay::spawn(&[]));
+    let (a, b) = (PenRelay::spawn(&[]), PenRelay::spawn(&[]));
     let s = scratch(&[a.url()]);
     let logs = Logs::default();
     let l = lane(link_options(None));
@@ -222,7 +222,7 @@ async fn op_relays_adds_removes_and_refuses_relays_and_the_uplinks_follow() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wall_clock_jump_over_ten_seconds_redials_every_uplink_once() {
-    let (r1, r2) = (GoRelay::spawn(&[]), GoRelay::spawn(&[]));
+    let (r1, r2) = (PenRelay::spawn(&[]), PenRelay::spawn(&[]));
     let s = scratch(&[r1.url(), r2.url()]);
     let logs = Logs::default();
     let clock = ManualClock::new();
@@ -310,7 +310,7 @@ async fn renew_and_watch(
 async fn a_renewal_the_relay_refuses_in_band_moves_the_uplink_to_a_new_socket_without_leaving_up() {
     let signer = Signer::new();
     let key = signer.key_flag();
-    let relay = GoRelay::spawn(&["--require-entitlement", "--entitlement-key", &key]);
+    let relay = PenRelay::spawn(&["--require-entitlement", "--entitlement-key", &key]);
     let s = scratch(&[relay.url()]);
     let node = s.identity().node_id();
     let logs = Logs::default();
@@ -346,7 +346,7 @@ async fn a_renewal_the_relay_refuses_in_band_moves_the_uplink_to_a_new_socket_wi
 async fn a_relay_that_checks_entitlements_takes_the_renewal_in_band_on_the_live_socket() {
     let signer = Signer::new();
     let key = signer.key_flag();
-    let relay = GoRelay::spawn(&["--require-entitlement", "--entitlement-key", &key]);
+    let relay = PenRelay::spawn(&["--require-entitlement", "--entitlement-key", &key]);
     let s = scratch(&[relay.url()]);
     let node = s.identity().node_id();
     let logs = Logs::default();
@@ -373,7 +373,7 @@ async fn a_relay_that_checks_entitlements_takes_the_renewal_in_band_on_the_live_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_fail_closed_state_ends_every_uplink_task_while_the_daemon_runs() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let s = scratch(&[relay.url()]);
     let logs = Logs::default();
     let l = lane(link_options(None));

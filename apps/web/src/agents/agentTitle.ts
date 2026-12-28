@@ -1,12 +1,4 @@
-// Adapted from v1 subagentDisplay.ts and subagentRuntime.ts (916b5ccc1b2).
-function formatSubagentDisplayTitle(title: string): string {
-  const displayTitle = title.replace(/^Subagent:\s*/i, '')
-  const path = /^\/root\/(?:[^/]+\/)*([^/]+)\/?$/u.exec(displayTitle)
-  if (!path) return displayTitle
-  const name = (path[1] ?? "").replace(/[_\s]+/gu, ' ').trim()
-  return name.replace(/(^|\s)\S/gu, letter => letter.toUpperCase()) || displayTitle
-}
-
+import { formatSubagentDisplayTitle } from "@goat2/client/runtime/state/subagentDisplay";
 import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import type { AgentEntry } from './model'
 

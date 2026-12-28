@@ -209,7 +209,13 @@ fn lock_free(sys: &dyn Sys, home: &Home, name: &str, d: Duration) -> bool {
 
 /// `stopDaemon`: asks a running daemon to stop and reports whether none runs afterwards (daemon.lock comes free).
 fn stop_daemon(sys: &dyn Sys, home: &Home) -> bool {
-    if let Answer::Rust(pid) = sys.probe(home) {
+    let pid = match sys.probe(home) {
+        Answer::Rust(pid) => Some(pid),
+        // a Go daemon of an earlier GOAT version: the lock below says when it ended
+        Answer::Go(_) => Some(0),
+        Answer::None | Answer::Unverified(_) => None,
+    };
+    if let Some(pid) = pid {
         // a daemon already shutting down (leave) may close the socket before it answers
         let _ = sys.call(home, &json!({"op": "stop"}), PROBE_TIMEOUT);
         sys.wait_exit(pid, DOWN_WAIT);

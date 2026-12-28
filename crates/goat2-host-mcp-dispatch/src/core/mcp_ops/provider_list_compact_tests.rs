@@ -48,7 +48,7 @@ fn fleet_rows() -> Value {
         .iter()
         .map(|id| model(id, "effort", &EFFORT))
         .collect();
-    let cursor: Vec<Value> = (0..40)
+    let opencode: Vec<Value> = (0..40)
         .map(|i| json!({"id": format!("cursor-model-{i}")}))
         .collect();
     let gemini: Vec<Value> = ["gemini-4-neon", "gemini-4-flash"]
@@ -58,7 +58,7 @@ fn fleet_rows() -> Value {
     json!([
         row("codex", "codex", true, json!(codex)),
         row("claudeAgent", "claudeAgent", true, json!(claude)),
-        row("cursor", "cursor", true, json!(cursor)),
+        row("opencode", "opencode", true, json!(opencode)),
         row("antigravity", "antigravity", true, json!(gemini)),
         row("grok", "grok", false, json!([])),
         row("opencode", "opencode", false, json!([])),
@@ -139,12 +139,12 @@ fn records_name_provider_hosts_models_and_effort() {
         of("claudeAgent")[0]["hosts"],
         json!(["local", "cc-01", "cc-03", "cc-04"])
     );
-    let cursor = of("cursor")[0];
+    let opencode = of("opencode")[0];
     assert_eq!(
-        (&cursor["hosts"], &cursor["moreModels"]),
+        (&opencode["hosts"], &opencode["moreModels"]),
         (&json!(["*"]), &json!(28))
     );
-    assert_eq!(cursor["closedOn"], json!(["cc-03"]));
+    assert_eq!(opencode["closedOn"], json!(["cc-03"]));
     assert_eq!(short["notReady"]["claudeAgent"], json!(["cc-02", "cc-05"]));
     assert_eq!(short["notReady"]["grok"], json!(["*"]));
     assert_eq!(short["inheritedModel"], "gpt-6.1-sol");

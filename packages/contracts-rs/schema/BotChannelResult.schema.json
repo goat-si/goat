@@ -147,6 +147,16 @@
         "platform": {
           "$ref": "#/$defs/ChannelPlatform"
         },
+        "reconnectAttempts": {
+          "description": "Number of reconnect attempts observed for this connection.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "remoteRevokeWarning": {
           "description": "Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.",
           "type": [

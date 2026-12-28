@@ -8,6 +8,9 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import { GOAT2_CLI_BINARIES } from "./release-types.ts";
+import { GOAT2_ASIDE_ACP_BINARY, GOAT2_SANDBOX_BINARY } from "./server-archive-layout.ts";
+
 const ROOT = NodePath.join(import.meta.dirname, "../..");
 const SCRIPT = NodePath.join(import.meta.dirname, "build-mac-host.sh");
 const read = (path: string) => NodeFS.readFileSync(NodePath.join(ROOT, path), "utf8");
@@ -246,6 +249,12 @@ NodeTest.test("a compile error fails every channel and never falls back", { skip
   NodeAssert.equal(run({ channel: "dev" }).status, 2);
 });
 
+NodeTest.test("the two steps together build every shipped binary except the Pen node, which has its own script", () => {
+  const list = /FIRST_STEP_ARGS=\((--bin .*)\)\n/.exec(read("scripts/build-dev-app.sh"))?.[1] ?? "";
+  const first = [...list.matchAll(/--bin (\S+)/g)].map((match) => match[1]);
+  NodeAssert.deepEqual([...first, "goat2-host"].sort(), [...GOAT2_CLI_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY].sort());
+});
+
 NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev in one thin step", () => {
   const script = read("scripts/build-dev-app.sh");
   const start = script.indexOf("FAT_LTO_HOST=on\n");
@@ -268,7 +277,7 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
       return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>")).map((line) => line.replace(/--waited \d+ /, "--waited <s> "));
     };
     const profile = '--config profile.release.package.goat2-host.opt-level="s" --config profile.release.package.goat2-host.strip="symbols"';
-    const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox " + profile;
+    const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox " + profile;
     const one = " --config profile.release.codegen-units=1";
     const announced = "::warning::goat2-host is built with thin LTO, because fat LTO is switched off. It is larger.";
     NodeAssert.deepEqual(calls("dev"), [first]);
@@ -286,7 +295,7 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
     for (const channel of ["nightly", "stable"]) {
       NodeAssert.deepEqual(calls(channel), [
         "host   --channel " + channel + " --gate-only",
-        first + one + " --bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec",
+        first + one + " --bin goat2 --bin goat2-acp-mcp-bridge --bin aside-acp --bin goat2-screen-cell --bin goat2-sandbox-exec",
         "host v1 abc --channel " + channel + " --waited <s> -- " + profile + one,
       ]);
     }

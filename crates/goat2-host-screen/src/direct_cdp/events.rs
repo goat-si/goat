@@ -12,10 +12,7 @@ pub(crate) use transport::run_transport_events;
 use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
-use super::tab::{
-    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, call_while,
-    sanitize_dialog_location,
-};
+use super::tab::{AcceptedDialog, Controller, PendingDialog, call_while, sanitize_dialog_location};
 use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
@@ -197,12 +194,23 @@ pub(super) fn handle_with_target(
             if let Some(frame) = str_at(params, "/frameId")
                 && str_at(params, "/reason") != Some("swap")
             {
-                let tab = tab_of_session(browser, session);
+                let tab = tab_of_session_or_child(browser, session);
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
                 if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) {
                     entry.network.frame_left(frame);
+                    entry.network.frame_gone(frame);
                 }
+            }
+        }
+        "Page.frameStartedNavigating" => {
+            let kind = str_at(params, "/navigationType").unwrap_or_default();
+            if let (Some(frame), Some(loader)) =
+                (str_at(params, "/frameId"), str_at(params, "/loaderId"))
+                && !matches!(kind, "sameDocument" | "historySameDocument")
+            {
+                let history = kind == "historyDifferentDocument";
+                on_frame_leaves(browser, session, frame, loader, history);
             }
         }
         "Page.frameNavigated" => on_frame_navigated(browser, session, params),
@@ -281,20 +289,20 @@ pub(super) fn handle_with_target(
         }
         "Page.fileChooserOpened" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
-                let backend_node_id = params
-                    .get("backendNodeId")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let frame_id = str_at(params, "/frameId").unwrap_or("").to_owned();
-                let mode = str_at(params, "/mode").unwrap_or("selectSingle").to_owned();
-                let ev = FileChooserEvent {
-                    session_id: session.map(str::to_owned),
-                    frame_id,
-                    backend_node_id,
-                    mode,
-                };
                 browser.with_tab(&tab, |t| {
-                    t.pending_file_chooser = Some(ev);
+                    let Some(pending) = &mut t.pending_file_chooser else {
+                        return;
+                    };
+                    if !pending.accepting
+                        || pending.selection.is_some()
+                        || Some(pending.session_id.as_str()) != session
+                        || Some(pending.frame_id.as_str()) != str_at(params, "/frameId")
+                    {
+                        return;
+                    }
+                    let node = params["backendNodeId"].as_u64().unwrap_or(0);
+                    let mode = str_at(params, "/mode").unwrap_or("selectSingle");
+                    pending.selection = Some((node, mode.to_owned()));
                     t.changed.notify_waiters();
                 });
             }
@@ -351,6 +359,11 @@ pub(super) fn handle_with_target(
                     _ => None,
                 };
                 browser.with_tab(&tab, |t| {
+                    if method == "Network.loadingFailed"
+                        && let Some(id) = str_at(params, "/requestId")
+                    {
+                        t.network.navigation_failed(id);
+                    }
                     let child = Some(session).filter(|s| *s != t.session_id);
                     if source.is_some() {
                         let from = super::ops_logs::LogOrigin {
@@ -398,7 +411,7 @@ pub(super) fn handle_with_target(
 /// Lets the proxy pass a WebSocket a loopback page of a tab opens to another port of this computer.
 /// Only the tab's own session counts: a frame of another process is never taken for the page. A data:
 /// frame shares the page's process and Chromium leaves the URL of its scripts out, so a socket no named
-/// script opened stays refused.
+/// script opened stays refused, and so does one opened while the tab leaves its page: the next page may have.
 fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     let Some(url) = str_at(params, "/url") else {
         return;
@@ -419,6 +432,7 @@ fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(SessionRole::Tab(tab)) = session.and_then(|s| state.sessions.get(s))
         && let Some(entry) = state.tabs.get(tab)
+        && !entry.network.is_leaving(&entry.main_frame_id, None)
     {
         let grants = &entry.context.grants;
         guard::note_socket(&entry.url, url, &policy, browser.egress, grants);
@@ -522,6 +536,13 @@ fn on_request_paused(
     params: &Value,
 ) {
     let reply_target = reply_target(session, raw_target);
+    // An older Chrome does not announce navigations; their paused requests do.
+    if str_at(params, "/resourceType") == Some("Document")
+        && let (Some(frame), Some(loader)) =
+            (str_at(params, "/frameId"), str_at(params, "/networkId"))
+    {
+        on_frame_leaves(browser, session, frame, loader, false);
+    }
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
     let allowed = guard_allows(browser, session, is_browser_level, params);
@@ -666,12 +687,14 @@ fn guard_judges(
                         frame_url.as_deref(),
                         parent_url.as_deref(),
                     );
+                    let asks =
+                        super::fetch_fence::shown_document_asks(state, tab.as_deref(), params);
                     let paused = PausedRequest {
                         url,
                         is_document,
                         is_main_frame,
-                        frame_url: frame_url.as_deref(),
-                        parent_frame_url: effective_parent,
+                        frame_url: frame_url.as_deref().filter(|_| asks),
+                        parent_frame_url: effective_parent.filter(|_| asks),
                         previous_hop: previous.as_deref(),
                     };
                     guard::allow_paused(&paused, &(browser.policy)(), egress, &context.grants)
@@ -852,6 +875,22 @@ fn on_attached(
     });
 }
 
+/// A navigation of the frame began: until it ends, a request of the frame may be its next document's.
+fn on_frame_leaves(
+    browser: &Browser,
+    session: Option<&str>,
+    frame: &str,
+    loader: &str,
+    history: bool,
+) {
+    let tab = tab_of_session_or_child(browser, session);
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let tab = tab.or_else(|| super::fetch_fence::resolve_browser_frame(&state, Some(frame)).0);
+    if let Some(entry) = tab.and_then(|tab| state.tabs.get_mut(&tab)) {
+        entry.network.frame_leaves(frame, loader, history);
+    }
+}
+
 fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Value) {
     let (Some(frame), Some(url)) = (str_at(params, "/frame/id"), str_at(params, "/frame/url"))
     else {
@@ -860,7 +899,14 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let parent = str_at(params, "/frame/parentId");
     let loader = str_at(params, "/frame/loaderId").map(str::to_owned);
     let tab = tab_of_session(browser, session);
+    let owner = tab_of_session_or_child(browser, session);
     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = owner.and_then(|t| state.tabs.get_mut(&t)) {
+        let restored = str_at(params, "/type") == Some("BackForwardCacheRestore");
+        let loader = loader.as_deref().unwrap_or_default();
+        let page = parent.is_none() && tab.is_some();
+        entry.network.frame_shows(frame, loader, restored, page);
+    }
     state.frames.new_document(frame);
     state.frames.navigated(frame, url, parent);
     if let (Some(session), Some(loader)) = (session, &loader) {

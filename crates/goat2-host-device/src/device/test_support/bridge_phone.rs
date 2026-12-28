@@ -30,8 +30,12 @@ pub struct PhoneScript {
     pub paused: bool,
     /// The pause was pressed on the phone, so the host cannot lift it.
     pub paused_on_phone: bool,
+    /// None is an app from before the pause epoch.
+    pub pause_epoch: Option<u64>,
     /// Operations answered with this error code.
     pub refuse: HashMap<&'static str, &'static str>,
+    /// Why the service is away, in every refusal.
+    pub disconnect_reason: Option<&'static str>,
     /// The app the phone opens web addresses with.
     pub url_handler: &'static str,
     /// Operations that get no answer until [FakeBridgePhone::release].
@@ -105,7 +109,9 @@ impl PhoneScript {
             }]),
             paused: false,
             paused_on_phone: false,
+            pause_epoch: Some(0),
             refuse: HashMap::new(),
+            disconnect_reason: None,
             url_handler: "com.example.browser",
             hold: HashSet::new(),
             requests: Vec::new(),
@@ -119,7 +125,7 @@ impl PhoneScript {
         let id = request["id"].clone();
         let op = request["op"].as_str().unwrap_or_default();
         let params = &request["params"];
-        let refuse = |code: &str| json!({ "id": id, "ok": false, "error": { "code": code, "message": format!("echo {params}"), "retryable": false } });
+        let refuse = |code: &str| json!({ "id": id, "ok": false, "error": { "code": code, "message": format!("echo {params}"), "retryable": false, "disconnectReason": self.disconnect_reason } });
         if let Some(code) = self.refuse.get(op) {
             return refuse(code);
         }
@@ -129,7 +135,7 @@ impl PhoneScript {
         }
         let result = match op {
             "health" => json!({
-                "protocol": "goat2-android-bridge/v1", "deviceId": "emulator-5554",
+                "protocol": "goat2-android-bridge/v1", "pauseEpoch": self.pause_epoch, "deviceId": "emulator-5554",
                 "model": "Pixel 9", "osVersion": "16", "sdkInt": 36, "appVersion": "0.1.0",
                 "paused": self.paused, "revoked": false, "locked": false,
             }),

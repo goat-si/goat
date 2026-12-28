@@ -83,6 +83,9 @@ interface ProviderAuthClient {
 
     companion object {
         const val METHOD_SET_PROVIDER_INSTANCE: String = "set_provider_instance"
+
+        /** A create asked for an id that another account has. */
+        const val ERROR_INSTANCE_EXISTS: String = "instance_exists"
         const val METHOD_DELETE_PROVIDER_INSTANCE: String = "delete_provider_instance"
         const val METHOD_PROVIDER_AUTH_START: String = "provider_auth_start"
         const val METHOD_PROVIDER_AUTH_RESPOND: String = "provider_auth_respond"
@@ -445,11 +448,18 @@ internal class LiveProviderAuthClient(
     override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
         val envId = environmentId.trim()
         managementRefusal(envId)?.let { return it }
+        if (write.createOnly && write.clientRequestId.isNullOrBlank()) {
+            return CoreValueResult.Failure("Account creation needs a request id.", errorCode = "invalid_request")
+        }
         val listed = store.entries(envId)?.firstOrNull { it.instanceId.equals(write.instanceId, ignoreCase = true) }
-        if (write.driver !in SEPARATE_ACCOUNT_DRIVERS || (listed != null && (listed.driver != write.driver || listed.instanceId != write.instanceId))) {
+        if (write.driver !in SEPARATE_ACCOUNT_DRIVERS || (!write.createOnly && listed != null && (listed.driver != write.driver || listed.instanceId != write.instanceId))) {
             return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
         }
-        return sendInstanceChange(envId, ProviderAuthClient.METHOD_SET_PROVIDER_INSTANCE, write.toParams())
+        val sent = sendInstanceChange(envId, ProviderAuthClient.METHOD_SET_PROVIDER_INSTANCE, write.toParams(), write.clientRequestId ?: freshCid())
+        // The bridge hands over the class of a refusal, not its reason. The computer refuses a create with `conflict` when the id is
+        // taken. Its only other conflict is one request id with two bodies, and every changed create gets a new id.
+        val isTaken = write.createOnly && sent is CoreValueResult.Failure && sent.errorCode == "conflict"
+        return if (isTaken) CoreValueResult.Failure((sent as CoreValueResult.Failure).message, errorCode = ProviderAuthClient.ERROR_INSTANCE_EXISTS) else sent
     }
 
     override suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit> {
@@ -465,8 +475,8 @@ internal class LiveProviderAuthClient(
         return result
     }
 
-    private suspend fun sendInstanceChange(envId: String, method: String, params: JSONObject): CoreValueResult<Unit> =
-        when (val sent = runtime.performCanonicalRpc(runtime.resolveTransportAndMachine(envId).first, method, params, freshCid())) {
+    private suspend fun sendInstanceChange(envId: String, method: String, params: JSONObject, requestId: String = freshCid()): CoreValueResult<Unit> =
+        when (val sent = runtime.performCanonicalRpc(runtime.resolveTransportAndMachine(envId).first, method, params, requestId)) {
             is CoreValueResult.Failure -> sent
             is CoreValueResult.Success -> CoreValueResult.Success(Unit)
         }
@@ -595,9 +605,23 @@ internal class PreviewProviderAuthClient : ProviderAuthClient {
     }
 
     private val accents = ProviderAccentPreferences()
+    private val createAnswers = mutableMapOf<String, Pair<ProviderInstanceWrite, CoreValueResult<Unit>>>()
 
     override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
-        val name = providerInstanceDisplayName(write.driver, write.instanceId, write.displayName)
+        val requestKey = write.clientRequestId?.let { "$environmentId:$it" }
+        if (write.createOnly && requestKey == null) return CoreValueResult.Failure("Account creation needs a request id.", errorCode = "invalid_request")
+        if (write.createOnly && requestKey != null) {
+            createAnswers[requestKey]?.let { (original, answer) ->
+                return if (original == write) answer else CoreValueResult.Failure("Request differs from the original.", errorCode = "idempotency_conflict")
+            }
+            if (snapshot(environmentId)?.providers?.any { it.instanceId.equals(write.instanceId, ignoreCase = true) } == true) {
+                val conflict = CoreValueResult.Failure("Account already exists.", errorCode = ProviderAuthClient.ERROR_INSTANCE_EXISTS)
+                createAnswers[requestKey] = write to conflict
+                return conflict
+            }
+        }
+        val automatic = snapshot(environmentId)?.providers?.firstOrNull { it.instanceId == write.instanceId }?.accountName
+        val name = providerInstanceDisplayName(write.driver, write.instanceId, write.displayName, automatic)
         if (snapshot(environmentId)?.providers?.any { it.instanceId == write.instanceId } == true) {
             mutateProvider(environmentId, write.instanceId) { it.copy(displayName = name, wireDisplayName = write.displayName, enabled = write.enabled) }
         } else {
@@ -607,7 +631,9 @@ internal class PreviewProviderAuthClient : ProviderAuthClient {
             )
             changeProviders(environmentId) { it + added }
         }
-        return CoreValueResult.Success(Unit)
+        val answer = CoreValueResult.Success(Unit)
+        if (write.createOnly && requestKey != null) createAnswers[requestKey] = write to answer
+        return answer
     }
 
     override suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit> {

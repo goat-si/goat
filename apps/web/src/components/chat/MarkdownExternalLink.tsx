@@ -1,4 +1,4 @@
-import { faviconUrlForOrigin } from "@goat2/shared/favicon";
+import { faviconUrlForOrigin } from "@goat2/client/favicon";
 import { GlobeIcon } from "~/components/solar";
 import { Children, memo, useState, type ReactNode } from "react";
 

@@ -27,11 +27,11 @@ test("clipboard writes in apps/web are left to the browser's user-activation rul
 });
 
 test("an allowlisted file passes up to its cap and fails on one more site", () => {
-  const file = "pen/internal/daemon/direct.go";
+  const file = "crates/goat2-sandbox/src/egress_proxy/dial.rs";
   const cap = OS_SIDE_EFFECT_ALLOWLIST[file]?.maxMatches ?? 0;
   assert.equal(cap, 1);
-  assert.deepEqual(rules(file, 'net.Listen("tcp", a)\n'), []);
-  assert.deepEqual(rules(file, 'net.Listen("tcp", a)\nnet.Listen("tcp", b)\n'), ["2 OS-LISTEN"]);
+  assert.deepEqual(rules(file, "let a = Ipv4Addr::UNSPECIFIED;\n"), []);
+  assert.deepEqual(rules(file, "let a = Ipv4Addr::UNSPECIFIED;\nlet b = Ipv4Addr::UNSPECIFIED;\n"), ["2 OS-LISTEN"]);
 });
 
 test("every allowlist entry names a rule and a reason", () => {

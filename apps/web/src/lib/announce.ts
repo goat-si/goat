@@ -63,9 +63,3 @@ export function announce(message: string, source?: string) {
   if (pending.at(-1)?.message !== message) pending.push({ message, source });
   scheduleFlush();
 }
-
-/** Drops a message from `source`, waiting or already spoken, once it no longer applies. */
-export function cancelAnnouncement(source: string) {
-  pending = pending.filter((entry) => entry.source !== source);
-  if (spokenSources.includes(source)) clearSpoken();
-}

@@ -555,7 +555,7 @@ impl TurnProjector {
                 self.close_assistant(out);
             }
         }
-        if !reasoning && (switches || opens || !self.reply_ends_in_text) {
+        if !reasoning && (switches || opens) {
             self.last_message.clear();
         }
         // Taken out while the text is added; it goes back at the end.
@@ -630,7 +630,7 @@ impl TurnProjector {
         } else {
             self.assistant = Some(segment);
             if self.last_message.len() <= LAST_MESSAGE_BYTES {
-                self.last_message.push_str(effective_text);
+                self.last_message.push_str(text);
             }
             if !effective_text.trim().is_empty() {
                 self.assistant_text_seq += 1;
@@ -640,9 +640,11 @@ impl TurnProjector {
         (item_id, delta, release)
     }
 
-    /// The latest assistant message when the turn's output ends with it. A long one is cut.
+    /// The latest assistant message when the turn's output ends with it, with the line breaks around
+    /// it. A long one is cut.
     pub fn last_reply(&self) -> Option<&str> {
-        self.reply_ends_in_text.then(|| self.last_message.trim())
+        self.reply_ends_in_text
+            .then_some(self.last_message.as_str())
     }
 
     /// Monotonic sequence of non-empty assistant text chunks observed in this turn.

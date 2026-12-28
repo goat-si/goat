@@ -8,7 +8,7 @@ import { ThreadId, type RunId } from "@goat2/contracts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import { isTestChangedFile } from "./changedFileKind";
+import { isTestChangedFile } from "@goat2/client/changed-file-kind";
 import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../host/HostProvider.tsx";

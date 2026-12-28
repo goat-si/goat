@@ -1763,6 +1763,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-aside-acp"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "goat2-engine-api",
+ "goat2-secret-redaction",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-board"
 version = "0.0.0"
 dependencies = [
@@ -1804,6 +1825,7 @@ dependencies = [
  "base64 0.22.1",
  "goat2-client-markdown",
  "goat2-contracts",
+ "goat2-secret-redaction",
  "hmac 0.12.1",
  "icu_normalizer",
  "serde",
@@ -1832,6 +1854,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-mobile-transport",
  "goat2-pen-proto",
+ "goat2-pen-testkit",
  "hmac 0.12.1",
  "hyper",
  "libc",
@@ -1881,6 +1904,7 @@ dependencies = [
 name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [
+ "goat2-usage",
  "jsonschema",
  "regex",
  "schemars 1.2.3",
@@ -1925,6 +1949,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "libc",
  "regex",
  "reqwest",
@@ -1951,6 +1976,7 @@ dependencies = [
  "base64 0.22.1",
  "goat2-contracts",
  "goat2-secret-redaction",
+ "goat2-usage",
  "libc",
  "serde",
  "serde_json",
@@ -1972,6 +1998,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "json5",
  "libc",
  "reqwest",
@@ -1997,6 +2024,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "jiff 1.1.1",
  "jsonschema",
  "libc",
@@ -2009,27 +2037,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "url",
  "windows 0.62.2",
-]
-
-[[package]]
-name = "goat2-engine-cursor"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "chrono",
- "goat2-contracts",
- "goat2-engine-acp",
- "goat2-engine-api",
- "goat2-engine-sdk",
- "goat2-secret-redaction",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -2072,6 +2079,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "image",
  "libc",
  "serde",
@@ -2677,7 +2685,6 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
- "goat2-engine-cursor",
  "goat2-engine-opencode",
  "goat2-engine-sdk",
  "goat2-host-gateway",
@@ -3069,6 +3076,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "zstd",
 ]
 
 [[package]]
@@ -3148,6 +3156,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-store",
+ "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-sandbox",
@@ -3640,6 +3649,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "goat2-pen-proto",
+ "goat2-pen-testkit",
  "hmac 0.12.1",
  "http-body-util",
  "hyper",
@@ -3698,6 +3708,7 @@ dependencies = [
  "goat2-pen-proto",
  "goat2-pen-relay",
  "goat2-pen-store",
+ "goat2-pen-testkit",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3721,7 +3732,6 @@ dependencies = [
 name = "goat2-pen-discovery"
 version = "0.0.0"
 dependencies = [
- "goat2-engine-api",
  "goat2-pen-proto",
  "libc",
  "rand 0.9.5",
@@ -3745,6 +3755,7 @@ dependencies = [
  "futures-util",
  "goat2-engine-api",
  "goat2-pen-proto",
+ "goat2-pen-testkit",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3776,6 +3787,7 @@ dependencies = [
  "goat2-pen-net",
  "goat2-pen-proto",
  "goat2-pen-store",
+ "goat2-pen-testkit",
  "hmac 0.12.1",
  "http-body-util",
  "hyper",
@@ -3810,7 +3822,6 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.4",
- "goat2-engine-api",
  "hmac 0.12.1",
  "ml-kem",
  "serde",
@@ -3869,16 +3880,32 @@ name = "goat2-pen-store"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "ed25519-dalek",
  "getrandom 0.4.4",
- "goat2-engine-api",
  "goat2-pen-proto",
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "goat2-pen-testkit"
+version = "0.0.0"
+dependencies = [
+ "blake2 0.10.6",
+ "chacha20poly1305",
+ "futures-util",
+ "goat2-engine-api",
+ "goat2-pen-proto",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]
@@ -3977,6 +4004,14 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "goat2-usage"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

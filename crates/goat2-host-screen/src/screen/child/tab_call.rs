@@ -380,6 +380,7 @@ impl CellState<'_> {
                     })
                 };
                 screen::tabs::TabCallReply {
+                    mutation: None,
                     body: json!({"error": err_obj}),
                     may_have_landed,
                     delivered_site_note_origins: Vec::new(),
@@ -504,6 +505,9 @@ impl CellState<'_> {
             .unwrap()
             .extend(body.as_object().cloned().unwrap_or_default());
         send_frame(input, &reply).await?;
+        if let Some(mutation) = reply_outcome.mutation {
+            mutation.delivered();
+        }
         delivery_guard.commit();
         record_screen_call(actions, &frame, &body, call_started);
         Ok(Flow::Continue)

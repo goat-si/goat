@@ -1,0 +1,493 @@
+{
+  "forgets": "[\n  {\n    \"nodeId\": \"ni4ahvpqlgicuhdnv66jxjdssi\",\n    \"loginUrl\": \"https://login.example\",\n    \"refused\": true\n  },\n  {\n    \"nodeId\": \"ni4ahvpqlgicuhdnv66jxjdssi\",\n    \"loginUrl\": \"https://login.example\",\n    \"refused\": true\n  }\n]\n",
+  "job": {
+    "Args": [
+      "abcdef01",
+      " 1234 5678 ",
+      "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+      "zzzzzzzz",
+      "abc",
+      "a\"b",
+      "ß234567"
+    ],
+    "Device": [
+      "  iOS 17/Pro  ",
+      "Darwin",
+      "İstanbul-1.2_3",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ],
+    "Fingerprints": [
+      "ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01",
+      "ABCD EF01 9999 6789 ABCD EF01 2345 6789 ABCD EF02",
+      "1234 5678 2345 6789 ABCD EF01 2345 6789 ABCD EF01"
+    ],
+    "Forgets": [
+      {
+        "fs": [
+          {
+            "loginUrl": "https://login.example",
+            "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi"
+          },
+          {
+            "loginUrl": "https://other.example",
+            "nodeId": "wyxim75c6m5p4ywv22ywilqwee"
+          },
+          {
+            "loginUrl": "https://login.example",
+            "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi"
+          }
+        ],
+        "op": "add"
+      },
+      {
+        "f": {
+          "loginUrl": "https://login.example",
+          "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi"
+        },
+        "on": true,
+        "op": "refused"
+      },
+      {
+        "f": {
+          "loginUrl": "https://other.example",
+          "nodeId": "wyxim75c6m5p4ywv22ywilqwee"
+        },
+        "on": true,
+        "op": "refused"
+      },
+      {
+        "f": {
+          "loginUrl": "https://other.example",
+          "nodeId": "wyxim75c6m5p4ywv22ywilqwee"
+        },
+        "op": "done"
+      }
+    ],
+    "Pending": [
+      {
+        "now": 2000,
+        "op": "add",
+        "p": {
+          "assertion": "hash",
+          "at": 1000,
+          "card": {
+            "body": "eyJ2IjoxLCJtZXNoIjoibWVzaCIsImludml0ZXIiOiJncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobSIsIm5vbmNlIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsIm5vZGVJZCI6Im5pNGFodnBxbGdpY3VoZG52NjZqeGpkc3NpIiwic2lnblB1YiI6ImdUbDNEcWg5RjE5V28xUm13MHgtek11TmlwRzA3amVpWGZZUFc0X0pzNVEiLCJub2lzZVB1YiI6IklaNU5nQTJwYU5LbF9MQUp4NFQwZEd4eE9PMjU3a2hFdHpub01MQmM5Q1EiLCJuYW1lIjoibm9kZS0yIn0",
+            "sig": "Z_UG6x6Jli-lkd6bpA81KP3tpHAovh0P0glMuDdDdX1_XfahBmYcTVLHGP2wyvFr1kDSo2oKbbl43tpsoGVgBw"
+          },
+          "email": "a&b<c>@example.com",
+          "fingerprint": "427F F2BD 08C0 C694 C7F5 4239 9FAE 0FBB 42DB 8783",
+          "id": "427F F2BD",
+          "issuer": "https://login.example",
+          "kid": "kid12345",
+          "name": "node-2",
+          "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi",
+          "signPub": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+          "sub": "1001"
+        },
+        "qr": false
+      },
+      {
+        "now": 2000,
+        "op": "add",
+        "p": {
+          "accountId": "acct-1",
+          "acctGen": 3,
+          "approverNodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+          "assertion": "hash",
+          "at": 900,
+          "card": {
+            "body": "eyJ2IjoxLCJtZXNoIjoibWVzaCIsImludml0ZXIiOiJncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobSIsIm5vbmNlIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsIm5vZGVJZCI6Ind5eGltNzVjNm01cDR5d3YyMnl3aWxxd2VlIiwic2lnblB1YiI6IjdVa294aWpSd3NicTZRTTRrRm1WWVNsWkp6cGNZX2syTnNGR0ZLeUhOOUUiLCJub2lzZVB1YiI6ImJLT19PZGwycXphb0NGTWIxLXd1UzAtS3JqcVFFMFUwMVE5QkhUZDZMQVUiLCJuYW1lIjoibm9kZS0zIn0",
+            "sig": "HHCzoidpHT41-dZa_bWazEApphRQewK-94QX1JSIII7CXSU96nTEY8Pukv8s5JV4rTB1R74edhC0dCCTtdFSAA"
+          },
+          "deviceOs": "darwin",
+          "email": "",
+          "fingerprint": "3155 2C15 8696 1EEF 02DF 4FBF 9828 2EA3 17F4 E2D0",
+          "hostFingerprint": "3155 2C15 8696 1EEF 02DF 4FBF 9828 2EA3 17F4 E2D0",
+          "id": "3155 2C15",
+          "issuer": "https://login.example",
+          "kid": "kid12345",
+          "meshId": "mesh",
+          "name": "node-3",
+          "nodeId": "wyxim75c6m5p4ywv22ywilqwee",
+          "observedRemoteAddr": "relay",
+          "qrChallenge": "chal",
+          "qrExpiresAt": 90900,
+          "requestId": "req",
+          "signPub": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+          "sub": "1001",
+          "verifyCode": "123 456"
+        },
+        "qr": true
+      },
+      {
+        "now": 2000,
+        "op": "add",
+        "p": {
+          "acctGen": 3,
+          "approverNodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+          "assertion": "hash",
+          "at": 1100,
+          "card": {
+            "body": "eyJ2IjoxLCJtZXNoIjoibWVzaCIsImludml0ZXIiOiJncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobSIsIm5vbmNlIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsIm5vZGVJZCI6Inl3NHViM2o3bXhiemRmczU1YXV2N3Jvc2w0Iiwic2lnblB1YiI6InlwT3NGd1VZY0hIV2U0UEhfdzctZ1FqbzdFVXdWMTEzSm9lVE05dmF2bnciLCJub2lzZVB1YiI6IjJuaGRtcVBOeUl3a0FYWUZOYTFmUTIzSU9sUXVLVS1xOEgteUpUc0FsQlkiLCJuYW1lIjoibm9kZS00In0",
+            "sig": "BAkNflmelu1wtQRbF8IBTQf3OWhGDTEGjD_a93U3cPGrz3U6FVmS1KrhqolP4D3821DyVGgZRybpugJepEaZBw"
+          },
+          "deviceOs": "darwin",
+          "email": "a&b<c>@example.com",
+          "fingerprint": "B821 6FF0 7500 0415 D101 252B B7E7 6A0D F705 C0C7",
+          "hostFingerprint": "B821 6FF0 7500 0415 D101 252B B7E7 6A0D F705 C0C7",
+          "id": "B821 6FF0",
+          "issuer": "https://login.example",
+          "kid": "kid12345",
+          "meshId": "mesh",
+          "name": "node-4",
+          "nodeId": "yw4ub3j7mxbzdfs55auv7rosl4",
+          "observedRemoteAddr": "relay",
+          "qrChallenge": "chal",
+          "qrExpiresAt": 91100,
+          "requestId": "req",
+          "signPub": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+          "sub": "1001",
+          "verifyCode": "123 456"
+        },
+        "qr": true
+      },
+      {
+        "now": 2000,
+        "op": "add",
+        "p": {
+          "assertion": "hash",
+          "at": 950,
+          "card": {
+            "body": "eyJ2IjoxLCJtZXNoIjoibWVzaCIsImludml0ZXIiOiJncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobSIsIm5vbmNlIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsIm5vZGVJZCI6Im93bXhvM2JxcXhyN3R3cW5jbWRyNW1mdXZtIiwic2lnblB1YiI6ImJub2MzU213dDRfUk92VEZXWV92OU84cWx4WnVQS2J5NVB2OHpZQlFXX0UiLCJub2lzZVB1YiI6Ikd4dU1xb0Uyb0hzWnpjUXR2X1dNTkIzZ0NIMlA2dXp5bnV3TzFQME1NMVUiLCJuYW1lIjoibm9kZS01In0",
+            "sig": "1XyRI_eAo5U7xvKOJEvqmWCdDu2TiFpPTMAKx9Zt5vXRmNg1rgTBOpml8vnWp_JmxVMXv-mFkaoQhWdTjuu-Dg"
+          },
+          "email": "",
+          "fingerprint": "187E 48AB C1F5 A579 02C8 74FD 8B7E 7E1D 370B 4A5A",
+          "id": "187E 48AB",
+          "issuer": "https://login.example",
+          "kid": "kid12345",
+          "name": "node-5",
+          "nodeId": "owmxo3bqqxr7twqncmdr5mfuvm",
+          "signPub": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+          "sub": "1001"
+        },
+        "qr": false
+      },
+      {
+        "now": 2000,
+        "op": "add",
+        "p": {
+          "acctGen": 3,
+          "approverNodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+          "assertion": "hash",
+          "at": 1200,
+          "card": {
+            "body": "eyJ2IjoxLCJtZXNoIjoibWVzaCIsImludml0ZXIiOiJncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobSIsIm5vbmNlIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsIm5vZGVJZCI6Im5pNGFodnBxbGdpY3VoZG52NjZqeGpkc3NpIiwic2lnblB1YiI6ImdUbDNEcWg5RjE5V28xUm13MHgtek11TmlwRzA3amVpWGZZUFc0X0pzNVEiLCJub2lzZVB1YiI6IklaNU5nQTJwYU5LbF9MQUp4NFQwZEd4eE9PMjU3a2hFdHpub01MQmM5Q1EiLCJuYW1lIjoibm9kZS0yIn0",
+            "sig": "Z_UG6x6Jli-lkd6bpA81KP3tpHAovh0P0glMuDdDdX1_XfahBmYcTVLHGP2wyvFr1kDSo2oKbbl43tpsoGVgBw"
+          },
+          "deviceOs": "darwin",
+          "email": "a&b<c>@example.com",
+          "fingerprint": "427F F2BD 08C0 C694 C7F5 4239 9FAE 0FBB 42DB 8783",
+          "hostFingerprint": "427F F2BD 08C0 C694 C7F5 4239 9FAE 0FBB 42DB 8783",
+          "id": "427F F2BD",
+          "issuer": "https://login.example",
+          "kid": "kid12345",
+          "meshId": "mesh",
+          "name": "node-2",
+          "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi",
+          "observedRemoteAddr": "relay",
+          "qrChallenge": "chal",
+          "qrExpiresAt": 91200,
+          "requestId": "req",
+          "signPub": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+          "sub": "1001",
+          "verifyCode": "123 456"
+        },
+        "qr": true
+      },
+      {
+        "deny": false,
+        "key": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw",
+        "now": 2100,
+        "op": "deny"
+      },
+      {
+        "deny": true,
+        "key": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+        "now": 2200,
+        "op": "remove"
+      },
+      {
+        "deny": false,
+        "key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc",
+        "now": 2300,
+        "op": "remove"
+      },
+      {
+        "deny": false,
+        "key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc",
+        "now": 2400,
+        "op": "deny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 3000,
+        "op": "deny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 3000,
+        "op": "denied"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 903000,
+        "op": "deny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 903000,
+        "op": "denied"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 8103000,
+        "op": "deny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 8103000,
+        "op": "denied"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 94502999,
+        "op": "deny"
+      },
+      {
+        "key": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+        "now": 94502999,
+        "op": "deny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 94502999,
+        "op": "denied"
+      },
+      {
+        "key": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp",
+        "now": 94502999,
+        "op": "undeny"
+      },
+      {
+        "key": "x\"",
+        "now": 94502999,
+        "op": "undeny"
+      },
+      {
+        "key": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o",
+        "now": 94502999,
+        "op": "denied"
+      },
+      {
+        "key": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+        "now": 180902999,
+        "op": "deny"
+      },
+      {
+        "key": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg",
+        "now": 180902999,
+        "op": "denied"
+      },
+      {
+        "op": "clearqr"
+      }
+    ],
+    "Sanitize": [
+      "",
+      " 1.2.3.4:443 ",
+      "[::1]:80",
+      "[::1]",
+      "direct",
+      "https://relay.example",
+      "wss://relay.example:443",
+      "a\u0007bc",
+      "host:1:2",
+      "[a]b:1",
+      "éééééééééééééééééééééééééééééééééééééééé"
+    ],
+    "T": {
+      "AccountID": "acct",
+      "Approver": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "At": 1800000000123,
+      "Challenge": "chal",
+      "Code": "123 456",
+      "Expires": 1800000090000,
+      "HostFP": "3155 2C15 8696 1EEF 02DF 4FBF 9828 2EA3 17F4 E2D0",
+      "MeshID": "mesh-1",
+      "NoisePub": "bKO/Odl2qzaoCFMb1+wuS0+KrjqQE0U01Q9BHTd6LAU=",
+      "Phone": "pppppppppppppppppppppppppp",
+      "PhoneSign": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o=",
+      "RequestID": "req",
+      "SignPub": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+    },
+    "ViewsAt": 3000
+  },
+  "pending": "{\n  \"pending\": [],\n  \"denied\": {\n    \"_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg\": 181802999\n  },\n  \"denyMeta\": {\n    \"_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg\": {\n      \"id\": \"_RckOFqg\",\n      \"fingerprint\": \"_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp\",\n      \"name\": \"phone \\u0026 co\",\n      \"noisePub\": \"noise\",\n      \"strikes\": 1,\n      \"lastDeniedAt\": 180902999,\n      \"until\": 181802999\n    }\n  }\n}\n",
+  "results": {
+    "denied": [
+      [
+        {
+          "deniedUntilMs": 902100,
+          "fingerprint": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG",
+          "id": "6kpsY-Kc",
+          "name": "phone & co",
+          "strikes": 1
+        },
+        {
+          "deniedUntilMs": 902200,
+          "fingerprint": "7599 776C 3085 E3F9 DA0D 1307 1EB0 B4AB 50FD 2BF6",
+          "id": "7599 776C",
+          "name": "",
+          "strikes": 1
+        },
+        {
+          "deniedUntilMs": 902400,
+          "fingerprint": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0",
+          "id": "iodf_x6z",
+          "name": "phone & co",
+          "strikes": 1
+        },
+        {
+          "deniedUntilMs": 903000,
+          "fingerprint": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9",
+          "id": "E5j2LG0a",
+          "name": "phone & co",
+          "strikes": 1
+        }
+      ],
+      [
+        {
+          "deniedUntilMs": 8103000,
+          "fingerprint": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9",
+          "id": "E5j2LG0a",
+          "name": "phone & co",
+          "strikes": 2
+        }
+      ],
+      [
+        {
+          "deniedUntilMs": 94503000,
+          "fingerprint": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9",
+          "id": "E5j2LG0a",
+          "name": "phone & co",
+          "strikes": 3
+        }
+      ],
+      [
+        {
+          "deniedUntilMs": 95402999,
+          "fingerprint": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp",
+          "id": "_RckOFqg",
+          "name": "phone & co",
+          "strikes": 1
+        },
+        {
+          "deniedUntilMs": 180902999,
+          "fingerprint": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9",
+          "id": "E5j2LG0a",
+          "name": "phone & co",
+          "strikes": 4
+        }
+      ],
+      [
+        {
+          "deniedUntilMs": 180902999,
+          "fingerprint": "E5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9",
+          "id": "E5j2LG0a",
+          "name": "phone & co",
+          "strikes": 4
+        }
+      ],
+      [
+        {
+          "deniedUntilMs": 181802999,
+          "fingerprint": "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp",
+          "id": "_RckOFqg",
+          "name": "phone & co",
+          "strikes": 1
+        }
+      ]
+    ],
+    "device": [
+      "ios17pro",
+      "darwin",
+      "istanbul-1.2_3",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ],
+    "hash": "4Ok91xu-zeLCCOos1G3P9j5dhXQivqZUx_LYxp8TgUI",
+    "hashErr": "",
+    "match": [
+      "error: 2 pending requests match \"abcdef01\"; give the full fingerprint",
+      "1234 5678 2345 6789 ABCD EF01 2345 6789 ABCD EF01",
+      "ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01",
+      "error: no pending request matches \"zzzzzzzz\"",
+      "error: give the request id (8 characters) or the full fingerprint (40)",
+      "error: give the request id (8 characters) or the full fingerprint (40)",
+      "error: no pending request matches \"ß234567\""
+    ],
+    "pendingErrs": [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "give the denial's id (8 characters) or the full fingerprint (40)",
+      "",
+      "",
+      "",
+      ""
+    ],
+    "refused": [
+      {
+        "loginUrl": "https://login.example",
+        "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi"
+      },
+      {
+        "loginUrl": "https://login.example",
+        "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi"
+      }
+    ],
+    "sanitize": [
+      "",
+      "1.2.3.4",
+      "::1",
+      "[::1]",
+      "direct",
+      "https",
+      "wss://relay.example:443",
+      "abc",
+      "host:1:2",
+      "[a]b:1",
+      "éééééééééééééééééééééééééééééééé"
+    ],
+    "transcript": "676f6174322d71722d6d6573682d6a6f696e2f763100000000066d6573682d3100000004616363740000001a67723271376766356c6836707a66646e75726e6b76707574686d00000003726571000000046368616c000001a3185daf908139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3946ca3bf39d976ab36a808531bd7ec2e4b4f8aae3a90134534d50f411d377a2c05000000313331353520324331352038363936203145454620303244462034464246203938323820324541332031374634204532443000000007313233203435360000001a70707070707070707070707070707070707070707070707070701398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca000001a3185c507b",
+    "transcriptErr": "",
+    "views": [],
+    "watch": "{\"requests\":[],\"t\":\"account-pending\"}\n"
+  }
+}

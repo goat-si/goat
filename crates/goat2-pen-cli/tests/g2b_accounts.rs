@@ -1,15 +1,13 @@
-//! Gate G2b, accounts (Phase 0 blueprint "Gate G2b"; P2-G NOT RUN list): Go and Rust nodes sign in to one account of
-//! the Go login service run as a process (`login` device flow, `pen/internal/cli/login.go:89-545`), and the account join
-//! between them on a locked mesh is queued, listed, approved and denied with the `approve` / `deny` verbs
-//! (`pen/internal/cli/account.go:15-133`, `pen/internal/daemon/pending.go`); then `entitlement.set`, `account.status` and
-//! `logout` (`login.go:480-545`). Each topology (approver, joiner) runs on its own relay and login service; its
-//! transcript (ids, keys, fingerprints, mesh ids, URLs, codes and times masked) must equal Go-Go's.
+//! Gate G2b: device sign-in, account join, approval and denial, entitlement, and sign-out on live Rust daemons.
+//! The masked Rust transcript matches the Go-Go run recorded from pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
 
 use g2_support::account::*;
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2b_accounts.json");
+
 use serde_json::{Value, json};
 
 fn login_args<'a>(url: &'a str, name: &'a str) -> Vec<&'a str> {
@@ -34,12 +32,12 @@ fn pending_count(v: &Value) -> usize {
     v["pending"].as_array().map_or(0, Vec::len)
 }
 
-fn accounts(ia: Impl, ib: Impl) -> Vec<String> {
+fn accounts() -> Vec<String> {
     let relay = Relay::start();
-    let svc = LoginService::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
-    let mut c = Node::new(ib, "nodec");
+    let svc = login_service();
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
+    let mut c = Node::new("nodec");
     for n in [&mut a, &mut b, &mut c] {
         n.set_env("GOAT2_PEN_LOGIN", &svc.url);
         n.up(&["--relay", &relay.url]);
@@ -73,7 +71,7 @@ fn accounts(ia: Impl, ib: Impl) -> Vec<String> {
 
     // C signs in while A is the account mesh's only member (a joiner's request is queued on whichever member it
     // reaches): it is denied, its request goes, and its next sign-in is refused
-    let cl = Bg::start(&c, ib, &login_args(&svc.url, "nodec"));
+    let cl = Bg::start(&c, &login_args(&svc.url, "nodec"));
     cl.wait_stdout("the mesh is locked");
     let p = wait_op(&a, &json!({"op": "pending"}), "c's request queued", |v| {
         pending_count(v) == 1
@@ -88,7 +86,7 @@ fn accounts(ia: Impl, ib: Impl) -> Vec<String> {
     t.push(m.out("c login again", &c.cli(&login_args(&svc.url, "nodec"))));
 
     // B signs in to the same account: its request is queued on A, listed, and approved
-    let bl = Bg::start(&b, ib, &login_args(&svc.url, "nodeb"));
+    let bl = Bg::start(&b, &login_args(&svc.url, "nodeb"));
     bl.wait_stdout("the mesh is locked");
     let p = wait_op(&a, &json!({"op": "pending"}), "b's request queued", |v| {
         pending_count(v) == 1
@@ -108,6 +106,12 @@ fn accounts(ia: Impl, ib: Impl) -> Vec<String> {
     a.wait_ls("b admitted", |v| member_ids(v) == ids);
     b.wait_ls("b joined a's mesh", |v| member_ids(v) == ids);
     b.wait_status("b's uplink up in a's mesh", |s| s["uplink"] == "up");
+    // Membership converges before the peer's version is necessarily persisted.
+    let pushed = a.op(&json!({"op": "push"}));
+    assert!(pushed.get("error").is_none(), "sync to b: {pushed}");
+    b.wait_status("b persisted the peer version", |_| {
+        b.pen().join("versions.json").is_file()
+    });
     t.push(m.json("a pending after", &a.op(&json!({"op": "pending"}))));
     t.push(m.json(
         "a account.status joined",
@@ -144,14 +148,12 @@ fn accounts(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2b_login_lock_approve_deny_entitlement_and_logout_in_every_topology() {
-    let all = per_topology(accounts);
-    for (tr, (a, b)) in all.iter().zip(TOPOLOGIES) {
-        eprintln!("==== {}-{}\n{}", a.label(), b.label(), tr.join("\n"));
-    }
-    same_as_go_go(&TOPOLOGIES, &all);
+    let transcript = accounts();
+    let recorded = account_recording_for_host(GO_TRANSCRIPTS);
+    assert_recorded(&recorded, "topology", &transcript);
     // the scenario reached its end with the joined pair intact
     assert_eq!(
-        all[0].last().map(String::as_str),
+        transcript.last().map(String::as_str),
         Some("b still a member: true")
     );
 }

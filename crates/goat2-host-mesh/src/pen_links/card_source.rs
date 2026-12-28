@@ -108,20 +108,25 @@ impl CardSource for PenCardSource {
         };
         match read_hello(&mut socket, &check).await {
             Ok(hello) => {
-                let conn =
-                    match start_cards_with(socket, after, reports_rollups(&hello.hello)).await {
-                        Ok(c) => c,
-                        Err(err) => {
-                            if let Some(links) = self.pen_links.upgrade() {
-                                links.on_card_unreachable(
-                                    &self.target.node_id,
-                                    &self.device,
-                                    self.link_gen,
-                                );
-                            }
-                            return Err(err);
+                let conn = match start_cards_with(
+                    socket,
+                    after,
+                    CardsAsk::of(&hello.hello, &self.text_only),
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if let Some(links) = self.pen_links.upgrade() {
+                            links.on_card_unreachable(
+                                &self.target.node_id,
+                                &self.device,
+                                self.link_gen,
+                            );
                         }
-                    };
+                        return Err(err);
+                    }
+                };
                 let Some(links) = self.pen_links.upgrade() else {
                     return Err(LinkError::Refused);
                 };
@@ -204,6 +209,7 @@ impl CardSource for PenCardSource {
         let device = self.device.clone();
         let pen_links = self.pen_links.clone();
         let link_gen = self.link_gen;
+        let text_only = Arc::clone(&self.text_only);
         async move {
             let (stream, path) = transport.open_direct(target.clone()).await?;
             if !matches!(*path.borrow(), Some(PenPath::Direct(_))) {
@@ -220,9 +226,10 @@ impl CardSource for PenCardSource {
                     return None;
                 }
             };
-            let inner = start_cards_with(socket, Some(after), reports_rollups(&hello.hello))
-                .await
-                .ok()?;
+            let inner =
+                start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
+                    .await
+                    .ok()?;
             Some(PenCardConn {
                 inner,
                 pen_links,
@@ -246,6 +253,7 @@ impl CardSource for PenCardSource {
         let device = self.device.clone();
         let pen_links = self.pen_links.clone();
         let link_gen = self.link_gen;
+        let text_only = Arc::clone(&self.text_only);
         async move {
             let (stream, path) = transport
                 .open_primary_relay(target.clone(), current_relay.clone())
@@ -265,9 +273,10 @@ impl CardSource for PenCardSource {
                     return None;
                 }
             };
-            let inner = start_cards_with(socket, Some(after), reports_rollups(&hello.hello))
-                .await
-                .ok()?;
+            let inner =
+                start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello, &text_only))
+                    .await
+                    .ok()?;
             Some(PenCardConn {
                 inner,
                 pen_links,

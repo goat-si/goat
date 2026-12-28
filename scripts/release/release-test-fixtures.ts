@@ -1,14 +1,26 @@
 // Shared fixtures for the scripts/release tests: a cross-platform packaging repo (package-mac-release.test.ts,
 // cua-artifacts.test.ts) and the extracted server archive pieces (verify-release-artifacts.test.ts).
+import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries, serverSandboxRelPaths,
+  GOAT2_ASIDE_ACP_BINARY, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries, serverAsideAcpRelPath, serverSandboxRelPaths,
   type CrossArch, type ReleasePlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
 import { withElectronFuseWire } from "./desktop-fuses.ts";
+
+export const gzipHelp = { exitCode: 0, stdout: "--rsyncable", stderr: "" };
+
+export function releaseTarInputs(args: readonly string[]) {
+  assert.equal(args[0], "-cf");
+  assert.equal(args[2], "--use-compress-program=gzip -n --rsyncable");
+  assert.equal(args.at(-3), "-C");
+  const [archive, parent, stem] = [args[1], args.at(-2), args.at(-1)];
+  assert.ok(archive && parent && stem);
+  return { archive, parent, stem };
+}
 
 /** The GOAT2_BUILD_VERSION stamped into the fake goat2-host (packages pass it as buildVersion). */
 export const TEST_BUILD_VERSION = "goat2-v0.0.0-fixture";
@@ -67,6 +79,7 @@ export async function seedCrossPlatformRepo(
     await writeFile(join(binDir, name), bytes, { mode: 0o755 });
   }
   for (const rel of serverSandboxRelPaths(platform)) await writeFile(join(binDir, rel), binBytes, { mode: 0o755 });
+  await writeFile(join(binDir, serverAsideAcpRelPath(platform)), binBytes, { mode: 0o755 });
   // What scripts/release/fetch-server-runtime.ts lays out: hc and ONNX Runtime.
   const serverRuntimeDir = join(baseDir, "server-runtime");
   await mkdir(serverRuntimeDir, { recursive: true });
@@ -129,6 +142,8 @@ export async function seedServerPieces(
         rel === "goat2-pen-rust" ||
         rel === "goat2-pen-rust.exe" ||
         rel === "goat2-sandbox-exec" ||
+        rel === GOAT2_ASIDE_ACP_BINARY ||
+        rel === `${GOAT2_ASIDE_ACP_BINARY}.exe` ||
         rel === "cua-driver" ||
         rel === "cua-cursor-theme" ||
         rel === "cua-driver.exe" ||

@@ -21,9 +21,9 @@ import {
   turnItemCreatedAt,
   turnItemWorkLogEntry,
 } from "@goat2/client/runtime/work-log/turnItemEntry";
-import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
+import type { HtmlRenderReference } from "@goat2/client/html-render";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import type { McpAppReference } from "@goat2/shared/mcpApp";
+import type { McpAppReference } from "@goat2/client/mcp-app";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
@@ -51,8 +51,7 @@ import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { workflowOfItem } from "./timeline/workflowItems.ts";
 
-export { deriveRevertTurnCountByUserMessageId, findRevertCheckpoint } from "./sessionRevert";
-export { formatDuration } from "@goat2/shared/orchestrationTiming";
+export { deriveRevertTurnCountByUserMessageId } from "./sessionRevert";
 export {
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolFailure,

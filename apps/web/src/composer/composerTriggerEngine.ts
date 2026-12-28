@@ -1,6 +1,6 @@
 // Composer trigger detection (@, #, $, /), Escape-dismiss state machine, ProseMirror caret-to-trigger mapping,
 // and keyboard routing for GOAT 2's TipTap composer (W5-S2).
-// Wraps lifted read-only packages/shared/src/composerTrigger.ts and adapts GOAT v1
+// Wraps @goat2/client/composer-trigger and adapts GOAT v1
 // apps/web/src/components/chat/useComposerTriggerState.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import { useState } from "react";
 import type { EditorState } from "@tiptap/pm/state";

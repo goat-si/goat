@@ -314,7 +314,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (driver, short) in [
             ("codex", true),
-            ("cursor", true),
             ("claudeAgent", false),
             ("grok", false),
             ("mhc", false),

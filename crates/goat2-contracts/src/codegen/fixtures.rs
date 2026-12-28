@@ -76,6 +76,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_summary",
         "fleet_machine_summary",
         "automatic_update_window",
+        "project_server_ref",
         "thread_cleanup_target",
         "thread_cleanup_state",
         "thread_cleanup_reason",

@@ -333,3 +333,26 @@ fn an_agent_that_reports_no_step_end_closes_at_the_boundary() {
         ]
     );
 }
+
+/// Antigravity's error step is known by the line breaks around it (#7517).
+#[test]
+fn the_last_message_keeps_its_line_breaks_after_an_echoed_prompt() {
+    let mut projector = antigravity_projector();
+    let mut out = Vec::new();
+    let echo = "NO_REPLY\nuser\n<USER_REQUEST>hi</USER_REQUEST>\n";
+    projector.apply(&named_text("step-1", echo), &mut out);
+    projector.apply(&named_text("step-2", "\n⚠ Stopped.\n"), &mut out);
+    assert_eq!(projector.last_reply(), Some("\n⚠ Stopped.\n"));
+}
+
+#[test]
+fn the_last_message_keeps_a_line_break_that_comes_alone() {
+    let mut projector = antigravity_projector();
+    let mut out = Vec::new();
+    projector.apply(&named_text("step-1", "Before."), &mut out);
+    projector.apply(&tool("call-1", "completed"), &mut out);
+    assert_eq!(projector.last_reply(), None);
+    projector.apply(&named_text("step-2", "\n"), &mut out);
+    projector.apply(&named_text("step-2", "⚠ Stopped.\n"), &mut out);
+    assert_eq!(projector.last_reply(), Some("\n⚠ Stopped.\n"));
+}

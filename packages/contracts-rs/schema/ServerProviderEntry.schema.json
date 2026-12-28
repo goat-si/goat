@@ -1339,6 +1339,41 @@
         }
       ]
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -1553,6 +1588,16 @@
             "$ref": "#/$defs/ServerProviderModel"
           },
           "type": "array"
+        },
+        "providerSources": {
+          "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "skills": {
           "items": {
@@ -2551,6 +2596,13 @@
         }
       ],
       "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
+    },
+    "accountName": {
+      "description": "What to call the account while the person gave it no name (`displayName` always wins): its masked\naddress (`b•••@example.com`), else its organization or plan. The host reads it from the account's own\nsign-in and never stores it, so a client must not send it back as `displayName`. Absent while the\naccount is signed out, when its provider has only one account, for registry agents and on older hosts.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "acpAgentId": {
       "type": [

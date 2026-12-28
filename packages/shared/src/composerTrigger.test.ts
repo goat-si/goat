@@ -3,8 +3,8 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { assert, describe, expect, it } from "vite-plus/test";
 
-import { detectComposerTrigger, serializeComposerFileLink } from "./composerTrigger.ts";
-import { resolveMarkdownFileLinkTarget } from "./markdownLinks.ts";
+import { detectComposerTrigger, serializeComposerFileLink } from "@goat2/client/composer-trigger";
+import { resolveMarkdownFileLinkTarget } from "@goat2/client/markdown-links";
 
 interface MarkdownNode {
   readonly type: string;

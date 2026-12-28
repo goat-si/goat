@@ -84,6 +84,7 @@ class WireFixtureTest {
         assertEquals(BridgeProtocol.MAX_REQUEST_CHARS, limits.getInt("maxRequestChars"))
         assertEquals(BridgeProtocol.MAX_SCREENSHOT_BYTES, limits.getInt("maxScreenshotBytes"))
         assertEquals(BridgeRpcDispatcher.MAX_SWIPE_MS, limits.getInt("maxSwipeMs"))
+        assertEquals(BridgeRpcDispatcher.MAX_HOLD_MS, limits.getInt("maxHoldMs"))
         assertEquals(ShareInbox.MAX_FILE_BYTES, limits.getLong("maxFileBytes"))
         assertEquals(FileOperations.MAX_PUT_BYTES, limits.getInt("maxFilePutBytes"))
         assertEquals(FileOperations.MAX_READ_BYTES, limits.getInt("maxFileReadBytes"))

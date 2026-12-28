@@ -56,15 +56,7 @@ fn the_remote_probe_reports_its_platform_line() {
 
 #[test]
 fn every_runtime_names_a_feed_or_says_it_has_none() {
-    for runtime in [
-        "codex",
-        "claude",
-        "opencode",
-        "pi",
-        "opencodex",
-        "agy",
-        "cursor",
-    ] {
+    for runtime in ["codex", "claude", "opencode", "pi", "opencodex", "agy"] {
         assert_ne!(
             latest_version_source(runtime),
             LatestVersionSource::None,
@@ -113,7 +105,6 @@ fn backend(base: &str) -> LiveFleetBackend {
         .with_npm_registry_base_url(format!("{base}/npm"))
         .with_opencodex_latest_url(format!("{base}/ocx/latest.json"))
         .with_agy_manifest_base_url(format!("{base}/agy"))
-        .with_cursor_install_url(format!("{base}/cursor/install"))
 }
 
 #[tokio::test]
@@ -125,7 +116,6 @@ async fn the_backend_reads_opencodex_and_agy_latest_versions_from_their_feeds() 
         ),
         ("/agy/linux_amd64.json", AGY_MANIFEST),
         ("/npm/@openai%2fcodex/latest", r#"{"version":"0.174.0"}"#),
-        ("/cursor/install", CURSOR_INSTALL),
     ])
     .await;
     let live = backend(&base);
@@ -142,35 +132,6 @@ async fn the_backend_reads_opencodex_and_agy_latest_versions_from_their_feeds() 
         live.fetch_latest_runtime_version("codex", None).await,
         Ok("0.174.0".into())
     );
-    assert_eq!(
-        live.fetch_latest_runtime_version("cursor", None).await,
-        Ok("2026.12.04-3564be9".into())
-    );
-}
-
-/// The lines of https://cursor.com/install that name its release (2026-12-09).
-const CURSOR_INSTALL: &str = r#"TEMP_EXTRACT_DIR="$HOME/.local/share/cursor-agent/versions/.tmp-2026.12.04-3564be9-$(date +%s)"
-DOWNLOAD_URL="https://downloads.cursor.com/lab/2026.12.04-3564be9/${OS}/${ARCH}/agent-cli-package.tar.gz"
-"#;
-
-#[test]
-fn cursors_release_is_read_from_its_installer_script() {
-    assert_eq!(
-        parse_cursor_install_script(CURSOR_INSTALL.as_bytes()).as_deref(),
-        Some("2026.12.04-3564be9")
-    );
-    // Two different releases, a malformed one, or none: no version.
-    assert_eq!(
-        parse_cursor_install_script(
-            b"downloads.cursor.com/lab/2026.12.04-3564be9/a downloads.cursor.com/lab/2026.12.05-aaaaaaa/b"
-        ),
-        None
-    );
-    assert_eq!(
-        parse_cursor_install_script(b"downloads.cursor.com/lab/latest/x"),
-        None
-    );
-    assert_eq!(parse_cursor_install_script(b"echo hi"), None);
 }
 
 #[tokio::test]
@@ -183,7 +144,7 @@ async fn the_backend_says_why_a_latest_version_is_missing() {
         Err(LatestVersionMiss::NoFeed)
     );
     assert_eq!(
-        live.fetch_latest_runtime_version("cursor", mac).await,
+        live.fetch_latest_runtime_version("codex", mac).await,
         Err(LatestVersionMiss::FeedUnreachable)
     );
     assert_eq!(

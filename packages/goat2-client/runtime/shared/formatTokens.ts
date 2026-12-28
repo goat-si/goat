@@ -1,4 +1,4 @@
-// Token counts as people read them ("12.3K"). @goat2/shared/usageFormat re-exports it.
+// Token counts as people read them ("12.3K").
 const INTEGER = new Intl.NumberFormat("en-US");
 
 const TOKEN_SUFFIXES = ["K", "M", "B", "T"] as const;

@@ -14,8 +14,6 @@ pub const SOURCE_REPO: &str = "goat-si/goat-cu-src";
 pub const GOAT_CU_COMMIT: &str = "c43afaa1323d9538b3e507ab8604fc6137b5732b";
 /// The release tag at [GOAT_CU_COMMIT].
 pub const RELEASE_TAG: &str = "cua-driver-rs-v0.79.2-goat.7";
-/// goat-ci release run that built and attested the assets (5 platforms attested).
-pub const GOAT_CI_RUN_ID: u64 = 51_897_099_968;
 /// The version the driver reports in MCP serverInfo and `--version`.
 pub const DRIVER_VERSION: &str = "0.79.2-goat.7";
 

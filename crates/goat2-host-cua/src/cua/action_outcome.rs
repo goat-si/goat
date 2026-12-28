@@ -408,6 +408,7 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "capture_id_invalid",
     "pattern_not_supported",
     "uia_timeout",
+    "window_not_responding",
     "focus_failed",
     "atspi_unavailable",
     "atspi_disabled",

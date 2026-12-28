@@ -26,7 +26,7 @@ const lines = (path: string, dx: number, dy: number): Point[][] =>
 const stroke = (path: string, width: number, dx: number, dy: number): Contour[] =>
   lines(path, dx, dy).map((line) => strokeOutline(line, width / 2, 200, 40));
 
-/** Today's web art at these eye centres. A member's art is GOAT's, moved to its own eyes (apps/web faceArt.ts). */
+/** Today's web art at these eye centres. A member's art is GOAT's, moved to its own eyes (goatBotSplitEyeArt with centres). */
 function eyesToday(state: FaceState, left: Point, right: Point): Contour[] {
   const art = goatBotSplitEyeArt(state);
   const eye = (part: { fill: string; stroke: string }, dx: number, dy: number) => [

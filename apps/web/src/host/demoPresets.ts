@@ -68,8 +68,9 @@ const PRESETS = {
       });
     },
   },
+  "project-servers": { group: "servers", apply: (fake: FakeHost) => { fake.serveProjectServers(); } },
   models: { group: "models", apply: (fake: FakeHost) => fake.serveRichModelCatalog() },
-} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud" | "jobs"; readonly apply: (fake: FakeHost) => void }>;
+} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud" | "jobs" | "servers"; readonly apply: (fake: FakeHost) => void }>;
 
 export type DemoPreset = keyof typeof PRESETS;
 export const DEMO_PRESET_NAMES = Object.keys(PRESETS) as ReadonlyArray<DemoPreset>;

@@ -1,7 +1,6 @@
 export {
   HostCapabilityFeed,
   ComputerUseDriverInstallError,
-  canInstallComputerUseDriver,
   installComputerUseDriver,
   readComputerUsePermissions,
   type ComputerUseDisplayServer,

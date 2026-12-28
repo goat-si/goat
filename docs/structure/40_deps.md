@@ -2,9 +2,11 @@
 
 ```mermaid
 flowchart BT
-  contracts["goat2-contracts"]
+  usage["goat2-usage (usage types and parsers, serde only)"]
+  contracts["goat2-contracts"] --> usage
   store["goat2-thread-store"] --> contracts
   api["goat2-engine-api (trait + types, shared process utilities)"] --> contracts
+  api --> usage
   codex["goat2-engine-codex"] --> api
   host["goat2-host"] --> store
   host --> api
@@ -17,6 +19,7 @@ flowchart BT
 ```
 
 - Planned (PART_HOT, 2026-12-03): `goat2-host` splits into layered `goat2-host-*` crates; target graph and layer rules in [41_host_crates.md](41_host_crates.md). This file keeps describing the real graph until each crate lands.
+- `goat2-contracts`, `goat2-engine-api`, `goat2-engine-claude`, `goat2-engine-codex`, `goat2-engine-acp` and `goat2-engine-sdk` -> `goat2-usage` (F-03), which depends on `serde` and `serde_json` only (rule in [41_host_crates.md](41_host_crates.md)).
 - Only `goat2-host` combines crates. Store and drivers never depend on each other or on the host.
 - Engines plug in through `goat2-engine-api` (`EngineFactory` / `EngineSession` / `EngineEvent`, owned by lane E); every driver (Codex now, Claude/ACP in Part 2) implements it. It also holds the process utilities host crates share (`process.rs`, and `spawn_guard.rs`: the process-wide lock for child spawns and pipe/socketpair creation, goat2_spawn_cloexec).
 - `apps/web` reaches the host only through `packages/contracts-rs` types over WebSocket; no Node

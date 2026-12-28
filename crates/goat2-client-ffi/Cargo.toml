@@ -66,6 +66,8 @@ thiserror.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
+# The live Pen peers of the pen_* tests: goat2-pen-rust and the reference responder.
+goat2-pen-testkit.workspace = true
 # src/secret_seal_ffi_tests.rs: the fixed numbers of the sealing vector.
 goat2-pen-proto = { workspace = true, features = ["test-support"] }
 # In-process Swift and Kotlin generation from the built cdylib (tests/bindgen.rs).
@@ -74,7 +76,7 @@ camino = "1"
 tempfile.workspace = true
 # tests/conversation_cache_cycles.rs: another process holding the write lock.
 rusqlite.workspace = true
-# tests/pen_go_interop.rs: the manual failback clock (never in the app library), the PENSVC/1 MACs of the test
+# tests/pen_interop.rs: the manual failback clock (never in the app library), the PENSVC/1 MACs of the test
 # service, and its nonces.
 goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false, features = ["manual-clock"] }
 hmac.workspace = true

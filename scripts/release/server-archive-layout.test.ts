@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { packagePlatformRelease, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns } from "./package-platform-release.ts";
 import { releaseServerArchiveEntries, requiredServerArchiveEntries } from "./release-types.ts";
-import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { gzipHelp, releaseTarInputs, seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 import { buildMinimalElfBuffer } from "./verify-binary-format.ts";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -22,6 +22,7 @@ import {
   CUA_DRIVER_BUNDLE_PLATFORMS,
   GOAT2_LINUX_CUA_BINARIES,
   GOAT2_LINUX_CUA_ENTRIES,
+  GOAT2_ASIDE_ACP_BINARY,
   GOAT2_SANDBOX_BINARY,
   GOAT2_WINDOWS_CUA_ENTRIES,
   isCuaDriverBundled,
@@ -164,8 +165,10 @@ describe("sandbox launcher goat2-sandbox-exec", () => {
         platform: "linux", arch: "x64", channel: "stable", version: "1.0.0", sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
         binDir, outputDir: join(work, "out"), repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
       }, async (program, args) => {
+        if (program === "gzip") return gzipHelp;
         assert.equal(program, "tar");
-        assert.equal((await lstat(join(args[3] ?? "", args[4] ?? "", GOAT2_SANDBOX_BINARY))).mode & 0o777, 0o755);
+        const { parent, stem } = releaseTarInputs(args);
+        assert.equal((await lstat(join(parent, stem, GOAT2_SANDBOX_BINARY))).mode & 0o777, 0o755);
         archives += 1;
         return { exitCode: 0, stdout: "", stderr: "" };
       });
@@ -190,14 +193,18 @@ describe("sandbox launcher goat2-sandbox-exec", () => {
       await mkdir(join(repo, "scripts", "release"), { recursive: true });
       await mkdir(stubs);
       await copyFile(new URL("../build-goat2-server-archive.sh", import.meta.url), join(repo, "scripts", "build-goat2-server-archive.sh"));
-      await copyFile(new URL("./unwind-flags.sh", import.meta.url), join(repo, "scripts", "release", "unwind-flags.sh"));
       await writeFile(join(repo, "key.pem"), "key\n");
-      for (const name of ["release/build-pen.sh", "release/build-pen-rust.sh", "stage-speech-engine.sh"]) await writeFile(join(repo, "scripts", name), "exit 0\n");
+      for (const name of ["release/build-pen-rust.sh", "stage-speech-engine.sh"]) await writeFile(join(repo, "scripts", name), "exit 0\n");
       const stub = (name: string, body: string) => writeFile(join(stubs, name), `#!/bin/sh\necho "${name} $*" >> "$CALLS"\n${body}\n`, { mode: 0o755 });
       await stub("git", "echo a1b2c3d4e5f60718293a4b5c6d7e8f9012345678");
       await stub("pnpm", "");
-      // cargo makes the launcher only when it is asked for the package, and never with DROP_LAUNCHER=1.
-      await stub("cargo", 'mkdir -p target/release; case "$*" in *"-p goat2-sandbox"*) [ -n "${DROP_LAUNCHER:-}" ] || : > target/release/goat2-sandbox-exec ;; esac');
+      // cargo makes a binary only when it is asked for its package, and never the one DROP names.
+      await stub("cargo", [
+        "rm -rf target/release; mkdir -p target/release",
+        'make_bin() { [ "${DROP:-}" = "$1" ] || : > "target/release/$1"; }',
+        'case "$*" in *"-p goat2-sandbox"*) make_bin goat2-sandbox-exec ;; esac',
+        'case "$*" in *"-p goat2-aside-acp"*) make_bin aside-acp ;; esac',
+      ].join("\n"));
       await stub("node", 'case "$*" in *package-platform-release.ts*) : > "$OUT/goat2-host-linux-x64.tar.gz"; : > "$OUT/goat2-host-linux-arm64.tar.gz" ;; esac');
       const out = join(work, "out");
       await mkdir(out);
@@ -208,10 +215,12 @@ describe("sandbox launcher goat2-sandbox-exec", () => {
         });
         return { ...result, calls: await readFile(log, "utf8") };
       };
-      const missing = await run({ DROP_LAUNCHER: "1" });
-      assert.equal(missing.status, 1, missing.stderr);
-      assert.match(missing.stderr, /goat2-sandbox-exec was not built: no archive/u);
-      assert.doesNotMatch(missing.calls, /package-platform-release/u);
+      for (const binary of [GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY]) {
+        const missing = await run({ DROP: binary });
+        assert.equal(missing.status, 1, missing.stderr);
+        assert.ok(missing.stderr.includes(`${binary} was not built: no archive`), missing.stderr);
+        assert.doesNotMatch(missing.calls, /package-platform-release/u);
+      }
       const built = await run({});
       assert.equal(built.status, 0, built.stderr);
       assert.match(built.calls, /^cargo build --release --locked -p goat2-host .* -p goat2-sandbox$/mu);

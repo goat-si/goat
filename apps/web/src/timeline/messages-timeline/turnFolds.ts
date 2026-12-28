@@ -1,13 +1,13 @@
 import * as DateTime from "effect/DateTime";
 import { isLiveSubagentTurnItem } from "@goat2/client/runtime/state/subagentRuntime";
 import { RunId, type RunAttemptId } from "@goat2/contracts";
-import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
+import { isSubstantiveAssistantReplyText } from "@goat2/client/runtime/shared/assistantReplyText";
 import {
-  formatDuration,
   timelineEntryIsPersistentResourceCard,
   workEntryDisplayIndicatesToolFailure,
   type TimelineEntry,
 } from "../../session-logic";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { timelineEntryFailedItem } from "../../components/chat/timelineFailedRuns";
 import type { TimelineLatestRun } from "../../components/chat/timelineLatestRun";
 import {

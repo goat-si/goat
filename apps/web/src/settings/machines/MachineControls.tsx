@@ -7,7 +7,6 @@ import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { FleetControlSyncResult, FleetFallbackNotice } from "../../fleet/fleetControlClient.ts";
 import { readHostDrainStates, type HostDrainState } from "../../fleet/fleetControlMeta.ts";
 import { useLanConnections } from "./lanConnectionsStore.ts";
-import { PenImplLabsRow, usePenImplStatus } from "./PenImplLabsRow.tsx";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
@@ -387,40 +386,29 @@ function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; read
   );
 }
 
-/** Settings › Machines › On this computer: the switches this host serves (direct connections, and the Labs choice of
- * Pen implementation where the host reports host_status.penImpl), absent on a host that serves none. A host that
+/** Settings › Machines › On this computer: direct connections, absent on a host that does not serve the switch. A host that
  * reports the person's direct mode gets the three modes; one that does not (before TS-1, or before its first start
  * after the update decided the setting) keeps the on/off switch. */
 export function OnThisMachineSection() {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const lan = useLanConnections(client);
-  const pen = usePenImplStatus(client);
-  if (client === null || (lan === null && pen === null)) return null;
+  if (client === null || lan === null) return null;
 
   return (
-    <>
-      {lan === null ? null : (
-        <MachineSection title={webT("settings.machines.onThisMac")}>
-          {lan.mode !== undefined ? (
-            <DirectModeRow client={client} lan={lan} mode={lan.mode} />
-          ) : (
-            <LanConnectionsSwitchRow client={client} lan={lan} />
-          )}
-        </MachineSection>
+    <MachineSection title={webT("settings.machines.onThisMac")}>
+      {lan.mode !== undefined ? (
+        <DirectModeRow client={client} lan={lan} mode={lan.mode} />
+      ) : (
+        <LanConnectionsSwitchRow client={client} lan={lan} />
       )}
-      {pen === null ? null : (
-        <MachineSection id="machines-labs" title={webT("settings.machines.penImpl.labs")}>
-          <PenImplLabsRow source={pen.source} />
-        </MachineSection>
-      )}
-    </>
+    </MachineSection>
   );
 }
 
-function MachineSection({ id, title, children }: { readonly id?: string; readonly title: string; readonly children: ReactNode }) {
+function MachineSection({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
-    <section id={id} aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex" }}>
         <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{title}</div>
       </div>

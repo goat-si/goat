@@ -63,9 +63,15 @@ export interface GoatBotSplitEyeArt {
   readonly eyesOpacity?: number | undefined;
 }
 
-const LEFT = 8.9;
-const RIGHT = 15.1;
-const EYE_Y = 12.4;
+/** Where a head's eyes sit in its 24-unit box. */
+export interface GoatBotEyeCentres {
+  readonly left: number;
+  readonly right: number;
+  readonly y: number;
+}
+
+/** GOAT's own eye centres. */
+const GOAT_EYE_CENTRES: GoatBotEyeCentres = { left: 8.9, right: 15.1, y: 12.4 };
 const HALF_WIDTH = 0.9;
 const HALF_HEIGHT = 1.85;
 /** Degrees the eyes' tops lean toward each other. */
@@ -155,53 +161,80 @@ function arc(x: number, y: number, halfSpan: number, bend: number): string {
   );
 }
 
-const SPLIT_EYE_ART: Record<GoatBotFaceState, GoatBotSplitEyeArt> = {
-  idle: {
-    left: { fill: capsule(LEFT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, LEAN), stroke: "" },
-    right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
-  },
-  reading: {
-    left: { fill: capsule(LEFT, EYE_Y + 0.7, 0.81, 1.48, LEAN), stroke: "" },
-    right: { fill: capsule(RIGHT, EYE_Y + 0.7, 0.81, 1.48, -LEAN), stroke: "" },
-    accent: "M10.9 16.45 H13.1",
-  },
-  working: {
-    left: { fill: capsule(LEFT, EYE_Y + 0.3, HALF_WIDTH, 1.02, LEAN), stroke: "" },
-    right: { fill: capsule(RIGHT, EYE_Y + 0.3, HALF_WIDTH, 1.02, -LEAN), stroke: "" },
-    accent: arc(12, 16.05, 1.05, 0.55),
-  },
-  connecting: {
-    left: { fill: halfLid(LEFT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
-    right: { fill: halfLid(RIGHT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
-    eyesOpacity: 0.72,
-  },
-  waiting: {
-    left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8) },
-    right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
-    accent: arc(12, 15.85, 1.25, 0.9),
-  },
-  failed: {
-    left: {
-      fill: "",
-      stroke: "M" + n(LEFT + 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(LEFT - 1.2) + " " + n(EYE_Y + 0.8),
-    },
-    right: {
-      fill: "",
-      stroke: "M" + n(RIGHT - 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(RIGHT + 1.2) + " " + n(EYE_Y + 0.8),
-    },
-    accent: arc(12, 16.6, 1.25, -0.9),
-  },
-  finished: {
-    left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) },
-    right: { fill: "", stroke: arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4) },
-    accent: arc(12, 15.65, 1.6, 1.45),
-  },
-  sleeping: {
-    left: { fill: "", stroke: "M" + n(LEFT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(LEFT + 1.3) },
-    right: { fill: "", stroke: "M" + n(RIGHT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(RIGHT + 1.3) },
-  },
+/** A state's eyes at the given centres; mouths and other accents keep their distance to them. */
+function splitEyeArt(
+  state: GoatBotFaceState,
+  { left: LEFT, right: RIGHT, y: EYE_Y }: GoatBotEyeCentres,
+): GoatBotSplitEyeArt {
+  const cx = (LEFT + RIGHT) / 2;
+  switch (state) {
+    case "idle":
+      return {
+        left: { fill: capsule(LEFT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, LEAN), stroke: "" },
+        right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
+      };
+    case "reading":
+      return {
+        left: { fill: capsule(LEFT, EYE_Y + 0.7, 0.81, 1.48, LEAN), stroke: "" },
+        right: { fill: capsule(RIGHT, EYE_Y + 0.7, 0.81, 1.48, -LEAN), stroke: "" },
+        accent: "M" + n(cx - 1.1) + " " + n(EYE_Y + 4.05) + " H" + n(cx + 1.1),
+      };
+    case "working":
+      return {
+        left: { fill: capsule(LEFT, EYE_Y + 0.3, HALF_WIDTH, 1.02, LEAN), stroke: "" },
+        right: { fill: capsule(RIGHT, EYE_Y + 0.3, HALF_WIDTH, 1.02, -LEAN), stroke: "" },
+        accent: arc(cx, EYE_Y + 3.65, 1.05, 0.55),
+      };
+    case "connecting":
+      return {
+        left: { fill: halfLid(LEFT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
+        right: { fill: halfLid(RIGHT, EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42), stroke: "" },
+        eyesOpacity: 0.72,
+      };
+    case "waiting":
+      return {
+        left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.6, 1.4, -1.8) },
+        right: { fill: capsule(RIGHT, EYE_Y, HALF_WIDTH, HALF_HEIGHT, -LEAN), stroke: "" },
+        accent: arc(cx, EYE_Y + 3.45, 1.25, 0.9),
+      };
+    case "failed":
+      return {
+        left: {
+          fill: "",
+          stroke: "M" + n(LEFT + 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(LEFT - 1.2) + " " + n(EYE_Y + 0.8),
+        },
+        right: {
+          fill: "",
+          stroke: "M" + n(RIGHT - 1.2) + " " + n(EYE_Y - 0.3) + " L" + n(RIGHT + 1.2) + " " + n(EYE_Y + 0.8),
+        },
+        accent: arc(cx, EYE_Y + 4.2, 1.25, -0.9),
+      };
+    case "finished":
+      return {
+        left: { fill: "", stroke: arc(LEFT, EYE_Y + 0.9, 1.4, -2.4) },
+        right: { fill: "", stroke: arc(RIGHT, EYE_Y + 0.9, 1.4, -2.4) },
+        accent: arc(cx, EYE_Y + 3.25, 1.6, 1.45),
+      };
+    case "sleeping":
+      return {
+        left: { fill: "", stroke: "M" + n(LEFT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(LEFT + 1.3) },
+        right: { fill: "", stroke: "M" + n(RIGHT - 1.3) + " " + n(EYE_Y + 0.4) + " H" + n(RIGHT + 1.3) },
+      };
+  }
+}
+
+const SPLIT_EYE_ART: Readonly<Record<GoatBotFaceState, GoatBotSplitEyeArt>> = {
+  idle: splitEyeArt("idle", GOAT_EYE_CENTRES),
+  reading: splitEyeArt("reading", GOAT_EYE_CENTRES),
+  working: splitEyeArt("working", GOAT_EYE_CENTRES),
+  connecting: splitEyeArt("connecting", GOAT_EYE_CENTRES),
+  waiting: splitEyeArt("waiting", GOAT_EYE_CENTRES),
+  failed: splitEyeArt("failed", GOAT_EYE_CENTRES),
+  finished: splitEyeArt("finished", GOAT_EYE_CENTRES),
+  sleeping: splitEyeArt("sleeping", GOAT_EYE_CENTRES),
 };
 
-export function goatBotSplitEyeArt(state: GoatBotFaceState): GoatBotSplitEyeArt {
-  return SPLIT_EYE_ART[state];
+/** GOAT's eyes for a state, or the same eyes at another head shape's own eye centres. */
+export function goatBotSplitEyeArt(state: GoatBotFaceState, centres?: GoatBotEyeCentres): GoatBotSplitEyeArt {
+  return centres ? splitEyeArt(state, centres) : SPLIT_EYE_ART[state];
 }

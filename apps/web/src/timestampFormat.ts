@@ -137,12 +137,6 @@ function parseTimestampDate(isoDate: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-export function formatTimestamp(isoDate: string, timestampFormat: TimestampFormat): string {
-  const date = parseTimestampDate(isoDate);
-  if (!date) return "";
-  return getTimestampFormatter(timestampFormat, true).format(wallClockAsUtc(date));
-}
-
 // English only: the tooltip's ordinal suffix and day-before-month order below are English. Other languages take
 // Intl's own long date.
 const monthNameFormatter = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
@@ -202,14 +196,6 @@ export function formatShortTimestamp(
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
   return getTimestampFormatter(timestampFormat, false, "UTC", locale).format(wallClockAsUtc(date));
-}
-
-export function formatTimeOfDay(timeOfDay: string, timestampFormat: TimestampFormat): string {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay);
-  if (!match) return timeOfDay;
-  return getTimestampFormatter(timestampFormat, false).format(
-    Date.UTC(2000, 0, 1, Number(match[1]), Number(match[2])),
-  );
 }
 
 const numericDateOptions: Intl.DateTimeFormatOptions = { month: "numeric", day: "numeric" };

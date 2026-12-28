@@ -1,7 +1,7 @@
 // Lane P3-F: the client's workspace commands and folder watches against the demo host.
 import { expect, it } from "vitest";
 import { HostClient } from "./client.ts";
-import type { WorkspaceWatchFrame } from "./client.ts";
+import type { WorkspaceWatchFrame } from "@goat2/client";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { memoryStorage } from "./outbox.ts";

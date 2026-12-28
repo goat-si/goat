@@ -426,6 +426,9 @@ const PROTECTED_WORDS: [(&str, &[&str]); 5] = [
             "broadcast",
             "email",
             "sms",
+            "billable",
+            "credit",
+            "credits",
         ],
     ),
 ];
@@ -487,6 +490,7 @@ pub fn host_action_class(
         tool_name,
     ) {
         ExternalSendClassification::PermanentEmailDeletion
+        | ExternalSendClassification::CreditSpendConfirmation
         | ExternalSendClassification::HighRiskOneShot => ExternalActionClass::HighRiskOneShot,
         ExternalSendClassification::GmailDraftToSend
         | ExternalSendClassification::ExternalMessageOrInvite => ExternalActionClass::ExternalSend,
@@ -635,10 +639,16 @@ pub fn evaluate_tool_call(ctx: &ToolCallContext<'_>) -> ToolCallDecision {
         return ToolCallDecision::DraftToSend;
     }
     if let D5Peek::HumanReceiptRequired {
-        has_valid_receipt, ..
+        class,
+        has_valid_receipt,
     } = ctx.peek
     {
-        return decide_high_risk(ctx, tier, *has_valid_receipt || ctx.matching_receipt);
+        return decide_high_risk(
+            ctx,
+            tier,
+            *class,
+            *has_valid_receipt || ctx.matching_receipt,
+        );
     }
     if let D5Peek::ConsentRequired {
         standing_grant_matches,
@@ -658,6 +668,7 @@ pub fn evaluate_tool_call(ctx: &ToolCallContext<'_>) -> ToolCallDecision {
 fn decide_high_risk(
     ctx: &ToolCallContext<'_>,
     tier: Option<ToolApprovalTier>,
+    class: ExternalSendClassification,
     has_receipt: bool,
 ) -> ToolCallDecision {
     if tier == Some(ToolApprovalTier::AutoReview) {
@@ -669,9 +680,12 @@ fn decide_high_risk(
     if has_receipt {
         ToolCallDecision::AllowWithReceipt
     } else {
-        ToolCallDecision::NeedsApproval {
-            reason: "high_risk_one_shot",
-        }
+        let reason = if class == ExternalSendClassification::CreditSpendConfirmation {
+            "credit_spend_confirmation"
+        } else {
+            "high_risk_one_shot"
+        };
+        ToolCallDecision::NeedsApproval { reason }
     }
 }
 

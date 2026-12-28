@@ -468,7 +468,7 @@ pub(super) async fn locked_admission<'a>(
         }
     }
     // Poll these commands under admission to preserve their ordering, then detach any wait.
-    if matches!(
+    if (matches!(
         frame,
         Command::ChangeThread { .. }
             | Command::SendInput { .. }
@@ -479,7 +479,8 @@ pub(super) async fn locked_admission<'a>(
             | Command::ArchiveBot { .. }
             | Command::RestoreBot { .. }
             | Command::DeleteBot { .. }
-    ) && !is_remote_control(host, &frame)
+    ) || frame.changes_project_servers())
+        && !is_remote_control(host, &frame)
     {
         return *hand_on(
             rest,

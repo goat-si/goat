@@ -205,21 +205,21 @@ fn generated_models(fake: &FakeEngine) -> Vec<String> {
 
 /// With the background model left on Auto, the fallback call runs on the shared lightweight chain
 /// (goat2-host-kit lightweight_model): with no Codex or Claude provider, Antigravity's
-/// gemini-4-hydrogen, ahead of Cursor, which v1's order alone would pick. A pinned
+/// gemini-4-hydrogen, ahead of Grok, which v1's order alone would pick. A pinned
 /// textGenerationModelSelection runs as pinned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one() {
     let (host, fakes, _dir) = open_with(&[
-        ("cursor", &["auto", "composer-2"]),
+        ("grok", &["grok-build"]),
         ("antigravity", &["gemini-4-neon", "gemini-4-hydrogen"]),
     ])
     .await;
-    let (cursor, antigravity) = (&fakes["cursor"], &fakes["antigravity"]);
+    let (grok, antigravity) = (&fakes["grok"], &fakes["antigravity"]);
     antigravity.set_text_answer(
         Some(Ok(json!({"suggestion": "Run the full test suite"}))),
         Duration::ZERO,
     );
-    cursor.set_text_answer(
+    grok.set_text_answer(
         Some(Ok(json!({"suggestion": "Open a pull request"}))),
         Duration::ZERO,
     );
@@ -231,13 +231,13 @@ async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one(
         Some("Run the full test suite")
     );
     assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
-    assert_eq!(generated_models(cursor), Vec::<String>::new());
+    assert_eq!(generated_models(grok), Vec::<String>::new());
 
     WsHost::command(
         &host,
         serde_json::from_value(json!({
             "type": "update_settings", "reqId": "r1", "clientRequestId": "c1",
-            "textGenerationModelSelection": {"instanceId": "cursor", "model": "composer-2"}
+            "textGenerationModelSelection": {"instanceId": "grok", "model": "grok-build"}
         }))
         .unwrap(),
     )
@@ -248,7 +248,7 @@ async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one(
         shown(&host, &thread).await.as_deref(),
         Some("Open a pull request")
     );
-    assert_eq!(generated_models(cursor), ["composer-2"]);
+    assert_eq!(generated_models(grok), ["grok-build"]);
     assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
     host.shutdown().await;
 }

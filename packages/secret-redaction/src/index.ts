@@ -13,6 +13,7 @@ import {
   type SnapshotHelpers,
   type TextRule,
 } from "./spans.ts";
+export { isSensitiveCredentialPath } from "./sensitivePath.ts";
 
 /** The attributes of a form field that decide whether its value is a secret. */
 export interface FieldAttributes {

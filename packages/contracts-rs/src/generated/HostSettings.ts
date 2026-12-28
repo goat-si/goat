@@ -11,7 +11,6 @@ import type { MemoryDreamModelConfig } from "./MemoryDreamModelConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelFavorite } from "./ModelFavorite.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
-import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
@@ -159,6 +158,22 @@ keepAwakeDisplay?: boolean,
  */
 artifactStorageLimitGiB?: number,
 /**
+ * Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerIdleMinutes?: number,
+/**
+ * How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMaxPerProject?: number,
+/**
+ * How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMaxGlobal?: number,
+/**
+ * Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMemoryCapMiB?: number,
+/**
  * Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
  * and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
  * a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -171,14 +186,6 @@ lanConnections?: boolean,
  * never disagree. Never anything but off on Windows.
  */
 directMode?: DirectMode,
-/**
- * Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/
- * 2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not
- * written) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a
- * change takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only
- * by the local UI's `update_settings`; no agent surface and no phone sets it.
- */
-penImpl?: PenImplChoice,
 /**
  * Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
  * updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default

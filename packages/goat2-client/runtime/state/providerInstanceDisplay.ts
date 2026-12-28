@@ -13,17 +13,22 @@ function humanizeSlug(slug: string): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
+/** The name the person typed, else what the sign-in says the account is, else the slot. An extra account called like
+ *  its provider still reads "Codex 2", never a second "Codex". */
 export function resolveProviderInstanceDisplayName(
-  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "codexRoute">,
+  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName" | "accountName" | "codexRoute">,
 ): string {
   const trimmedSnapshotName = snapshot.displayName?.trim();
+  const accountName = snapshot.driver === "acpRegistry" ? undefined : snapshot.accountName?.trim();
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   const label =
     trimmedSnapshotName && trimmedSnapshotName !== kindLabel
       ? trimmedSnapshotName
-      : snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)
-        ? humanizeSlug(snapshot.instanceId) || trimmedSnapshotName || kindLabel
-        : trimmedSnapshotName || kindLabel;
+      : accountName
+        ? accountName
+        : snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)
+          ? humanizeSlug(snapshot.instanceId) || trimmedSnapshotName || kindLabel
+          : trimmedSnapshotName || kindLabel;
   return snapshot.driver === "codex" &&
     snapshot.codexRoute?.modelRoute === "opencodex" &&
     !label.endsWith("OpenCodex Home")

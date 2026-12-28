@@ -270,10 +270,10 @@
       "name": "pen2-remote-shell-snapshot",
       "bucket": "B6",
       "ring": "C",
-      "ceilingWire": 138816,
+      "ceilingWire": 47552,
       "ceilingDecoded": 138816,
-      "floorRatio": 0.5,
-      "targetWire": 138816
+      "floorRatio": 0.171,
+      "targetWire": 47552
     },
     {
       "id": 28,

@@ -40,7 +40,6 @@ export type FleetRuntimeKind =
   | "claude"
   | "codex"
   | "antigravity"
-  | "cursor"
   | "opencode"
   | "pi"
   | "opencodex";

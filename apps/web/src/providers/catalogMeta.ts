@@ -13,8 +13,8 @@ export const DRIVERS: Readonly<Record<string, DriverMeta>> = {
   grok: { label: "Grok", get blurb() { return webT("providers.driver.grok.blurb"); } },
   fx: { label: "fx", get blurb() { return webT("providers.driver.fx.blurb"); } },
   antigravity: { label: "Antigravity", get blurb() { return webT("providers.driver.antigravity.blurb"); } },
+  aside: { label: "Aside", get blurb() { return webT("providers.driver.aside.blurb"); } },
   opencode: { label: "OpenCode", get blurb() { return webT("providers.driver.opencode.blurb"); } },
-  cursor: { label: "Cursor", get blurb() { return webT("providers.driver.cursor.blurb"); }, cloud: "cursorCloud" },
   muse: { label: "Muse Code", get blurb() { return webT("providers.driver.muse.blurb"); } },
   pi: { label: "Pi", get blurb() { return webT("providers.driver.pi.blurb"); } },
   omo: { label: "OmO", get blurb() { return webT("providers.driver.omo.blurb"); } },
@@ -26,12 +26,10 @@ export const DRIVERS: Readonly<Record<string, DriverMeta>> = {
 export const CLOUD: Readonly<Record<string, DriverMeta & { platform: boolean; blurbOptIn: string }>> = {
   claudeCloud: { label: "Claude Cloud", platform: false, get blurb() { return webT("providers.cloud.claudeCloud.blurb"); },
     get blurbOptIn() { return webT("providers.cloud.claudeCloud.optIn"); } },
-  cursorCloud: { label: "Cursor Cloud", platform: false, get blurb() { return webT("providers.cloud.cursorCloud.blurb"); },
-    get blurbOptIn() { return webT("providers.cloud.cursorCloud.optIn"); } },
   devinCloud: { label: "Devin Cloud", platform: true, get blurb() { return webT("providers.cloud.devinCloud.blurb"); }, blurbOptIn: "" },
 };
 
 export const PRESETS = ACP_LOCAL_PRESETS.map((p) => ({ id: p.id, label: p.label, iconUrl: p.iconUrl, installHint: p.installHint, docsUrl: p.docsUrl }));
 
-export const driverLabel = (driver: string) => DRIVERS[driver]?.label ?? CLOUD[driver]?.label ?? driver;
+export const driverLabel = (driver: string) => DRIVERS[driver]?.label ?? CLOUD[driver]?.label ?? ({ cursor: "Cursor", cursorCloud: "Cursor", gemini: "Gemini CLI", "gemini-cli": "Gemini CLI", geminiCli: "Gemini CLI" } as Record<string, string>)[driver] ?? driver;
 

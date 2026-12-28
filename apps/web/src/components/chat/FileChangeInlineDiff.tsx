@@ -13,7 +13,7 @@ import {
   inlineDiffLineCount,
 } from "@goat2/client/work-log";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import { workspaceRelativeFilePath } from "../../workspaceRelativePath";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";

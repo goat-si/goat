@@ -329,6 +329,15 @@ describe("resolveIdleCompaction", () => {
 });
 
 describe("ClientSettings notifications", () => {
+  it("shows every thread of a sidebar section until a limit from 1 to 15 is picked", () => {
+    const limit = (value: unknown) =>
+      decodeClientSettingsPatch({ sidebarSectionThreadPreviewCount: value })
+        .sidebarSectionThreadPreviewCount;
+    expect(decodeClientSettings({}).sidebarSectionThreadPreviewCount).toBeNull();
+    expect([null, 1, 15].map(limit)).toEqual([null, 1, 15]);
+    for (const invalid of [0, 16, 2.5, "all"]) expect(() => limit(invalid)).toThrow();
+  });
+
   it("defaults old settings to status and rejects unknown screen reader levels", () => {
     expect(decodeClientSettings({}).screenReaderAnnouncements).toBe("status");
     expect(
@@ -611,9 +620,9 @@ describe("resolveProjectProviderInstanceEnabled", () => {
 });
 
 describe("implicitDefaultInstance", () => {
-  const cursor = ProviderInstanceId.make("cursor");
-  const cursorCloud = ProviderInstanceId.make("cursorCloud");
-  const cloudDriver = ProviderDriverKind.make("cursorCloud");
+  const claudeAgent = ProviderInstanceId.make("claudeAgent");
+  const claudeCloud = ProviderInstanceId.make("claudeCloud");
+  const cloudDriver = ProviderDriverKind.make("claudeCloud");
 
   it("requires explicit enablement for fx in existing settings", () => {
     const fx = ProviderInstanceId.make("fx");
@@ -631,42 +640,43 @@ describe("implicitDefaultInstance", () => {
   });
 
   it("follows the effective sibling state and project resolution", () => {
-    const off = { ...DEFAULT_SERVER_SETTINGS, providerInstances: {} };
+    const off = { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: false } } };
     expect(implicitDefaultInstance(off, cloudDriver)).toEqual({ present: true, enabled: false });
-    expect(resolveProjectProviderInstanceEnabled(off, null, cursorCloud)).toBe(false);
+    expect(resolveProjectProviderInstanceEnabled(off, null, claudeCloud)).toBe(false);
 
     const on = {
       ...off,
-      providerInstances: { [cursor]: { driver: ProviderDriverKind.make("cursor"), enabled: true } },
+      providerInstances: { [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true } },
     };
     expect(implicitDefaultInstance(on, cloudDriver)).toEqual({ present: true, enabled: true });
-    expect(resolveProjectProviderInstanceEnabled(on, null, cursorCloud)).toBe(true);
+    expect(resolveProjectProviderInstanceEnabled(on, null, claudeCloud)).toBe(true);
   });
 
   it("suppresses the implicit cloud slot for a custom-id cloud instance", () => {
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: {
-        [ProviderInstanceId.make("cursor_cloud_work")]: { driver: cloudDriver, enabled: true },
+        [ProviderInstanceId.make("claude_cloud_work")]: { driver: cloudDriver, enabled: true },
+        [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: false },
       },
     };
     expect(implicitDefaultInstance(settings, cloudDriver)).toEqual({
       present: false,
       enabled: false,
     });
-    expect(resolveProjectProviderInstanceEnabled(settings, null, cursorCloud)).toBe(false);
+    expect(resolveProjectProviderInstanceEnabled(settings, null, claudeCloud)).toBe(false);
   });
 
   it("honors an explicit default-id disable ahead of sibling enablement", () => {
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: {
-        [cursor]: { driver: ProviderDriverKind.make("cursor"), enabled: true },
-        [cursorCloud]: { driver: cloudDriver, enabled: false },
+        [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+        [claudeCloud]: { driver: cloudDriver, enabled: false },
       },
     };
     expect(implicitDefaultInstance(settings, cloudDriver).present).toBe(false);
-    expect(resolveProjectProviderInstanceEnabled(settings, null, cursorCloud)).toBe(false);
+    expect(resolveProjectProviderInstanceEnabled(settings, null, claudeCloud)).toBe(false);
   });
 
   it("enables Devin Cloud only for an enabled Devin ACP instance", () => {
@@ -725,14 +735,14 @@ describe("implicitDefaultInstance", () => {
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: {
-        [cursor]: { driver: ProviderDriverKind.make("cursor"), enabled: true },
-        [ProviderInstanceId.make("cursor_cloud_work")]: { driver: cloudDriver, enabled: true },
+        [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+        [ProviderInstanceId.make("claude_cloud_work")]: { driver: cloudDriver, enabled: true },
       },
       projectSettingsOverrides: {
-        [projectId]: { providerInstances: { [cursorCloud]: { enabled: true } } },
+        [projectId]: { providerInstances: { [claudeCloud]: { enabled: true } } },
       },
     };
-    expect(resolveProjectProviderInstanceEnabled(settings, projectId, cursorCloud)).toBe(false);
+    expect(resolveProjectProviderInstanceEnabled(settings, projectId, claudeCloud)).toBe(false);
   });
 });
 

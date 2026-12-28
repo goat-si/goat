@@ -96,6 +96,7 @@ fn refuse(code: &'static str, message: String) -> Response {
 fn held_code(reason: &str) -> &'static str {
     match reason {
         "external_send" => "external_send_consent_required",
+        "credit_spend_confirmation" => "credit_spend_confirmation_required",
         "high_risk_one_shot" => "high_risk_one_time_receipt_required",
         _ => "tool_approval_required",
     }
@@ -149,7 +150,15 @@ pub(super) async fn check(
         let target = item_target(args);
         let hash = item_payload_hash(item);
         let action = action_hash(tool, args, policy_version);
-        let peek = svc.standing_grants.peek_d5_policy(
+        let credit_spend_marked = svc.is_tool_marked_billable_for_account(
+            server,
+            Some(account_id),
+            tool,
+        ) || goat2_host_ports::connectors::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+            None,
+            Some(args),
+        );
+        let peek = svc.standing_grants.peek_d5_policy_with_spend(
             server,
             Some(upstream_url),
             preset,
@@ -160,6 +169,7 @@ pub(super) async fn check(
             caller_receipt_id,
             policy_version,
             now_ms,
+            credit_spend_marked,
         );
         // A card receipt for exactly this call (never one already reserved for an identical item).
         let card_receipt = svc

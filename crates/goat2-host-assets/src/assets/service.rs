@@ -290,7 +290,7 @@ impl AssetService {
                 .unwrap_or_else(|| extension_for(mime))
         };
         let name = format!("asset-{:08x}.{ext}", rand::random::<u32>());
-        let blob = write_new_blob(thread_dir, &name, bytes)?;
+        let blob = image_dedupe::keep_blob(thread_dir, &index, &name, mime, (bytes, &digest))?;
         index.v = 1;
         index.attachments.insert(
             attachment_id.to_string(),
@@ -429,7 +429,7 @@ impl AssetService {
                 Err(AssetError::Conflict)
             };
         }
-        let blob = write_new_blob(&thread_dir, blob_name, bytes)?;
+        let blob = image_dedupe::keep_blob(&thread_dir, &index, blob_name, mime, (bytes, &digest))?;
         let dest_path = thread_dir.join(&blob.path);
         index.v = 1;
         index.attachments.insert(
@@ -511,6 +511,11 @@ impl AssetService {
             } else {
                 Err(AssetError::Conflict)
             };
+        }
+        if mime.starts_with("image/")
+            && let Some(thread_dir) = path.parent()
+        {
+            image_dedupe::share_uploaded(thread_dir, &index, blob, sha256);
         }
         index.v = 1;
         index.attachments.insert(

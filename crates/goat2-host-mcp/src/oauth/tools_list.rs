@@ -175,14 +175,15 @@ async fn end_session(
     session: &Session,
 ) {
     if let Some(id) = &session.id {
-        let _ = client
+        let mut req = client
             .delete(url.clone())
-            .header(header::AUTHORIZATION, authorization)
             .header("mcp-session-id", id)
             .header("mcp-protocol-version", &session.version)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
+            .timeout(Duration::from_secs(5));
+        if !authorization.is_empty() {
+            req = req.header(header::AUTHORIZATION, authorization);
+        }
+        let _ = req.send().await;
     }
 }
 
@@ -196,8 +197,10 @@ async fn post(
     let mut request = client
         .post(url.clone())
         .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::AUTHORIZATION, authorization)
         .json(body);
+    if !authorization.is_empty() {
+        request = request.header(header::AUTHORIZATION, authorization);
+    }
     if let Some(session) = session {
         request = request.header("mcp-protocol-version", &session.version);
         if let Some(id) = &session.id {

@@ -47,6 +47,8 @@ export interface CollectedFrame {
   readonly overflow: boolean;
   /** window.origin of the document this was read from. */
   readonly origin?: string;
+  /** A srcdoc frame can share an opaque origin with the top document. */
+  readonly sharesOpaqueOrigin?: boolean;
 }
 
 export interface FrameDecision {

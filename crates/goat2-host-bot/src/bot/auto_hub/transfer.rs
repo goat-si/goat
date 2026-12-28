@@ -537,7 +537,11 @@ pub(super) async fn claim_timers(
     let v = View::read(host).await?;
     require(v.hub.dirty.is_some(), "Hub timer has no reserved revision")?;
     claim();
-    let sealed = seal_pending(host, &v, guard).await;
+    let sealed = tokio::select! {
+        sealed = seal_pending(host, &v, guard) => sealed,
+        // The next claim needs no copy.
+        () = standby::turned_off(host, &v) => Err("Hub copies were turned off".into()),
+    };
     if let Err(error) = &sealed {
         // Shared admission keeps exclusive users out until the release has its revision.
         let _active = g.writes.clone().read_owned().await;
@@ -597,14 +601,22 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
     let guard = gates.drain()?;
     let v = View::read(host).await?;
     require(v.me == v.hub.owner, "Hub owner changed")?;
-    if background && v.hub.dirty.is_some() {
-        return replicate(host, &v, guard).await;
-    }
     // Without standby copies only a roster edit still needs a pending revision certified.
-    if standby::paused(host, &v) && (_producer.is_some() || v.hub.dirty.is_none()) {
+    let uncopied = _producer.is_some() || v.hub.dirty.is_none();
+    if standby::paused(host, &v) && uncopied {
         return standby::lease(host, &v).await;
     }
-    seal_pending(host, &v, guard).await
+    let copy = async {
+        if background && v.hub.dirty.is_some() {
+            replicate(host, &v, guard).await
+        } else {
+            seal_pending(host, &v, guard).await
+        }
+    };
+    tokio::select! {
+        copied = copy => copied,
+        () = standby::turned_off(host, &v), if uncopied => standby::lease(host, &v).await,
+    }
 }
 
 /// Fewer online computers hold the Hub copy than the quorum needs. Others without one are fine:

@@ -884,4 +884,34 @@ mod routes {
             Err(Refusal::TooManyRoutes)
         );
     }
+
+    #[tokio::test]
+    async fn malformed_percent_encoding_in_path_or_query_returns_bad_request() {
+        let tok = token('A');
+        let up = FakeUplink::new(true, Behaviour::Ack(EdgeAck::Stored));
+        let e = edge(up.clone(), registration(&tok));
+        for bad_uri in [
+            format!("/v1/hooks/{tok}%ZZ"),
+            format!("/v1/hooks/{tok}/%2"),
+            format!("/v1/hooks/{tok}?a=%ZZ"),
+            format!("/v1/hooks/{tok}?%G0=1"),
+            format!("/v1/hooks/{tok}?x=1%"),
+        ] {
+            let req = Request::post(&bad_uri)
+                .header("host", HOST)
+                .body(full(b"{}"))
+                .unwrap();
+            let (status, _, _) = send(&e, req).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "uri={bad_uri}");
+        }
+        assert!(up.seen.lock().unwrap().is_empty());
+
+        // Valid percent-encoding continues to succeed normally.
+        let ok_req = Request::post(format!("/v1/hooks/{tok}?msg=hello%20world&tag=a%2Fb"))
+            .header("host", HOST)
+            .body(full(b"{}"))
+            .unwrap();
+        let (status, _, _) = send(&e, ok_req).await;
+        assert_eq!(status, StatusCode::OK);
+    }
 }

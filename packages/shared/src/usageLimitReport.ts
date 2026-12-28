@@ -191,7 +191,7 @@ export function collectProviderUsageLimits(
     accounts.push({
       id: provider.instanceId,
       driver: provider.driver,
-      label: `${provider.displayName?.trim() || String(provider.driver)} [${provider.instanceId}]`,
+      label: `${provider.displayName?.trim() || provider.accountName?.trim() || String(provider.driver)} [${provider.instanceId}]`,
       ...(routed
         ? {
             sourceLabel:
@@ -228,7 +228,7 @@ export function collectProviderUsageLimits(
       accounts.push({
         id: `${provider.instanceId}:login`,
         driver: provider.driver,
-        label: `${provider.displayName?.trim() || String(provider.driver)} [${provider.instanceId}] · own login`,
+        label: `${provider.displayName?.trim() || provider.accountName?.trim() || String(provider.driver)} [${provider.instanceId}] · own login`,
         instanceId: provider.instanceId,
         ...(own.redeemable
           ? { resetCreditInput: { instanceId: provider.instanceId } }

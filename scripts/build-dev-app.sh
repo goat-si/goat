@@ -842,7 +842,7 @@ else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi
 
-echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (cargo build --release)"
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, aside-acp, goat2-screen-cell, goat2-sandbox-exec (cargo build --release)"
 # GOAT2_BUILD_VERSION stamps release builds to the exact release tag (matching `latest` for
 # `goat2-host update` remote staging). Local Dev builds leave it empty so `server::version()`
 # keeps `0.0.0+<sha12>` via GOAT2_BUILD_COMMIT (lane R-L, PRD /lifecycle).
@@ -876,7 +876,7 @@ FIRST_STEP_ARGS=()
 rm -f target/release/goat2-host.form
 if [[ "$FAT_LTO_HOST" == "on" ]]; then
   RELEASE_PROFILE_ARGS=(--config 'profile.release.codegen-units=1')
-  FIRST_STEP_ARGS=(--bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec)
+  FIRST_STEP_ARGS=(--bin goat2 --bin goat2-acp-mcp-bridge --bin aside-acp --bin goat2-screen-cell --bin goat2-sandbox-exec)
   # Both steps need much memory. They share one wait for normal memory pressure.
   GATE_START=$SECONDS
   bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" --gate-only
@@ -893,7 +893,7 @@ if [[ "$CHANNEL" != "dev" ]]; then
   add_unwind_flags "$(unwind_host_target)"
 fi
 GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
-  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox \
+  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox \
   --config 'profile.release.package.goat2-host.opt-level="s"' \
   --config 'profile.release.package.goat2-host.strip="symbols"' \
   ${RELEASE_PROFILE_ARGS[@]+"${RELEASE_PROFILE_ARGS[@]}"} ${FIRST_STEP_ARGS[@]+"${FIRST_STEP_ARGS[@]}"}
@@ -910,44 +910,31 @@ CLI_BIN="$REPO/target/release/goat2"
 # Lane P2-B: ACP agents reach GOAT tools through this stdio<->HTTP MCP proxy; the ACP driver looks
 # for it beside the running goat2-host.
 BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
+# Aside ACP bridge: shipped beside goat2-host so Aside works without manual binary setup.
+ASIDE_ACP_BIN="$REPO/target/release/aside-acp"
+[[ -f "$ASIDE_ACP_BIN" && ! -L "$ASIDE_ACP_BIN" ]] || { echo "aside-acp is missing at $ASIDE_ACP_BIN: not building $APP_NAME" >&2; exit 1; }
 # Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
 # and answers "screen runtime unavailable" without it. Same cargo profile as the host.
 SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
 # The sandbox launcher that starts agents behind the Vault fence; the host looks for it in its own folder.
 SANDBOX_BIN="$REPO/target/release/goat2-sandbox-exec"
 [[ -f "$SANDBOX_BIN" && ! -L "$SANDBOX_BIN" ]] || { echo "goat2-sandbox-exec is missing at $SANDBOX_BIN: not building $APP_NAME" >&2; exit 1; }
-# Pen 2: Nightly and Stable ship the Release Pen node goat2-pen beside goat2-host (Contents/Resources/bin), where
-# goat2-host looks for it first (crates/goat2-host-mesh/src/pen_links.rs). The release workflow builds it with
-# scripts/release/build-pen.sh and passes its path in GOAT2_PEN_BIN; otherwise this build makes it the same way,
-# stamped with the app version. Dev runs the Dev Pen channel (goat2-dev-pen, a separate Dev build of pen/) and
-# bundles no Pen node.
+# Pen 2: Nightly and Stable ship the Release Pen node goat2-pen-rust, and its copy goat2-pen (the command people run), beside
+# goat2-host (Contents/Resources/bin), where goat2-host looks for it first (crates/goat2-host-mesh/src/pen_links/transport.rs).
+# The release workflow builds it with scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise
+# this build makes it the same way, stamped with the app version (an unstamped build says `pen dev` and is refused below).
+# Dev runs the Dev Pen channel and bundles no Pen node.
 PEN_BIN=""
 if [[ "$CHANNEL" != "dev" ]]; then
-  if [[ -n "${GOAT2_PEN_BIN:-}" ]]; then
-    PEN_BIN="$GOAT2_PEN_BIN"
-  else
-    echo "==> goat2-pen $APP_VERSION (scripts/release/build-pen.sh, darwin arm64)"
-    PEN_BIN="$REPO/target/release/goat2-pen"
-    rm -f "$PEN_BIN"
-    bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$APP_VERSION" --out "$PEN_BIN"
-  fi
-  [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
-fi
-# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it by
-# default (Phase 4b); Go is the opt-out and the automatic fallback. The release workflow builds it with
-# scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise this build makes it the same way,
-# stamped with the app version (an unstamped build says `pen dev` and is refused below). Dev bundles neither.
-PEN_RUST_BIN=""
-if [[ "$CHANNEL" != "dev" ]]; then
   if [[ -n "${GOAT2_PEN_RUST_BIN:-}" ]]; then
-    PEN_RUST_BIN="$GOAT2_PEN_RUST_BIN"
+    PEN_BIN="$GOAT2_PEN_RUST_BIN"
   else
     echo "==> goat2-pen-rust $APP_VERSION (scripts/release/build-pen-rust.sh, darwin arm64)"
-    PEN_RUST_BIN="$REPO/target/release/goat2-pen-rust"
-    rm -f "$PEN_RUST_BIN"
-    bash scripts/release/build-pen-rust.sh --target host --version "$APP_VERSION" --out "$PEN_RUST_BIN"
+    PEN_BIN="$REPO/target/release/goat2-pen-rust"
+    rm -f "$PEN_BIN"
+    bash scripts/release/build-pen-rust.sh --target host --version "$APP_VERSION" --out "$PEN_BIN"
   fi
-  [[ -f "$PEN_RUST_BIN" && ! -L "$PEN_RUST_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_RUST_BIN: not building $APP_NAME" >&2; exit 1; }
+  [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
 # remove_release_dsyms <release dir>: no .dSYM bundles (AGENTS.md disk hygiene). The workspace profiles set debug = false,
 # so none should exist. This removes any a tool left beside the release executables, both the folders and cargo's links
@@ -1083,6 +1070,7 @@ plist "Set :CFBundleName $APP_NAME" "$INFO"
 plist "Set :CFBundleDisplayName $APP_NAME" "$INFO"
 plist "Set :CFBundleShortVersionString $APP_VERSION" "$INFO"
 plist "Set :CFBundleVersion $BUILD_NUMBER" "$INFO"
+plutil -replace ElectronSquirrelPreventDowngrades -bool true "$INFO"
 plist "Delete :ElectronAsarIntegrity" "$INFO" 2>/dev/null || true
 # Full SHA (review devbuild-3); the 12-character form is for display only.
 plist "Add :GOAT2Commit string $SHA" "$INFO"
@@ -1170,16 +1158,14 @@ rm -rf "$APP_STAGE"
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
+cp "$ASIDE_ACP_BIN" "$RES/bin/aside-acp"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 install -m 755 "$SANDBOX_BIN" "$RES/bin/goat2-sandbox-exec"
 if [[ -n "$PEN_BIN" ]]; then
   # Before signing: sign-macos-ad-hoc.ts signs every Contents/Resources/bin file with the app's identity, hardened
   # runtime and a timestamp, and the app's seal (then notarization) covers it.
+  install -m 755 "$PEN_BIN" "$RES/bin/goat2-pen-rust"
   install -m 755 "$PEN_BIN" "$RES/bin/goat2-pen"
-fi
-if [[ -n "$PEN_RUST_BIN" ]]; then
-  # Signed, sealed and notarized with the app like goat2-pen (sign-macos-ad-hoc.ts signs every Contents/Resources/bin file).
-  install -m 755 "$PEN_RUST_BIN" "$RES/bin/goat2-pen-rust"
 fi
 xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   -framework Foundation -framework AppKit -framework AuthenticationServices -framework Security \
@@ -1228,7 +1214,7 @@ install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 # Every third-party license in one file. The release makes it once for all its packages and names it in
-# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own (it has Go for goat2-pen already). A Dev app
+# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own. A Dev app
 # is not given to anyone, so it goes without rather than need Go.
 NOTICES_FILE="${GOAT2_THIRD_PARTY_NOTICES_FILE:-}"
 if [[ -z "$NOTICES_FILE" && "$CHANNEL" != dev ]]; then
@@ -1362,7 +1348,7 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]
   exit 1
 fi
 # Both Pen 2 nodes and the sandbox launcher: signed by the app's team, with hardened runtime on Nightly and Stable.
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust} goat2-sandbox-exec; do
+for PEN_NAME in ${PEN_BIN:+goat2-pen goat2-pen-rust} goat2-sandbox-exec aside-acp; do
   codesign --verify --strict "$RES/bin/$PEN_NAME"
   PEN_SIG="$(codesign -dvvv "$RES/bin/$PEN_NAME" 2>&1)"
   PEN_TEAM="$(printf '%s\n' "$PEN_SIG" | sed -n 's/^TeamIdentifier=//p')"
@@ -1442,6 +1428,9 @@ node -e '
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
   || { echo "the bundled goat2-acp-mcp-bridge does not run: not installing $APP_NAME" >&2; exit 1; }
+ASIDE_ACP_CHECK="$(env -i "$RES/bin/aside-acp" --version 2>&1 || true)"
+[[ "$ASIDE_ACP_CHECK" == "aside-acp "* ]] \
+  || { echo "the bundled aside-acp does not run: not installing $APP_NAME" >&2; exit 1; }
 # Without a policy the sandbox launcher refuses with its own name in front: proof the signed copy runs.
 SANDBOX_CHECK="$(env -i "$RES/bin/goat2-sandbox-exec" 2>&1 || true)"
 [[ "$SANDBOX_CHECK" == "goat2-sandbox-exec: "* ]] \
@@ -1450,8 +1439,8 @@ SANDBOX_CHECK="$(env -i "$RES/bin/goat2-sandbox-exec" 2>&1 || true)"
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
   || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
-# The signed bundle's Pen 2 nodes must run and carry this app's version (build-pen.sh and build-pen-rust.sh stamp it).
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
+# The signed bundle's Pen 2 node must run under both its names and carry this app's version (build-pen-rust.sh stamps it).
+for PEN_NAME in ${PEN_BIN:+goat2-pen goat2-pen-rust}; do
   PEN_CHECK="$(env -i "$RES/bin/$PEN_NAME" version 2>&1 || true)"
   [[ "$PEN_CHECK" == "pen $APP_VERSION" ]] \
     || { echo "the bundled $PEN_NAME reports '$PEN_CHECK', expected 'pen $APP_VERSION': not installing $APP_NAME" >&2; exit 1; }

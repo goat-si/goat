@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { useWebT } from "../i18n/index";
 import { toastManager } from "../components/ui/toast";
 import { useRenderPhase } from "../lib/renderPhase.ts";

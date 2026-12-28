@@ -1,0 +1,6 @@
+{
+  "type": "project_server_stop_all",
+  "reqId": "r1",
+  "clientRequestId": "c1",
+  "projectId": "prj_1"
+}

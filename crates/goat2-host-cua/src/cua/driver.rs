@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::io::AsyncBufReadExt;
 
 use super::cursor_sync::{FrameOutcome, HOST_CURSOR_SESSION, HostCursorFrame};
-use super::{manifest, pin};
+use super::{manifest, pin, window_liveness};
 
 mod calls;
 mod capabilities;

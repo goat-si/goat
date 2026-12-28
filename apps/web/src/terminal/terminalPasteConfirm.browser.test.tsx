@@ -1,7 +1,7 @@
 // The question before a hazardous terminal paste, in Chromium with the real drawer, Ghostty surface and demo host:
 // Cancel has the focus, nothing is sent before an answer, and the terminal has the focus again afterwards.
 import { ThreadId } from "@goat2/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -72,6 +72,14 @@ function paste(text: string) {
   data.setData("text/plain", text);
   surface!.input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true, bubbles: true }));
 }
+
+it("loads the terminal's symbol font and draws on a sized canvas", async () => {
+  expect(box.querySelector("canvas")?.width).toBeGreaterThan(1);
+  await vi.waitFor(() => {
+    const fonts = Array.from(document.fonts, (face) => ({ family: face.family, status: face.status }));
+    expect(fonts).toContainEqual({ family: '"Symbols Nerd Font Mono"', status: "loaded" });
+  }, { timeout: 15_000 });
+});
 
 it("focuses Cancel, so Enter right after the paste sends nothing", async () => {
   paste("echo safe\x1b[201~\rrm -rf ~");

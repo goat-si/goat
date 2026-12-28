@@ -270,8 +270,7 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         // apps/mobile/src/features/settings/SettingsMemoryRouteScreen.memorySettings.test.tsx:84-87.
         return [.init(instanceId: "codex", name: "Codex", canAuthorize: true),
-                .init(instanceId: "claudeAgent", name: "Claude", canAuthorize: true),
-                .init(instanceId: "cursor", name: "Cursor", canAuthorize: false)]
+                .init(instanceId: "claudeAgent", name: "Claude", canAuthorize: true)]
     }
 
     func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {

@@ -326,6 +326,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RemoteVault { .. }
         | Command::MachineCheck { .. }
         | Command::SecretProviders { .. }
+        | Command::ProjectServerList { .. }
+        | Command::ProjectServerLogs { .. }
+        | Command::ProjectServerAction { .. }
+        | Command::ProjectServerSetKeepRunning { .. }
+        | Command::ProjectServerStopAll { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }

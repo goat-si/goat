@@ -1,6 +1,6 @@
-# Pen 2 Bilingual Golden Protocol Conformance Vectors (`pen-conformance/1`)
+# Pen 2 Golden Protocol Conformance Vectors (`pen-conformance/1`)
 
-Shared, deterministic protocol conformance vectors extracted from the authoritative Go `pen/` implementation and verified identically by **both** Go (`pen/`) and Rust (`crates/goat2-mobile-transport`).
+Shared, deterministic protocol conformance vectors, checked by the Rust Pen crates (`crates/goat2-pen-*`) and the phone transport (`crates/goat2-mobile-transport`).
 
 ## Files
 
@@ -9,21 +9,14 @@ Shared, deterministic protocol conformance vectors extracted from the authoritat
 3. `03-relay-protocol.json` — Relay origin canonicalization & WebSocket URLs, uplink Ed25519 challenge/response, cumulative `a:<total>` ACK parsing & cadence, close code catalog, relay reason remapping (`4401` + reason → `4403`), `ControlStream` classification, protocol timeouts, and Pairing QR v1/v2 binary payload vectors.
 4. `04-pathrace-selection.json` — `PathRace` candidate deduplication, head-start schedules (`100ms`/`150ms`/`250ms`), `RelayWonLast` transitions, relay→direct upgrade, unauthenticated direct close suppression, authenticated explained refusal, direct confirm failure retry, and post-confirm cancellation.
 5. `05-identity-login.json` — Node and mobile phone (`goat2-pen mobile signing seed v1\0`) identity derivation, identifier validation, all 10 login Ed25519 proof messages (`start`, `poll`, `forget`, `register`, `entitlement-refresh`, `delete-account`, `early-access-redeem`, `mesh-vouch`, `link-identity`, `apple-signin`), and strict JSON assertion verification vectors.
-6. `06-direct-hint-handoff.json` — The phone's direct-hint handoff between the Go-owned cache (the Go phone client, deleted in mobile Pen L3-B) and the Rust transport: Go's stored `ws://` candidates and the bare form handed to Rust (`wss://` left out), Rust-learned answers and the canonical form Go stores (public, loopback, link-local and zero-port refused; mapped IPv4 unmapped), snapshot entries Rust refuses, and the relay spellings both allowlists keep (at most one trailing slash). Hand-written, not regenerated; checked by `direct_hints_test.go` (the rules in `pen/internal/phoneoracle`) and `conformance_direct_hint_handoff`.
+6. `06-direct-hint-handoff.json` — The phone's direct-hint handoff between the Go-owned cache (the Go phone client, deleted in mobile Pen L3-B) and the Rust transport: Go's stored `ws://` candidates and the bare form handed to Rust (`wss://` left out), Rust-learned answers and the canonical form Go stores (public, loopback, link-local and zero-port refused; mapped IPv4 unmapped), snapshot entries Rust refuses, and the relay spellings both allowlists keep (at most one trailing slash). Hand-written, not regenerated; checked by `conformance_direct_hint_handoff`.
 
 ## Verification
 
 ```sh
-# Go (authoritative oracle; its phone side is pen/internal/phoneoracle)
-(cd pen && go test ./internal/session ./internal/phoneoracle ./conformance-vectors)
-
-# Rust (mobile transport)
 cargo test --locked -p goat2-mobile-transport --test pen_conformance_vectors
+cargo test --locked -p goat2-pen-proto -p goat2-pen-net -p goat2-pen-relay -p goat2-pen-testkit
 ```
 
-## Regeneration (only when protocol changes intentionally)
-
-```sh
-(cd pen && go test ./internal/session -run TestConformanceNoiseVectors -update-conformance)
-(cd pen && go test ./conformance-vectors -update-conformance)
-```
+These files are frozen. The Go node GOAT shipped until Phase 4c wrote them, and its source is in the repository's history at
+`7ec6721dc39cb0ce1a1beba62518e0583594abd4`. A deliberate protocol change adds new vectors beside them.

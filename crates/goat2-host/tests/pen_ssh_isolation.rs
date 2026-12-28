@@ -12,7 +12,7 @@ use goat2_host_testkit::{private_tempdir, test_self_exe};
 
 const LIVE: &str = "goat2-pen-cc-06 ssh-ed25519 AAAA\n";
 
-/// A home whose ssh files another node owns, and a folder with a fake goat2-pen and goat2-dev-pen.
+/// A home whose ssh files another node owns, and a folder with goat2-host beside a fake Pen of each channel.
 struct Machine {
     root: tempfile::TempDir,
     home: PathBuf,
@@ -35,7 +35,7 @@ impl Machine {
                 "GOAT2_DEV_PEN_SSH_DIR"
             };
             let proof = root.path().join("started");
-            let fake = bin.join(name);
+            let fake = bin.join(format!("{name}-rust"));
             std::fs::write(
                 &fake,
                 format!(
@@ -50,6 +50,11 @@ impl Machine {
             .unwrap();
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // the host runs the Pen beside its own executable, and a built one may lie in the target folder
+        let (built, host) = (env!("CARGO_BIN_EXE_goat2-host"), bin.join("goat2-host"));
+        std::fs::hard_link(built, &host)
+            .or_else(|_| std::fs::copy(built, &host).map(|_| ()))
+            .unwrap();
         Self { root, home, bin }
     }
 
@@ -70,7 +75,7 @@ impl Machine {
         std::fs::set_permissions(data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let proof = self.root.path().join("started");
         let _ = std::fs::remove_file(&proof);
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-host"));
+        let mut cmd = Command::new(self.bin.join("goat2-host"));
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
         for name in [
             "GOAT2_MANAGED_PEN",
@@ -84,7 +89,6 @@ impl Machine {
             .env("HOME", &self.home)
             .env("PATH", self.path_var())
             .env("GOAT2_ENGINE", "fake")
-            .env("GOAT_PEN_IMPL", "go") // the fake is goat2-pen; a built goat2-pen-rust may lie beside this host
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

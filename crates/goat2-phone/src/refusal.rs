@@ -206,6 +206,23 @@ pub(crate) fn normalize_policy_denied_receipt(receipt: &mut crate::protocol::Com
     }
 }
 
+/// What a receipt says about the error that stopped a call.
+pub(crate) fn error_detail(method: &str, err: &crate::PhoneError) -> serde_json::Value {
+    let mut detail = serde_json::json!({ "method": method, "reason": err.to_string() });
+    match err {
+        crate::PhoneError::Disconnected { cause } => {
+            detail[crate::DISCONNECT_DIAGNOSTICS_FIELD] = cause.diagnostics();
+        }
+        crate::PhoneError::StalePauseEpoch { given_at, current } => {
+            detail["code"] = "stale_pause_epoch".into();
+            detail["givenPauseEpoch"] = (*given_at).into();
+            detail["currentPauseEpoch"] = (*current).into();
+        }
+        _ => {}
+    }
+    detail
+}
+
 /// The receipt code of a [`crate::PhoneError::PolicyDenied`] with this inner code.
 pub(crate) fn policy_denied_code(code: &str) -> &'static str {
     match code {

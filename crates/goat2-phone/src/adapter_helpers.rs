@@ -88,10 +88,7 @@ pub(crate) fn sidecar_error_receipt(
         snapshot_id: None,
         error_code: Some(swipe_error_code(err).to_owned()),
         nothing_sent: true,
-        detail: json!({
-            "method": method,
-            "reason": err.to_string(),
-        }),
+        detail: crate::refusal::error_detail(method, err),
     }
 }
 

@@ -223,7 +223,7 @@ Two read-only rounds on 2026-12-27, each with one blocking finding. Both are fix
 - A job cancelled while the script was ending the fat build for memory went on to the thin build and exited 0 (`0bc2b8c5bbc1`). A signal
   now ends the script as a failed build, together with the compiler. The older script did not handle a second signal either.
 
-NOT RUN: a third review round on the second fix, and a real cancelled GitHub job.
+The coordinator read the second fix afterwards and asked for no change. NOT RUN: a real cancelled GitHub job.
 
 ## Open
 

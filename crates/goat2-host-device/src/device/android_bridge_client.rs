@@ -4,7 +4,10 @@
 //! The fence is the part that matters. `paused` and `revoked` from the phone raise it in the reader,
 //! before the frame is handed to anyone, and the host raises it for its own pauses and lost control
 //! leases. The writer reads it again right before each frame, with nothing awaited in between, so an
-//! operation that was already waiting is dropped instead of sent.
+//! operation that was already waiting is dropped instead of sent. An operation carries the number of
+//! pauses it was admitted under ([ControlPass]), so a resume does not bring it back either. A frame can
+//! also wait on its way, where nothing here can take it back. So it names the phone's own pause epoch,
+//! and the phone refuses one from before a pause.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -13,14 +16,15 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use goat2_phone::DisconnectCause;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::android_bridge_protocol::{
-    BridgeCommand, BridgeEvent, BridgeEventKind, BridgeInbound, BridgeRequest, ControlAction,
-    ControlStateResult, HealthResult, safe_code,
+    BridgeCommand, BridgeEvent, BridgeEventKind, BridgeInbound, BridgeRequest, BridgeWireError,
+    ControlAction, ControlStateResult, HealthResult, safe_code,
 };
 
 /// Largest frame accepted from a phone: a [super::phone_relay::RELAY_FRAME_MAX_BYTES] picture in
@@ -36,8 +40,8 @@ const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub type FrameSink = Pin<Box<dyn Sink<String, Error = ()> + Send>>;
-/// Frames from the phone. An `Err` (broken, too large) ends the connection.
-pub type FrameStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, ()>> + Send>>;
+/// Frames from the phone. An `Err` (broken, too large) ends the connection and says why.
+pub type FrameStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, DisconnectCause>> + Send>>;
 
 /// Why an operation did not complete. It carries codes only, never text from the phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +50,8 @@ pub struct BridgeError {
     /// The request may have reached the phone and its effect is not known.
     pub maybe_sent: bool,
     pub retryable: bool,
+    /// Why the phone, or the service on it that this needs, is away.
+    pub cause: Option<DisconnectCause>,
 }
 
 impl std::fmt::Display for BridgeError {
@@ -63,6 +69,14 @@ impl BridgeError {
             code: code.to_owned(),
             maybe_sent: false,
             retryable: false,
+            cause: None,
+        }
+    }
+
+    fn away(code: &str, cause: DisconnectCause) -> Self {
+        Self {
+            cause: Some(cause),
+            ..Self::refused(code)
         }
     }
 
@@ -76,8 +90,19 @@ impl BridgeError {
             code: code.to_owned(),
             maybe_sent: true,
             retryable: false,
+            cause: None,
         }
     }
+}
+
+/// What an operation that acts on the phone was admitted with. Taken when the operation comes in, before it waits for
+/// anything, and compared again right before each frame of it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlPass {
+    epoch: u64,
+    pauses: u64,
+    /// The phone's own count of its pauses. None from an app that does not say.
+    phone_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,6 +138,10 @@ struct FenceState {
     pauses: u64,
     /// The control epoch input may carry (see `PhoneDriver::fence_control`).
     live_epoch: Option<u64>,
+    /// The last pause epoch the phone named.
+    phone_epoch: Option<u64>,
+    /// Why the connection ended: the first reason counts, the others follow from it.
+    cause: Option<DisconnectCause>,
 }
 
 impl FenceState {
@@ -144,6 +173,8 @@ impl Fence {
                 closed: false,
                 pauses: 0,
                 live_epoch: None,
+                phone_epoch: None,
+                cause: None,
             })
             .0,
         )
@@ -163,8 +194,37 @@ impl Fence {
                 s.paused = true;
                 s.pauses += 1;
             }
-            FenceLevel::Revoked => s.revoked = true,
-            FenceLevel::Closed => s.closed = true,
+            FenceLevel::Revoked => {
+                s.revoked = true;
+                s.cause.get_or_insert(DisconnectCause::RevokedOnPhone);
+            }
+            // See [Self::close].
+            FenceLevel::Closed => {}
+        });
+    }
+
+    fn close(&self, cause: DisconnectCause) {
+        self.0.send_modify(|s| {
+            s.closed = true;
+            s.cause.get_or_insert(cause);
+        });
+    }
+
+    /// Takes the pause epoch out of what the phone says. It only grows.
+    fn note_phone_epoch(&self, said: Option<&Value>) {
+        let epoch = said
+            .and_then(|v| v.get("pauseEpoch"))
+            .and_then(Value::as_u64);
+        if epoch.is_some() {
+            self.0
+                .send_modify(|s| s.phone_epoch = s.phone_epoch.max(epoch));
+        }
+    }
+
+    /// The reason this host is about to end the connection for, before the phone reacts to it.
+    fn will_end(&self, cause: DisconnectCause) {
+        self.0.send_modify(|s| {
+            s.cause.get_or_insert(cause);
         });
     }
 
@@ -179,15 +239,41 @@ impl Fence {
         done
     }
 
-    fn check(&self, control: bool, epoch: Option<u64>) -> Result<(), BridgeError> {
+    fn admit(&self, epoch: u64) -> Result<ControlPass, BridgeError> {
         let state = self.get();
+        let pass = ControlPass {
+            epoch,
+            pauses: state.pauses,
+            phone_epoch: state.phone_epoch,
+        };
+        Self::check_state(&state, true, Some(pass))?;
+        Ok(pass)
+    }
+
+    fn check(&self, control: bool, pass: Option<ControlPass>) -> Result<(), BridgeError> {
+        Self::check_state(&self.get(), control, pass)
+    }
+
+    fn check_state(
+        state: &FenceState,
+        control: bool,
+        pass: Option<ControlPass>,
+    ) -> Result<(), BridgeError> {
         match state.level() {
-            FenceLevel::Closed => return Err(BridgeError::refused("disconnected").retryable()),
-            FenceLevel::Revoked => return Err(BridgeError::refused("revoked")),
+            FenceLevel::Closed => {
+                let cause = state.cause.unwrap_or(DisconnectCause::LinkDropped);
+                return Err(BridgeError::away("disconnected", cause).retryable());
+            }
+            FenceLevel::Revoked => {
+                let cause = state.cause.unwrap_or(DisconnectCause::RevokedOnPhone);
+                return Err(BridgeError::away("revoked", cause));
+            }
             FenceLevel::Paused if control => return Err(BridgeError::refused("paused")),
             _ => {}
         }
-        if control && (epoch.is_none() || epoch != state.live_epoch) {
+        // A pause that was lifted again still ends what was admitted before it.
+        let holds = |p: ControlPass| Some(p.epoch) == state.live_epoch && p.pauses == state.pauses;
+        if control && !pass.is_some_and(holds) {
             return Err(BridgeError::refused("control_lost"));
         }
         Ok(())
@@ -201,7 +287,7 @@ const ABANDONED: u8 = 2;
 struct Outgoing {
     frame: String,
     control: bool,
-    epoch: Option<u64>,
+    pass: Option<ControlPass>,
     id: String,
     progress: Arc<AtomicU8>,
 }
@@ -250,7 +336,7 @@ pub struct AndroidBridgeClient {
 
 impl Drop for AndroidBridgeClient {
     fn drop(&mut self) {
-        self.close();
+        self.close(DisconnectCause::ClosedByHost);
     }
 }
 
@@ -271,12 +357,21 @@ impl AndroidBridgeClient {
     }
 
     /// Ends the connection. Calls still waiting end with an unknown outcome.
-    pub fn close(&self) {
-        self.fence.raise(FenceLevel::Closed);
+    pub fn close(&self, cause: DisconnectCause) {
+        self.fence.close(cause);
         for task in &self.tasks {
             task.abort();
         }
-        fail_pending(&self.pending, "disconnected");
+        fail_pending(&self.pending, &self.fence, "disconnected");
+    }
+
+    pub fn will_end(&self, cause: DisconnectCause) {
+        self.fence.will_end(cause);
+    }
+
+    /// Why the connection ended, or why it will. None while it stands.
+    pub fn cause(&self) -> Option<DisconnectCause> {
+        self.fence.get().cause
     }
 
     pub fn level(&self) -> FenceLevel {
@@ -317,7 +412,7 @@ impl AndroidBridgeClient {
 
     pub fn raise_revoked(&self) {
         self.fence.raise(FenceLevel::Revoked);
-        fail_pending(&self.pending, "revoked");
+        fail_pending(&self.pending, &self.fence, "revoked");
     }
 
     /// The control epoch input may carry from now on.
@@ -325,36 +420,41 @@ impl AndroidBridgeClient {
         self.fence.0.send_modify(|s| s.live_epoch = epoch);
     }
 
-    pub fn check_control(&self, epoch: u64) -> Result<(), BridgeError> {
-        self.fence.check(true, Some(epoch))
+    /// Admits an operation that acts on the phone under the control lease `epoch`.
+    pub fn admit(&self, epoch: u64) -> Result<ControlPass, BridgeError> {
+        self.fence.admit(epoch)
     }
 
-    /// Sends one operation and reads its typed answer. `epoch` is the control lease it runs under;
-    /// operations that act on the phone need one.
+    pub fn check_control(&self, pass: ControlPass) -> Result<(), BridgeError> {
+        self.fence.check(true, Some(pass))
+    }
+
+    /// Sends one operation and reads its typed answer. Operations that act on the phone need a `pass`.
     pub async fn call<T: DeserializeOwned>(
         &self,
         command: BridgeCommand,
-        epoch: Option<u64>,
+        pass: Option<ControlPass>,
         deadline: Duration,
     ) -> Result<T, BridgeError> {
         let sent = command.is_control();
-        let value = self.call_raw(command, epoch, deadline).await?;
+        let value = self.call_raw(command, pass, deadline).await?;
         serde_json::from_value(value).map_err(|_| BridgeError {
             code: "invalid_response".to_owned(),
             maybe_sent: sent,
             retryable: false,
+            cause: None,
         })
     }
 
     pub async fn call_raw(
         &self,
         command: BridgeCommand,
-        epoch: Option<u64>,
+        pass: Option<ControlPass>,
         deadline: Duration,
     ) -> Answer {
         let control = command.is_control();
         let checked_after = matches!(command, BridgeCommand::OpenApp { .. });
-        self.fence.check(control, epoch)?;
+        self.fence.check(control, pass)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let operation_id = match &command {
             BridgeCommand::NotificationReply { operation_id, .. } => Some(operation_id.clone()),
@@ -364,6 +464,7 @@ impl AndroidBridgeClient {
             id: id.clone(),
             command,
             operation_id,
+            pause_epoch: pass.and_then(|p| p.phone_epoch),
         })
         .map_err(|_| BridgeError::refused("invalid_request"))?;
         if frame.len() > MAX_OUTBOUND_FRAME_BYTES {
@@ -384,12 +485,12 @@ impl AndroidBridgeClient {
             progress: progress.clone(),
         };
         // close() may have emptied the map before this call got in.
-        self.fence.check(control, epoch)?;
+        self.fence.check(control, pass)?;
         self.out
             .try_send(Outgoing {
                 frame,
                 control,
-                epoch,
+                pass,
                 id,
                 progress: progress.clone(),
             })
@@ -450,7 +551,10 @@ impl AndroidBridgeClient {
             .await?;
         if state.revoked {
             self.raise_revoked();
-            return Err(BridgeError::refused("revoked"));
+            return Err(BridgeError::away(
+                "revoked",
+                DisconnectCause::RevokedOnPhone,
+            ));
         }
         if state.paused {
             return Err(BridgeError::refused("paused"));
@@ -464,12 +568,16 @@ impl AndroidBridgeClient {
     }
 }
 
-fn fail_pending(pending: &Pending, code: &str) {
+fn fail_pending(pending: &Pending, fence: &Fence, code: &str) {
+    let cause = fence.get().cause;
     let waiting = std::mem::take(&mut *pending.lock().unwrap_or_else(|p| p.into_inner()));
     for (_, Waiting { tx, .. }) in waiting {
         // The reader cannot tell which of these were written; the caller's progress flag can, but a
         // lost connection is reported as unknown for all of them, which is the safe reading.
-        let _ = tx.send(Err(BridgeError::unknown(code)));
+        let _ = tx.send(Err(BridgeError {
+            cause,
+            ..BridgeError::unknown(code)
+        }));
     }
 }
 
@@ -479,10 +587,13 @@ async fn read_loop(
     fence: Arc<Fence>,
     on_event: EventHook,
 ) {
-    while let Some(Ok(frame)) = stream.next().await {
-        if frame.len() > MAX_INBOUND_FRAME_BYTES {
-            break;
-        }
+    let ended = loop {
+        let frame = match stream.next().await {
+            Some(Ok(frame)) if frame.len() <= MAX_INBOUND_FRAME_BYTES => frame,
+            Some(Ok(_)) => break DisconnectCause::ProtocolError,
+            Some(Err(cause)) => break cause,
+            None => break DisconnectCause::LinkDropped,
+        };
         let Some(inbound) = BridgeInbound::parse(&frame) else {
             tracing::warn!(
                 bytes = frame.len(),
@@ -492,18 +603,19 @@ async fn read_loop(
         };
         match inbound {
             BridgeInbound::Event(event) => {
+                fence.note_phone_epoch(Some(&event.payload));
                 let says =
                     |key: &str| event.payload.get(key).and_then(Value::as_bool) == Some(true);
                 match event.event {
                     BridgeEventKind::Paused => fence.raise(FenceLevel::Paused),
                     BridgeEventKind::Revoked => {
                         fence.raise(FenceLevel::Revoked);
-                        fail_pending(&pending, "revoked");
+                        fail_pending(&pending, &fence, "revoked");
                     }
                     // Only ever closes the fence. Opening it takes a resume from this host.
                     BridgeEventKind::ServiceState if says("revoked") => {
                         fence.raise(FenceLevel::Revoked);
-                        fail_pending(&pending, "revoked");
+                        fail_pending(&pending, &fence, "revoked");
                     }
                     BridgeEventKind::ServiceState if says("paused") => {
                         fence.raise(FenceLevel::Paused);
@@ -513,6 +625,7 @@ async fn read_loop(
                 on_event(&event);
             }
             BridgeInbound::Response(response) => {
+                fence.note_phone_epoch(response.result.as_ref());
                 let waiting = pending
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -536,6 +649,10 @@ async fn read_loop(
                             || (matches!(code, "paused" | "revoked")
                                 && waiting.as_ref().is_some_and(|w| w.checked_after)),
                         retryable,
+                        cause: match code {
+                            "revoked" => Some(DisconnectCause::RevokedOnPhone),
+                            _ => error.and_then(BridgeWireError::missing_service),
+                        },
                     })
                 };
                 if let Some(Waiting { tx, .. }) = waiting {
@@ -543,9 +660,9 @@ async fn read_loop(
                 }
             }
         }
-    }
-    fence.raise(FenceLevel::Closed);
-    fail_pending(&pending, "disconnected");
+    };
+    fence.close(ended);
+    fail_pending(&pending, &fence, "disconnected");
 }
 
 async fn write_loop(
@@ -554,6 +671,7 @@ async fn write_loop(
     pending: Pending,
     fence: Arc<Fence>,
 ) {
+    let mut ended = DisconnectCause::ClosedByHost;
     while let Some(out) = queue.recv().await {
         if out
             .progress
@@ -563,7 +681,7 @@ async fn write_loop(
             continue;
         }
         // Nothing awaits between this check and the first byte.
-        if let Err(refused) = fence.check(out.control, out.epoch) {
+        if let Err(refused) = fence.check(out.control, out.pass) {
             let waiting = pending
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -573,18 +691,18 @@ async fn write_loop(
             }
             continue;
         }
-        if !matches!(
-            tokio::time::timeout(WRITE_DEADLINE, sink.send(out.frame)).await,
-            Ok(Ok(()))
-        ) {
-            // The phone may have said why it hung up: let the reader get to the end first.
-            let mut ended = fence.0.subscribe();
-            let _ = tokio::time::timeout(LAST_WORDS, ended.wait_for(|s| s.closed)).await;
-            break;
-        }
+        ended = match tokio::time::timeout(WRITE_DEADLINE, sink.send(out.frame)).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(())) => DisconnectCause::LinkDropped,
+            Err(_) => DisconnectCause::LinkStalled,
+        };
+        // The phone may have said why it hung up: let the reader get to the end first.
+        let mut closed = fence.0.subscribe();
+        let _ = tokio::time::timeout(LAST_WORDS, closed.wait_for(|s| s.closed)).await;
+        break;
     }
-    fence.raise(FenceLevel::Closed);
-    fail_pending(&pending, "disconnected");
+    fence.close(ended);
+    fail_pending(&pending, &fence, "disconnected");
     let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
 }
 
@@ -601,7 +719,8 @@ pub fn websocket_frames(socket: axum::extract::ws::WebSocket) -> (FrameSink, Fra
         .filter_map(|message| {
             std::future::ready(match message {
                 Ok(Message::Text(text)) => Some(Ok(text.as_bytes().to_vec())),
-                Ok(Message::Binary(_)) | Err(_) => Some(Err(())),
+                Ok(Message::Binary(_)) => Some(Err(DisconnectCause::ProtocolError)),
+                Err(_) => Some(Err(DisconnectCause::LinkDropped)),
                 Ok(_) => None,
             })
         });
@@ -631,8 +750,11 @@ where
                     line.pop();
                     Some((Ok(line), Some(reader)))
                 }
-                // Too long, or cut off.
-                Ok(_) | Err(_) => Some((Err(()), None)),
+                Ok(_) if line.len() as u64 >= limit => {
+                    Some((Err(DisconnectCause::ProtocolError), None))
+                }
+                // Cut off.
+                Ok(_) | Err(_) => Some((Err(DisconnectCause::LinkDropped), None)),
             }
         });
     (Box::pin(sink), Box::pin(stream))

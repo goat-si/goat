@@ -1,4 +1,5 @@
 import { mkdirSync, statSync } from "node:fs";
+import { isSensitiveCredentialPath } from "@goat2/secret-redaction";
 
 /**
  * Create the desktop data root before logs, Electron user data or the compile cache can create it
@@ -6,6 +7,9 @@ import { mkdirSync, statSync } from "node:fs";
  * data root is left for the host's ownership/write-bit rules.
  */
 export function prepareDesktopDataDir(dataDir: string): void {
+  if (isSensitiveCredentialPath(dataDir)) {
+    throw new Error("desktop data folder path contains a credential or invisible Unicode control");
+  }
   try {
     // Windows drive roots exist but cannot be created even recursively; an existing directory is
     // already prepared, so never ask the filesystem to create it again.

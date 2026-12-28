@@ -16,7 +16,7 @@ const entry = (driver: string, installed = true, auth: "authenticated" | "unauth
 
 describe("welcome provider discovery", () => {
   it("always lists the three named providers and every other installed provider", () => {
-    expect(welcomeRows([entry("grok"), entry("cursor"), entry("pi", false)]).map(x => x.driver)).toEqual(["claudeAgent", "codex", "antigravity", "grok", "cursor"]);
+    expect(welcomeRows([entry("grok"), entry("opencode"), entry("pi", false)]).map(x => x.driver)).toEqual(["claudeAgent", "codex", "antigravity", "grok", "opencode"]);
   });
 });
 it("interprets real missing CLI probes but asks for a recheck where the check could not tell", () => {

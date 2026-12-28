@@ -11,6 +11,8 @@ import {
 import { applyG2dtPatch } from "../../apps/desktop/src/updates/g2dt.ts";
 import { createG2dtPatch, DeltaTooLargeError } from "./binary-delta.ts";
 import { fetchPriorReleases, parsePriorCount, type FetchPriorReleasesOptions } from "./fetch-prior-releases.ts";
+import { packagePlatformRelease } from "./package-platform-release.ts";
+import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 import { buildInteropFile, type InteropPart } from "./release-deltas-interop.ts";
 import { deltaTargets, priorAssetName, writeReleaseDeltas } from "./release-deltas.ts";
 import { DEFAULT_MLDSA65_SIGNING_KEY_ENV } from "./mldsa65.ts";
@@ -333,4 +335,47 @@ test("the release workflow downloads the bases before it signs, in a step withou
   assert.match(step, /vars\.DELTA_PRIOR_RELEASES/u);
   assert.doesNotMatch(step, /secrets\./u);
   assert.match(workflow.slice(assemble, assemble + 3000), /--delta-base-dir "\$RUNNER_TEMP\/delta-bases"/u);
+});
+
+test("packaged Linux binaries yield a signed G2DT under 70% and reconstruct the exact archive", {
+  skip: process.platform !== "linux" && "Linux release packager",
+}, async (t) => {
+  await withDir(async (work) => {
+    const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+    const dir = join(work, "release");
+    const baseDir = join(work, "bases");
+    const prior = join(baseDir, priorTag(4));
+    const binary = join(binDir, "goat2-host");
+    const header = await readFile(binary);
+    // A code section with recurring instructions and changing operands, then a dense data section.
+    const code = random(18, 2 ** 21);
+    for (let at = 0; at < code.length; at += 8) code.writeUInt32LE(0xe8c03148, at);
+    const data = random(22, 256 * 1024);
+    const pack = async (outputDir: string, insert: Buffer) => {
+      await writeFile(binary, Buffer.concat([header, code.subarray(0, 8192), insert, code.subarray(8192), data]));
+      await packagePlatformRelease({
+        platform: "linux", arch: "x64", channel: NEW.channel, version: NEW.version, sha: "a".repeat(40),
+        binDir, outputDir, repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
+      });
+    };
+    await pack(prior, Buffer.alloc(0));
+    await pack(dir, random(33, 317));
+    const basePath = join(prior, HOST);
+    const target = await readFile(join(dir, HOST));
+    const written = await writeReleaseDeltas(deltaInput(dir, baseDir));
+    const name = `${HOST}.from-${priorTag(4)}.g2dt`;
+    assert.ok(written.includes(name), "missing patch for a small code insertion");
+    const manifest = parseDeltaManifest(JSON.parse(await readFile(join(dir, "delta-manifest-linux-x64.json"), "utf8")));
+    verifyDeltaManifest(manifest, { ed25519KeysPem: [PUBLIC], mldsa65KeyPem: MLDSA.publicKeyPem, requireMldsa65: true });
+    const pins = manifest.deltas[0];
+    assert.ok(pins);
+    const patchPath = join(dir, name);
+    const patch = await readFile(patchPath);
+    assert.equal(patch.toString("ascii", 0, 4), "G2DT");
+    t.diagnostic(`${patch.length} patch bytes / ${target.length} archive bytes`);
+    assert.ok(patch.length < target.length * 0.7);
+    const outPath = join(work, "rebuilt");
+    await applyG2dtPatch({ basePath, patchPath, outPath, pins });
+    assert.ok((await readFile(outPath)).equals(target));
+  });
 });

@@ -19,6 +19,7 @@ pub mod mcp_telemetry;
 pub mod memtrace;
 pub mod otlp;
 pub mod problem_report;
+mod problem_report_scrub;
 pub mod problem_report_zip;
 pub mod reclaim;
 pub mod storage;
@@ -39,7 +40,7 @@ pub use host_diagnostics::{
     AgentMemoryLimitReport, DataDirVolumeProblem, ForgeQuotaBucket, ForgeQuotaDiagnostics,
     ForgeQuotaPause, ForgeQuotaRefusal, ForgeSpendDiagnostics, ForgeSpendOperation,
     ForgeSpendRoute, ForgeSpendWindow, HostDiagnostics, HostDiagnosticsOptions,
-    HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
+    HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenProblem, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

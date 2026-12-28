@@ -62,7 +62,7 @@ pub(in crate::verbs) fn start_detached(
     zero_relay: bool,
     pq_require: bool,
 ) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::system::exe_path()?;
     let log = home.path("daemon.log");
     let logf = open_log(home)?;
     let (reader, writer) = create_locked(std::io::pipe).map_err(|e| e.to_string())?;
@@ -125,7 +125,7 @@ pub(in crate::verbs) fn spawn_detached(
     ready: Option<File>,
     stdout: &mut dyn Write,
 ) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = super::system::exe_path()?;
     let logf = open_log(home)?;
     let ready = ready.ok_or("--spawn-daemon needs the ready pipe goat2-pen up passes")?;
     let err = logf.try_clone().map_err(|e| e.to_string())?;

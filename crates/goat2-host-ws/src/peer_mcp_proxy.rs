@@ -313,7 +313,89 @@ async fn handle_peer_mcp_proxy_inner(
         );
     }
     let allow_legacy_fallback = active_account.is_none();
-    let tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
+    let (upstream_url_opt, is_non_oauth_managed) = match &rec.spec {
+        ConnectorTierSpec::Mcp {
+            url,
+            oauth_supported,
+            ..
+        } => (url.clone(), !*oauth_supported),
+        _ => (None, false),
+    };
+    let is_batch_array = envelope.payload.is_array();
+    let items: Vec<&Value> = match &envelope.payload {
+        Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
+        Value::Object(_) => vec![&envelope.payload],
+        _ => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_json_rpc", "message": "Expected JSON-RPC object or non-empty array." }),
+            );
+        }
+    };
+    let has_tools_call = items
+        .iter()
+        .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
+    let oauth_api_opt = state.host.mcp_oauth_api();
+
+    // Pre-check connector enabled/reconsent status, effective access (including `default_access`),
+    // and `allowed_accounts` BEFORE any lazy upstream `tools/list` hydration (matching gateway.rs).
+    if let ScopeDecision::Deny { code, message } = BotScopeEvaluator::precheck_connector_and_account(
+        &rec,
+        active_account.as_deref(),
+        Some(&effective_bindings),
+    ) {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({ "code": code, "message": message }),
+        );
+    }
+
+    // Hydrate the exact per-account tool surface (Streamable HTTP `initialize`/sessions, SSE
+    // event-streams, pagination, descriptors, and billable markers atomically via `McpOAuthApi`)
+    // BEFORE `BotScopeEvaluator::evaluate_jsonrpc_body` and D5 policy evaluation when this peer's
+    // cache is cold, failing closed on any verification error.
+    let mut tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
+    if has_tools_call
+        && (tool_meta.is_empty()
+            || !svc.has_observed_tool_surface_for_account(&connector_id, active_account.as_deref()))
+    {
+        if upstream_url_opt.is_none() {
+            return no_store_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "local_connector_transport_unavailable",
+                    "message": format!("Connector '{connector_id}' has no active HTTP upstream bound for remote proxy execution on this peer.")
+                }),
+            );
+        }
+        let Some(ref oauth_api) = oauth_api_opt else {
+            return no_store_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "surface_verification_failed",
+                    "message": format!("Could not verify tool surface for '{connector_id}'.")
+                }),
+            );
+        };
+        if let Err(err) = oauth_api
+            .verify_peer_tool_surface(
+                &connector_id,
+                active_account.as_deref(),
+                allow_legacy_fallback,
+            )
+            .await
+        {
+            return no_store_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "surface_verification_failed",
+                    "message": format!("Could not verify tool surface for '{connector_id}': {err}")
+                }),
+            );
+        }
+        tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
+    }
+    let rec = svc.registry.get(&connector_id).unwrap_or(rec);
     if let ScopeDecision::Deny { code, message } = BotScopeEvaluator::evaluate_jsonrpc_body(
         &rec,
         active_account.as_deref(),
@@ -327,14 +409,6 @@ async fn handle_peer_mcp_proxy_inner(
         );
     }
 
-    let (upstream_url_opt, is_non_oauth_managed) = match &rec.spec {
-        ConnectorTierSpec::Mcp {
-            url,
-            oauth_supported,
-            ..
-        } => (url.clone(), !*oauth_supported),
-        _ => (None, false),
-    };
     let Some(upstream_url) = upstream_url_opt else {
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -344,7 +418,6 @@ async fn handle_peer_mcp_proxy_inner(
             }),
         );
     };
-    let oauth_api_opt = state.host.mcp_oauth_api();
     // Held until the answer: a draft that is checked below is the one that is sent.
     let _changes = match &oauth_api_opt {
         Some(api) => {
@@ -360,17 +433,6 @@ async fn handle_peer_mcp_proxy_inner(
     //   ALL batch receipts atomically under canonical action `"draft_send"`, and rewrite `send_draft`
     //   forwarded payload strictly to canonical `{ draftId }` (stripping spoofed overrides).
     // - High-risk one-shot & other external sends -> StandingGrant or single-use receipt.
-    let is_batch_array = envelope.payload.is_array();
-    let items: Vec<&Value> = match &envelope.payload {
-        Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
-        Value::Object(_) => vec![&envelope.payload],
-        _ => {
-            return no_store_json(
-                StatusCode::BAD_REQUEST,
-                json!({ "code": "invalid_json_rpc", "message": "Expected JSON-RPC object or non-empty array." }),
-            );
-        }
-    };
     let now = ConnectorService::now_ms();
     let acct_str = active_account.as_deref().unwrap_or("default");
     let pv = effective_bindings.policy_version;
@@ -396,11 +458,22 @@ async fn handle_peer_mcp_proxy_inner(
                     }),
                 );
             }
-            match ExternalSendLabeler::classify_with_context(
+            let args = item
+                .get("params")
+                .and_then(|p| p.get("arguments"))
+                .unwrap_or(&Value::Null);
+            let credit_spend_marked =
+                svc.is_tool_marked_billable_for_account(
+                    &connector_id,
+                    active_account.as_deref(),
+                    tool_name,
+                ) || ExternalSendLabeler::is_marked_credit_or_billable_spend(None, Some(args));
+            match ExternalSendLabeler::classify_with_spend_context(
                 &connector_id,
                 Some(&upstream_url),
                 rec.catalog_preset_id.as_deref(),
                 tool_name,
+                credit_spend_marked,
             ) {
                 ExternalSendClassification::PermanentEmailDeletion => {
                     return no_store_json(
@@ -453,7 +526,46 @@ async fn handle_peer_mcp_proxy_inner(
                             );
                         }
                     };
-                    gmail_send_hashes.push(verified.effective_payload_hash());
+                    let eff_hash = verified.effective_payload_hash();
+                    // If this Gmail/Outlook send is ALSO marked as credit/billable spend, enforce
+                    // mandatory one-shot CreditSpendConfirmation independently of Draft->Send
+                    // resolution, canonicalization, and draft-bound receipt consumption.
+                    if ExternalSendLabeler::requires_credit_spend_confirmation(
+                        &connector_id,
+                        Some(&upstream_url),
+                        rec.catalog_preset_id.as_deref(),
+                        tool_name,
+                        credit_spend_marked,
+                    ) {
+                        let credit_receipt_candidates: Vec<&str> = envelope
+                            .approval_receipt_ids
+                            .iter()
+                            .map(String::as_str)
+                            .chain(envelope.approval_receipt_id.as_deref())
+                            .collect();
+                        let credit_confirmed = credit_receipt_candidates.into_iter().any(|rid| {
+                            svc.standing_grants.consume_receipt_atomic(
+                                rid,
+                                acct_str,
+                                &connector_id,
+                                "credit_spend_confirmation",
+                                &eff_hash,
+                                pv,
+                                now,
+                            )
+                        });
+                        if !credit_confirmed {
+                            return no_store_json(
+                                StatusCode::FORBIDDEN,
+                                json!({
+                                    "code": "credit_spend_confirmation_required",
+                                    "message": format!("Billable email send '{tool_name}' on '{connector_id}' requires an explicit one-shot CreditSpendConfirmation in addition to Draft->Send verification, even at Full Access."),
+                                    "effectivePayloadHash": eff_hash,
+                                }),
+                            );
+                        }
+                    }
+                    gmail_send_hashes.push(eff_hash);
                     if let Some(did) = draft_id {
                         forwarded_item = json!({
                             "jsonrpc": "2.0",
@@ -472,12 +584,9 @@ async fn handle_peer_mcp_proxy_inner(
                         });
                     }
                 }
-                ExternalSendClassification::HighRiskOneShot
+                ExternalSendClassification::CreditSpendConfirmation
+                | ExternalSendClassification::HighRiskOneShot
                 | ExternalSendClassification::ExternalMessageOrInvite => {
-                    let args = item
-                        .get("params")
-                        .and_then(|p| p.get("arguments"))
-                        .unwrap_or(&Value::Null);
                     let target = args
                         .get("channel")
                         .or_else(|| args.get("channelId"))
@@ -491,7 +600,7 @@ async fn handle_peer_mcp_proxy_inner(
                         .iter()
                         .map(|b| format!("{b:02x}"))
                         .collect();
-                    match svc.standing_grants.evaluate_d5_call(
+                    match svc.standing_grants.evaluate_d5_call_with_spend(
                         &connector_id,
                         acct_str,
                         tool_name,
@@ -502,11 +611,15 @@ async fn handle_peer_mcp_proxy_inner(
                         envelope.approval_receipt_id.as_deref(),
                         pv,
                         now,
+                        credit_spend_marked,
                     ) {
                         D5PolicyDecision::Allow => {}
                         D5PolicyDecision::HardBlock { code, message }
                         | D5PolicyDecision::RequireConsent { code, message }
-                        | D5PolicyDecision::RequireDraftToSendApproval { code, message, .. } => {
+                        | D5PolicyDecision::RequireDraftToSendApproval { code, message, .. }
+                        | D5PolicyDecision::RequireCreditSpendConfirmation {
+                            code, message, ..
+                        } => {
                             return no_store_json(
                                 StatusCode::FORBIDDEN,
                                 json!({ "code": code, "message": message }),

@@ -1,0 +1,9 @@
+{
+  "type": "set_provider_instance",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex-2",
+  "driver": "codex",
+  "enabled": true,
+  "createOnly": true
+}

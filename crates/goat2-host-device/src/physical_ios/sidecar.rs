@@ -45,7 +45,6 @@ pub const PMD_PYTCP_PIN: &str = "pmd-pytcp==0.3.9";
 pub const PILLOW_PIN: &str = "pillow==11.2.1";
 pub const PYAV_PIN: &str = "av==14.3.0";
 pub const EMBEDDED_BRIDGE_SCRIPT: &str = include_str!("bridge_script.py");
-pub const MIN_PYTHON_MINOR: u32 = 10;
 pub const SIDECAR_READY_MAX_BYTES: usize = 4096;
 pub const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const SIDECAR_PROBE_TIMEOUT: Duration = Duration::from_secs(30);

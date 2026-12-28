@@ -1,24 +1,19 @@
-//! Shared fixtures of lane P2-D's live tests (`p2d_go_initiator.rs`, `p2d_go_relay.rs`), included with `#[path]`:
-//! the Go `goat2-pen` binary and the P1-A Go initiator built from this checkout, Go `relay serve --plain` children,
-//! scratch homes, daemons in this process with the sessions lane, mesh edits (admit, revoke), a link to the Go
-//! initiator over its framed stdio, an echo desk and an uplink driver for the tests.
-//!
-//! Every home is a fresh temporary folder, never a live data home; every Go child runs with the host's runtime
-//! variables scrubbed (AGENTS.md self-hosting rule), proves it started (its ready line) before any test deadline, and
-//! is killed and reaped on drop.
+//! Shared fixtures for the P2-D live tests: Rust relay peers and scratch nodes, an in-memory Noise
+//! initiator, an echo desk and an uplink driver. Child relays report their listening address before
+//! test deadlines start and are killed and reaped on drop.
 #![allow(dead_code)]
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
-use goat2_pen_net::conn::{BoxConn, Conn, Inbox, Link, LinkError};
+use goat2_pen_net::conn::{BoxConn, Link as _, pipe};
 use goat2_pen_net::socket::NetEnv;
 use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions};
 use goat2_pen_node::runtime::ports::{LinkDriver, RelayPlan};
@@ -27,12 +22,14 @@ use goat2_pen_node::sessions::{Decision, Desk, Offer, Secure, Served, Sessions, 
 use goat2_pen_proto::identity::{PenIdentity, decode_key_32};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::record::{self, Card, CardBody, RecordFields, TYPE_ADMIT, TYPE_REVOKE};
-use goat2_pen_proto::noise::PqMode;
+use goat2_pen_proto::noise::{InitiatorHandshake, NoiseError, PqMode, SessionPayload};
 use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
 use goat2_pen_store::config::Config;
 use goat2_pen_store::mesh_file::MeshFile;
+use goat2_pen_testkit::RawInitiator;
+use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -41,44 +38,8 @@ use zeroize::Zeroizing;
 /// Bound on any wait once the children and daemons reported ready.
 pub const WAIT: Duration = Duration::from_secs(30);
 
-pub fn pen_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen")
-}
-
-fn go_build(out: &str, pkg: &str) -> PathBuf {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(out);
-    let mut build = Command::new("go");
-    build
-        .current_dir(pen_dir())
-        .args(["build", "-o", out.to_str().expect("utf8 path"), pkg]);
-    goat2_engine_api::process::scrub_host_runtime_env(&mut build);
-    assert!(
-        build.status().expect("invoke go build").success(),
-        "go build {pkg} failed"
-    );
-    out
-}
-
-/// `goat2-pen` from this checkout, built once per test binary.
-pub fn goat2_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| go_build("p2d-goat2-pen", ".")).clone()
-}
-
-/// The P1-A Go initiator fixture (`session.InitiateHandshake` and `Confirm` over framed stdio).
-pub fn initiator_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        go_build(
-            "p2d-go-initiator",
-            "./conformance-vectors/host/cmd/initiator",
-        )
-    })
-    .clone()
-}
-
-/// A command for a Go child: host variables scrubbed, `HOME` in `home`.
-pub fn go_command(bin: &Path, home: &Path) -> Command {
+/// A command for a peer child: host variables scrubbed, `HOME` in `home`.
+pub fn peer_command(bin: &Path, home: &Path) -> Command {
     let mut cmd = Command::new(bin);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.env("HOME", home);
@@ -98,19 +59,19 @@ impl Drop for Reaped {
 }
 
 /// One `goat2-pen relay serve --plain` child.
-pub struct GoRelay {
+pub struct PenRelay {
     _child: Reaped,
     pub url: String,
     _home: tempfile::TempDir,
 }
 
-impl GoRelay {
+impl PenRelay {
     pub fn spawn() -> Self {
         let home = tempfile::Builder::new()
             .prefix("p2d-relay-")
             .tempdir_in("/tmp")
             .unwrap();
-        let mut cmd = go_command(&goat2_pen(), home.path());
+        let mut cmd = peer_command(goat2_pen_testkit::pen_binary(), home.path());
         cmd.args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -371,148 +332,219 @@ pub async fn until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-const CLOSE_MARK: u32 = 0xFFFF_FFFF;
-
-/// A link to the Go initiator over its framed stdio (a data frame is a 4-byte big-endian length and the bytes; a close
-/// is `0xFFFFFFFF` and a 2-byte code).
-pub struct StdioConn {
-    inbox: Inbox,
-    stdin: Mutex<ChildStdin>,
-    closed: AtomicBool,
+enum PhoneHandshake {
+    Typed(Box<InitiatorHandshake>),
+    Raw(RawInitiator),
 }
 
-impl StdioConn {
-    fn write(&self, head: u32, body: &[u8]) {
-        let mut w = self.stdin.lock().unwrap();
-        let _ = w
-            .write_all(&head.to_be_bytes())
-            .and_then(|()| w.write_all(body))
-            .and_then(|()| w.flush());
+/// A request without this run's random values, as it is stored beside Go's answer.
+pub fn asked(case: &Json, raw: Option<&str>) -> Json {
+    let mut asked = case.clone();
+    let m = asked.as_object_mut().unwrap();
+    m.remove("nodeId");
+    m.remove("noisePub");
+    let psk = m["psk"].as_str().unwrap();
+    if !psk.is_empty() && psk != psk[..2].repeat(32) {
+        m.insert("psk".into(), "<random>".into());
     }
+    let assertion = &m["payload"]["assertion"];
+    if assertion.as_object().is_some_and(|a| a.len() > 1) {
+        m["payload"]["assertion"] = "<assertion>".into();
+    }
+    if let Some(line) = raw {
+        m.insert("payload".into(), line.trim_end().into());
+    }
+    asked
 }
 
-impl Link for StdioConn {
-    fn send<'a>(&'a self, p: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
-        Box::pin(async move {
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(LinkError::LocalClosed);
-            }
-            self.write(u32::try_from(p.len()).unwrap(), p);
-            Ok(())
-        })
-    }
-
-    fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
-        Box::pin(self.inbox.recv())
-    }
-
-    fn close(&self, code: u16) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            if !self.closed.swap(true, Ordering::SeqCst) {
-                self.write(CLOSE_MARK, &code.to_be_bytes());
-                self.inbox.fail(LinkError::LocalClosed);
-            }
-        })
-    }
-}
-
-impl Conn for StdioConn {
-    fn set_queue_limit(&self, n: usize) {
-        self.inbox.set_limit(n);
-    }
-}
-
-/// One Go initiator child and its link.
-pub struct GoInitiator {
-    _child: Reaped,
+/// Runs the same cases as the reference initiator from a live endpoint of an in-memory link.
+pub struct TestInitiator {
+    asked: Json,
+    task: JoinHandle<Json>,
     pub noise_pub: [u8; 32],
     pub conn: BoxConn,
-    stderr: std::sync::mpsc::Receiver<String>,
 }
 
-impl GoInitiator {
-    /// Spawns the initiator for `case` (P1-A's JSON) and waits for its ready line.
-    pub fn spawn(case: &serde_json::Value) -> Self {
-        Self::spawn_text(&case.to_string())
+impl TestInitiator {
+    pub fn spawn(case: &Json) -> Self {
+        Self::start(case, PenIdentity::generate().unwrap(), None)
     }
 
-    /// Spawns the initiator for a case given as JSON text (a `rawPayload` keeps its member order).
-    pub fn spawn_text(case: &str) -> Self {
-        let home = std::env::temp_dir();
-        let mut cmd = go_command(&initiator_bin(), &home);
-        cmd.arg("-case")
-            .arg(case)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = Reaped(cmd.spawn().expect("spawn the Go initiator"));
-        let stdin = child.0.stdin.take().unwrap();
-        let mut stdout = child.0.stdout.take().unwrap();
-        let stderr = child.0.stderr.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
+    pub fn start(case: &Json, id: PenIdentity, raw: Option<&str>) -> Self {
+        let asked = asked(case, raw);
+        let (mine, conn) = pipe();
+        let kind = u8::try_from(case["kind"].as_u64().unwrap()).unwrap();
+        let node_id = case["nodeId"].as_str().unwrap();
+        let remote = decode_key_32(case["noisePub"].as_str().unwrap()).unwrap();
+        let psk = case["psk"].as_str().filter(|s| !s.is_empty()).map(|s| {
+            assert_eq!(s.len(), 64);
+            std::array::from_fn(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
+        });
+        let records = case["records"].as_u64().unwrap();
+        let mode = match case["pq"].as_str().unwrap() {
+            "prefer" => PqMode::Prefer,
+            "require" => PqMode::Require,
+            "off" => PqMode::Off,
+            pq => panic!("invalid test PQ policy: {pq}"),
+        };
+        let (hs, m1) = if let Some(line) = raw {
+            let (hs, message) = RawInitiator::start(
+                ChannelTag::Release,
+                kind,
+                node_id,
+                &remote,
+                &id,
+                psk,
+                line.as_bytes(),
+                rand::random(),
+            );
+            (PhoneHandshake::Raw(hs), message)
+        } else {
+            let payload: SessionPayload = serde_json::from_value(case["payload"].clone()).unwrap();
+            let (hs, message) = InitiatorHandshake::start(
+                ChannelTag::Release,
+                kind,
+                node_id,
+                remote,
+                &id,
+                psk,
+                &payload,
+                mode,
+                true,
+            )
+            .unwrap();
+            (PhoneHandshake::Typed(Box::new(hs)), message)
+        };
+        let task = tokio::spawn(async move {
+            let closed = |code| json!({"ok": false, "code": code});
+            if let Err(e) = mine.send(&m1).await {
+                return closed(e.code());
+            }
+            let m2 = match mine.recv().await {
+                Ok(m) => m,
+                Err(e) => return closed(e.code()),
+            };
+            let confirmed = match hs {
+                PhoneHandshake::Typed(hs) => hs.read_message2(&m2).and_then(|pending| {
+                    let hybrid = pending.is_hybrid();
+                    let (confirm, session) = pending.confirm()?;
+                    Ok((
+                        confirm,
+                        session.send,
+                        session.recv,
+                        session.handshake_hash,
+                        hybrid,
+                    ))
+                }),
+                PhoneHandshake::Raw(raw) => raw
+                    .read_message2(&m2)
+                    .map(|session| {
+                        (
+                            vec![session.confirm],
+                            session.send,
+                            session.recv,
+                            session.handshake_hash,
+                            false,
+                        )
+                    })
+                    .ok_or(NoiseError::BadMessage2),
+            };
+            let (confirm, mut send, mut recv, hash, hybrid) = match confirmed {
+                Ok(confirmed) => confirmed,
+                Err(error) => {
+                    mine.close(error.close_code()).await;
+                    return match error {
+                        NoiseError::ExplainedRefusal { reason } => {
+                            json!({"ok": false, "code": 4401, "refused": reason})
+                        }
+                        NoiseError::PqRequired => {
+                            json!({"ok": false, "code": 4400, "badMessage2": true, "pqRequired": true})
+                        }
+                        NoiseError::BadMessage2 | NoiseError::Crypto => {
+                            json!({"ok": false, "code": 4400, "badMessage2": true})
+                        }
+                        other => panic!("unexpected message 2 result: {other}"),
+                    };
+                }
+            };
+            for frame in confirm {
+                if let Err(e) = mine.send(&frame).await {
+                    return closed(e.code());
                 }
             }
-        });
-        let ready = rx
-            .recv_timeout(Duration::from_secs(60))
-            .expect("initiator ready line");
-        let noise_pub =
-            decode_key_32(ready.strip_prefix("initiator-ready ").expect("ready line")).unwrap();
-        let conn = Arc::new(StdioConn {
-            inbox: Inbox::new(),
-            stdin: Mutex::new(stdin),
-            closed: AtomicBool::new(false),
-        });
-        let reader = Arc::clone(&conn);
-        std::thread::spawn(move || {
-            loop {
-                let mut head = [0u8; 4];
-                if stdout.read_exact(&mut head).is_err() {
-                    reader.inbox.fail(LinkError::closed(1006));
-                    return;
+            for i in 0..records {
+                let ping = send.encrypt_record(format!("ping {i}").as_bytes()).unwrap();
+                if let Err(e) = mine.send(&ping).await {
+                    return closed(e.code());
                 }
-                let n = u32::from_be_bytes(head);
-                if n == CLOSE_MARK {
-                    let mut code = [0u8; 2];
-                    let code = stdout
-                        .read_exact(&mut code)
-                        .map_or(1006, |()| u16::from_be_bytes(code));
-                    reader.inbox.fail(LinkError::closed(code));
-                    return;
-                }
-                let mut body = vec![0u8; n as usize];
-                if stdout.read_exact(&mut body).is_err() {
-                    reader.inbox.fail(LinkError::closed(1006));
-                    return;
-                }
-                reader.inbox.push(body);
+                let pong = match mine.recv().await {
+                    Ok(ciphertext) => recv.decrypt_record(&ciphertext).unwrap(),
+                    Err(e) => return closed(e.code()),
+                };
+                assert_eq!(pong, format!("pong {i}").as_bytes());
             }
+            mine.close(1000).await;
+            let mut result = json!({"ok": true, "handshakeHash": hex(&hash)});
+            if hybrid {
+                result["hybrid"] = json!(true);
+            }
+            if records != 0 {
+                result["records"] = json!(records);
+            }
+            result
         });
         Self {
-            _child: child,
-            noise_pub,
+            asked,
+            task,
+            noise_pub: *id.noise_pub(),
             conn,
-            stderr: rx,
         }
     }
 
-    /// The initiator's result JSON.
-    pub async fn result(self) -> serde_json::Value {
-        let Self { _child, stderr, .. } = self;
-        tokio::task::spawn_blocking(move || {
-            loop {
-                let line = stderr.recv_timeout(WAIT).expect("initiator result line");
-                if let Some(json) = line.strip_prefix("initiator-result ") {
-                    return serde_json::from_str(json).unwrap();
-                }
-            }
-        })
-        .await
-        .unwrap()
+    pub async fn result(mut self) -> Json {
+        tokio::time::timeout(WAIT, &mut self.task)
+            .await
+            .expect("initiator result")
+            .unwrap()
+    }
+
+    /// The result, which must be the reference initiator's for the same request: the same protocol-facing fields.
+    pub async fn result_as_go(self, recorded: &Json) -> Json {
+        assert_eq!(self.asked, recorded["asked"], "Go was asked something else");
+        let result = self.result().await;
+        check_result(&result, &recorded["answer"]);
+        result
+    }
+}
+
+impl Drop for TestInitiator {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Project the live peer's result onto the reference initiator's protocol-facing result fields.
+pub fn check_result(actual: &Json, expected: &Json) {
+    for key in [
+        "ok",
+        "hybrid",
+        "records",
+        "code",
+        "refused",
+        "pqRequired",
+        "badMessage2",
+    ] {
+        assert_eq!(
+            actual.get(key),
+            expected.get(key),
+            "{key}: {actual} vs Go {expected}"
+        );
+    }
+    if let Some(hash) = actual.get("handshakeHash") {
+        assert_eq!(hash.as_str().unwrap().len(), 64);
+        assert_eq!(expected["handshakeHash"], "<handshake hash>");
+    } else {
+        assert!(expected.get("handshakeHash").is_none());
     }
 }
 

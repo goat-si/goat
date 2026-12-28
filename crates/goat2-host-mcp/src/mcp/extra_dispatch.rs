@@ -64,6 +64,12 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "process.read" => Some(check_decode::<ProcessReadArgs>(args)),
         "process.list" => Some(check_decode::<ProcessListArgs>(args)),
         "process.stop" => Some(check_decode::<ProcessStopArgs>(args)),
+        "server.start" => Some(check_decode::<ServerStartArgs>(args)),
+        "server.list" => Some(check_decode::<ServerListArgs>(args)),
+        "server.open" => Some(check_decode::<ServerOpenArgs>(args)),
+        "server.logs" => Some(check_decode::<ServerLogsArgs>(args)),
+        "server.restart" | "server.stop" => Some(check_decode::<ServerWriteArgs>(args)),
+        "server.stop_all" => Some(check_decode::<ServerStopAllArgs>(args)),
         // SSH compatibility
         "ssh.thread_launch" => Some(check_decode::<SshThreadLaunchArgs>(args)),
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
@@ -190,6 +196,13 @@ pub async fn dispatch(
         | "process.read"
         | "process.list"
         | "process.stop"
+        | "server.start"
+        | "server.list"
+        | "server.open"
+        | "server.logs"
+        | "server.restart"
+        | "server.stop"
+        | "server.stop_all"
         | "ssh.thread_launch"
         | "ssh.host_list"
         | "ssh.host_status"

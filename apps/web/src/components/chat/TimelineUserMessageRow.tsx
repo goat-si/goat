@@ -11,16 +11,16 @@ import { AgentMessageRow, type SentBySender } from "./TimelineSentByLabel";
 import { crossThreadBody, crossThreadPreview } from "@goat2/client/bot-input-notice";
 import { useBotOfThread } from "../../host/botIdentity";
 import { useConnectedEnvironmentIds } from "../../state/environments";
-import { filePreviewKind } from "@goat2/shared/filePreview";
+import { filePreviewKind } from "@goat2/client/file-preview";
 import { findRevealRef } from "./markdownFindContext";
 import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat2/contracts";
 import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
-import type { StandingInstructionsBlock } from "@goat2/shared/standingInstructions";
+import type { StandingInstructionsBlock } from "@goat2/client/standing-instructions";
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "../../lib/composerContext/composerContextReferences.ts";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -55,7 +55,7 @@ import {
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat2/shared/composerContextReferences";
+} from "../../lib/composerContext/composerContextReferences.ts";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -64,7 +64,7 @@ import {
 import { chatMarkdownClipboardPayload } from "../../markdown-clipboard";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";
-import { markdownProseDirection } from "~/textDirection";
+import { markdownProseDirection } from "@goat2/client/text-direction";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { PrWatchEventRow, prWatchWakeOf } from "./PrWatchEventRow";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";

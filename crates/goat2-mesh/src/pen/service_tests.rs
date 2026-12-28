@@ -132,7 +132,7 @@ fn the_client_and_pairing_forms_verify_exactly_as_the_vectors() {
 
 #[test]
 fn each_channel_proves_its_own_go_vector_and_refuses_the_others() {
-    // vectors/service-dev.json comes from a Dev build of the Go node (scripts/gen-dev-service-vector.sh)
+    // vectors/service-dev.json was written by a Dev build of the Go node GOAT shipped until Phase 4c
     let dev: serde_json::Value =
         serde_json::from_str(include_str!("vectors/service-dev.json")).unwrap();
     let release = vectors();

@@ -104,6 +104,12 @@ describe("proxy labels", () => {
     auth: { status: "authenticated", email: "same@example.com" },
   });
   const sources = [{ ...source, accounts: [] }];
+  it("names an account without a typed name after its sign-in in the report", () => {
+    const automatic = provider({ accountName: "a•••@example.com", usageLimits: limits });
+    const report = collectProviderUsageLimits(automatic.instanceId, [automatic], [], now);
+    expect(report?.accounts[0]).toMatchObject({ label: "a•••@example.com [codex]" });
+    expect(report?.accounts[0]).not.toHaveProperty("displayName");
+  });
   it("labels hub rows by account id without .json", () => {
     const hub = [
       {

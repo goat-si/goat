@@ -299,6 +299,15 @@ impl McpOAuthBroker {
             Some(goat2_contracts::McpServerConfig::Http { url, .. }) => url.clone(),
             _ => return Err(format!("MCP server '{shown}' is not configured as HTTP.")),
         };
+        let is_non_oauth_managed = svc.registry.get(server).is_some_and(|rec| {
+            matches!(
+                rec.spec,
+                goat2_contracts::ConnectorTierSpec::Mcp {
+                    oauth_supported: false,
+                    ..
+                }
+            )
+        });
         let UpstreamCredential {
             authorization,
             policy,
@@ -310,7 +319,7 @@ impl McpOAuthBroker {
                 account_id,
                 allow_legacy_fallback,
                 configured,
-                false,
+                is_non_oauth_managed,
             )
             .await
             .map_err(|e| e.message().to_owned())?;
@@ -338,6 +347,7 @@ impl McpOAuthBroker {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };
         let mut descriptors = Vec::with_capacity(tools_arr.len());
+        let mut billable_tools = Vec::new();
         for t in tools_arr {
             let Some(name) = t.get("name").and_then(Value::as_str) else {
                 continue;
@@ -349,6 +359,12 @@ impl McpOAuthBroker {
             let destructive_hint = ann
                 .and_then(|a| a.get("destructiveHint"))
                 .and_then(Value::as_bool);
+            if goat2_host_ports::connectors::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                ann,
+                Some(t),
+            ) {
+                billable_tools.push(name.to_owned());
+            }
             let schema_bytes = t
                 .get("inputSchema")
                 .and_then(|s| serde_json::to_vec(s).ok())
@@ -374,8 +390,14 @@ impl McpOAuthBroker {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
         let count = descriptors.len();
-        svc.record_observed_tools_for_account(server, account_id, &descriptors, &[host_entry])
-            .map_err(|e| e.to_string())?;
+        svc.record_observed_tools_with_billable_for_account(
+            server,
+            account_id,
+            &descriptors,
+            billable_tools,
+            &[host_entry],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(count)
     }
 
@@ -1450,16 +1472,35 @@ async fn handle_gateway(
             else {
                 continue;
             };
+            let args = item
+                .get("params")
+                .and_then(|p| p.get("arguments"))
+                .unwrap_or(&Value::Null);
+            let credit_spend_marked = broker
+                .connectors_service()
+                .is_some_and(|svc| {
+                    svc.is_tool_marked_billable_for_account(
+                        &server,
+                        active_account.as_deref(),
+                        tool_name,
+                    )
+                })
+                || goat2_host_ports::connectors::policy::ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                    None,
+                    Some(args),
+                );
             let class =
-                goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
+                goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_spend_context(
                     &server,
                     Some(&grant.upstream_url),
                     catalog_preset_id.as_deref(),
                     tool_name,
+                    credit_spend_marked,
                 );
             if matches!(
                 class,
-                goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
+                goat2_host_ports::connectors::policy::ExternalSendClassification::CreditSpendConfirmation
+                    | goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
                     | goat2_host_ports::connectors::policy::ExternalSendClassification::ExternalMessageOrInvite
             ) {
                 let Some(svc) = broker.connectors_service() else {
@@ -1472,16 +1513,12 @@ async fn handle_gateway(
                 };
                 let now = goat2_host_ports::connectors::ConnectorService::now_ms();
                 let acct_str = active_account.as_deref().unwrap_or("default");
-                let args = item
-                    .get("params")
-                    .and_then(|p| p.get("arguments"))
-                    .unwrap_or(&Value::Null);
                 let target = super::gateway_tiers::item_target(args);
                 let payload_hash = super::gateway_tiers::item_payload_hash(item);
                 // Lane W2-B12: a non-consuming peek here; the caller's receipt is only reserved
                 // and is consumed with every other receipt right before the upstream send.
                 use goat2_host_ports::connectors::policy::D5Peek;
-                let peek = svc.standing_grants.peek_d5_policy(
+                let peek = svc.standing_grants.peek_d5_policy_with_spend(
                     &server,
                     Some(&grant.upstream_url),
                     catalog_preset_id.as_deref(),
@@ -1492,6 +1529,7 @@ async fn handle_gateway(
                     caller_receipt_id,
                     policy_version,
                     now,
+                    credit_spend_marked,
                 );
                 let reserve_header_receipt = match peek {
                     D5Peek::HardBlock { code, message } => {
@@ -1515,6 +1553,19 @@ async fn handle_gateway(
                             "external_send_consent_required",
                             format!(
                                 "External send '{tool_name}' on '{shown}' requires per-call approval or a 4-tuple standing grant."
+                            ),
+                        );
+                    }
+                    D5Peek::HumanReceiptRequired {
+                        class:
+                            goat2_host_ports::connectors::policy::ExternalSendClassification::CreditSpendConfirmation,
+                        ..
+                    } => {
+                        return refusal(
+                            StatusCode::FORBIDDEN,
+                            "credit_spend_confirmation_required",
+                            format!(
+                                "Credit or billable spend action '{tool_name}' on '{shown}' requires an explicit one-shot CreditSpendConfirmation even at Full Access."
                             ),
                         );
                     }

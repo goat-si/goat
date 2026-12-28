@@ -1,7 +1,7 @@
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { ProjectScript } from "@goat2/contracts";
-import { compileResolvedKeybindingRule } from "@goat2/shared/keybindings";
+import { compileResolvedKeybindingRule } from "@goat2/client/runtime/shared/keybindings";
 import type { Project } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import { HostClient } from "../host/client.ts";

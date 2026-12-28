@@ -128,6 +128,7 @@ import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.t
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
 import { createAppWindowLoader } from "./window/appWindowLoader.ts";
+import { installGpuCrashFallback, shouldDisableHardwareAcceleration } from "./runtime/gpuCrashFallback.ts";
 
 // SB-02 (P4-A2): the subsystems that serve windows, the tray, the built-in browser and later requests (updates,
 // snapshot, passkeys, screen relay, computer-use safety, permission guide, editors, CLI links, the login-shell probe)
@@ -191,17 +192,15 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
-const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
-prepareDesktopDataDir(DATA_DIR);
+const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir()); prepareDesktopDataDir(DATA_DIR);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
-const userDataDir = join(DATA_DIR, "desktop");
-app.setPath("userData", userDataDir);
-applyDesktopDiskCacheCap(app.commandLine);
-let crashDumps: ReturnType<typeof startCrashReports> = { dir: null, summary: "" };
+const userDataDir = join(DATA_DIR, "desktop"); app.setPath("userData", userDataDir); if (process.argv.includes("--goat2-disable-gpu")) app.disableHardwareAcceleration(); installGpuCrashFallback(app, join(DATA_DIR, "gpu-crash-fallback.json"), [...process.argv.slice(1), "--goat2-disable-gpu"]);
+if (shouldDisableHardwareAcceleration(join(DATA_DIR, "gpu-crash-fallback.json"))) app.disableHardwareAcceleration();
+applyDesktopDiskCacheCap(app.commandLine); let crashDumps: ReturnType<typeof startCrashReports> = { dir: null, summary: "" };
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
 const compileCache = startMainCompileCache({ platform: PLATFORM, homeDir: desktopHome(process.env, homedir()), bundleId: CHANNEL.bundleId,
   userDataDir, version: app.getVersion(), commit: build.commit, env: process.env,

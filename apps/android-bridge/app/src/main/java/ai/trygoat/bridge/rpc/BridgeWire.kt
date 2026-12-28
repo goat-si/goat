@@ -22,6 +22,7 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     PAUSED("paused"),
     REVOKED("revoked"),
     BUSY("busy", true),
+    DEADLINE_EXCEEDED("deadline_exceeded", true),
     ACCESSIBILITY_UNAVAILABLE("accessibility_unavailable", true),
     NOTIFICATION_ACCESS_UNAVAILABLE("notification_access_unavailable", true),
     NOTIFICATION_LISTENER_UNBOUND("notification_listener_unbound", true),
@@ -47,14 +48,30 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     INTERNAL("internal"),
 }
 
-/** [message] goes to the host, so it never contains text from the screen, a notification or a request. */
+/**
+ * [message] goes to the host, so it never contains text from the screen, a notification or a request. [disconnectReason] says why a
+ * service is away, in the words that health uses.
+ */
 class BridgeException(
     val code: ErrorCode,
     override val message: String,
     val retryable: Boolean = code.retryable,
+    val disconnectReason: String? = null,
 ) : Exception(message)
 
-class BridgeRequest(val id: String, val op: String, val operationId: String?, val params: JSONObject)
+/**
+ * [pauseEpoch] is the pause epoch of this phone that the host knew when it was asked for this. A request can wait on its way or in the
+ * queue here while the person pauses and resumes, and then it no longer counts.
+ */
+class BridgeRequest(
+    val id: String,
+    val op: String,
+    val operationId: String?,
+    val params: JSONObject,
+    val pauseEpoch: Long? = null,
+) {
+    fun heldTo(epoch: Long) = if (pauseEpoch != null) this else BridgeRequest(id, op, operationId, params, epoch)
+}
 
 object BridgeWire {
     private const val MAX_DEPTH = 200
@@ -96,7 +113,13 @@ object BridgeWire {
             is JSONObject -> value
             else -> throw InvalidRequest(id, "params is not an object.")
         }
-        return BridgeRequest(id, op, operationId, params)
+        val pauseEpoch = when (val value = json.opt("pauseEpoch")) {
+            null, JSONObject.NULL -> null
+            is Int -> value.toLong()
+            is Long -> value
+            else -> throw InvalidRequest(id, "pauseEpoch is not a number.")
+        }
+        return BridgeRequest(id, op, operationId, params, pauseEpoch)
     }
 
     fun success(id: String, result: JSONObject): String =
@@ -107,7 +130,11 @@ object BridgeWire {
         .put("ok", false)
         .put(
             "error",
-            JSONObject().put("code", error.code.wire).put("message", error.message).put("retryable", error.retryable),
+            JSONObject()
+                .put("code", error.code.wire)
+                .put("message", error.message)
+                .put("retryable", error.retryable)
+                .putOpt("disconnectReason", error.disconnectReason),
         )
         .toString()
 

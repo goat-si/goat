@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use goat2_contracts::{
-    ContentStreamKind, EngineItemLocator, InputId, ItemId, ProviderFailureClass,
+    ContentStreamKind, EngineItemLocator, InputId, ItemId, ProviderFailureClass, ProviderGoal,
     ProviderInstanceId, RequestKind, ThreadId, ThreadTokenUsageSnapshot, TurnItem, TurnItemBody,
     TurnItemStatus,
 };
@@ -532,6 +532,10 @@ impl Sink for EventSink {
             progress: progress.map(str::to_owned),
             detail: None,
         });
+    }
+
+    fn goal_updated(&self, goal: Option<ProviderGoal>) {
+        self.emit(EngineEvent::GoalUpdated { goal });
     }
 
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome) {

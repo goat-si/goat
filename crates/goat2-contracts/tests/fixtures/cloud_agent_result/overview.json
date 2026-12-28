@@ -89,11 +89,6 @@
           }
         }
       ]
-    },
-    {
-      "providerId": "cursorCloud",
-      "available": false,
-      "accounts": []
     }
   ]
 }

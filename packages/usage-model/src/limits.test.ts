@@ -206,49 +206,6 @@ describe("buildQuotaView", () => {
     expect(view("antigravity", claude).quiet).toMatchObject([{ instanceId: "antigravity", reason: "no_reading" }]);
   });
 
-  it("hides Cursor totalPercentUsed when both autoPercentUsed and apiPercentUsed exist and sorts canonically", () => {
-    const withBoth = makeProvider("cursor-1", "cursor", {
-      usage: {
-        providerInstanceId: "cursor-1",
-        checkedAt: CHECKED_AT,
-        windows: [
-          { id: "apiPercentUsed", kind: "monthly", label: "Other Models", usedPercent: 15 },
-          { id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 55 },
-          { id: "autoPercentUsed", kind: "monthly", label: "Cursor Models", usedPercent: 40 },
-        ],
-      },
-    });
-    const withOnlyTotalAndAuto = makeProvider("cursor-2", "cursor", {
-      usage: {
-        providerInstanceId: "cursor-2",
-        checkedAt: CHECKED_AT,
-        windows: [
-          { id: "autoPercentUsed", kind: "monthly", label: "Cursor Models", usedPercent: 40 },
-          { id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 55 },
-        ],
-      },
-    });
-
-    const withDuplicateTotal = makeProvider("cursor-3", "cursor", {
-      usage: {
-        providerInstanceId: "cursor-3",
-        checkedAt: CHECKED_AT,
-        windows: [
-          { id: "autoPercentUsed", kind: "monthly", label: "Cursor Models", usedPercent: 40, resetsAt: "2026-12-20T00:00:00.000Z" },
-          { id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 40, resetsAt: "2026-12-20T00:00:00.000Z" },
-        ],
-      },
-    });
-
-    const view = buildQuotaView([withBoth, withOnlyTotalAndAuto, withDuplicateTotal], NOW);
-    const first = view.sections.find((s) => s.instanceId === "cursor-1");
-    const second = view.sections.find((s) => s.instanceId === "cursor-2");
-    const third = view.sections.find((s) => s.instanceId === "cursor-3");
-    expect(first?.windows.map((w) => w.id)).toEqual(["autoPercentUsed", "apiPercentUsed"]);
-    expect(second?.windows.map((w) => w.id)).toEqual(["totalPercentUsed", "autoPercentUsed"]);
-    expect(third?.windows.map((w) => w.id)).toEqual(["autoPercentUsed"]);
-  });
-
   it("omits Pi, Muse, OmO, and unknown drivers with no windows while conditionally including acpRegistry", () => {
     const entries: ServerProviderEntry[] = [
       makeProvider("pi", "pi"),

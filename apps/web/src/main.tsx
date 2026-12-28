@@ -24,6 +24,7 @@ import { HostProvider, createHostFromLocation, loadHostFromLocation, useClient, 
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { preloadStartLanguage } from "./i18n/startLanguage.ts";
 import { isElectronRenderer } from "./electronEnv.ts";
+import { trackKeyboardLayout } from "./keyboardLayout.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import {
   syncDocumentElectronPlatformClasses,
@@ -52,10 +53,12 @@ function rootElement(): HTMLElement {
 
 const removeUpdateDraftGuard = installUpdateDraftGuard();
 const removeExternalAnchorLinks = installDesktopExternalAnchorLinks();
+const stopTrackingKeyboardLayout = trackKeyboardLayout();
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     removeUpdateDraftGuard();
     removeExternalAnchorLinks();
+    stopTrackingKeyboardLayout();
   });
 }
 

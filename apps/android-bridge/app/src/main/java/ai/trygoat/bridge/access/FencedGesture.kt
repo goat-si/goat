@@ -10,7 +10,26 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** One touch at a time, taken back when the person or the host pauses while it is under way. */
 class FencedGesture(private val dispatch: (GestureDescription, GestureResultCallback?) -> Boolean) {
     /** False when Android refused the touch, or when it did not run to its end. */
-    suspend fun run(path: Path, durationMs: Long, fence: TouchFence): Boolean {
+    suspend fun run(path: Path, durationMs: Long, fence: TouchFence): Boolean =
+        run(GestureDescription.StrokeDescription(path, 0, durationMs), fence)
+
+    /**
+     * Holds the finger on [start] for [holdMs], so that the app picks the element up, then moves it along [path] without lifting
+     * it. [path] begins at [start]. Android waits for the second part with the finger down, so whatever ends the drag before
+     * its end takes the finger away, a dropped connection too.
+     */
+    suspend fun runHeld(start: Path, holdMs: Long, path: Path, durationMs: Long, fence: TouchFence): Boolean {
+        var finished = false
+        try {
+            val hold = GestureDescription.StrokeDescription(start, 0, holdMs, true)
+            finished = run(hold, fence) && run(hold.continueStroke(path, 0, durationMs, false), fence)
+            return finished
+        } finally {
+            if (!finished) cancelInjected()
+        }
+    }
+
+    private suspend fun run(stroke: GestureDescription.StrokeDescription, fence: TouchFence): Boolean {
         val done = CompletableDeferred<Boolean>()
         val callback = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription) {
@@ -27,12 +46,12 @@ class FencedGesture(private val dispatch: (GestureDescription, GestureResultCall
             Unit
         }
         return fence.onLost(stop).use {
-            if (fence.isLost || !dispatch(gestureOf(GestureDescription.StrokeDescription(path, 0, durationMs)), callback)) {
+            if (fence.isLost || !dispatch(gestureOf(stroke), callback)) {
                 return@use false
             }
             // A pause just before the dispatch found nothing to take back.
             if (fence.isLost) stop()
-            withTimeoutOrNull(durationMs + TIMEOUT_MS) { done.await() } ?: false
+            withTimeoutOrNull(stroke.duration + TIMEOUT_MS) { done.await() } ?: false
         }
     }
 

@@ -114,6 +114,17 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     async fn verify_connector(&self, _server: &str) -> Result<(), String> {
         Err("Connectors cannot be checked on this host.".to_owned())
     }
+    /// Verifies and hydrates the exact `(server, account_id)` tool surface from upstream
+    /// `tools/list` (handling Streamable HTTP `initialize`/sessions, SSE event-streams, and
+    /// pagination), recording both tool descriptors and billable markers atomically.
+    async fn verify_peer_tool_surface(
+        &self,
+        _server: &str,
+        _account_id: Option<&str>,
+        _allow_legacy_fallback: bool,
+    ) -> Result<(), String> {
+        Err("Peer tool surface verification is not supported by this OAuth broker.".to_owned())
+    }
     /// Resolves a live upstream draft via the executing peer's OAuth broker + NetGuard. `mailbox` is the shared Outlook
     /// mailbox the draft is in.
     async fn resolve_peer_draft(

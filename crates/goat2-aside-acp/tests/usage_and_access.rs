@@ -1,0 +1,368 @@
+//! Usage, account selection, diagnostics and the Remote Control allowlist of `aside-acp`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use goat2_aside_acp::config::AsideAcpConfig;
+use goat2_aside_acp::remote::RemoteControlClient;
+#[cfg(unix)]
+use goat2_aside_acp::server::run_server;
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
+#[cfg(unix)]
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+
+fn config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
+    AsideAcpConfig {
+        aside_bin,
+        api_token: None,
+        api_url: "https://api.aside.com".to_owned(),
+        account: None,
+        profile: None,
+        host: None,
+        caller_agent: "other".to_owned(),
+        state_dir: dir.join("state"),
+        models_config_path: dir.join("missing-models.toml"),
+    }
+}
+
+async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), task)
+}
+
+/// The `_meta` of the model option a new session answers with.
+#[cfg(unix)]
+async fn new_session_model_meta(config: AsideAcpConfig) -> Value {
+    let answer = new_session_answer(config);
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(15), answer)
+        .await
+        .expect("session/new answers");
+    model_meta(&answer)
+}
+
+#[cfg(unix)]
+fn model_meta(answer: &Value) -> Value {
+    answer["result"]["configOptions"]
+        .as_array()
+        .and_then(|options| options.iter().find(|o| o["id"] == "model"))
+        .expect("model option")["_meta"]
+        .clone()
+}
+
+#[cfg(unix)]
+async fn new_session_answer(config: AsideAcpConfig) -> Value {
+    let (mut to_server, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, from_server) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(run_server(config, BufReader::new(server_in), server_out));
+    let request =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": ""}});
+    to_server
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .expect("write");
+    let mut lines = BufReader::new(from_server).lines();
+    let line = lines.next_line().await.expect("read").expect("a line");
+    server.abort();
+    serde_json::from_str(&line).expect("json")
+}
+
+#[cfg(unix)]
+fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-aside");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// Waits (bounded) until the fake child wrote `path`.
+#[cfg(unix)]
+async fn wait_for_file(path: PathBuf) {
+    let appeared = tokio::task::spawn_blocking(move || {
+        (0..1000).any(|_| {
+            if !path.exists() {
+                // discipline-allow: test-fixed-sleep bounded readiness poll for the fake child's start marker
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            path.exists()
+        })
+    })
+    .await
+    .expect("poll");
+    assert!(appeared, "the fake child never started");
+}
+
+/// The billing reply can take 15 s. The clock is moved by hand once the child runs, so the test
+/// neither waits that long nor depends on how loaded the machine is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_usage_reply_that_takes_seventeen_seconds_is_still_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (started, release) = (dir.path().join("started"), dir.path().join("release"));
+    let cli = fake_cli(
+        dir.path(),
+        &format!(
+            r#": > "{}"
+while [ ! -e "{}" ]; do sleep 0.02; done
+echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}}'"#,
+            started.display(),
+            release.display()
+        ),
+    );
+    let session = tokio::spawn(new_session_answer(config(dir.path(), cli)));
+    wait_for_file(started).await;
+
+    // A running blocking task keeps the paused clock from advancing by itself.
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(17)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    std::fs::write(&release, "").expect("release");
+    tokio::time::resume();
+    drop(hold);
+    holder.await.expect("holder");
+
+    let meta = model_meta(&session.await.expect("session"));
+    assert_eq!(meta["catalogVerified"], json!(true), "{meta}");
+    assert_eq!(meta["usage"]["remainingPercent"], 64);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_usage_carries_used_percent_add_on_credits_and_the_trial() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cli = fake_cli(
+        dir.path(),
+        r#"echo '{"plan":{"slug":"pro","name":"Pro","is_trial":true},"weekly":{"usedPercent":37.5,"resetsAt":"2027-01-01T00:00:00Z"},"addOnCredits":12.5}'"#,
+    );
+    let meta = new_session_model_meta(config(dir.path(), cli)).await;
+    let usage = &meta["usage"];
+    assert_eq!(usage["usedPercent"], 37, "{meta}");
+    assert_eq!(usage["remainingPercent"], 63, "{meta}");
+    assert_eq!(usage["addOnCredits"], 12.5, "{meta}");
+    assert_eq!(usage["isTrial"], true, "{meta}");
+    let source = &meta["providerSources"][0];
+    assert_eq!(source["label"], "Aside Pro Trial", "{meta}");
+    assert_eq!(source["status"], "63% · 12.5 add-on credits", "{meta}");
+}
+
+#[tokio::test]
+async fn the_subscription_reply_carries_the_same_facts() {
+    let app = Router::new().route(
+        "/billing/v2/subscription",
+        get(|| async {
+            Json(json!({
+                "subscription": {"plan": {"slug": "pro", "name": "Pro"}, "is_trial": true},
+                "credit": {"used_percent": 20, "refresh_at": "2027-01-01T00:00:00Z"},
+                "add_on_credits": "3"
+            }))
+        }),
+    );
+    let (api_url, server) = serve(app).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let client = RemoteControlClient::from_config(&AsideAcpConfig {
+        api_token: Some("test-rc-token".to_owned()),
+        api_url,
+        ..config(dir.path(), "nonexistent-aside-cli".into())
+    })
+    .expect("client");
+    let usage = serde_json::to_value(client.fetch_usage().await.expect("usage")).expect("json");
+    assert_eq!(usage["usedPercent"], 20, "{usage}");
+    assert_eq!(usage["remainingPercent"], 80, "{usage}");
+    assert_eq!(usage["addOnCredits"], 3, "{usage}");
+    assert_eq!(usage["isTrial"], true, "{usage}");
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
+    for (script, kind) in [
+        (
+            "echo \"Error: Aside isn't running. Open Aside and sign in first.\" >&2; exit 1",
+            "browser_closed",
+        ),
+        (
+            "echo 'Error: You are not signed in. Run aside login.' >&2; exit 1",
+            "signed_out",
+        ),
+        ("echo '{\"error\":\"Not signed in\"}'", "signed_out"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cli = fake_cli(dir.path(), script);
+        let meta = new_session_model_meta(config(dir.path(), cli)).await;
+        assert_eq!(meta["catalogVerified"], json!(false), "{script}: {meta}");
+        assert_eq!(meta["diagnostic"]["kind"], kind, "{script}: {meta}");
+    }
+}
+
+/// The CLI refuses an account selector beside a token, which names its own account.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_account_selector_is_left_out_only_while_a_token_is_active() {
+    for (token, selected) in [
+        (None, true),
+        (Some("  "), true),
+        (Some("test-rc-token"), false),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("argv.log");
+        let cli = fake_cli(
+            dir.path(),
+            &format!(
+                r#"echo "$*" >> "{}"
+case "$1" in
+  usage) echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}}' ;;
+  *) echo '{{"outcome":"ok"}}' ;;
+esac"#,
+                log.display()
+            ),
+        );
+        let cfg = AsideAcpConfig {
+            api_token: token.map(str::to_owned),
+            // Nothing listens there: Remote Control fails at once and the CLI answers.
+            api_url: "http://127.0.0.1:9".to_owned(),
+            account: Some("u0".to_owned()),
+            ..config(dir.path(), cli)
+        };
+        goat2_aside_acp::cli::stop_session(&cfg, "ses_1")
+            .await
+            .expect("stop");
+        goat2_aside_acp::cli::delete_session(&cfg, "ses_1")
+            .await
+            .expect("delete");
+        let _ = new_session_model_meta(cfg).await;
+        let calls = std::fs::read_to_string(&log).expect("argv log");
+        assert_eq!(calls.lines().count(), 3, "{calls}");
+        for call in calls.lines() {
+            assert_eq!(call.contains("--account u0"), selected, "{token:?}: {call}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn remote_control_sends_only_allowlisted_procedures() {
+    type Calls = Arc<Mutex<Vec<String>>>;
+    let calls = Calls::default();
+    let app = Router::new()
+        .route(
+            "/remote/hosts/{host_id}/trpc/{procedure}",
+            post(
+                |State(calls): State<Calls>,
+                 AxumPath((_, procedure)): AxumPath<(String, String)>| async move {
+                    calls.lock().await.push(procedure);
+                    Json(json!({"result": []}))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&calls));
+    let (api_url, server) = serve(app).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let client = RemoteControlClient::from_config(&AsideAcpConfig {
+        api_token: Some("test-rc-token".to_owned()),
+        api_url,
+        ..config(dir.path(), "nonexistent-aside-cli".into())
+    })
+    .expect("client");
+    for procedure in ["settings.listFolderGrants", "settings.revokeFolderGrant"] {
+        client
+            .trpc_call("host-1", procedure, json!({}))
+            .await
+            .unwrap_or_else(|e| panic!("{procedure}: {e}"));
+    }
+    for procedure in [
+        "settings.addFolderGrant",
+        "settings.listFolderGrants/../x",
+        "",
+    ] {
+        let refused = client.trpc_call("host-1", procedure, json!({})).await;
+        assert!(refused.is_err(), "{procedure:?} must not be sent");
+    }
+    assert_eq!(
+        *calls.lock().await,
+        ["settings.listFolderGrants", "settings.revokeFolderGrant"]
+    );
+    server.abort();
+}
+
+/// The CLI can repeat the token in an error, in a form no pattern knows.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_the_cli_repeats_never_reaches_the_session() {
+    let token = "opaque value 99887766";
+    for script in [
+        format!("echo 'Not signed in: {token}' >&2; exit 1"),
+        format!(r#"echo '{{"error":"Not signed in: {token}"}}'"#),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = AsideAcpConfig {
+            api_token: Some(token.to_owned()),
+            api_url: "http://127.0.0.1:9".to_owned(),
+            ..config(dir.path(), fake_cli(dir.path(), &script))
+        };
+        let meta = new_session_model_meta(cfg).await;
+        assert_eq!(meta["diagnostic"]["kind"], "signed_out", "{meta}");
+        assert!(!meta.to_string().contains("99887766"), "{meta}");
+    }
+}
+
+/// Remote Control that never answers leaves the CLI its whole wait inside the host's check.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let asked = dir.path().join("asked");
+    let marker = asked.clone();
+    let app = Router::new().route(
+        "/remote/hosts",
+        get(move || async move {
+            std::fs::write(&marker, "").expect("marker");
+            std::future::pending::<()>().await;
+        }),
+    );
+    let (api_url, server) = serve(app).await;
+    let started = dir.path().join("started");
+    let cli = fake_cli(
+        dir.path(),
+        &format!(
+            r#": > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
+            started.display()
+        ),
+    );
+    let session = tokio::spawn(new_session_answer(AsideAcpConfig {
+        api_token: Some("test-rc-token".to_owned()),
+        api_url,
+        ..config(dir.path(), cli)
+    }));
+    wait_for_file(asked).await;
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(17_100)).await;
+    // The clock stands still here, so only a wait that is over lets the CLI start.
+    wait_for_file(started).await;
+    tokio::time::resume();
+    drop(hold);
+    holder.await.expect("holder");
+    let meta = model_meta(&session.await.expect("session"));
+    assert_eq!(meta["transport"], "cli_fallback", "{meta}");
+    server.abort();
+}

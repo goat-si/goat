@@ -1,6 +1,11 @@
 // The Theme Studio's draft: a complete theme that only this window shows until the person keeps it. Pure, apart from
 // saveStudioTheme, which writes it to the host or, for an older one, partly to this device.
-import type { ThemeAppearance } from "@goat2/client/theme-palettes";
+import {
+  type ThemeAppearance,
+  BUILT_IN_THEMES,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "@goat2/client/theme-palettes";
 import {
   addImportedCustomTheme,
   addImportedCustomThemeThroughHost,
@@ -19,7 +24,6 @@ import {
   type ImportedThemePalette,
 } from "../../appearanceThemeImport.ts";
 import { toHexColor } from "../../appearancePaletteTokens.ts";
-import { BUILT_IN_THEMES, GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../lib/themePaletteColors.ts";
 import { findThemeCssProblem, type ThemeCssProblem } from "../../lib/themeCssSanitizer.ts";
 import { hasDeviceImage, setDeviceThemeExtras } from "../themeDeviceExtras.ts";
 import { deleteDeviceBackground, readDeviceBackground, storeDeviceBackground } from "../themeBackground.ts";

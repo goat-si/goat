@@ -1813,12 +1813,13 @@ async fn a_working_session_without_its_line_gets_the_20s_progress_line_only() {
 async fn a_silent_session_gets_the_55s_fixed_line() {
     let t = setup().await;
     let (_, id) = bot(&t);
+    let sent_at = std::time::Instant::now();
     say(&t, &id, "quiet-1", "think about it").await;
     eventually("running", || running(&t, &id)).await;
-    // Composing (nothing done yet): no 20 s line.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(notified(&t, &id).is_empty());
+    // Composing (nothing done yet): no 20 s line. The first line is the fixed one, and not before its time. Its time counts from the
+    // message, so a check after a fixed wait can find it on a loaded machine.
     eventually("fixed line", || !notified(&t, &id).is_empty()).await;
+    assert!(sent_at.elapsed() >= Duration::from_millis(900));
     let sent = notified(&t, &id);
     assert_eq!(sent[0].text, SESSION_WORKING);
     assert!(sent[0].run_id.is_some());

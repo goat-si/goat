@@ -25,10 +25,6 @@ export type ManualRouteResult =
   | { readonly ok: true; readonly route: string; readonly kind: DirectCandidateClass }
   | { readonly ok: false; readonly reason: ManualRouteRefusal };
 
-/** Routes a person may add on the phone for one machine. */
-export const MAX_MANUAL_DIRECT_ROUTES = 4;
-/** Candidates one dial passes on: manual routes, then the pairing QR's (at most 4 each). */
-export const MAX_DIRECT_ROUTES = 8;
 
 type Ip = { readonly bytes: Uint8Array; readonly v6: boolean };
 
@@ -188,14 +184,4 @@ export function parseManualDirectRoute(input: string, defaultPort: number): Manu
   const name = validMagicDnsName(host);
   if (name === null) return { ok: false, reason: "name" };
   return { ok: true, route: `${name}:${port}`, kind: "magicdns" };
-}
-
-/** The candidates one dial passes on: the phone's own routes first, then the paired ones, without repeats, capped. */
-export function mergeDirectRoutes(manual: ReadonlyArray<string>, paired: ReadonlyArray<string>): string[] {
-  const out: string[] = [];
-  for (const route of [...manual.slice(0, MAX_MANUAL_DIRECT_ROUTES), ...paired]) {
-    if (out.length >= MAX_DIRECT_ROUTES) break;
-    if (!out.includes(route)) out.push(route);
-  }
-  return out;
 }

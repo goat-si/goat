@@ -39,13 +39,6 @@ function deriveTimelineTurnFolds(input: TimelineFoldInput) {
   });
 }
 
-export function timelineEntryTurnFoldRunId(
-  input: TimelineFoldInput,
-  entryId: string,
-): RunId | null {
-  return timelineTurnFoldRunIdsByEntryId(input).get(entryId) ?? null;
-}
-
 export function timelineTurnFoldRunIdsByEntryId(
   input: TimelineFoldInput,
 ): ReadonlyMap<string, RunId> {

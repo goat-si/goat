@@ -6,11 +6,8 @@
 import type { ClockStore } from "@goat2/client/clock";
 
 export {
-  beginServerClockSample,
   deadlineAfter,
   deadlineStore,
-  endServerClockSample,
-  recordServerClockSample,
   toServerClock,
   type ClockStore,
   type DeadlineStore,

@@ -25,7 +25,7 @@ const PWSH_ERROR: &str = "OS=$(uname : The term 'OS=$(uname' is not recognized a
 const SHIM: &str = r"C:\Users\jun\AppData\Local\goat2-host\bin\goat2-host.cmd";
 const BASE_URL: &str = "https://releases.example.com/goat2";
 
-type Responder = Box<dyn Fn(&str) -> SshExecOutput + Send>;
+type Responder = Box<dyn Fn(&str) -> Result<SshExecOutput, SshTransportError> + Send>;
 
 /// A scripted remote: answers exec calls in order and records uploads.
 #[derive(Default)]
@@ -48,7 +48,18 @@ impl Remote {
         self.answer(0, stdout, "");
     }
     fn with(&self, f: impl Fn(&str) -> SshExecOutput + Send + 'static) {
-        self.queue.lock().unwrap().push_back(Box::new(f));
+        self.queue
+            .lock()
+            .unwrap()
+            .push_back(Box::new(move |cmd| Ok(f(cmd))));
+    }
+    /// The ssh of this step is stopped at its time limit, as ProcessSshTransport reports it.
+    fn time_out(&self, limit: &'static str) {
+        self.queue.lock().unwrap().push_back(Box::new(move |_| {
+            Err(SshTransportError::TimedOut(format!(
+                "ssh command on 'winbox' timed out after {limit}"
+            )))
+        }));
     }
     /// Answers the staging-folder step with the folder name the command creates.
     fn stage(&self) {
@@ -77,7 +88,7 @@ impl SshTransport for Remote {
         self.calls.lock().unwrap().push(cmd.to_owned());
         let next = self.queue.lock().unwrap().pop_front();
         let responder = next.unwrap_or_else(|| panic!("unexpected exec call: {cmd}"));
-        Ok(responder(cmd))
+        responder(cmd)
     }
     async fn upload_file(
         &self,
@@ -965,4 +976,277 @@ fn windows_cleanup_rejects_unsafe_staging_dir_names() {
         .cleanup_command(".goat2-prepare-0123456789abcdef")
         .expect("valid Windows staging dir name must be accepted");
     assert!(script(&ok).contains("Remove-Item -LiteralPath"));
+}
+
+/// Runs a generated command in the Windows PowerShell of this machine with a closed environment: %LOCALAPPDATA% is
+/// <dir>\local and PATH is path plus System32. pathext None leaves PATHEXT unset.
+#[cfg(windows)]
+fn run_in_windows_powershell(
+    script: &str,
+    dir: &Path,
+    path: &[std::path::PathBuf],
+    pathext: Option<&str>,
+) -> std::process::Output {
+    let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+    let system32 = Path::new(&system_root).join("System32");
+    let command = super::powershell_command(script).unwrap();
+    let mut run =
+        std::process::Command::new(system32.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    run.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        command.strip_prefix(PS_PREFIX).unwrap(),
+    ])
+    .env_clear()
+    .env("SystemRoot", &system_root)
+    .env(
+        "SystemDrive",
+        std::env::var_os("SystemDrive").expect("SystemDrive"),
+    )
+    .env("ComSpec", system32.join("cmd.exe"))
+    .env("OS", "Windows_NT")
+    .env("PROCESSOR_ARCHITECTURE", "AMD64")
+    .env(
+        "PATH",
+        std::env::join_paths(path.iter().chain([&system32])).unwrap(),
+    )
+    .env("TEMP", dir)
+    .env("TMP", dir)
+    .env("USERPROFILE", dir)
+    .env("LOCALAPPDATA", dir.join("local"));
+    if let Some(pathext) = pathext {
+        run.env("PATHEXT", pathext);
+    }
+    run.output().unwrap()
+}
+
+/// The script of a generated command without the prologue that [super::powershell_command] adds.
+#[cfg(windows)]
+fn body(cmd: &str) -> String {
+    script(cmd)
+        .strip_prefix(super::PROLOGUE)
+        .expect("every script starts with the prologue")
+        .to_owned()
+}
+
+/// goat2-releases#3: the probe kept the language mode in $m, and the launcher lookup in the middle of the same script
+/// put its regex match into $m. Every host with the goat2-host.cmd launcher then read as Constrained Language Mode.
+/// Runs the real probe in this machine's PowerShell: Full Language with no launcher, a good one and a foreign one, and
+/// a session that really is constrained.
+#[cfg(windows)]
+#[test]
+fn the_probe_reports_the_real_language_mode_whatever_launcher_is_installed() {
+    let probe = body(&super::build_probe_command(1).unwrap());
+    let shim = "@rem GOAT2-HOST INSTALLER SHIM v1\r\n@echo off\r\n\"%~dp0..\\versions\\1.0.0\\goat2-host.exe\" %*\r\n";
+    for launcher in [None, Some(shim), Some("@echo another tool\r\n")] {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(r"local\goat2-host\bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        if let Some(text) = launcher {
+            std::fs::write(bin.join("goat2-host.cmd"), text).unwrap();
+        }
+        let ask = |script: &str| {
+            let run =
+                run_in_windows_powershell(script, dir.path(), &[], Some(".COM;.EXE;.BAT;.CMD"));
+            assert!(run.status.success(), "{launcher:?}: {run:?}");
+            String::from_utf8(run.stdout).unwrap()
+        };
+        let full = ask(&probe);
+        let info = super::parse_probe_output(&full, None)
+            .unwrap_or_else(|e| panic!("{launcher:?}: {e}\n{full}"));
+        assert_eq!((info.os.as_str(), info.arch.as_str()), ("windows", "x64"));
+
+        let constrained = ask(&format!(
+            "$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage'\n{probe}"
+        ));
+        assert_eq!(
+            super::parse_probe_output(&constrained, None).unwrap_err(),
+            super::CONSTRAINED,
+            "{launcher:?}: {constrained}"
+        );
+    }
+}
+
+/// Only a reported ConstrainedLanguage is named as Constrained Language Mode. A probe that lost the value says so.
+#[test]
+fn a_probe_without_a_language_mode_is_not_called_constrained() {
+    let answer = windows_probe("AMD64", SHIM, "0.4.0", "yes");
+    let with = |mode: &str| {
+        super::parse_probe_output(&answer.replace("LANGUAGE=FullLanguage", mode), None).unwrap_err()
+    };
+    assert_eq!(with("LANGUAGE=ConstrainedLanguage"), super::CONSTRAINED);
+    for lost in [
+        "LANGUAGE=",
+        "",
+        r#"LANGUAGE="%~dp0..\versions\0.4.0\goat2-host.exe" %*"#,
+    ] {
+        let why = with(lost);
+        assert!(!why.contains("Constrained"), "{lost:?}: {why}");
+        assert!(why.contains("language mode"), "{lost:?}: {why}");
+    }
+    assert!(with("LANGUAGE=RestrictedLanguage").contains("RestrictedLanguage"));
+}
+
+/// A command that embeds a launcher lookup must not keep a value of its own in a variable the lookup sets
+/// (goat2-releases#3): what the script assigned before the lookup is still there after it.
+#[test]
+fn launcher_lookups_never_overwrite_a_variable_of_the_script_around_them() {
+    let assigned = |text: &str| -> std::collections::BTreeSet<String> {
+        regex::Regex::new(r"\$([A-Za-z]+)=")
+            .unwrap()
+            .captures_iter(text)
+            .map(|c| c[1].to_ascii_lowercase())
+            .collect()
+    };
+    let windows = super::Platform::Windows;
+    let run_id = "ab".repeat(16);
+    for (name, cmd) in [
+        ("probe", super::build_probe_command(3773)),
+        ("health", super::health_command(3773)),
+        ("service", windows.service_command("status", "~/.goat2")),
+        (
+            "activation",
+            windows.activation_command("~/.goat2", &run_id),
+        ),
+        ("join", windows.pen_join_command("code", "~/.goat2")),
+        ("identity", super::pen_identity_command("~/.goat2")),
+    ] {
+        let text = script(&cmd.unwrap());
+        let (before, lookup) = [super::FIND_HOST, super::FIND_PEN]
+            .into_iter()
+            .find_map(|lookup| text.split_once(lookup).map(|(before, _)| (before, lookup)))
+            .unwrap_or_else(|| panic!("{name} embeds no lookup: {text}"));
+        let (before, lookup) = (assigned(before), assigned(lookup));
+        let shared: Vec<_> = before.intersection(&lookup).collect();
+        assert!(
+            shared.is_empty(),
+            "{name}: the lookup overwrites {shared:?}"
+        );
+    }
+}
+
+/// goat2-releases#3: npm writes opencode (for sh) and opencode.cmd side by side. Windows cannot start the first, but
+/// Get-Command lists it as an application: before the .cmd when an earlier PATH folder holds only an sh script of that
+/// name, and alone when the session has no PATHEXT. The diagnosis names and runs the .cmd in each case.
+#[cfg(windows)]
+#[test]
+fn the_provider_diagnosis_picks_the_npm_cmd_launcher_over_the_sh_script_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let npm = dir.path().join("npm-global");
+    let sh_only = dir.path().join("sh-only");
+    for folder in [&npm, &sh_only] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("opencode"), "#!/bin/sh\nexec node \"$0\"\n").unwrap();
+    }
+    std::fs::write(npm.join("opencode.cmd"), "@echo 1.19.6\r\n").unwrap();
+    std::fs::write(npm.join("opencode.ps1"), "Write-Output 'ps1'\r\n").unwrap();
+    std::fs::write(sh_only.join("pi"), "#!/bin/sh\n").unwrap();
+    let diagnosis = body(
+        &super::Platform::Windows
+            .provider_diagnosis_command()
+            .unwrap(),
+    );
+    let default = Some(".COM;.EXE;.BAT;.CMD");
+    for (path, pathext) in [
+        (vec![npm.clone()], default),
+        (vec![sh_only.clone(), npm.clone()], default),
+        (vec![sh_only.clone(), npm.clone()], None),
+    ] {
+        let run = run_in_windows_powershell(&diagnosis, dir.path(), &path, pathext);
+        assert!(run.status.success(), "{run:?}");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let line = |cli: &str| {
+            stdout
+                .lines()
+                .find(|l| l.starts_with(&format!("PROVIDER\t{cli}\t")))
+                .unwrap_or_else(|| panic!("{cli}: {stdout}"))
+        };
+        assert_eq!(
+            line("opencode"),
+            format!(
+                "PROVIDER\topencode\t1\t{}\t1\t1.19.6",
+                npm.join("opencode.cmd").display()
+            ),
+            "{path:?} {pathext:?}"
+        );
+        assert_eq!(line("pi"), "PROVIDER\tpi\t0\t\t0\tnot installed");
+    }
+}
+
+/// goat2-releases#3: the 120 s install limit ended the ssh although the host went on to start. The host is asked
+/// before the timeout is reported: without a join code a host that answers is ready; with one its health proves only
+/// the service, so the result stays a timeout that says the host is healthy, and the caller checks the fleet.
+#[tokio::test]
+async fn an_install_that_timed_out_is_checked_on_the_host_before_it_fails() {
+    let secret = "pen-join-late-win-5151";
+    for (join_code, healthy) in [(None, true), (Some(secret), true), (None, false)] {
+        let remote = Remote::default();
+        remote.answer(1, "", CMD_ERROR);
+        remote.ok(&windows_probe("AMD64", "", "", "no"));
+        remote.stage();
+        remote.time_out("120s");
+        let config = if healthy {
+            remote.ok("HTTP_STATUS=0\r\n");
+            remote
+                .ok("HTTP_STATUS=200\r\nHEALTH_BODY={\"version\":\"0.6.0\"}\r\nVERSION=0.6.0\r\n");
+            config()
+        } else {
+            remote.ok("HTTP_STATUS=0\r\n");
+            SshHostPrepareConfig {
+                health_wait_timeout: Duration::ZERO,
+                ..config()
+            }
+        };
+        remote.ok(""); // cleanup, only after the host was asked
+        if healthy && join_code.is_none() {
+            remote.ok("HTTP_STATUS=200\r\nVERSION=0.6.0\r\n"); // the health wait every install ends with
+            remote.ok(&diag());
+        }
+        let req = SshHostPrepareRequest {
+            base_url: Some(BASE_URL.into()),
+            version: Some("0.6.0".into()),
+            join_code: join_code.map(str::to_owned),
+            ..request()
+        };
+        let res = prepare_host_with_config(&remote, &req, &config).await;
+        let calls = remote.calls();
+        assert!(script(&calls[4]).contains("/health"), "{calls:#?}");
+        assert!(remote.queue.lock().unwrap().is_empty(), "{res:?}");
+        assert_eq!(res.server_healthy, healthy, "{res:?}");
+        if healthy && join_code.is_none() {
+            assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+            assert_eq!(res.version.as_deref(), Some("0.6.0"));
+        } else {
+            assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
+            assert_eq!(res.stage, SshHostPrepareStage::Install);
+            assert!(
+                res.error.unwrap().contains("timed out after 120s"),
+                "the install's own reason stays"
+            );
+        }
+    }
+}
+
+/// A host that already answered before the install proves nothing about the install that timed out.
+#[tokio::test]
+async fn a_host_that_was_healthy_before_the_install_does_not_excuse_its_timeout() {
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "yes"));
+    remote.stage();
+    remote.time_out("120s");
+    remote.ok(""); // cleanup
+    let req = SshHostPrepareRequest {
+        base_url: Some(BASE_URL.into()),
+        version: Some("0.6.0".into()),
+        ..request()
+    };
+    let res = prepare_host_with_config(&remote, &req, &config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed, "{res:?}");
+    assert_eq!(res.stage, SshHostPrepareStage::Install);
+    assert!(!res.server_healthy, "{res:?}");
 }

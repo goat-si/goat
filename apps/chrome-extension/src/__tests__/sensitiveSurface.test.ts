@@ -99,6 +99,15 @@ describe("sensitive fields the probe finds", () => {
     for (const label of ["카드번호", "카드 유효기간"]) expect(probe([{ label, focused: true }], "Input.insertText").targetKind, label).toBe("payment_input");
   });
 
+  it("finds passcode and one-time code labels", () => {
+    for (const label of ["패스코드", "Passcode", "One-time code", "Enter your one time code", "one_time_code", "One-time passcode"]) {
+      for (const field of [{ label }, { attrs: { placeholder: label } }, { attrs: { "aria-label": label } }] as const) {
+        expect.soft(probe([field]).hasSecretInputs, label).toBe(true);
+        expect.soft(probe([{ ...field, focused: true }], "Input.insertText").targetKind, label).toBe("secret_input");
+      }
+    }
+  });
+
   it("finds fields drawn as dots, and leaves ordinary ones alone", () => {
     expect(probe([{ attrs: { id: "x1" }, security: "disc" }]).hasSecretInputs).toBe(true);
     expect(probe([{ tag: "div", attrs: { contenteditable: "true" }, security: "circle", focused: true }], "Input.insertText").targetKind).toBe("secret_input");

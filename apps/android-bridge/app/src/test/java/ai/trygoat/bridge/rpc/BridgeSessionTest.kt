@@ -1,6 +1,7 @@
 package ai.trygoat.bridge.rpc
 
 import ai.trygoat.bridge.Rig
+import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.net.BridgeTransport
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -10,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +51,34 @@ class BridgeSessionTest {
         assertTrue(rig.touches.isEmpty())
         assertEquals("suppress false", rig.device.log.last())
         assertEquals(1, answered)
+    }
+
+    @Test
+    fun aRequestThatWaitedThroughAPauseAndAResumeDoesNotRun() = runTest {
+        val rig = Rig()
+        val session = session(rig)
+        session.onText("""{"id":"shot","op":"screenshot","params":{}}""")
+        for ((index, op) in listOf(
+            """"op":"tap","params":{"x":5,"y":500}""",
+            """"op":"swipe","params":{"x1":5,"y1":900,"x2":5,"y2":500,"durationMs":300}""",
+            """"op":"press","params":{"key":"back"}""",
+            """"op":"open_app","params":{"packageName":"com.example.notes"}""",
+        ).withIndex()) {
+            session.onText("""{"id":"old$index",$op}""")
+        }
+        rig.control.pause(Origin.PERSON)
+        rig.control.resume(Origin.PERSON)
+        session.onText("""{"id":"look","op":"observe"}""")
+        session.onText("""{"id":"new","op":"tap","params":{"x":5,"y":500},"pauseEpoch":1}""")
+        // It left the computer before the pause and arrives only now.
+        session.onText("""{"id":"late","op":"tap","params":{"x":5,"y":500},"pauseEpoch":0}""")
+        advanceTimeBy(5000)
+        val codes = sent.associate { it.getString("id") to (it.optJSONObject("error")?.getString("code") ?: "ok") }
+        for (old in listOf("old0", "old1", "old2", "old3", "late")) assertEquals(old, "stale_snapshot", codes[old])
+        assertEquals("ok", codes["look"])
+        assertEquals("ok", codes["new"])
+        assertEquals(listOf("tap 5 500"), rig.touches)
+        assertFalse(rig.device.log.any { it.startsWith("open") })
     }
 
     @Test

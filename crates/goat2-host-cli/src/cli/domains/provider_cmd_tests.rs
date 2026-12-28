@@ -312,7 +312,7 @@ fn every_command_takes_a_host_in_both_spellings_and_refuses_what_it_does_not_kno
     }
     for bad in [
         &["provider", "list", "--all-hosts", "--host", "a"][..],
-        &["provider", "add", "codex"],
+        &["provider", "add"],
         &["provider", "add", "--alias", "Work"],
         &["provider", "add", "codex", "--alias", "  "],
         &["provider", "login"],
@@ -457,6 +457,46 @@ async fn an_account_is_an_exact_id_then_driver_and_alias_and_two_matches_are_ref
     assert!(message(&answer).contains("claudeAgent"), "{answer}");
     let answer = host.json(&["provider", "use", "codex", "work"]).await;
     assert_eq!(answer["code"], "ambiguous_account", "{answer}");
+}
+
+#[tokio::test]
+async fn an_account_is_added_without_a_name_in_the_next_free_slot() {
+    let mut second = account("CODEX-2", "codex", None);
+    second["accountName"] = "j•••@example.com".into();
+    let machine = Machine {
+        providers: vec![account("codex", "codex", None), second],
+        // A removed account the settings still name keeps its id.
+        settings: json!({"pausedAccounts": {"codex": ["codex-3"]}}),
+        ..Machine::default()
+    };
+    let host = fake_host(new_host_flags(), &[(HERE, "Laptop")], [("", machine)]).await;
+    let answer = host.json(&["provider", "add", "codex"]).await;
+    assert_eq!(answer["exit"], 0, "{answer}");
+    assert_eq!(
+        answer["account"],
+        json!({"instanceId": "codex-4", "driver": "codex", "alias": null})
+    );
+    let sent = host.sent("set_provider_instance");
+    assert_eq!(sent[0]["instanceId"], "codex-4");
+    assert!(sent[0].get("displayName").is_none(), "{}", sent[0]);
+    let said = host.run(&["provider", "add", "codex"]).await.stdout;
+    assert!(said.contains("Added codex-4. Sign it in with"), "{said}");
+
+    // An account without an alias goes by the name of its sign-in, in the list and as an argument.
+    let rows = host.json(&["provider", "list"]).await["providers"].clone();
+    assert_eq!(
+        (&rows[1]["alias"], &rows[1]["accountName"]),
+        (&Value::Null, &json!("j•••@example.com"))
+    );
+    let people = host.run(&["provider", "list"]).await.stdout;
+    assert!(
+        people.contains("NAME") && people.contains("j•••@example.com"),
+        "{people}"
+    );
+    host.json(&["provider", "pause", "codex:J•••@example.com", "--on"])
+        .await;
+    let edits = host.sent("patch_provider_accounts");
+    assert_eq!(edits[0]["edit"]["instanceId"], "CODEX-2", "{edits:?}");
 }
 
 /// An older host does not know the account edit, and takes frames for other machines as its own when it does not

@@ -1,0 +1,146 @@
+{
+  "defaultHome": {
+    "channel": "release\n",
+    "identity.json": "{\n  \"signSeed\": \"cMW2VtQjm6Lvq_KeVdQqHkX0bZZ1CuWTllWVKU4VWNU\",\n  \"noisePriv\": \"1tcsW-xsikR1UJOKE5Z7xYBSyrb5_MkKZY52KWDAPpk\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"khs26jkh6eumuuhh5akhqbrhyi\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiLVpwOHdac0tReWRVbUdzOEFpd2g3ZGtkVGx2X2tiNkNpdVBySXVYclgxWSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTcwMDAwMDAwMDAwMCwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSTFVR290T1hCUlUwMVNWR0ZITTBkR1UycFdaak5SSWl3aWJtOWtaVWxrSWpvaU5IZGxORzVsYjNRMU5ESm1kWG8xYW5aMGJHdHJkV2h4ZG5raUxDSnphV2R1VUhWaUlqb2lMVnB3T0hkYWMwdFJlV1JWYlVkek9FRnBkMmczWkd0a1ZHeDJYMnRpTmtOcGRWQnlTWFZZY2xneFdTSXNJbTV2YVhObFVIVmlJam9pYVdoT1gyaDFaa3RQUlZFMmNtSndhbWhMU1dGaVNsUkhaazlIWldOWFJFZzRlVVZIZFVSTVYwcENWU0lzSW01aGJXVWlPaUp6ZEhWa2FXOGlmUSIsInNpZyI6IlQ1SkdaRmxHQXkzUWZhX2FlOU5fTUYzbkhsWWNZM3ZoU3dOVGp0bVZLRHJMQnZZNF9tMmlJQ2V2dW42Y284NllFS3ZvMkhoWngzWEFWTHN2Rjl0TURBIn19\",\n      \"sig\": \"xgYRozRTRq7TsAiKXsszanaDgaMSEAleAVVPPLNZJ8JYlwBNGlmA7LGMbAoTdMmFClgCFHsvTEBSp-bu9DhKDg\"\n    },\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoia2hzMjZqa2g2ZXVtdXVoaDVha2hxYnJoeWkiLCJ0eXBlIjoiaG9zdGtleXMiLCJieSI6Ii1acDh3WnNLUXlkVW1HczhBaXdoN2RrZFRsdl9rYjZDaXVQckl1WHJYMVkiLCJuIjoyLCJwcmV2IjpbIlVlV3ZKVWZ4S01wUTUtZ1VlQVlud3RtQXA3TmcwRHhvbkF4LU9HclpSVEkiXSwiYXQiOjE3MDAwMDAwMDAwMDEsImtleXMiOlsic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUtleSJdLCJ1c2VyIjoidWJ1bnR1In0\",\n      \"sig\": \"UJt5tf1trocbcwIjhnISajZomsk-xscM1FzCRTw4sgdTGEBvCZ5oDl8u6pZUoUKVJqpfCr74rHg8t8iuX5wTAQ\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 2,\n  \"selfLast\": \"Y741zoLy0F_OSVvM992MefhH_qj7rZUew7jvWFEmg9M\",\n  \"shares\": true\n}\n"
+  },
+  "home": {
+    "channel": "release\n",
+    "identity.json": "{\n  \"signSeed\": \"noilnQpOG3vMLrXv6zLb-GU2PkbJrXku0ctyidWl8Ok\",\n  \"noisePriv\": \"9D7LZzR15dGTHSIkQ57NPQBff76bV3EElUjI4Nt-Cpo\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"5pl2hlwt67olfne4yxvgaarbyu\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiaXpTWm1adk1ObTVtTXB1cmw0QUpUTl90d2xqUWJXZlBJSUo0Ui1hRVJjVSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTcwMDAwMDAwMDAwMCwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSlNTelkxY1ZwV1RVTTRkRW94UVZGNk0yRmthamhSSWl3aWJtOWtaVWxrSWpvaVpHMXViM2x1YVhkMk5teG1kMkoxYUhWNGN6ZHNaMjl3YzJraUxDSnphV2R1VUhWaUlqb2lhWHBUV20xYWRrMU9iVFZ0VFhCMWNtdzBRVXBVVGw5MGQyeHFVV0pYWmxCSlNVbzBVaTFoUlZKalZTSXNJbTV2YVhObFVIVmlJam9pWWt0SVoySnlPRmRTZUhKR1pGRnBVSFZ3WWxGWlVGRm1VRXRzVEdRMU4wMVllak5XV0RGQmVGVlVZeUlzSW01aGJXVWlPaUp6ZEhWa2FXOGlmUSIsInNpZyI6IjdIMkowSkpXam5lbVNHLVkzLU5qZGQ2aG9WZjlwamRBNlFHSTMtNjhXRUl2NUtNY284dFB5aGdtUnRKeVpiWE9rUjdQTlEtOVkwNkFjV0oyMlpmNkFBIn19\",\n      \"sig\": \"-WeTd7Y1Eq10nh8w-VjzqIBnrVGXxv6mnFdAHXggOyayFIbm7eogZDvXJgYp3XYisdVLMV3-T4YZ7OsjQFVYAQ\"\n    },\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiNXBsMmhsd3Q2N29sZm5lNHl4dmdhYXJieXUiLCJ0eXBlIjoiaG9zdGtleXMiLCJieSI6Iml6U1ptWnZNTm01bU1wdXJsNEFKVE5fdHdsalFiV2ZQSUlKNFItYUVSY1UiLCJuIjoyLCJwcmV2IjpbIjY5ZWpydFAzM0xLMG5NWHFZQUloeGNpUkd5YXFRZ0Fscmpnc0d5U1hncWciXSwiYXQiOjE3MDAwMDAwMDAwMDEsImtleXMiOlsic3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUtleSJdLCJ1c2VyIjoidWJ1bnR1In0\",\n      \"sig\": \"fla6xWb2xqdjKX6uzKCFQH7GGM45YKbOIzy_7hn0LLJ_kFgD629bMnqKpOUZL9XyCOMeBJK5z4SNl_eJQ-DyAA\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 2,\n  \"selfLast\": \"YJsZK8285O-INmEsVVNOrY62_oEwpEj6jvLgkMDSOoQ\",\n  \"shares\": true\n}\n"
+  },
+  "scenarios": [
+    [
+      "print",
+      [
+        0,
+        "# Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n",
+        "",
+        {}
+      ]
+    ],
+    [
+      "print, default home",
+      [
+        0,
+        "# Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-4we4neot542fuz5jvtlkkuhqvy\n    User ubuntu\n    ProxyCommand 'EXE' pipe --node 4we4neot542fuz5jvtlkkuhqvy --noise ihN_hufKOEQ6rbpjhKIabJTGfOGecWDH8yEGuDLWJBU 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n",
+        "",
+        {}
+      ]
+    ],
+    [
+      "write",
+      [
+        0,
+        "wrote ROOT/ssh/goat2-pen/config\nadd this line to the top of ROOT/ssh/config (below v1 Pen's Include line if it has one), or run goat2-pen ssh-config --install:\nInclude \"ROOT/ssh/goat2-pen/config\"\n",
+        "",
+        {
+          "ssh/goat2-pen": "dir 700",
+          "ssh/goat2-pen/config": "600 # Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n"
+        }
+      ]
+    ],
+    [
+      "install, no config",
+      [
+        0,
+        "wrote ROOT/ssh/goat2-pen/config\nROOT/ssh/config includes Include \"ROOT/ssh/goat2-pen/config\"\n",
+        "",
+        {
+          "ssh/.goat2-pen-config.lock": "600 ",
+          "ssh/config": "600 Include \"ROOT/ssh/goat2-pen/config\"\n",
+          "ssh/goat2-pen": "dir 700",
+          "ssh/goat2-pen/config": "600 # Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n"
+        }
+      ]
+    ],
+    [
+      "install below v1, replacing an older include",
+      [
+        0,
+        "wrote ROOT/ssh/goat2-pen/config\nROOT/ssh/config includes Include \"ROOT/ssh/goat2-pen/config\"\nprevious config kept in ROOT/ssh/config.goat2-pen-backup\n",
+        "",
+        {
+          "ssh/.goat2-pen-config.lock": "600 ",
+          "ssh/config": "600 Include \"ROOT/ssh/pen/config\"\nInclude \"ROOT/ssh/goat2-pen/config\"\nHost a\n    User b\nHost *\n",
+          "ssh/config.goat2-pen-backup": "600 Include \"ROOT/ssh/pen/config\"\nHost a\n    User b\nHost *\n",
+          "ssh/goat2-pen": "dir 700",
+          "ssh/goat2-pen/config": "600 # Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n"
+        }
+      ]
+    ],
+    [
+      "install again",
+      [
+        0,
+        "wrote ROOT/ssh/goat2-pen/config\nROOT/ssh/config includes Include \"ROOT/ssh/goat2-pen/config\"\n",
+        "",
+        {
+          "ssh/.goat2-pen-config.lock": "600 ",
+          "ssh/config": "644 Include \"ROOT/ssh/goat2-pen/config\"\nHost x\n",
+          "ssh/goat2-pen": "dir 700",
+          "ssh/goat2-pen/config": "600 # Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n"
+        }
+      ]
+    ],
+    [
+      "install through a symlink",
+      [
+        0,
+        "wrote ROOT/ssh/goat2-pen/config\nROOT/ssh/config includes Include \"ROOT/ssh/goat2-pen/config\"\nprevious config kept in ROOT/ssh/config.goat2-pen-backup\n",
+        "",
+        {
+          "dotfiles/ssh_config": "600 Include \"ROOT/ssh/goat2-pen/config\"\nHost y\n",
+          "ssh/.goat2-pen-config.lock": "600 ",
+          "ssh/config": "-> ROOT/dotfiles/ssh_config",
+          "ssh/config.goat2-pen-backup": "600 Host y\n",
+          "ssh/goat2-pen": "dir 700",
+          "ssh/goat2-pen/config": "600 # Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-studio\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-dmnoyniwv6lfwbuhuxs7lgopsi\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node dmnoyniwv6lfwbuhuxs7lgopsi --noise bKHgbr8WRxrFdQiPupbQYPQfPKlLd57MXz3VX1AxUTc 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n"
+        }
+      ]
+    ],
+    [
+      "uninstall",
+      [
+        0,
+        "removed ROOT/ssh/goat2-pen/config and its Include line\n",
+        "",
+        {
+          "ssh/.goat2-pen-config.lock": "600 ",
+          "ssh/config": "600 Host a\nHost b\n",
+          "ssh/goat2-pen": "dir 755",
+          "ssh/known_hosts": "644 kept\n"
+        }
+      ]
+    ],
+    [
+      "uninstall, nothing there",
+      [
+        0,
+        "removed ROOT/ssh/goat2-pen/config and its Include line\n",
+        "",
+        {
+          "ssh/.goat2-pen-config.lock": "600 "
+        }
+      ]
+    ],
+    [
+      "print, no mesh",
+      [
+        0,
+        "# Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/empty' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n",
+        "",
+        {}
+      ]
+    ],
+    [
+      "write, broken mesh",
+      [
+        1,
+        "",
+        "pen: state: mesh.json: unexpected end of JSON input\n",
+        {}
+      ]
+    ]
+  ]
+}

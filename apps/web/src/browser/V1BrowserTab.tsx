@@ -9,8 +9,7 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   type ScopedThreadRef,
 } from "@goat2/contracts";
-import { resolveAddressBarInput } from "@goat2/shared/preview";
-import { resolveSearchUrlTemplate } from "./searchUrlTemplate";
+import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { BrowserSurfaceSlot } from "./BrowserSurfaceSlot";

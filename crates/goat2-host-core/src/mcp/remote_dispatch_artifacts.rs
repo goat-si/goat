@@ -14,7 +14,7 @@ use goat2_host_assets::artifact_render::remote::{
     ArtifactChunkSource, FetchError, RemoteArtifactChunk, fetch_verified,
 };
 use goat2_host_assets::artifact_render::{ArtifactRenderService, OwnerSession, shell_ancestor};
-use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcResponse, REMOTE_ASSET_CHUNK_BYTES};
+use goat2_host_peer::rpc::PeerRpcBody;
 use serde_json::Value;
 
 use super::{ErrorCode, PeerRpcClient, RemoteDispatchService, open_and_handshake_peer_rpc};
@@ -173,81 +173,4 @@ impl ArtifactChunkSource for PeerArtifactSource {
             })
         })
     }
-}
-
-/// The owner side of `ui_artifact_read`: at most [REMOTE_ASSET_CHUNK_BYTES] of one version of this
-/// host's own store, with what the whole version is.
-pub(super) async fn ui_artifact_read(
-    host: &Host,
-    req_id: String,
-    artifact_id: ArtifactId,
-    version: Option<u32>,
-    offset: u64,
-    len: u32,
-) -> PeerRpcResponse {
-    use base64::Engine as _;
-    let Some(store) = host.artifact_store().cloned() else {
-        return PeerRpcResponse::err(
-            req_id,
-            ErrorCode::Unavailable,
-            "artifacts_disabled",
-            "Artifacts are not turned on on this machine",
-            false,
-        );
-    };
-    let read = tokio::task::spawn_blocking(move || store.read(&artifact_id, version)).await;
-    let content = match read {
-        Ok(Ok(content)) => content,
-        Ok(Err(e)) if e.code == goat2_contracts::ArtifactErrorCode::NotFound => {
-            return PeerRpcResponse::err(
-                req_id,
-                ErrorCode::NotFound,
-                "artifact_not_found",
-                "This artifact or version is no longer available",
-                false,
-            );
-        }
-        Ok(Err(e)) if e.code == goat2_contracts::ArtifactErrorCode::Busy => {
-            return PeerRpcResponse::err(
-                req_id,
-                ErrorCode::ResourceExhausted,
-                "busy",
-                "Too many artifact reads at once; try again",
-                true,
-            );
-        }
-        _ => {
-            return PeerRpcResponse::err(
-                req_id,
-                ErrorCode::Internal,
-                "internal",
-                "The artifact could not be read",
-                false,
-            );
-        }
-    };
-    let bytes = content.text.as_bytes();
-    let total = bytes.len() as u64;
-    if offset > total {
-        return PeerRpcResponse::err(
-            req_id,
-            ErrorCode::InvalidRequest,
-            "range_not_satisfiable",
-            "The range is past the end of the artifact",
-            false,
-        );
-    }
-    let start = offset as usize;
-    let end = start
-        .saturating_add(len.min(REMOTE_ASSET_CHUNK_BYTES) as usize)
-        .min(bytes.len());
-    let value = goat2_host_peer::rpc::UiArtifactChunk {
-        data: base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
-        total,
-        version: content.version.version,
-        version_id: content.version.version_id,
-        content_sha256: content.version.content_sha256,
-        kind: content.artifact.kind,
-    };
-    PeerRpcResponse::ok(req_id, serde_json::to_value(value).unwrap_or_default())
 }

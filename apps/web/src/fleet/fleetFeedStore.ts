@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import type { FleetFeed } from "../host/client.ts";
+import type { FleetFeed } from "@goat2/client";
 
 export const EMPTY_FLEET_FEED: FleetFeed = { snapshot: null, unavailable: null };
 const NO_SUBSCRIBE = () => () => {};

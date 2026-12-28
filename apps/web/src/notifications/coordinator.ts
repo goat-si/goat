@@ -17,14 +17,20 @@
 //   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
 //   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
 //   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
-import { agentAlertScopeOf, DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, ownedAlertLineage } from "@goat2/client";
+import {
+  agentAlertScopeOf,
+  DEFAULT_HOST_NOTIFICATION_SETTINGS,
+  isMutedByQuietHours,
+  ownedAlertLineage,
+  type CardChanges,
+  type AttentionBatch,
+  type AttentionWatcher,
+} from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
-import type { CardChanges } from "../host/client.ts";
-import type { AttentionBatch, AttentionWatcher } from "@goat2/client";
 import type {
   V1BackgroundThreadMemory,
   V1BackgroundThreadSnapshot,

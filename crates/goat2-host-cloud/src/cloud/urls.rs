@@ -108,15 +108,6 @@ fn origins(provider: Provider) -> Origins {
             home: Some("https://antigravity.google.com/"),
             api: &["generativelanguage.googleapis.com"],
         },
-        Provider::Cursor => Origins {
-            page: Some(Page {
-                hosts: &["cursor.com", "www.cursor.com"],
-                prefix: "/agents/",
-                id: cursor_id,
-            }),
-            home: Some("https://cursor.com/agents"),
-            api: &["api.cursor.com"],
-        },
     }
 }
 
@@ -289,11 +280,6 @@ mod tests {
                 "bc-1a2b3c4d-5e6f",
                 "https://cursor.com/agents/bc-1a2b3c4d-5e6f",
             ),
-            (
-                Provider::Cursor,
-                "bc-1a2b3c4d-5e6f",
-                "https://cursor.com/agents/bc-1a2b3c4d-5e6f",
-            ),
         ];
         for (provider, id, page) in pages {
             assert_eq!(session_page(provider, id).as_deref(), Some(page));
@@ -319,7 +305,7 @@ mod tests {
             session_id_of(Provider::Claude, query),
             Err(UrlRefusal::Path)
         );
-        // Only Grok and Cursor have their pages there, and no other site is Grok's.
+        // Only Grok has its pages there, and no other site is Grok's.
         let page = "https://cursor.com/agents/bc-1a2b3c4d-5e6f";
         for provider in [Provider::Devin, Provider::Claude, Provider::Codex] {
             assert_eq!(session_id_of(provider, page), Err(UrlRefusal::Host));
@@ -339,7 +325,7 @@ mod tests {
         assert!(install_page(Provider::Devin, "https://app.devin.ai/settings").is_ok());
         let integrations = "https://grok.com/dashboard/integrations";
         assert!(install_page(Provider::Grok, integrations).is_ok());
-        assert!(install_page(Provider::Cursor, integrations).is_err());
+        assert!(install_page(Provider::Codex, integrations).is_err());
         for bad in [
             "https://github.com/login",
             "https://github.com/apps/",

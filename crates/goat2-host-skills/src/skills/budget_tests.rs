@@ -197,3 +197,45 @@ fn a_pool_with_no_room_for_any_line_still_says_what_it_left_out() {
     );
     assert!(index.rendered.encode_utf16().count() <= 90);
 }
+
+#[test]
+fn workspace_summaries_survive_global_pressure_and_skip_oversized_entries() {
+    let entries = [
+        make_entry(
+            "global",
+            "skills/global",
+            SkillSource::Goat,
+            Some(&"g".repeat(100)),
+            true,
+            None,
+        ),
+        make_entry(
+            "huge",
+            &"x".repeat(400),
+            SkillSource::Workspace,
+            None,
+            true,
+            None,
+        ),
+        make_entry(
+            "project",
+            "skills/project",
+            SkillSource::Workspace,
+            Some(&"p".repeat(65)),
+            true,
+            None,
+        ),
+        make_entry("small", "skills/s", SkillSource::Goat, None, true, None),
+    ];
+    let index = format_first_turn_skill_index_with_budgets(
+        &entries,
+        None,
+        SkillIndexBudgets {
+            custom_max_chars: 220,
+            ..Default::default()
+        },
+    );
+    assert!(index.rendered.contains("- project ") && index.rendered.contains("- small "));
+    assert_eq!((index.custom_included, index.custom_omitted), (2, 2));
+    assert!(index.custom_chars <= 220);
+}

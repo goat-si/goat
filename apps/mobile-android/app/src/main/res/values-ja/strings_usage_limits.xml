@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">残り %1$d%%</string>
     <string name="usage_limits_pool_unreadable">GOAT はこのプールを読み取れないため、アカウントと上限は非表示です。%1$s</string>
     <string name="usage_limits_no_accounts">報告されたアカウントはありません。</string>
-    <string name="usage_limits_cursor_keychain_desc">macOS キーチェーンの Cursor ログインへのアクセスが必要です。</string>
-    <string name="usage_limits_cursor_enabling">有効化中…</string>
-    <string name="usage_limits_cursor_enable">有効にする</string>
-    <string name="usage_limits_cursor_enable_on">%1$s で有効にする</string>
     <string name="usage_limits_manage_usage">使用量を管理</string>
     <string name="usage_limits_last_known">最後に確認した上限</string>
     <string name="usage_limits_release_unknown">解除時刻不明</string>

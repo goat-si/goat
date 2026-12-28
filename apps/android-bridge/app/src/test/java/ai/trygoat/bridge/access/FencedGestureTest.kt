@@ -3,6 +3,7 @@ package ai.trygoat.bridge.access
 import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.PathMeasure
 import ai.trygoat.bridge.MemoryControlStore
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.ControlStore
@@ -10,6 +11,7 @@ import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +93,80 @@ class FencedGestureTest {
         control.resume(Origin.PERSON)
         assertFalse(touch.run(path, 300, fence))
         assertTrue(log.isEmpty())
+    }
+
+    private val start = Path().apply { moveTo(5f, 900f) }
+
+    @Test
+    fun aHeldDragKeepsTheFingerDownForTheWholeHoldAndThenMoves() = runTest {
+        val run = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, control.touchFence(0)) }
+        val hold = sent.single().first.getStroke(0)
+        assertEquals(650, hold.duration)
+        assertTrue("the finger stays down for the second part", hold.willContinue())
+        assertTrue("it does not move while it holds", PathMeasure(hold.path, false).length == 0f)
+        testScheduler.advanceTimeBy(600)
+        testScheduler.runCurrent()
+        assertEquals("the move waits for the end of the hold", listOf("touch"), log)
+        sent[0].second!!.onCompleted(sent[0].first)
+        testScheduler.runCurrent()
+        assertEquals(listOf("touch", "touch"), log)
+        val move = sent[1].first.getStroke(0)
+        assertEquals("the same finger", number(hold, "getId"), number(move, "getContinuedStrokeId"))
+        assertEquals(300, move.duration)
+        assertFalse(move.willContinue())
+        assertEquals(800f, PathMeasure(move.path, false).length, 0.5f)
+        sent[1].second!!.onCompleted(sent[1].first)
+        assertTrue(run.await())
+        assertEquals("nothing to take back", listOf("touch", "touch"), log)
+    }
+
+    @Test
+    fun aPauseDuringTheHoldTakesTheFingerAwayAndNeverMovesIt() = runTest {
+        val fence = control.touchFence(0)
+        val run = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, fence) }
+        control.pause(Origin.PERSON)
+        assertEquals("at once, not at the end of the hold", listOf("touch", "cancel"), log)
+        control.resume(Origin.PERSON)
+        sent.first().second!!.onCompleted(sent.first().first)
+        assertFalse(run.await())
+        assertFalse("a resume does not bring the drag back", "touch" in log.drop(1))
+    }
+
+    @Test
+    fun aPauseBetweenTheTwoPartsTakesTheFingerAway() = runTest {
+        val run = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, control.touchFence(0)) }
+        sent.single().second!!.onCompleted(sent.single().first)
+        // The hold is over and its listener may be gone, but the second part did not go out yet.
+        control.pause(Origin.PERSON)
+        control.resume(Origin.PERSON)
+        assertFalse(run.await())
+        assertFalse("the drag does not go on", "touch" in log.drop(1))
+        assertEquals("cancel", log.last())
+    }
+
+    @Test
+    fun aPauseDuringTheMoveTakesTheDragBack() = runTest {
+        val run = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, control.touchFence(0)) }
+        sent.single().second!!.onCompleted(sent.single().first)
+        testScheduler.runCurrent()
+        control.revoke(Origin.PERSON)
+        assertEquals(listOf("touch", "touch", "cancel"), log)
+        assertFalse(run.await())
+    }
+
+    @Test
+    fun aHeldFingerIsNotLeftDownWhenTheConnectionDropsOrAndroidRefusesTheMove() = runTest {
+        val dropped = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, control.touchFence(0)) }
+        dropped.cancelAndJoin()
+        assertEquals(listOf("touch", "cancel"), log)
+        log.clear()
+        sent.clear()
+        val refused = async(start = CoroutineStart.UNDISPATCHED) { touch.runHeld(start, 650, path, 300, control.touchFence(0)) }
+        sent.single().second!!.onCompleted(sent.single().first)
+        testScheduler.runCurrent()
+        sent[1].second!!.onCancelled(sent[1].first)
+        assertFalse(refused.await())
+        assertEquals("cancel", log.last())
     }
 
     @Test

@@ -38,7 +38,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** The hands and eyes of the bridge. It only acts when the dispatcher calls it, and never logs what is on the screen. */
@@ -108,10 +107,12 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
 
     override fun isLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    override suspend fun readScreen(checkSecure: Boolean): ScreenRead = withContext(Dispatchers.Default) {
+    override suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead {
         val size = screenSize()
         val infos = windows
         val list = infos.mapNotNull { info ->
+            // Each window is asked for its root, and for a protected one Android even takes a picture.
+            deadline.check()
             if (info.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@mapNotNull null
             val root = info.root
             val kind = when (info.type) {
@@ -126,7 +127,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         }
         val read = ScreenRead(size, list, null)
         val name = activity?.takeIf { it.first == read.active?.packageName }?.second
-        ScreenRead(size, list, name)
+        return ScreenRead(size, list, name)
     }
 
     private fun screenSize(): ScreenSize {
@@ -240,12 +241,11 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     override suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean =
         touch.run(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, TAP_MS, fence)
 
-    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean {
-        val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            lineTo(x2.toFloat(), y2.toFloat())
-        }
-        return touch.run(path, durationMs.toLong(), fence)
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean {
+        val start = Path().apply { moveTo(x1.toFloat(), y1.toFloat()) }
+        val path = Path(start).apply { lineTo(x2.toFloat(), y2.toFloat()) }
+        if (holdMs == 0) return touch.run(path, durationMs.toLong(), fence)
+        return touch.runHeld(start, holdMs.toLong(), path, durationMs.toLong(), fence)
     }
 
     override fun focusedInput(): UiNode? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::AndroidUiNode)

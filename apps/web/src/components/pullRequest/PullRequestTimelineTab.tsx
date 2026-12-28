@@ -72,15 +72,6 @@ function pullRequestReviewOutcomeToneClassName(outcome: PullRequestReviewOutcome
   return REVIEW_OUTCOME_PRESENTATION[outcome].toneClassName;
 }
 
-// Mix rings with the background to prevent avatars showing through their overlap.
-function pullRequestReviewOutcomeRingClassName(
-  outcome: PullRequestReviewOutcome,
-  stale = false,
-): string {
-  const presentation = REVIEW_OUTCOME_PRESENTATION[outcome];
-  return stale ? presentation.staleRingClassName : presentation.ringClassName;
-}
-
 function pullRequestReviewOutcomeStaleLabelKey(outcome: PullRequestReviewOutcome): WebTranslationKey {
   return REVIEW_OUTCOME_PRESENTATION[outcome].staleLabelKey;
 }

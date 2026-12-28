@@ -1,6 +1,7 @@
 // usageNumberFormat.ts: the GOAT 1 usage formatter edge cases (packages/shared/src/usageFormat.test.ts) plus rounding.
 import { describe, expect, it } from "vitest";
-import { formatCount, formatPercent, formatTokens, formatUsd } from "./usageNumberFormat";
+import { formatCount, formatPercent, formatUsd } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 
 describe("usage number formatting", () => {
   it("rounds counts and groups thousands", () => {

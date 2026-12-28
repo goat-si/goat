@@ -1,9 +1,6 @@
-//! Go versus Rust for the dashboard: one home founded by the Go oracle (built from this checkout's `pen/`) and a copy
-//! of it served by a Rust node in this process with the membership and dashboard lanes. Ops `dashboard` and
-//! `dashboard-stop` and the same HTTP requests go to both pages; status codes, Go's headers and bodies are compared
-//! byte for byte after the port, the one-time token, the home folder and the clock are masked. The served files are
-//! compared whole. The state answer is compared member by member, leaving out only what differs between two running
-//! nodes (the clock, the pid, relay uplink states and presence).
+//! Dashboard control and HTTP answers recorded from Go `pen/` at `2b747c0bf5`.
+//! Rust serves the recorded home. The original masks cover the port, token, home and clock.
+//! Full asset bytes are checked by SHA-256. The state comparison retains the original presence and relay masks.
 #![cfg(unix)]
 
 mod common;
@@ -22,8 +19,7 @@ use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
 use p2i_support::*;
 use serde_json::{Value, json};
-
-const RELAY: &str = "https://relay.example";
+use sha2::{Digest as _, Sha256};
 
 struct NoLinks;
 impl LinkDriver for NoLinks {
@@ -124,19 +120,13 @@ fn steady(mut v: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_dashboard_answers_as_go_does() {
-    let g = tempfile::Builder::new()
-        .prefix("p2i-go-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let recorded: Value =
+        serde_json::from_str(include_str!("go_recorded/p2i_dashboard.json")).unwrap();
     let r = tempfile::Builder::new()
         .prefix("p2i-rs-")
         .tempdir_in("/tmp")
         .unwrap();
-    let _go = GoDaemon::start(g.path(), &["--name", "t3node", "--relay", RELAY], &[]);
-    std::fs::create_dir_all(r.path().join("pen")).unwrap();
-    for f in ["channel", "identity.json", "config.json", "mesh.json"] {
-        std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
-    }
+    restore_home(&r.path().join("pen"), &recorded["home"]);
     let home =
         Home::open_dir_with(ChannelTag::Release, &r.path().join("pen"), Some(r.path())).unwrap();
     let id = home.load_identity().unwrap().unwrap();
@@ -146,13 +136,14 @@ async fn the_dashboard_answers_as_go_does() {
         DashboardLane::new(DashboardOptions::new()),
     );
     let rust = start(&s, s.options(), &[&NoLinks, &members, &dash]).await;
-    let gsock = g.path().join("pen/control.sock");
-
     // the ops: the same answers once the port, token, folder and clock are masked
     let stop = b"{\"op\":\"dashboard-stop\"}\n";
-    assert_eq!(ask_go(&gsock, stop), call_verified(&s.sock(), stop).await);
+    assert_eq!(
+        call_verified(&s.sock(), stop).await,
+        recorded["stopBeforeOpen"].as_str().unwrap().as_bytes()
+    );
     let open = b"{\"op\":\"dashboard\"}\n";
-    let (ga, ra) = (ask_go(&gsock, open), call_verified(&s.sock(), open).await);
+    let ra = call_verified(&s.sock(), open).await;
     let page = |a: &[u8], root: &Path| {
         let v: Value = serde_json::from_slice(a).unwrap();
         let (port, token) = port_and_token(v["url"].as_str().unwrap());
@@ -162,21 +153,17 @@ async fn the_dashboard_answers_as_go_does() {
             root: root.to_str().unwrap().to_owned(),
         }
     };
-    let (gp, rp) = (page(&ga, g.path()), page(&ra, s.dir.path()));
+    let rp = page(&ra, s.dir.path());
+    let opened = zero(&rp.mask(&ra), "expiresAt");
+    assert_eq!(opened, recorded["open"]);
     assert_eq!(
-        zero(&rp.mask(&ra), "expiresAt"),
-        zero(&gp.mask(&ga), "expiresAt")
-    );
-    assert_eq!(
-        zero(&gp.mask(&ga), "expiresAt"),
+        opened,
         "{\"url\":\"http://127.0.0.1:PORT/#t=TOKEN\",\"file\":\"ROOT/pen/dashboard.html\",\"expiresAt\":0}\n"
     );
     assert_eq!(
-        gp.mask(&std::fs::read(g.path().join("pen/dashboard.html")).unwrap()),
         rp.mask(&std::fs::read(s.path("dashboard.html")).unwrap()),
-        "the redirect page"
+        recorded["redirect"]
     );
-
     // requests before a session
     let before: Vec<Req<'_>> = vec![
         Req::get("/"),
@@ -210,7 +197,11 @@ async fn the_dashboard_answers_as_go_does() {
         Req::post("/api/session", r#"{"token":"x"}"#)
             .header("Content-Type", "application/json; charset=utf-8"),
     ];
-    for req in before {
+    assert_eq!(before.len(), recorded["before"].as_array().unwrap().len());
+    for (req, expected) in before
+        .into_iter()
+        .zip(recorded["before"].as_array().unwrap())
+    {
         let what = format!("{} {} {:?}", req.method, req.path, req.headers);
         fn fix<'a>(req: &Req<'a>, port: u16) -> Req<'a> {
             Req {
@@ -224,33 +215,29 @@ async fn the_dashboard_answers_as_go_does() {
                 body: req.body.clone(),
             }
         }
-        let (gr, rr) = (
-            http(gp.port, fix(&req, gp.port)).await,
-            http(rp.port, fix(&req, rp.port)).await,
+        let rr = http(rp.port, fix(&req, rp.port)).await;
+        assert_eq!(
+            json!([req.method, req.path, req.headers, req.body, shape(&rr, &rp)]),
+            *expected,
+            "{what}"
         );
-        assert_eq!(shape(&rr, &rp), shape(&gr, &gp), "{what}");
     }
-    // the served files are Go's, byte for byte
     for path in ["/", "/app.js", "/style.css"] {
-        let (gr, rr) = (
-            http(gp.port, Req::get(path)).await,
-            http(rp.port, Req::get(path)).await,
+        let rr = http(rp.port, Req::get(path)).await;
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&rr.body)),
+            recorded["fileSha256"][path],
+            "{path}"
         );
-        assert_eq!(rr.body, gr.body, "{path}");
-        assert!(gr.body.len() > 1000, "{path}");
+        assert!(rr.body.len() > 1000, "{path}");
     }
 
-    // a session on each
-    let (gb, gs) = login(gp.port, &gp.token).await;
     let (rb, rs) = login(rp.port, &rp.token).await;
-    assert_eq!((rb.len(), rs.len()), (gb.len(), gs.len()));
-    assert!(!g.path().join("pen/dashboard.html").exists() && !s.path("dashboard.html").exists());
-    let (gst, rst) = (
-        http(gp.port, Req::get("/api/state").bearer(&gb)).await,
-        http(rp.port, Req::get("/api/state").bearer(&rb)).await,
-    );
+    assert_eq!(json!([rb.len(), rs.len()]), recorded["sessionLengths"]);
+    assert!(!s.path("dashboard.html").exists());
+    let rst = http(rp.port, Req::get("/api/state").bearer(&rb)).await;
     assert_eq!((rst.code, rst.header("x-pen-server")), (200, rs.clone()));
-    assert_eq!(steady(rst.json()), steady(gst.json()));
+    assert_eq!(steady(rst.json()), recorded["state"]);
     let keys = |r: &Reply| {
         r.json()
             .as_object()
@@ -259,7 +246,7 @@ async fn the_dashboard_answers_as_go_does() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    assert_eq!(keys(&rst), keys(&gst), "the same members");
+    assert_eq!(json!(keys(&rst)), recorded["stateKeys"], "the same members");
 
     // actions: refusals and the ops both pages run
     let ttl = r#"{"ttlMs":120000}"#;
@@ -294,43 +281,36 @@ async fn the_dashboard_answers_as_go_does() {
         ("/api/relays", r#"{"relays":["a",1]}"#.into()),
         ("/api/relays", r#"{"relays":{}}"#.into()),
     ];
-    for (path, body) in &actions {
-        let (gr, rr) = (
-            http(gp.port, Req::post(path, body).bearer(&gb)).await,
-            http(rp.port, Req::post(path, body).bearer(&rb)).await,
-        );
+    assert_eq!(actions.len(), recorded["actions"].as_array().unwrap().len());
+    for ((path, body), expected) in actions.iter().zip(recorded["actions"].as_array().unwrap()) {
+        let rr = http(rp.port, Req::post(path, body).bearer(&rb)).await;
         let cut = body.len().min(80);
-        assert_eq!(shape(&rr, &rp), shape(&gr, &gp), "{path} {}", &body[..cut]);
+        assert_eq!(
+            json!([path, format!("{:x}", Sha256::digest(body)), shape(&rr, &rp)]),
+            *expected,
+            "{path} {}",
+            &body[..cut],
+        );
     }
-    let (gi, ri) = (
-        http(gp.port, Req::post("/api/invite", ttl).bearer(&gb)).await,
-        http(rp.port, Req::post("/api/invite", ttl).bearer(&rb)).await,
-    );
+    let invite = http(rp.port, Req::post("/api/invite", ttl).bearer(&rb)).await;
+    assert_eq!(invite.code, 200, "{}", invite.text());
+    let rt = invite.json()["token"].as_str().unwrap().to_owned();
     assert_eq!(
-        (ri.code, gi.code),
-        (200, 200),
-        "{} / {}",
-        ri.text(),
-        gi.text()
-    );
-    let token = |r: &Reply| r.json()["token"].as_str().unwrap().to_owned();
-    let (gt, rt) = (token(&gi), token(&ri));
-    assert_eq!(
-        zero(&ri.text().replace(&rt, "T"), "expiresAt"),
-        zero(&gi.text().replace(&gt, "T"), "expiresAt")
+        json!([
+            invite.code,
+            zero(&invite.text().replace(&rt, "T"), "expiresAt")
+        ]),
+        recorded["invite"]
     );
 
-    // logout, then the stop op closes both pages
-    let (gl, rl) = (
-        http(gp.port, Req::post("/api/logout", "").bearer(&gb)).await,
-        http(rp.port, Req::post("/api/logout", "").bearer(&rb)).await,
-    );
-    assert_eq!(shape(&rl, &rp), shape(&gl, &gp));
-    assert_eq!(rl.json(), json!({"ok": true}));
-    assert_eq!(ask_go(&gsock, stop), b"{\"stopped\":true}\n");
+    let logout = http(rp.port, Req::post("/api/logout", "").bearer(&rb)).await;
+    assert_eq!(json!(shape(&logout, &rp)), recorded["logout"]);
+    assert_eq!(logout.json(), json!({"ok": true}));
+    let stopped = call_verified(&s.sock(), stop).await;
     assert_eq!(
-        call_verified(&s.sock(), stop).await,
-        b"{\"stopped\":true}\n"
+        stopped,
+        recorded["stopAfterLogout"].as_str().unwrap().as_bytes()
     );
+    assert_eq!(stopped, b"{\"stopped\":true}\n");
     rust.core.stop(goat2_pen_node::StopReason::Signal);
 }

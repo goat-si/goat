@@ -121,6 +121,14 @@ pub(super) fn validate_policy_path(
         });
     }
 
+    if contains_invisible_or_bidi_control(raw) {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "path contains invisible or bidirectional Unicode control characters",
+        });
+    }
+
     // Cross-OS check rejecting dangerous Windows device names, NTFS ADS (`:`), Win32 device
     // namespaces (`\\.\`), and UNC `IPC$` targets regardless of the host OS.
     crate::windows_paths::validate_windows_file_link_target(field, raw)?;
@@ -188,6 +196,18 @@ pub(super) fn validate_policy_path(
     }
 
     Ok(())
+}
+
+fn contains_invisible_or_bidi_control(path: &str) -> bool {
+    path.chars().any(|c| {
+        matches!(
+            c,
+            '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    })
 }
 
 /// Validate a non-UTF-8 Unix raw-byte path (`OsStrExt::as_bytes`) without lossy UTF-8 conversion.

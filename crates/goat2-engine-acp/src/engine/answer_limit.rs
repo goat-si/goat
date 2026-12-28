@@ -1,4 +1,5 @@
-//! A used-up limit that the agent reports as its answer, in a prompt that ends normally (#7517).
+//! A used-up limit, or another failure, that the agent reports as its answer, in a prompt that ends
+//! normally (#7517).
 
 use goat2_engine_api::{AccountErrorCode, AccountSignal};
 
@@ -13,7 +14,12 @@ fn reported(flavor: &dyn AcpFlavor, turn: &ActiveTurn) -> Option<Limit> {
     flavor.answer_usage_limit(turn.projector.last_reply()?)
 }
 
-/// Whether the prompt ended on such a limit. A newer prompt's output can already have arrived when
+/// The failure other than a limit that the turn's latest message reports.
+fn reported_failure(flavor: &dyn AcpFlavor, turn: &ActiveTurn) -> Option<String> {
+    flavor.answer_failure(turn.projector.last_reply()?)
+}
+
+/// Whether the prompt ended on such a limit or failure. A newer prompt's output can already have arrived when
 /// an older one settles, and then the latest message is not the older one's.
 pub(super) fn ended_prompt(flavor: &dyn AcpFlavor, turn: &ActiveTurn, prompt_seq: u64) -> bool {
     let answered_at = turn.steps.answered_at_text_seq.get(&prompt_seq);
@@ -21,7 +27,7 @@ pub(super) fn ended_prompt(flavor: &dyn AcpFlavor, turn: &ActiveTurn, prompt_seq
     if superseded && answered_at.is_some_and(|seq| *seq != turn.projector.assistant_text_seq()) {
         return false;
     }
-    reported(flavor, turn).is_some()
+    reported(flavor, turn).is_some() || reported_failure(flavor, turn).is_some()
 }
 
 /// How a prompt that ended normally ends its turn.
@@ -36,6 +42,9 @@ pub(super) fn done_outcome(
             TurnItemStatus::Failed,
             Some(limit),
         );
+    }
+    if let Some(reason) = reported_failure(flavor, turn) {
+        return (TurnOutcome::Failed { reason }, TurnItemStatus::Failed, None);
     }
     let (outcome, status) = turn.resolve_done_outcome();
     (outcome, status, None)

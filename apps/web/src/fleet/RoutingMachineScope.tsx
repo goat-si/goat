@@ -9,7 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { setFleetRuntimeTarget } from "./fleetRuntimeClient.ts";
 import { machineFleetRoutingFetch } from "./fleetRoutingMachineFetch.ts";
 import { findLocalFleetMachine } from "./localMachine.ts";
-import { machineOnline } from "./machineState.ts";
+import { fleetMachineOnline } from "@goat2/client";
 import { RemoteMcpConnectBand } from "./RemoteMcpConnectBand.tsx";
 import { setRemoteMcpTarget } from "./remoteMcpClient.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
@@ -55,7 +55,7 @@ function MachineScope({ isRemoteSession, render }: RoutingMachineScopeProps) {
   const target = selected === null ? null : (others.find((m) => m.status.machine.nodeId === selected) ?? null);
   const machine = target?.status.machine ?? null;
   const label = machine ? machine.name.trim() || machine.nodeId : (selected ?? "");
-  const openable = machine !== null && capable && target !== null && machineOnline(target.status);
+  const openable = machine !== null && capable && target !== null && fleetMachineOnline(target.status);
   // Before paint: the remounted body never shows the previous machine's routing under the new name.
   // oxlint-disable-next-line goat/react-effect-budget -- points the routing and Remote MCP stores at the chosen machine, and back at this host on leave
   useLayoutEffect(() => {

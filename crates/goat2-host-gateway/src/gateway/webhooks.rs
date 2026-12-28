@@ -237,11 +237,32 @@ pub fn decode_standard_webhooks_secret(raw: &str) -> Result<WebhookSecret, Webho
 pub const UNKNOWN_HOOK_TOKEN: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// Returns `true` iff every `%` in `input` is followed by two ASCII hex digits (RFC 3986).
+pub fn has_valid_percent_encoding(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
 /// Build the gateway request from an HTTP ingress (`/v1/hooks/{id}` or `/v1/hooks/{id}/{secret}`).
 /// `headers` yields each name with its value (`None`: not visible ASCII). `None` (HTTP 400) when
-/// a value is unreadable, a name repeats, or the sender set an `x-goat-internal-*` header. The
-/// stored path is always `/v1/hooks/{id}` (never the URL token, GOAT 1 parity); the path secret
-/// reaches verification only as `x-goat-internal-path-secret`, which storage drops.
+/// a value is unreadable, a name repeats, percent-encoding in the path/query is malformed, or the
+/// sender set an `x-goat-internal-*` header. The stored path is always `/v1/hooks/{id}` (never
+/// the URL token, GOAT 1 parity); the path secret reaches verification only as
+/// `x-goat-internal-path-secret`, which storage drops.
 pub fn inbound_request<'a>(
     id: String,
     path_secret: Option<String>,
@@ -249,6 +270,14 @@ pub fn inbound_request<'a>(
     query: Option<&str>,
     body: Vec<u8>,
 ) -> Option<InboundWebhookRequest> {
+    if !has_valid_percent_encoding(&id)
+        || path_secret
+            .as_deref()
+            .is_some_and(|s| !has_valid_percent_encoding(s))
+        || query.is_some_and(|q| !has_valid_percent_encoding(q))
+    {
+        return None;
+    }
     let mut values = BTreeMap::new();
     for (name, value) in headers {
         if name.starts_with("x-goat-internal-") {
