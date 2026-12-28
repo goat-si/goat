@@ -165,7 +165,7 @@ impl ActionOffer {
         check_time("expiresAtMs", self.expires_at_ms)?;
         check_display_fields(&self.display_fields)?;
         if let Some(reason) = &self.unverified_agent_reason {
-            check_text("unverifiedAgentReason", reason, MAX_AGENT_REASON_CHARS)?;
+            check_visible("unverifiedAgentReason", reason, MAX_AGENT_REASON_CHARS)?;
         }
         Ok(())
     }
@@ -530,8 +530,16 @@ pub fn check_identifier(
     Ok(())
 }
 
-/// Text a person reads: not blank, bounded, and without characters that hide or reorder it.
+/// Text a person decides by: [check_visible], and no run of spaces that could push the rest out of view.
 pub fn check_text(field: &'static str, value: &str, max: usize) -> Result<(), ApprovalFormatError> {
+    if value.contains("  ") {
+        return Err(ApprovalFormatError(field));
+    }
+    check_visible(field, value, max)
+}
+
+/// Not blank, bounded, and without characters that hide or reorder text.
+fn check_visible(field: &'static str, value: &str, max: usize) -> Result<(), ApprovalFormatError> {
     let hidden = |c: char| {
         c.is_control()
             || (c.is_whitespace() && c != ' ')

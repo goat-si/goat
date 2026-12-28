@@ -11,6 +11,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+type OfferChange = fn(&mut ActionOffer);
+
 fn offer() -> ActionOffer {
     ActionOffer {
         offer_id: "offer_1".into(),
@@ -92,7 +94,7 @@ fn the_signed_bytes_match_an_independent_implementation() {
 
 #[test]
 fn every_offer_field_changes_the_hash() {
-    let changes: Vec<fn(&mut ActionOffer)> = vec![
+    let changes: Vec<OfferChange> = vec![
         |o| o.offer_id.push('x'),
         |o| o.target_node_id.push('x'),
         |o| o.target_key_id.push('x'),
@@ -224,7 +226,7 @@ fn lease_grants_are_a_list_without_repeats() {
 #[test]
 fn bounds_and_misleading_text_are_refused() {
     assert_eq!(offer().validate(), Ok(()));
-    let bad: Vec<(&str, fn(&mut ActionOffer))> = vec![
+    let bad: Vec<(&str, OfferChange)> = vec![
         ("offerId", |o| o.offer_id = "a b".into()),
         ("action", |o| o.action = "x".repeat(57)),
         ("stateRevision", |o| o.state_revision = 1 << 53),
@@ -253,6 +255,7 @@ fn bounds_and_misleading_text_are_refused() {
 #[test]
 fn invisible_characters_are_refused() {
     assert_eq!(check_text("t", "설정 on (1)", 20), Ok(()));
+    assert!(check_text("t", "read  and delete", 20).is_err());
     for hidden in [
         '\u{00A0}',
         '\u{180B}',

@@ -70,7 +70,9 @@ struct State {
     offers: HashMap<(String, [u8; 16]), IssuedOffer>,
     leases: HashMap<String, ActiveLease>,
     last_stranger_refusal: Option<i64>,
-    latest_wall: i64,
+    /// Milliseconds this gate has lived through, and the clocks when it last looked.
+    elapsed: i64,
+    last_look: Option<(i64, i64)>,
 }
 
 struct IssuedOffer {
@@ -101,30 +103,13 @@ struct ActiveLease {
     refusals: u8,
 }
 
-/// Over as soon as either clock says so: the wall clock keeps running while the machine sleeps, and the monotonic one
-/// cannot be set back.
+/// A point on [State::now]'s time line.
 #[derive(Clone, Copy)]
-struct Deadline(Now);
-
-/// The wall clock here is the latest time the gate has seen, so what has ended stays ended when the clock is set back.
-#[derive(Clone, Copy)]
-struct Now {
-    wall: i64,
-    monotonic: i64,
-}
-
-impl Now {
-    fn plus(self, ttl_ms: i64) -> Deadline {
-        Deadline(Self {
-            wall: self.wall.saturating_add(ttl_ms),
-            monotonic: self.monotonic.saturating_add(ttl_ms),
-        })
-    }
-}
+struct Deadline(i64);
 
 impl Deadline {
-    fn passed(self, now: Now) -> bool {
-        now.wall >= self.0.wall || now.monotonic >= self.0.monotonic
+    fn passed(self, now: i64) -> bool {
+        now >= self.0
     }
 }
 
@@ -383,14 +368,14 @@ impl HumanApprovalGate {
                 return Err(Refusal::Format(ApprovalFormatError("grants")));
             }
         }
-        let ends = self.state().now(&*self.clock).plus(request.ttl_ms);
+        let (ends, expires_at_ms) = self.deadline(request.ttl_ms);
         let terms = LeaseTerms {
             lease_id: new_id("lease"),
             plan_hash: request.plan_hash,
             thread_id: request.requester.thread_id.clone(),
             run_id: request.requester.run_id.clone(),
             grants,
-            expires_at_ms: ends.0.wall,
+            expires_at_ms,
         };
         terms.validate()?;
         let mut display_fields = vec![ApprovalDisplayField {
@@ -436,7 +421,7 @@ impl HumanApprovalGate {
         unverified_agent_reason: Option<String>,
         lease: Option<PendingLease>,
     ) -> Result<ActionOffer, Refusal> {
-        let ends = self.state().now(&*self.clock).plus(OFFER_TTL_MS);
+        let (ends, expires_at_ms) = self.deadline(OFFER_TTL_MS);
         let mut offer = ActionOffer {
             offer_id: new_id("offer"),
             target_node_id: self.node_id.clone(),
@@ -451,7 +436,7 @@ impl HumanApprovalGate {
             sink_digest: description.sink_digest,
             requester: requester.clone(),
             nonce: rand::random(),
-            expires_at_ms: ends.0.wall,
+            expires_at_ms,
             signature: Vec::new(),
         };
         offer.validate()?;
@@ -917,21 +902,35 @@ impl HumanApprovalGate {
         );
     }
 
+    /// When something that starts now ends, on the gate's time line and as a date for people.
+    fn deadline(&self, ttl_ms: i64) -> (Deadline, i64) {
+        let now = self.state().now(&*self.clock);
+        let date = self.clock.now_ms().saturating_add(ttl_ms);
+        (Deadline(now.saturating_add(ttl_ms)), date)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl State {
-    fn now(&mut self, clock: &dyn ApprovalClock) -> Now {
-        self.latest_wall = self.latest_wall.max(clock.now_ms());
-        Now {
-            wall: self.latest_wall,
-            monotonic: clock.monotonic_ms(),
+    /// Time since the gate started. It adds whichever clock moved further since the last look: the wall clock counts
+    /// sleep, and the monotonic one cannot be set back. A wrong clock can end something early, and never late.
+    fn now(&mut self, clock: &dyn ApprovalClock) -> i64 {
+        let (wall, monotonic) = (clock.now_ms(), clock.monotonic_ms());
+        if let Some((last_wall, last_monotonic)) = self.last_look {
+            let moved = wall
+                .saturating_sub(last_wall)
+                .max(monotonic.saturating_sub(last_monotonic))
+                .max(0);
+            self.elapsed = self.elapsed.saturating_add(moved);
         }
+        self.last_look = Some((wall, monotonic));
+        self.elapsed
     }
 
-    fn prune(&mut self, now: Now) {
+    fn prune(&mut self, now: i64) {
         let in_use = |flag: &Arc<AtomicBool>| Arc::strong_count(flag) > 1;
         // A lease that is just opening, or whose work outlives it, can still be revoked.
         self.offers.retain(|_, offer| {

@@ -222,3 +222,19 @@ fn a_lease_can_be_revoked_before_it_opens_and_after_it_ends() {
     lab.gate.revoke_lease(&lease_id, "phone_1").unwrap();
     assert!(running.is_revoked());
 }
+
+/// accept_lease writes to the log between using the offer up and opening the lease, and holds the flag meanwhile.
+#[test]
+fn a_lease_that_is_opening_can_be_revoked_after_its_offer_expired() {
+    let lab = Lab::new();
+    let (offer, lease) = lab.lease(1);
+    let key = (offer.offer_id.clone(), offer.nonce);
+    let (_, pending) = lab.gate.use_up(&offer).unwrap();
+    lab.world.advance(OFFER_TTL_MS);
+    lab.offer(&update());
+    assert!(lab.gate.state().offers.contains_key(&key));
+    lab.gate.revoke_lease(&lease.lease_id, "phone_1").unwrap();
+    assert!(pending.unwrap().revoked.load(Ordering::SeqCst));
+    lab.offer(&update());
+    assert!(!lab.gate.state().offers.contains_key(&key));
+}

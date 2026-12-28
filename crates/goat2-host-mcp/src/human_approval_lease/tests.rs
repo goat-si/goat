@@ -553,6 +553,22 @@ fn either_clock_ends_an_offer() {
     assert_eq!(expired(&offer), Refusal::OfferExpired);
 }
 
+/// The wall clock jumps a day ahead and back. The machine then sleeps, which only the wall clock counts.
+#[test]
+fn a_corrected_clock_does_not_stretch_a_deadline() {
+    let lab = Lab::new();
+    let day = 24 * 60 * 60 * 1000;
+    lab.world.wall.fetch_add(day, Ordering::SeqCst);
+    lab.offer(&update());
+    lab.world.wall.fetch_sub(day, Ordering::SeqCst);
+    let offer = lab.offer(&update());
+    assert_eq!(offer.expires_at_ms, lab.world.now_ms() + OFFER_TTL_MS);
+    let approval = lab.phone.approve(&offer);
+    lab.world.wall.fetch_add(OFFER_TTL_MS, Ordering::SeqCst);
+    let refusal = lab.gate.approve(&offer, &approval, update()).unwrap_err();
+    assert_eq!(refusal, Refusal::OfferExpired);
+}
+
 #[test]
 fn a_permit_expires_with_its_offer() {
     let lab = Lab::new();
