@@ -7,10 +7,16 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::cli::tool_kind_for_name;
 use crate::errors::{AsideError, sanitize_error_text};
+use crate::prompt::remote_content;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
+use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
+
+/// Largest frame and message read. A tool result with images is one frame.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
@@ -24,6 +30,7 @@ impl RemoteControlClient {
             acp_session_id,
             aside_session_id,
             prompt,
+            images,
             mut cancel_rx,
             updates_tx,
             suspensions_tx,
@@ -32,11 +39,14 @@ impl RemoteControlClient {
             return Ok((String::new(), "cancelled".to_owned()));
         }
         let ws_url = self.bayside_ws_url(host_id, aside_session_id)?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES));
         let (ws_stream, _) = tokio::select! {
             _ = wait_cancel(&mut cancel_rx) => {
                 return Ok((String::new(), "cancelled".to_owned()));
             }
-            res = tokio_tungstenite::connect_async(&ws_url) => {
+            res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
                 res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
             }
         };
@@ -52,29 +62,50 @@ impl RemoteControlClient {
 
         let submit_id = uuid::Uuid::new_v4().to_string();
         let ts = crate::state::now_epoch_ms();
-        sink.send(send_json(json!({
+        let submit = send_json(json!({
             "op": "submit",
             "requestId": submit_id,
             "mode": "prompt",
             "message": {
                 "role": "user",
-                "content": [{ "type": "text", "text": prompt }],
+                "content": remote_content(prompt, images),
                 "timestamp": ts
             }
-        })))
-        .await
-        .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+        }));
+        // Images take a while on a slow link.
+        tokio::select! {
+            _ = wait_cancel(&mut cancel_rx) => {
+                self.interrupt_session(host_id, aside_session_id).await?;
+                return Ok((String::new(), "cancelled".to_owned()));
+            }
+            sent = sink.send(submit) => {
+                sent.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+            }
+        }
 
         let mut assistant_text = String::new();
         let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
         let active_suspension_key = Arc::new(tokio::sync::Mutex::new(None::<String>));
         let mut suspension_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let mut media = TurnMedia::new(updates_tx.clone(), MEDIA_WAIT);
+        // How the turn ended, while images of it are still on their way.
+        let mut ended: Option<Result<String, AsideError>> = None;
 
         loop {
+            if media.is_idle()
+                && let Some(end) = ended.take()
+            {
+                return end.map(|stop_reason| (assistant_text, stop_reason));
+            }
             tokio::select! {
+                _ = media.overdue() => media.give_up_overdue(),
                 _ = wait_cancel(&mut cancel_rx) => {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
+                    }
+                    media.flush();
+                    if ended.is_some() {
+                        continue;
                     }
                     let _ = sink.send(send_json(json!({
                         "op": "stop",
@@ -84,31 +115,23 @@ impl RemoteControlClient {
                     return Ok((assistant_text, "cancelled".to_owned()));
                 }
                 next_msg = stream.next() => {
-                    let Some(frame_res) = next_msg else {
-                        for task in suspension_tasks.drain(..) {
-                            task.abort();
-                        }
-                        return Err(AsideError::offline(
-                            "Aside Remote Control stream closed before turn completed",
-                        ));
-                    };
-                    let msg = frame_res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
-                    let Message::Text(raw_text) = msg else {
-                        if matches!(msg, Message::Close(_)) {
+                    let frame = match read_frame(next_msg) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(err) => {
                             for task in suspension_tasks.drain(..) {
                                 task.abort();
                             }
-                            return Err(AsideError::offline(
-                                "Aside Remote Control socket closed before turn completed",
-                            ));
+                            media.flush();
+                            ended.get_or_insert(Err(err));
+                            continue;
                         }
-                        continue;
-                    };
-                    let Ok(frame) = serde_json::from_str::<Value>(&raw_text) else {
-                        continue;
                     };
                     let frame_type = frame.get("t").and_then(Value::as_str).unwrap_or_default();
                     match frame_type {
+                        "media" => media.reply(&frame),
+                        // What follows the end belongs to another turn.
+                        _ if ended.is_some() => {}
                         "ack" => {
                             if frame.get("requestId").and_then(Value::as_str) == Some(submit_id.as_str())
                                 && let Some(err) = frame.get("error").and_then(Value::as_str)
@@ -124,7 +147,17 @@ impl RemoteControlClient {
                                 let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default();
                                 match kind {
                                     "message" => {
-                                        handle_committed_message(ev, &mut assistant_text, &updates_tx);
+                                        let names = handle_committed_message(
+                                            ev,
+                                            &mut assistant_text,
+                                            &updates_tx,
+                                            &mut media,
+                                        );
+                                        for name in names {
+                                            // A broken socket shows at the next read.
+                                            let request = json!({ "op": "media", "ref": name });
+                                            let _ = sink.send(send_json(request)).await;
+                                        }
                                     }
                                     "park" => {
                                         suspension_tasks.push(self.spawn_suspension_handler(
@@ -149,14 +182,12 @@ impl RemoteControlClient {
                                                 .get("reason")
                                                 .and_then(Value::as_str)
                                                 .unwrap_or("Aside turn failed");
-                                            return Err(AsideError::classify(reason));
-                                        }
-                                        let stop_reason = if status == "stopped" {
-                                            "cancelled"
+                                            ended = Some(Err(AsideError::classify(reason)));
+                                        } else if status == "stopped" {
+                                            ended = Some(Ok("cancelled".to_owned()));
                                         } else {
-                                            "end_turn"
-                                        };
-                                        return Ok((assistant_text, stop_reason.to_owned()));
+                                            ended = Some(Ok("end_turn".to_owned()));
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -436,60 +467,67 @@ fn handle_draft_frame(
     } else if let Some(key) = frame.get("key").and_then(Value::as_str)
         && let Some(tool_id) = key.strip_prefix("call:")
         && let Some(val) = frame.get("value")
+        && let Some(update) = running_update(tool_id, &extract_tool_content_text(val), val)
     {
-        let text = extract_tool_content_text(val);
-        if !text.is_empty() {
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": tool_id,
-                "status": "in_progress",
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": text }
-                }]
-            }));
-        }
+        let _ = updates_tx.send(update);
     }
 }
 
+/// Reports a finished message, and returns the names of the images to ask for.
 fn handle_committed_message(
     ev: &Value,
     assistant_text: &mut String,
     updates_tx: &mpsc::UnboundedSender<Value>,
-) {
+    media: &mut TurnMedia,
+) -> Vec<String> {
     let Some(msg) = ev.get("message") else {
-        return;
+        return Vec::new();
     };
     let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
-    if role == "toolResult" {
-        if let Some(id) = msg.get("toolCallId").and_then(Value::as_str) {
+    match role {
+        "toolResult" => {
+            let Some(id) = msg.get("toolCallId").and_then(Value::as_str) else {
+                return Vec::new();
+            };
             let is_err = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            let text = extract_tool_content_text(msg);
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "status": if is_err { "failed" } else { "completed" },
-                "content": [{
-                    "type": "content",
-                    "content": { "type": "text", "text": text }
-                }]
-            }));
+            media.tool_result(id, is_err, extract_tool_content_text(msg), msg)
         }
-    } else if role == "assistant"
-        && assistant_text.is_empty()
-        && let Some(blocks) = msg.get("content").and_then(Value::as_array)
-    {
-        for block in blocks {
-            if block.get("type").and_then(Value::as_str) == Some("text")
-                && let Some(t) = block.get("text").and_then(Value::as_str)
-            {
-                assistant_text.push_str(t);
-                let _ = updates_tx.send(json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": t }
-                }));
+        "assistant" => {
+            let blocks = msg.get("content").and_then(Value::as_array);
+            // Drafts already carried the text, unless there were none.
+            if assistant_text.is_empty() {
+                for block in blocks.into_iter().flatten() {
+                    if block.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(t) = block.get("text").and_then(Value::as_str)
+                    {
+                        assistant_text.push_str(t);
+                        let _ = updates_tx.send(json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": t }
+                        }));
+                    }
+                }
             }
+            media.assistant_message(msg)
         }
+        _ => Vec::new(),
+    }
+}
+
+/// The JSON of a text frame, None for any other, and an error when the stream is over.
+fn read_frame(
+    next: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+) -> Result<Option<Value>, AsideError> {
+    match next {
+        None => Err(AsideError::offline(
+            "Aside Remote Control stream closed before turn completed",
+        )),
+        Some(Err(e)) => Err(AsideError::offline(sanitize_error_text(&e.to_string()))),
+        Some(Ok(Message::Close(_))) => Err(AsideError::offline(
+            "Aside Remote Control socket closed before turn completed",
+        )),
+        Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(&text).ok()),
+        Some(Ok(_)) => Ok(None),
     }
 }
 

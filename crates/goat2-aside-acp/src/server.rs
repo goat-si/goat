@@ -469,7 +469,8 @@ async fn handle_control_message(
                 "agentCapabilities": {
                     "loadSession": false,
                     "promptCapabilities": {
-                        "embeddedContext": true
+                        "embeddedContext": true,
+                        "image": true
                     },
                     "sessionCapabilities": session_caps
                 },

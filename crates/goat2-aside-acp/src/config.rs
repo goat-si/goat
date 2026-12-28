@@ -168,6 +168,13 @@ impl AsideAcpConfig {
             .filter(|_| self.active_token().is_none())
     }
 
+    /// Whether the CLI drives the Aside of this machine.
+    pub(crate) fn on_this_machine(&self) -> bool {
+        self.host
+            .as_deref()
+            .is_none_or(|host| host.trim().eq_ignore_ascii_case("local"))
+    }
+
     /// Stable lock key identifying the account/profile pair for concurrency serialization.
     pub fn profile_lock_key(&self) -> String {
         let acct = self.account.as_deref().unwrap_or("default");

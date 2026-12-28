@@ -91,14 +91,10 @@ struct ManagedCatalog {
 /// The local models of the account the CLI uses. Empty when the CLI drives another machine, or when
 /// Aside has no readable files here.
 pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
-    let on_this_machine = config
-        .host
-        .as_deref()
-        .is_none_or(|host| host.trim().eq_ignore_ascii_case("local"));
     let Some((home, account)) = config
         .aside_home
         .as_deref()
-        .filter(|_| on_this_machine)
+        .filter(|_| config.on_this_machine())
         .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
     else {
         return LocalAsideModels::default();
@@ -128,7 +124,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
 }
 
 /// The name of the account's folder below <home>/u.
-fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
+pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
     let selected = selector
         .map(str::trim)
         .filter(|account| !account.is_empty() && *account != "default");

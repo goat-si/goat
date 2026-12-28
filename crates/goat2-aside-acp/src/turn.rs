@@ -8,6 +8,8 @@ use tokio::sync::{mpsc, watch};
 use crate::catalog::{SessionSelection, TransportMode};
 use crate::cli::{self, CliStreamEvent, CliTurnRequest, cli_event_to_acp_update};
 use crate::errors::AsideError;
+use crate::local_media::ArtifactWatch;
+use crate::prompt::ExtractedPrompt;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::server::ServerContext;
 use crate::state::{ActiveSessionJournalEntry, now_epoch_ms};
@@ -57,13 +59,17 @@ pub(crate) async fn handle_session_prompt(
         done_tx,
     };
 
-    let prompt_text = extract_prompt_text(&params);
-    if prompt_text.trim().is_empty() {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Empty prompt"));
+    let prompt = match ExtractedPrompt::from_params(&params) {
+        Ok(prompt) => prompt,
+        Err(err) => {
+            if let Some(req_id) = id {
+                ctx.send_error(req_id, &err);
+            }
+            return;
         }
-        return;
-    }
+    };
+    // Its images are decoded now: the base64 text is not held for the whole turn.
+    drop(params);
 
     if *cancel_rx.borrow() {
         if let Some(req_id) = id {
@@ -155,7 +161,7 @@ pub(crate) async fn handle_session_prompt(
             remote,
             &host_id,
             &mut snap,
-            &prompt_text,
+            &prompt,
             &profile_key,
             cancel_rx.clone(),
         )
@@ -169,12 +175,12 @@ pub(crate) async fn handle_session_prompt(
                 let _ =
                     update_session_transport(&ctx, &session_id, TransportMode::CliFallback, None)
                         .await;
-                run_cli_turn(&ctx, &mut snap, &prompt_text, &profile_key, cancel_rx).await
+                run_cli_turn(&ctx, &mut snap, &prompt, &profile_key, cancel_rx).await
             }
             Err(err) => Err(err),
         }
     } else {
-        run_cli_turn(&ctx, &mut snap, &prompt_text, &profile_key, cancel_rx).await
+        run_cli_turn(&ctx, &mut snap, &prompt, &profile_key, cancel_rx).await
     };
 
     match turn_result {
@@ -186,7 +192,7 @@ pub(crate) async fn handle_session_prompt(
                     live.aside_session_id = Some(sid.clone());
                     live.committed_selection = Some(snap.selection.clone());
                 }
-                record_summary_turn(&mut live.recent_summary, &prompt_text, &assistant_text);
+                record_summary_turn(&mut live.recent_summary, &prompt.summary(), &assistant_text);
             }
             if let Err(err) = ctx.persist_session(&session_id).await {
                 if let Some(req_id) = id {
@@ -257,7 +263,7 @@ async fn run_remote_turn(
     remote: &RemoteControlClient,
     host_id: &str,
     snap: &mut TurnSnapshot,
-    prompt_text: &str,
+    prompt: &ExtractedPrompt,
     profile_key: &str,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
@@ -307,10 +313,10 @@ async fn run_remote_turn(
         format!(
             "{}\n\n{}",
             format_workspace_context(&snap.cwd, &snap.working_dirs),
-            prompt_text
+            prompt.text
         )
     } else {
-        prompt_text.to_owned()
+        prompt.text.clone()
     };
 
     let (updates_tx, mut updates_rx) = mpsc::unbounded_channel::<Value>();
@@ -347,6 +353,7 @@ async fn run_remote_turn(
             acp_session_id: &snap.acp_session_id,
             aside_session_id: &aside_sid,
             prompt: &effective_prompt,
+            images: &prompt.images,
             cancel_rx,
             updates_tx,
             suspensions_tx: susp_tx,
@@ -442,10 +449,13 @@ async fn forward_suspension_request(ctx: &Arc<ServerContext>, req: SuspensionReq
 async fn run_cli_turn(
     ctx: &Arc<ServerContext>,
     snap: &mut TurnSnapshot,
-    prompt_text: &str,
+    prompt: &ExtractedPrompt,
     profile_key: &str,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
+    // Holds the files lent to the CLI until the turn is over.
+    let cli_prompt = prompt.for_cli(ctx.config.on_this_machine())?;
+    let prompt_text = cli_prompt.text.as_str();
     let selection_changed = snap
         .committed_selection
         .as_ref()
@@ -521,6 +531,7 @@ async fn run_cli_turn(
         recorded_sid
     });
 
+    let artifacts = ArtifactWatch::start(&ctx.config, resume_id.as_deref());
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let result = cli::run_streaming_turn(
         &ctx.config,
@@ -550,6 +561,12 @@ async fn run_cli_turn(
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);
         }
+        if let Some(artifacts) = artifacts {
+            let updates = tokio::task::spawn_blocking(move || artifacts.updates(&sid)).await;
+            for update in updates.unwrap_or_default() {
+                ctx.send_session_update(&snap.acp_session_id, update);
+            }
+        }
     }
 
     result.map(|r| (r.assistant_text, r.stop_reason))
@@ -572,33 +589,6 @@ fn format_workspace_context(cwd: &str, working_dirs: &[String]) -> String {
         ));
     }
     lines.join("\n")
-}
-
-fn extract_prompt_text(params: &Value) -> String {
-    let Some(blocks) = params.get("prompt").and_then(Value::as_array) else {
-        return params
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-    };
-    let mut parts = Vec::new();
-    for block in blocks {
-        match block.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                if let Some(t) = block.get("text").and_then(Value::as_str) {
-                    parts.push(t.to_owned());
-                }
-            }
-            Some("resource") => {
-                if let Some(t) = block.pointer("/resource/text").and_then(Value::as_str) {
-                    parts.push(t.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    parts.join("\n")
 }
 
 fn build_elicitation_schema(questions: &[Value]) -> Value {
