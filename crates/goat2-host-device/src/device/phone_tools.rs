@@ -306,11 +306,11 @@ impl PhoneDeviceTools for HostPhoneTools {
         }
     }
 
-    async fn scheme_apps(&self, device_id: &str, scheme: &str) -> Option<Vec<String>> {
+    async fn link_apps(&self, device_id: &str, link: &str) -> Option<Vec<String>> {
         let service = self.service.upgrade()?;
         match self.target(&service, device_id).await.ok()? {
-            Target::Simulator(udid) => links::simulator(&*self.runner, &udid, scheme).await,
-            Target::Android(serial) => links::android(&*self.runner, &serial, scheme).await,
+            Target::Simulator(udid) => links::simulator(&*self.runner, &udid, link).await,
+            Target::Android(serial) => links::android(&*self.runner, &serial, link).await,
             Target::Companion(_) => None,
         }
     }

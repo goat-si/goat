@@ -7,7 +7,6 @@
 
 use serde_json::Value;
 
-use crate::chunked_typing::split_utf16_chunks;
 use crate::cover::{is_editable_text_role, is_secure_role, norm};
 
 /// The longest text that goes to the driver in one fill, as measured on the iOS 27.0 Simulator.
@@ -15,10 +14,27 @@ const LONGEST_FILL: usize = 30;
 /// The length of a piece. The measured limit may depend on the time the keys take, and a capital
 /// letter takes longer than a small one, so this stays below it.
 const PIECE: usize = 24;
-/// The pieces to type `text` in, or `None` when the driver takes it in one fill.
+
+/// The pieces to type `text` in, or `None` when the driver takes it in one fill. A piece ends before
+/// white space where it can, because a look does not always show white space at the end.
 pub fn keyed_pieces(text: &str) -> Option<Vec<&str>> {
     let keyed = text.bytes().all(|byte| (0x20..0x7f).contains(&byte));
-    (keyed && text.len() > LONGEST_FILL).then(|| split_utf16_chunks(text, PIECE))
+    if !keyed || text.len() <= LONGEST_FILL {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut left = text;
+    while left.len() > PIECE {
+        let end = match left[..PIECE].trim_end().len() {
+            0 => PIECE,
+            end => end,
+        };
+        let (piece, rest) = left.split_at(end);
+        pieces.push(piece);
+        left = rest;
+    }
+    pieces.push(left);
+    Some(pieces)
 }
 
 /// The text field that shows the typed text. A field has no name that lasts, so this is its kind and
@@ -106,6 +122,22 @@ mod tests {
             assert!(pieces.len() > 1);
             assert!(pieces.iter().all(|piece| (1..=24).contains(&piece.len())));
         }
+        // A look cannot always see white space at the end, so no piece but the last ends in it.
+        for text in [
+            "word and ".repeat(20),
+            format!("{}{}", "a ".repeat(30), "end"),
+        ] {
+            let pieces = keyed_pieces(&text).unwrap();
+            assert_eq!(pieces.concat(), text);
+            let (_, others) = pieces.split_last().unwrap();
+            assert!(
+                others.iter().all(|piece| !piece.ends_with(' ')),
+                "{pieces:?}"
+            );
+        }
+        // Nothing but spaces cannot be split that way, and still ends.
+        let spaces = " ".repeat(60);
+        assert_eq!(keyed_pieces(&spaces).unwrap().concat(), spaces);
     }
 
     fn field(role: &str, value: &str, x: f64) -> Value {

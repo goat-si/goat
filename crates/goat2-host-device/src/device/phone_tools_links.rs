@@ -1,17 +1,18 @@
-//! Which apps on a phone register a URL scheme. Any app can register any scheme, so all of them count,
+//! Which apps on a phone could get a custom scheme link. Any app can register any scheme, so all count,
 //! and a list that may be incomplete is no answer.
 
 use std::collections::BTreeSet;
 
 use super::run::{ToolRunner, plist_xml, shell, simctl};
 
-/// Every app a simulator opens `scheme:` with. The apps of the system come with it and cannot be
+/// Every app that registers the scheme of `link` on a simulator. iOS looks at nothing else. The apps of the system come with it and cannot be
 /// replaced, so only the installed ones are read.
 pub(super) async fn simulator(
     runner: &dyn ToolRunner,
     udid: &str,
-    scheme: &str,
+    link: &str,
 ) -> Option<Vec<String>> {
+    let (scheme, _) = link.split_once(':')?;
     let listing = simctl(runner, &["listapps", udid]).await?;
     let mut found = Vec::new();
     for app in installed_apps(&listing)? {
@@ -91,13 +92,13 @@ fn url_schemes(info: &str) -> Option<Vec<String>> {
     Some(schemes)
 }
 
-/// Every app Android would offer for a link of `scheme`, for the user in front.
+/// Every app Android would offer for exactly this link, for the user in front. An app can ask for one
+/// host, path or query only, so another address of the same scheme would not find it.
 pub(super) async fn android(
     runner: &dyn ToolRunner,
     serial: &str,
-    scheme: &str,
+    link: &str,
 ) -> Option<Vec<String>> {
-    let link = format!("{scheme}://pair");
     let answer = shell(
         runner,
         serial,
@@ -111,7 +112,7 @@ pub(super) async fn android(
             "-a",
             "android.intent.action.VIEW",
             "-d",
-            &link,
+            link,
         ],
     )
     .await?;

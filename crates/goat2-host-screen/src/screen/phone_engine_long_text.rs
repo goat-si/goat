@@ -86,7 +86,11 @@ impl Goat2PhoneEngine {
         let mut typed = first.len();
         for piece in rest {
             let seen = self.typed_so_far(binding, &text[..typed], &app, field.as_ref());
-            field = Some(seen.await?);
+            let seen = seen.await?;
+            if !seen.exact {
+                return Err(not_confirmed());
+            }
+            field = Some(seen);
             let sent = self
                 .adapter
                 .send_text_to_app(device_id, epoch, piece, &app)

@@ -84,6 +84,8 @@ pub(crate) fn goat_link_receipt(
     CommandReceipt {
         detail,
         error_code,
+        // Free text of the driver too, and nothing uses it after an open.
+        snapshot_id: None,
         ..receipt
     }
 }

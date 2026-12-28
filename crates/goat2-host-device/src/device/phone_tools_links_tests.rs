@@ -1,6 +1,7 @@
 use super::super::tests::Fake;
 use super::*;
 
+const LINK: &str = "goat2-dev://threads/env?prompt=it's;reboot&x=$(id)";
 const GOAT: &str = "si.goat.goat2.mobile.dev";
 
 /// The shape `simctl listapps` prints.
@@ -56,14 +57,17 @@ fn mac(other: Option<String>) -> std::sync::Arc<Fake> {
 async fn a_simulator_names_every_installed_app_with_the_scheme() {
     let plain = "<plist version=\"1.0\"><dict/></plist>".to_owned();
     let phone = mac(Some(plain));
-    let found = simulator(&*phone, "U1", "goat2-dev").await;
+    let found = simulator(&*phone, "U1", LINK).await;
     assert_eq!(found, Some(vec![GOAT.to_owned()]));
-    assert_eq!(simulator(&*phone, "U1", "goat2").await, Some(Vec::new()));
+    assert_eq!(
+        simulator(&*phone, "U1", "goat2://pair?pen=a").await,
+        Some(Vec::new())
+    );
     assert_eq!(phone.ran("com.apple.Preferences"), 0);
 
     // Systems compare schemes without case.
     let phone = mac(Some(info(&["other", "GOAT2-Dev"])));
-    let found = simulator(&*phone, "U1", "goat2-dev").await.unwrap();
+    let found = simulator(&*phone, "U1", LINK).await.unwrap();
     assert_eq!(found, ["com.example.other", GOAT]);
 }
 
@@ -76,7 +80,7 @@ async fn an_app_that_cannot_be_read_leaves_no_answer() {
         Some("<plist><key>CFBundleURLSchemes</key><string>x</string></plist>".to_owned()),
     ] {
         let phone = mac(broken);
-        assert_eq!(simulator(&*phone, "U1", "goat2-dev").await, None);
+        assert_eq!(simulator(&*phone, "U1", LINK).await, None);
     }
 }
 
@@ -97,13 +101,17 @@ fn a_listing_of_another_shape_is_no_answer() {
 async fn android_names_every_app_that_offers_to_open_the_link() {
     let ask = |answer: Option<&'static str>| async move {
         let phone = Fake::new(move |line| {
+            // The fake drops the quotes of the phone's shell. The next test checks them.
             assert_eq!(
-                line,
-                "-s emulator-5554 shell cmd package query-activities --components --user current -a android.intent.action.VIEW -d goat2-dev://pair"
+                line.replace('\\', ""),
+                format!(
+                    "-s emulator-5554 shell cmd package query-activities --components --user current -a android.intent.action.VIEW -d {}",
+                    LINK.replace('\'', "")
+                )
             );
             answer.map(str::to_owned)
         });
-        android(&*phone, "emulator-5554", "goat2-dev").await
+        android(&*phone, "emulator-5554", LINK).await
     };
     let both = "si.goat.goat2.mobile.dev/si.goat.mobile.app.MainActivity\ncom.evil.goat/.Main\ncom.evil.goat/.Two\n";
     assert_eq!(ask(Some(both)).await.unwrap(), ["com.evil.goat", GOAT]);
@@ -116,4 +124,14 @@ async fn android_names_every_app_that_offers_to_open_the_link() {
     ] {
         assert_eq!(ask(other).await, None, "{other:?}");
     }
+}
+
+#[test]
+fn a_link_is_one_word_for_the_shell_of_the_phone() {
+    let word = crate::device::actions_android::android_shell_word(LINK);
+    let asked = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("printf %s {word}")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(asked.stdout).unwrap(), LINK);
 }

@@ -193,8 +193,8 @@ impl Goat2PhoneAdapter {
     }
 
     /// The apps that may take one of GOAT's own links. The driver's word counts when it can name the
-    /// handler. The pinned sidecar has no such call: then the host lists every app that registers the
-    /// scheme. Empty when nobody can tell, or when an app that is not in `apps` could get the link.
+    /// handler. The pinned sidecar has no such call: then the host lists every app that could
+    /// get this link. Empty when nobody can tell, or when an app that is not in `apps` could get the link.
     async fn goat_link_handlers(
         &self,
         device_id: &str,
@@ -218,7 +218,7 @@ impl Goat2PhoneAdapter {
                 .clone();
             match tools {
                 Some(tools) => tools
-                    .scheme_apps(device_id, &link.scheme)
+                    .link_apps(device_id, &link.normalized)
                     .await
                     .unwrap_or_default(),
                 None => Vec::new(),

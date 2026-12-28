@@ -40,8 +40,8 @@ impl PhoneDeviceTools for Tools {
         Err(PhoneToolError::UNSUPPORTED)
     }
 
-    async fn scheme_apps(&self, device_id: &str, scheme: &str) -> Option<Vec<String>> {
-        assert_eq!((device_id, scheme), ("sim-1", "goat2-dev"));
+    async fn link_apps(&self, device_id: &str, link: &str) -> Option<Vec<String>> {
+        assert_eq!((device_id, link), ("sim-1", PAIR));
         self.0.clone()
     }
 }
@@ -241,12 +241,15 @@ async fn an_error_text_of_the_driver_does_not_carry_the_invite() {
             "command_failed",
         ),
         refused(json!({ "code": "SECRET-invite_123" }), "SECRET-invite_123"),
+        json!({ "ok": true, "result": {
+            "verdict": "confirmed", "effect": "done", "nothingSent": false, "snapshotId": PAIR, "detail": {}
+        } }),
         json!({ "ok": false, "error": { "code": "command_failed", "message": format!("could not open {PAIR}") } }),
         json!({ "ok": false, "error": { "code": "SECRET-invite_123", "message": "SECRET" } }),
     ] {
         let phone = phone(method_not_found(), apps(&[DEV_APP]), act);
         let receipt = phone.open(PAIR, None).await;
-        assert_ne!(receipt.verdict, CommandVerdict::Confirmed);
+        assert_eq!(phone.opened.lock().unwrap().len(), 1);
         let all = format!("{receipt:?}");
         assert!(!all.contains("SECRET"), "{all}");
     }
