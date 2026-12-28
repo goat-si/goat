@@ -52,7 +52,7 @@ pub enum DispatchVerdict {
 
 impl Admission {
     /// The safety part of a ledger decision: its duplicate join or the person's stop. None for
-    /// the throughput answers (start, queued, fan-out pause).
+    /// the throughput answers (start, fan-out pause).
     pub fn safety_verdict(&self) -> Option<DispatchVerdict> {
         match self {
             Admission::JoinedNote { existing_thread_id } => Some(DispatchVerdict::Dedup(
@@ -65,9 +65,7 @@ impl Admission {
                     until_ms: *until_ms,
                 }))
             }
-            Admission::Start { .. } | Admission::Queued { .. } | Admission::FanoutPaused { .. } => {
-                None
-            }
+            Admission::Start { .. } | Admission::FanoutPaused { .. } => None,
         }
     }
 }

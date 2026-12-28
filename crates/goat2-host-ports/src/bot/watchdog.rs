@@ -123,8 +123,7 @@ impl WatchdogAlert {
 }
 
 /// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported;
-/// remote work silent for `remote_silence_ms` leaves it at once and its lane goes to the next
-/// queued piece (that promotion is queued for delivery here).
+/// remote work silent for `remote_silence_ms` leaves it at once.
 pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
@@ -249,15 +248,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     l.entries.retain(|e| {
         !(e.state == WorkState::Ended && (e.silent_alerted || superseded.contains(&e.seq)))
     });
-    for seq in silent_remote {
-        let Some(i) = l.entries.iter().position(|e| e.seq == seq) else {
-            continue;
-        };
-        let bot = l.entries.remove(i).bot_id;
-        if let Some(p) = l.promote(&bot, now_ms) {
-            enqueue_promotion(l, p, now_ms);
-        }
-    }
+    l.entries.retain(|e| !silent_remote.contains(&e.seq));
     for (bot_id, f) in &mut l.fanout {
         match f.paused_until_ms {
             Some(until) if until <= now_ms => *f = Default::default(),
@@ -338,9 +329,39 @@ pub fn enqueue(l: &mut WorkLedger, id: String, notice: Notice) -> bool {
     true
 }
 
-pub fn enqueue_promotion(l: &mut WorkLedger, promotion: Promotion, now_ms: i64) {
-    let id = format!("bot-work:promoted:{}:{now_ms}", promotion.seq);
-    enqueue(l, id, Notice::Promoted { promotion });
+/// Start every piece of work an earlier version left queued behind its limit on a bot's lanes,
+/// oldest first. Each becomes running work no call has claimed yet, so the bot's next request
+/// for its key starts it, once ([WorkLedger::request]), and a notice tells the bot to make that
+/// request. The notice's id comes from the entry alone: a release repeated after a crash wakes
+/// the bot with the same clientRequestId. Work of a bot that is not `live` stays queued, because
+/// its notice would be dropped. Returns whether anything was released.
+pub fn release_queued(l: &mut WorkLedger, now_ms: i64, live: impl Fn(&BotId) -> bool) -> bool {
+    let mut released: Vec<(String, Promotion)> = Vec::new();
+    for e in &mut l.entries {
+        if e.state != WorkState::Queued || !live(&e.bot_id) {
+            continue;
+        }
+        e.state = WorkState::Running;
+        e.started_at_ms = Some(now_ms);
+        e.last_progress_at_ms = now_ms;
+        e.request_id = None;
+        let promotion = Promotion {
+            seq: e.seq,
+            bot_id: e.bot_id.clone(),
+            work_key: e.work_key.clone(),
+            task: e.task.clone(),
+            notes: e.notes.clone(),
+            target_machine: e.target_machine.clone(),
+        };
+        let id = format!("bot-work:promoted:{}:{}", e.seq, e.requested_at_ms);
+        released.push((id, promotion));
+    }
+    released.sort_by_key(|(_, p)| p.seq);
+    let any = !released.is_empty();
+    for (id, promotion) in released {
+        enqueue(l, id, Notice::Promoted { promotion });
+    }
+    any
 }
 
 pub fn mark_sent(l: &mut WorkLedger, id: String) {
@@ -428,7 +449,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 waiting_on_person: true,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so its lane was freed. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so GOAT no longer tracks it as running. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
                 json(work_key),
                 json(host),
                 thread_id
@@ -445,7 +466,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 last_heard_at_ms,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) sent no report since {}, so its lane was freed. It may still run there: check it with thread.status (host {}), then retry it, stop it or tell the person.",
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) sent no report since {}, so GOAT no longer tracks it as running. It may still run there: check it with thread.status (host {}), then retry it, stop it or tell the person.",
                 json(work_key),
                 json(host),
                 thread_id
@@ -460,7 +481,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 last_heard_at_ms,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] The work {} for {} got a lane at {} but was never started, so its lane was freed. Call task.create again if it is still needed.",
+                "[GOAT watchdog: REMOTE_SILENT] The work {} for {} was cleared to start at {} but never started, so GOAT dropped it. Call task.create again if it is still needed.",
                 json(work_key),
                 json(host),
                 clock_text(*last_heard_at_ms)
@@ -473,7 +494,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 .map(|m| format!(", host {}", json(m)))
                 .unwrap_or_default();
             let mut text = format!(
-                "[GOAT work queue] A lane is free: start the queued work {} now with task.create, title {}{on}.\nTask: {}",
+                "[GOAT work queue] This work was waiting and can start now: start {} with task.create, title {}{on}.\nTask: {}",
                 json(&promotion.work_key),
                 json(&promotion.work_key),
                 promotion.task
