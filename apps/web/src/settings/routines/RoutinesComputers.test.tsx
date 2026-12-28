@@ -286,6 +286,13 @@ describe("What stays on the owning computer", () => {
     expect(page.q('[data-routines-computer="node-b"] [data-routine-row]')).toBeTruthy();
     expect(page.q('[data-routines-computer="node-b"] [data-app-event-attempts-open]')).toBeNull();
   });
+
+  it("says where team routines are instead of showing this computer's under another one", async () => {
+    const page = await open({ tasks: { [A.nodeId]: [task("t1", "Morning brief")], [B.nodeId]: [task("t2", "Nightly build")] } }, B.nodeId);
+    await page.click(page.q('[data-routines-surface-tab="team"]'));
+    expect(page.q('[role="status"][data-team-routines-elsewhere]')?.textContent).toBe("Team routines show on the computer that keeps them");
+    expect(page.sent.some((frame) => frame.type.includes("team_routine"))).toBe(false);
+  });
 });
 
 describe("New routine for a bot", () => {

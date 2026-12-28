@@ -64,7 +64,7 @@ import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
-import { routineBotOptions, routineDraftThread } from "../settings/routines/botOptions.ts";
+import { routineBotOptions, routinesModeChoice } from "../settings/routines/botOptions.ts";
 import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
@@ -744,7 +744,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
 
   const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
   const returnBot = ui.returnTo ? rows.find((r) => r.botId === ui.returnTo?.botId) ?? null : null;
-  const routineDraftThreadId = routineDraftThread(rows, ui.routineDraftBotId, ui.routinesMachineId);
   let screen: ReactNode;
   // #5906: the disconnected screen explains a host that is down by itself; every other screen gets the banner.
   let showsDisconnected = false;
@@ -755,15 +754,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
         bots={routineBotOptions(hostBots)}
-        selectedMachineId={ui.routinesMachineId ?? null}
-        onSelectMachine={(nodeId) => setUi({ routinesMachineId: nodeId, routineDraftBotId: null })}
+        {...routinesModeChoice(rows, ui, setUi)}
         returnBanner={returnBot ? {
           targetId: returnBot.botId,
           label: returnBot.name,
           onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
           onDismiss: () => setUi({ returnTo: null, returnContext: null }),
         } : null}
-        {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
         onOpenThread={(threadId) => {
           const botRow = rows.find((r) => botThreadKey(r) === threadId);
           setUi(

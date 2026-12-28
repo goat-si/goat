@@ -370,9 +370,7 @@ function RoutinesSettingsView({
                   type="button"
                   role="tab"
                   aria-selected={!createOpen && surfaceTab === "team"}
-                  // Team routines are files on the computer that keeps them, so another computer's cannot show here.
-                  disabled={createOpen || remoteOnly}
-                  title={remoteOnly ? webT("settings.routines.computers.teamThere") : undefined}
+                  disabled={createOpen}
                   data-routines-surface-tab="team"
                   onClick={() => {
                     if (!createOpen) setSurfaceTab("team");
@@ -435,7 +433,10 @@ function RoutinesSettingsView({
           </div>
         ) : null}
 
-        {surfaceTab === "team" && !showingSingleDetail && !createOpen ? (
+        {surfaceTab === "team" && !showingSingleDetail && !createOpen && remoteOnly ? (
+          // Team routines are files on the computer that keeps them, so another computer's cannot show here.
+          <p role="status" data-team-routines-elsewhere="" style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.routines.computers.teamThere")}</p>
+        ) : surfaceTab === "team" && !showingSingleDetail && !createOpen ? (
           <TeamRoutinesPanel
             routines={routines.filter((routine) => routine.computer?.isLocal !== false)}
             bots={bots}

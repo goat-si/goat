@@ -12,6 +12,21 @@ export function routineDraftThread(
   return rows.find((row) => row.botId === botId && (row.card?.machine?.nodeId ?? null) === (machineId ?? null))?.threadId ?? null;
 }
 
+/** The workspace's side of the Routines page: the chosen computer and the bot a new routine is drafted for. Another
+ * computer drops the draft, which belongs to a bot of the one before. */
+export function routinesModeChoice(
+  rows: Parameters<typeof routineDraftThread>[0],
+  ui: { readonly routineDraftBotId?: string | null; readonly routinesMachineId?: string | null },
+  setUi: (patch: { routineDraftBotId: null; routinesMachineId?: string | null }) => void,
+) {
+  const draft = routineDraftThread(rows, ui.routineDraftBotId, ui.routinesMachineId);
+  return {
+    selectedMachineId: ui.routinesMachineId ?? null,
+    onSelectMachine: (nodeId: string | null) => setUi({ routinesMachineId: nodeId, routineDraftBotId: null }),
+    ...(draft ? { draftBotThreadId: draft, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {}),
+  };
+}
+
 /** Active bots for the routine owner picker: the main bot first, then members by name. */
 export function routineBotOptions(
   bots: Readonly<Record<string, { readonly botId: string; readonly name: string; readonly role: string; readonly sessionThreadId: string; readonly archivedAt?: string | undefined }>>,

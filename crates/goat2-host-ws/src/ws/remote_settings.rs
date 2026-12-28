@@ -260,15 +260,6 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::BotChannel { .. }
             | ClientFrame::ListCodexThreads { .. }
             | ClientFrame::ImportCodexThreads { .. }
-            | ClientFrame::ListScheduledTasks { .. }
-            | ClientFrame::CreateScheduledTask { .. }
-            | ClientFrame::UpdateScheduledTask { .. }
-            | ClientFrame::DeleteScheduledTask { .. }
-            | ClientFrame::RunScheduledTask { .. }
-            | ClientFrame::ListWebhookDeliveries { .. }
-            | ClientFrame::TestWebhookTask { .. }
-            | ClientFrame::TestGateScript { .. }
-            | ClientFrame::ReplayWebhookDelivery { .. }
             | ClientFrame::CodexHooks {
                 request: goat2_contracts::CodexHooksRequest::List {
                     thread_id: None,
@@ -280,6 +271,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
                 ..
             }
     ) || is_provider_flow_frame(frame)
+        || goat2_host_peer::remote_settings::is_routines_frame(frame)
 }
 
 /// The answer to a frame that may not turn the Vault fence on or off from this connection. The fence protects the

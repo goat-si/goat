@@ -1,6 +1,6 @@
 // Which computers' routines the page shows (#7636): the Settings computer picker with this page's words, the store behind
 // the choice, and, for an empty computer, the ones that do have routines.
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../../host/client.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { SettingsScopeSentence, useSettingsMachineScope } from "../settingsScope.tsx";
@@ -55,7 +55,8 @@ export function useRoutinesScope(
   client: HostClient,
   reachesOthers: boolean,
 ): { readonly store: RoutinesStorePort | null; readonly scope: RoutinesScope | null } {
-  const ctx = useSettingsMachineScope()!;
+  const ctx = useSettingsMachineScope();
+  if (!ctx) throw new Error("useRoutinesScope needs a SettingsScopeProvider");
   const signature = scopeSignature(ctx.scope) + (reachesOthers ? "" : "|here only");
   const [bound, setBound] = useState(() => ({ client, signature, store: storeFor(client, ctx.scope, reachesOthers) }));
   let active = bound;
@@ -96,28 +97,50 @@ export interface RoutinesElsewhere {
   readonly count: number;
 }
 
+interface ElsewhereWatch {
+  readonly subscribe: (onChange: () => void) => () => void;
+  readonly read: () => readonly RoutinesElsewhere[];
+}
+
+const NOWHERE: readonly RoutinesElsewhere[] = [];
+
+/** Asks each of `others` once, when the page starts to look, and keeps those with routines in the fleet's order. */
+function watchElsewhere(client: HostClient | undefined, others: readonly RoutineComputer[]): ElsewhereWatch {
+  const counts = new Map<string, number>();
+  const watchers = new Set<() => void>();
+  let found = NOWHERE;
+  let asked = false;
+  const ask = (from: HostClient) => {
+    asked = true;
+    for (const computer of others) {
+      void readComputerRoutines(from, computer).then((result) => {
+        if (!result.ok || result.routines.length === 0) return;
+        counts.set(computer.nodeId, result.routines.length);
+        found = others.flatMap((item) => { const count = counts.get(item.nodeId); return count ? [{ computer: item, count }] : []; });
+        for (const changed of watchers) changed();
+      }, () => {});
+    }
+  };
+  return {
+    subscribe(onChange) {
+      watchers.add(onChange);
+      if (client && !asked) ask(client);
+      return () => { watchers.delete(onChange); };
+    },
+    read: () => found,
+  };
+}
+
 /** The other connected computers that have routines, asked only while `scope` shows one computer without any. */
 export function useRoutinesElsewhere(scope: RoutinesScope | null, empty: boolean): readonly RoutinesElsewhere[] {
   const others = empty && scope?.computer ? scope.computers.filter((item) => item.online && item.nodeId !== scope.computer?.nodeId) : [];
   const key = others.map((item) => item.nodeId).join(" ");
-  const [found, setFound] = useState<{ readonly key: string; readonly list: readonly RoutinesElsewhere[] }>({ key: "", list: [] });
   const client = scope?.client;
-  // oxlint-disable-next-line goat/react-effect-budget -- asks the other computers once when the shown one turns out to have no routines
-  useEffect(() => {
-    if (!client || key === "") return;
-    let current = true;
-    for (const computer of others) {
-      void readComputerRoutines(client, computer).then((result) => {
-        if (!current || !result.ok || result.routines.length === 0) return;
-        setFound((prev) => ({
-          key,
-          list: [...(prev.key === key ? prev.list : []).filter((item) => item.computer.nodeId !== computer.nodeId), { computer, count: result.routines.length }],
-        }));
-      }, () => {});
-    }
-    return () => { current = false; };
-  }, [client, key]);
-  if (found.key !== key || key === "") return [];
-  // In the fleet's order, whichever answered first.
-  return others.flatMap((item) => found.list.filter((entry) => entry.computer.nodeId === item.nodeId));
+  const [bound, setBound] = useState(() => ({ client, key, watch: watchElsewhere(client, others) }));
+  let active = bound;
+  if (bound.client !== client || bound.key !== key) {
+    active = { client, key, watch: watchElsewhere(client, others) };
+    setBound(active);
+  }
+  return useSyncExternalStore(active.watch.subscribe, active.watch.read, () => NOWHERE);
 }
