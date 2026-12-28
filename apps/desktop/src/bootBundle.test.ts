@@ -65,6 +65,7 @@ describe("desktop boot bundle", async () => {
       "window/idleMemoryReclaimWindow.ts",
       // Reached only through the first Office or Hangul document (ElectronProtocol.ts loads it with import()).
       "electron/officePackRelay.ts",
+      "electron/officePackProtocol.ts",
       // Reached only through Help › Copy Diagnostics (app/startupDiagnostics.ts loads it with import()).
       "app/desktopDiagnostics.ts",
     ]) {

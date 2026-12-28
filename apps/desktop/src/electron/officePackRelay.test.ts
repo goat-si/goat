@@ -42,6 +42,8 @@ describe("serveOfficePackAsset", () => {
       assert.equal(calls.length, 0, path);
     }
     assert.equal((await relay(`/office-packs/${NAME}`, { method: "POST", body: "x" })).response.status, 405);
+    const elsewhere = await serveOfficePackAsset(new Request(`goat2://other/office-packs/${NAME}`), { assetDirectory: root, fetch: () => assert.fail("no request") });
+    assert.equal(elsewhere.status, 404);
   });
 
   it("answers 502 when the release cannot be reached", async () => {
