@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings.machines.cloudagents
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -16,13 +17,14 @@ import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 internal fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClient, hostRpc: LiveViewHostRpc?): CloudAgentsViewModel? {
     val hosts by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
     if (hostRpc == null || hosts.byEnvironment[environmentId]?.runsCloudAgents != true) return null
+    val context = LocalContext.current
     return viewModel(
         key = "cloud-agents-$environmentId",
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
                 send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
-                held = CloudAgentsHeldSteps.of(environmentId),
+                held = CloudAgentsHeldSteps.of(environmentId, context),
                 projects = { cloudStartProjects(coreClient.newTaskCatalog.value, environmentId) },
             ) as T
         },

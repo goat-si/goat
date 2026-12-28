@@ -259,14 +259,24 @@ fn changed(
         CloudStartChange::Account {
             provider_id,
             provider_instance_id,
-        } => CloudStartChoice {
-            account: Some(CloudAccountRef {
+        } => {
+            let account = Some(CloudAccountRef {
                 provider_id,
                 provider_instance_id,
-            }),
-            ..CloudStartChoice::default()
-        },
+            });
+            // A menu can also report the entry that is chosen already.
+            if choice.account == account {
+                return choice;
+            }
+            CloudStartChoice {
+                account,
+                ..CloudStartChoice::default()
+            }
+        }
         CloudStartChange::Model { id } => {
+            if choice.model.as_ref().map(|model| &model.id) == id.as_ref() {
+                return choice;
+            }
             let models = choice.account.as_ref().map(offered).unwrap_or_default();
             choice.model = id.map(|id| {
                 (models.iter().find(|model| model.id == id).map(label)).unwrap_or_else(|| {

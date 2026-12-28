@@ -1,23 +1,6 @@
 import Foundation
 import Observation
 
-/// The steps without a definite answer. They outlive the page, so a step that is tried after the page was closed uses its old request id.
-@MainActor
-final class CloudAgentsHeldSteps {
-    struct Step {
-        let requestID: String
-        /// The shared core's word for it.
-        var outcome: String
-        var sentAt: UInt64
-    }
-
-    static let shared = CloudAgentsHeldSteps()
-    /// The one start of a computer without a definite answer, by its request.
-    static func startKey(_ environmentID: String) -> String { environmentID + "|start|" }
-    /// By computer and session, then by step.
-    var steps: [String: [String: Step]] = [:]
-}
-
 /// The cloud sessions of one machine.
 @Observable
 @MainActor
@@ -83,7 +66,7 @@ final class CloudAgentsModel: Identifiable {
         let page = CloudStartModel(
             environmentID: environmentID, client: client,
             handoff: from.flatMap { from in from.repository.map { CloudStartPlace(repository: $0, branch: from.branch) } },
-            sessionRules: rules, rules: startRules, held: held, now: now, makeID: makeID
+            sessionRules: rules, rules: startRules, held: held, makeID: makeID
         )
         starts[key] = page
         return page
@@ -104,10 +87,8 @@ final class CloudAgentsModel: Identifiable {
         notice = nil
         do {
             overview = try await send(.overview)
-            let start = now()
             let page = try await projection(.list(cursor: nil))
             guard current == generation else { return }
-            settleStart(before: start)
             show(page)
             loadState = .loaded
         } catch {
@@ -144,12 +125,6 @@ final class CloudAgentsModel: Identifiable {
     }
 
     private func heldKey(_ id: String) -> String { environmentID + "|" + id }
-
-    /// The computer lists a session before it asks the provider, so a list from after a start shows what became of it.
-    private func settleStart(before listed: UInt64) {
-        let key = CloudAgentsHeldSteps.startKey(environmentID)
-        held.steps[key] = held.steps[key]?.filter { !rules.refreshSettles($0.value.outcome, listed - min(listed, $0.value.sentAt)) }
-    }
 
     func choose(_ action: CloudAgentSession.Action, for session: CloudAgentSession) async {
         guard busySessionID == nil, action.available else { return }

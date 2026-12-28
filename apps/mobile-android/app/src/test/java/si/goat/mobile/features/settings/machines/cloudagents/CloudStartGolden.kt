@@ -114,11 +114,13 @@ internal class CloudStartComputer {
     }
 }
 
-/** The app's clock and held steps, shared by the pages of one test. */
-internal class CloudStartPhone {
-    val held = CloudAgentsHeldSteps()
+/** What the phone keeps while the app is closed. */
+internal class CloudStartDisk(override var text: String? = null) : CloudStartMemory
+
+/** One run of the app: its clock and held steps, shared by the pages of one test. */
+internal class CloudStartPhone(disk: CloudStartDisk = CloudStartDisk(), private var ids: Int = 0) {
+    val held = CloudAgentsHeldSteps(disk)
     var nowMs = 1_000_000L
-    private var ids = 0
 
     fun page(computer: CloudStartComputer) = CloudAgentsViewModel(
         send = computer.send, held = held, rules = CloudStartGolden.sessionRules, nowMs = { nowMs }, scope = CoroutineScope(Dispatchers.Unconfined),

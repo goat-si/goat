@@ -130,10 +130,17 @@ final class CloudStartComputer: GoatCloudAgentsClientProtocol {
 /// Starting a cloud session from the phone: the models and efforts of one account, and a start that never runs on another model.
 @MainActor
 final class CloudStartTests: XCTestCase {
+    /// One run of the app.
+    @MainActor
     private final class Phone {
-        let held = CloudAgentsHeldSteps()
+        let held: CloudAgentsHeldSteps
         var nowMs: UInt64 = 1_000_000
-        var ids = 0
+        var ids: Int
+
+        init(defaults: UserDefaults? = nil, ids: Int = 0) {
+            held = CloudAgentsHeldSteps(defaults: defaults)
+            self.ids = ids
+        }
     }
 
     private static let app = CloudStartPlace(repository: "github.com/acme/app")
@@ -299,7 +306,7 @@ final class CloudStartTests: XCTestCase {
         let computer = CloudStartComputer(), phone = Phone()
         let model = CloudStartModel(
             environmentID: "studio", client: computer, handoff: CloudStartPlace(repository: "github.com/acme/app", branch: "fix/login"),
-            sessionRules: CloudStartGolden.sessionRules, rules: CloudStartGolden.rules, held: phone.held, now: { 0 }, makeID: { "id" }
+            sessionRules: CloudStartGolden.sessionRules, rules: CloudStartGolden.rules, held: phone.held, makeID: { "id" }
         )
         await model.load()
         await model.change(.account(Self.codex))
@@ -333,7 +340,7 @@ final class CloudStartTests: XCTestCase {
         let session = await model.start(isAnother: true)
         XCTAssertNotNil(session)
         XCTAssertEqual(Set(computer.starts.map(\.id)).count, 2)
-        XCTAssertTrue(phone.held.steps.values.allSatisfy(\.isEmpty))
+        XCTAssertNil(phone.held.start(of: "studio"))
     }
 
     func testAnUnknownStartAsksBeforeTheSameRequestToo() async {
@@ -357,21 +364,41 @@ final class CloudStartTests: XCTestCase {
         XCTAssertFalse(model.asksForAnother)
     }
 
-    /// A list from long enough after the start shows what became of it.
-    func testTheListOfSessionsSettlesAnUnansweredStart() async {
-        for (waited, asks) in [(UInt64(44_999), true), (45_000, false)] {
-            let computer = CloudStartComputer(), phone = Phone(), sessions = page(computer, phone), model = sessions.startPage()
-            await model.load()
-            model.message = "Fix the login test"
-            await model.change(.account(Self.antigravity))
-            computer.spawns = [lost]
-            _ = await model.start()
-            phone.nowMs += waited
-            await sessions.load()
-            await model.change(.model("gemini-4-neon"))
-            _ = await model.start()
-            XCTAssertEqual(model.asksForAnother, asks)
-        }
+    /// Only an answer or the person settles a start. The list can show it while nobody looks.
+    func testTheListOfSessionsDoesNotSettleAnUnansweredStart() async {
+        let computer = CloudStartComputer(), phone = Phone(), sessions = page(computer, phone), model = sessions.startPage()
+        await model.load()
+        model.message = "Fix the login test"
+        await model.change(.account(Self.antigravity))
+        computer.spawns = [lost]
+        _ = await model.start()
+        phone.nowMs += 60_000
+        await sessions.load()
+        await model.change(.model("gemini-4-neon"))
+        _ = await model.start()
+        XCTAssertTrue(model.asksForAnother)
+        XCTAssertEqual(computer.starts.count, 1)
+    }
+
+    func testAnUnansweredStartIsKnownAfterTheAppRestarts() async throws {
+        let name = "cloud-open-start-test", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let computer = CloudStartComputer(), before = await opened(computer, Phone(defaults: defaults))
+        await before.change(.account(Self.antigravity))
+        computer.spawns = [lost, lost]
+        _ = await before.start()
+        XCTAssertFalse("\(defaults.persistentDomain(forName: name) ?? [:])".contains("login"), "the task stays off the disk")
+
+        let model = await opened(computer, Phone(defaults: defaults, ids: 100))
+        await model.change(.account(Self.antigravity))
+        _ = await model.start()
+        XCTAssertEqual(Set(computer.starts.map(\.id)).count, 1, "the same start keeps its id")
+        await model.change(.model("gemini-4-neon"))
+        _ = await model.start()
+        XCTAssertTrue(model.asksForAnother)
+        _ = await model.start(isAnother: true)
+        XCTAssertNil(CloudAgentsHeldSteps(defaults: defaults).start(of: "studio"))
     }
 
     func testAStartedSessionIsOnTheListAndItsPageIsGivenUp() async throws {

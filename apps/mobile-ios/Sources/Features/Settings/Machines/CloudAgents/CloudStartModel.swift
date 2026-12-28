@@ -34,7 +34,6 @@ final class CloudStartModel: Identifiable {
     @ObservationIgnored private let sessionRules: CloudAgentsRules
     @ObservationIgnored private let rules: CloudStartRules
     @ObservationIgnored private let held: CloudAgentsHeldSteps
-    @ObservationIgnored private let now: () -> UInt64
     @ObservationIgnored private let makeID: () -> String
     @ObservationIgnored private var overview = ""
     @ObservationIgnored private var readTurn = 0
@@ -44,7 +43,7 @@ final class CloudStartModel: Identifiable {
 
     init(
         environmentID: String, client: any GoatCloudAgentsClientProtocol, handoff: CloudStartPlace?, sessionRules: CloudAgentsRules,
-        rules: CloudStartRules, held: CloudAgentsHeldSteps, now: @escaping () -> UInt64, makeID: @escaping () -> String
+        rules: CloudStartRules, held: CloudAgentsHeldSteps, makeID: @escaping () -> String
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -53,7 +52,6 @@ final class CloudStartModel: Identifiable {
         self.sessionRules = sessionRules
         self.rules = rules
         self.held = held
-        self.now = now
         self.makeID = makeID
     }
 
@@ -151,35 +149,33 @@ final class CloudStartModel: Identifiable {
         }
     }
 
-    /// The computer never runs one request id twice. It is kept until the outcome is known, also while the page is closed.
+    /// The computer never runs one request id twice. It is kept until the outcome is known, also while the app is closed.
     private func run(_ request: String, isAnother: Bool) async throws -> CloudAgentSession? {
-        let key = CloudAgentsHeldSteps.startKey(environmentID)
-        if isAnother { held.steps[key] = nil }
-        let earlier = held.steps[key]?.first
-        let retry = rules.retry(earlier?.value.outcome, earlier?.key == request)
+        if isAnother { held.hold(nil, of: environmentID) }
+        let earlier = held.start(of: environmentID), print = CloudAgentsHeldSteps.print(of: request)
+        let retry = rules.retry(earlier?.outcome, earlier?.print == print)
         guard retry != "ask" else {
             asksForAnother = true
             return nil
         }
-        let repeated = retry == "repeat" ? earlier?.value : nil
-        let requestID = repeated?.requestID ?? makeID()
-        held.steps[key] = [request: .init(
-            requestID: requestID, outcome: repeated?.outcome ?? sessionRules.stepOutcome("start", nil, nil), sentAt: now()
-        )]
+        let repeated = retry == "repeat" ? earlier : nil
+        var tried = repeated ?? .init(print: print, requestID: makeID(), outcome: sessionRules.stepOutcome("start", nil, nil))
+        held.hold(tried, of: environmentID)
         do {
-            let answer = try await send(request, requestID: requestID)
+            let answer = try await send(request, requestID: tried.requestID)
             guard let session = sessionRules.projection(answer: answer, overview: overview)?.sessions.first else {
                 throw CloudAgentsFailure(message: CloudAgentsText.unreadable())
             }
-            held.steps[key] = nil
+            held.hold(nil, of: environmentID)
             return session
         } catch let error as CloudAgentsFailure {
             let outcome = sessionRules.stepOutcome("start", error.code, repeated?.outcome)
             if outcome == "refused" {
-                held.steps[key] = nil
+                held.hold(nil, of: environmentID)
                 throw error
             }
-            held.steps[key]?[request]?.outcome = outcome
+            tried.outcome = outcome
+            held.hold(tried, of: environmentID)
             throw CloudAgentsFailure(message: CloudStartText.unsure(error.message), code: error.code)
         }
     }

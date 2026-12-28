@@ -32,7 +32,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 @RunWith(RobolectricTestRunner::class)
 class CloudStartRenderTest {
     private fun model(computer: CloudStartComputer, handoff: CloudStartPlace? = null) = CloudStartModel(
-        send = computer.send, held = CloudAgentsHeldSteps(), sessionRules = CloudStartGolden.sessionRules, rules = CloudStartGolden.rules, nowMs = { 0 },
+        send = computer.send, held = CloudAgentsHeldSteps(), sessionRules = CloudStartGolden.sessionRules, rules = CloudStartGolden.rules,
         scope = CoroutineScope(Dispatchers.Unconfined), makeId = { "id" }, handoff = handoff, onStarted = {},
         projects = { listOf(CloudStartProject("p-1", "App", "github.com/acme/app")) },
     ).apply {

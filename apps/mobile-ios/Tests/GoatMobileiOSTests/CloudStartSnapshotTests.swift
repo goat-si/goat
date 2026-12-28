@@ -12,7 +12,7 @@ final class CloudStartSnapshotTests: XCTestCase {
     private func model(_ computer: CloudStartComputer, handoff: CloudStartPlace? = nil) async -> CloudStartModel {
         let model = CloudStartModel(
             environmentID: "studio", client: computer, handoff: handoff, sessionRules: CloudStartGolden.sessionRules, rules: CloudStartGolden.rules,
-            held: CloudAgentsHeldSteps(), now: { 0 }, makeID: { UUID().uuidString }
+            held: CloudAgentsHeldSteps(), makeID: { UUID().uuidString }
         )
         await model.load()
         model.message = "Fix the login test"

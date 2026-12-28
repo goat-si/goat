@@ -202,7 +202,7 @@ class CloudStartTest {
     fun aHandoffSendsTheBranchAndTheModel() {
         val computer = CloudStartComputer()
         val model = CloudStartModel(
-            send = computer.send, held = CloudAgentsHeldSteps(), sessionRules = CloudStartGolden.sessionRules, rules = CloudStartGolden.rules, nowMs = { 0 },
+            send = computer.send, held = CloudAgentsHeldSteps(), sessionRules = CloudStartGolden.sessionRules, rules = CloudStartGolden.rules,
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), makeId = { "id" }, projects = { emptyList() },
             handoff = CloudStartPlace("github.com/acme/app", "fix/login"), onStarted = {},
         )
@@ -264,25 +264,46 @@ class CloudStartTest {
         assertFalse(model.state.asksForAnother)
     }
 
-    /** A list from long enough after the start shows what became of it. */
+    /** Only an answer or the person settles a start. The list can show it while nobody looks. */
     @Test
-    fun theListOfSessionsSettlesAnUnansweredStart() {
-        for ((waited, asks) in listOf(44_999L to true, 45_000L to false)) {
-            val computer = CloudStartComputer()
-            val phone = CloudStartPhone()
-            val sessions = phone.page(computer)
-            val model = sessions.startPage()
-            model.load()
-            model.type("Fix the login test")
-            model.pick(antigravity)
-            computer.spawns += lost
-            model.start()
-            phone.nowMs += waited
-            sessions.load()
-            model.pickModel("gemini-4-neon")
-            model.start()
-            assertEquals(asks, model.state.asksForAnother)
-        }
+    fun theListOfSessionsDoesNotSettleAnUnansweredStart() {
+        val computer = CloudStartComputer()
+        val phone = CloudStartPhone()
+        val sessions = phone.page(computer)
+        val model = sessions.startPage()
+        model.load()
+        model.type("Fix the login test")
+        model.pick(antigravity)
+        computer.spawns += lost
+        model.start()
+        phone.nowMs += 60_000
+        sessions.load()
+        model.pickModel("gemini-4-neon")
+        model.start()
+        assertTrue(model.state.asksForAnother)
+        assertEquals(1, computer.starts.size)
+    }
+
+    @Test
+    fun anUnansweredStartIsKnownAfterTheAppRestarts() {
+        val disk = CloudStartDisk()
+        val computer = CloudStartComputer()
+        val before = opened(computer, CloudStartPhone(disk))
+        before.pick(antigravity)
+        computer.spawns += listOf(lost, lost)
+        before.start()
+        assertFalse("the task stays off the disk", disk.text.orEmpty().contains("login"))
+
+        val phone = CloudStartPhone(disk, ids = 100)
+        val model = opened(computer, phone)
+        model.pick(antigravity)
+        model.start()
+        assertEquals("the same start keeps its id", 1, computer.starts.map { it.second }.toSet().size)
+        model.pickModel("gemini-4-neon")
+        model.start()
+        assertTrue(model.state.asksForAnother)
+        model.start(isAnother = true)
+        assertNull(disk.text)
     }
 
     @Test

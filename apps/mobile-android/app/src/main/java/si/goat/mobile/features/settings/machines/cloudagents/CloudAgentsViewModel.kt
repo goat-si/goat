@@ -46,29 +46,6 @@ internal data class CloudAgentsUiState(
     val startedId: String? = null,
 )
 
-/**
- * The steps without a definite answer, by session of one computer. They outlive the page, so a step that is tried after the page was closed uses its
- * old request id. Used on the main thread only.
- */
-internal class CloudAgentsHeldSteps {
-    /** [outcome] is the shared core's word for it. */
-    data class Step(val requestId: String, val outcome: String, val sentAtMs: Long)
-
-    /** [request] tells whether a new start is the same one. */
-    data class Start(val request: String, val step: Step)
-
-    val steps = HashMap<CloudAgentStep.Act, Step>()
-
-    /** The one start without a definite answer. */
-    var start: Start? = null
-
-    companion object {
-        private val byComputer = HashMap<String, CloudAgentsHeldSteps>()
-
-        fun of(environmentId: String): CloudAgentsHeldSteps = byComputer.getOrPut(environmentId, ::CloudAgentsHeldSteps)
-    }
-}
-
 /** The cloud sessions of one machine. */
 internal class CloudAgentsViewModel(
     private val send: CloudAgentsSend,
@@ -100,7 +77,7 @@ internal class CloudAgentsViewModel(
     fun startPage(handoffFrom: String? = null): CloudStartModel = starts.getOrPut(handoffFrom) {
         val from = _uiState.value.sessions.firstOrNull { it.id == handoffFrom }
         CloudStartModel(
-            send = send, held = held, sessionRules = rules, rules = startRules, nowMs = nowMs, scope = activeScope, makeId = makeId, projects = projects,
+            send = send, held = held, sessionRules = rules, rules = startRules, scope = activeScope, makeId = makeId, projects = projects,
             handoff = from?.repository?.let { CloudStartPlace(it, from.branch) },
             onStarted = { session ->
                 starts.remove(handoffFrom)
@@ -122,8 +99,7 @@ internal class CloudAgentsViewModel(
                 is Outcome.Failed -> answer
                 is Outcome.Done -> {
                     if (current == generation) overview = answer.value
-                    val listed = nowMs()
-                    projection(CloudAgentStep.List(cursor = null)).also { if (it is Outcome.Done) settleStart(listed) }
+                    projection(CloudAgentStep.List(cursor = null))
                 }
             }
             if (current != generation) return@launch
@@ -137,12 +113,6 @@ internal class CloudAgentsViewModel(
                 }
             }
         }
-    }
-
-    /** The computer lists a session before it asks the provider, so a list from after a start shows what became of it. */
-    private fun settleStart(listedMs: Long) {
-        val step = held.start?.step ?: return
-        if (rules.refreshSettles(step.outcome, listedMs - step.sentAtMs)) held.start = null
     }
 
     fun loadMore() {

@@ -54,7 +54,6 @@ internal class CloudStartModel(
     private val held: CloudAgentsHeldSteps,
     private val sessionRules: CloudAgentsRules,
     private val rules: CloudStartRules,
-    private val nowMs: () -> Long,
     private val scope: CoroutineScope,
     private val makeId: () -> String,
     private val projects: () -> List<CloudStartProject>,
@@ -176,23 +175,19 @@ internal class CloudStartModel(
         }
     }
 
-    /** The computer never runs one request id twice. It is kept until the outcome is known, also while the page is closed. */
+    /** The computer never runs one request id twice. It is kept until the outcome is known, also while the app is closed. */
     private suspend fun run(request: JSONObject, isAnother: Boolean): CloudAgentSession? {
         if (isAnother) held.start = null
         val earlier = held.start
-        val print = request.toString()
-        val retry = rules.retry(earlier?.step?.outcome, earlier?.request == print)
+        val print = CloudAgentsHeldSteps.print(request)
+        val retry = rules.retry(earlier?.outcome, earlier?.print == print)
         if (retry == "ask") {
             _uiState.update { it.copy(asksForAnother = true) }
             return null
         }
-        val repeated = earlier?.step.takeIf { retry == "repeat" }
-        val tried = CloudAgentsHeldSteps.Step(
-            requestId = repeated?.requestId ?: makeId(),
-            outcome = repeated?.outcome ?: sessionRules.stepOutcome("start", null, null),
-            sentAtMs = nowMs(),
-        )
-        held.start = CloudAgentsHeldSteps.Start(print, tried)
+        val repeated = earlier.takeIf { retry == "repeat" }
+        val tried = repeated ?: CloudAgentsHeldSteps.Start(print, makeId(), sessionRules.stepOutcome("start", null, null))
+        held.start = tried
         val failed = when (val answer = send.ask(request, tried.requestId)) {
             is CloudAgentsAnswer.Failed -> answer
             is CloudAgentsAnswer.Done -> {
@@ -206,7 +201,7 @@ internal class CloudStartModel(
         }
         val outcome = sessionRules.stepOutcome("start", failed.code, repeated?.outcome)
         val isRefused = outcome == "refused"
-        held.start = if (isRefused) null else CloudAgentsHeldSteps.Start(print, tried.copy(outcome = outcome))
+        held.start = if (isRefused) null else tried.copy(outcome = outcome)
         val notice = if (isRefused) CloudStartNotice.Failed(failed.problem) else CloudStartNotice.Unsure(failed.problem)
         _uiState.update { it.copy(notice = notice) }
         return null
