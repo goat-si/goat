@@ -186,7 +186,7 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_webhook_replay_expires
             ON webhook_replay_nonces(webhook_id, expires_at_ms);
-        -- What relays delivered (relay_seen.rs).
+        -- What a relay may bring again (relay_seen.rs).
         CREATE TABLE IF NOT EXISTS webhook_relay_seen (
             webhook_id TEXT NOT NULL,
             seen_key TEXT NOT NULL,
@@ -200,8 +200,9 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             ON webhook_relay_seen(webhook_id, expires_at_ms);
         CREATE TABLE IF NOT EXISTS webhook_relay_forgotten (
             webhook_id TEXT PRIMARY KEY NOT NULL,
-            at_ms INTEGER,
-            ids_at_ms INTEGER,
+            content_at_ms INTEGER,
+            sender_ids_at_ms INTEGER,
+            relay_ids_at_ms INTEGER,
             FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS webhook_outbox (

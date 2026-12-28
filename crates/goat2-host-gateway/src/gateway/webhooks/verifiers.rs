@@ -30,10 +30,17 @@ pub(super) struct Proof {
     pub(super) matched: MatchedSecret,
     /// Keys over the signed content. Any of them seen before makes the delivery a replay.
     pub(super) replay_keys: Vec<String>,
-    /// What was signed, whatever secret signed it. None for a delivery that is not signed.
-    pub(super) content: Option<String>,
+    /// What was signed. None for a delivery that is not signed.
+    pub(super) content: Option<SignedContent>,
     /// A delivery id from inside the signed body.
     pub(super) delivery_id: Option<String>,
+}
+
+/// What was signed, whatever secret signed it.
+pub(super) struct SignedContent {
+    pub(super) key: String,
+    /// The sender's time is part of it, so the same content is always the same request.
+    pub(super) has_time: bool,
 }
 
 pub(super) enum Refusal {
@@ -252,7 +259,10 @@ impl Attempt<'_> {
         Ok(Proof {
             matched,
             replay_keys: vec![content.clone()],
-            content: Some(content),
+            content: Some(SignedContent {
+                key: content,
+                has_time: true,
+            }),
             delivery_id: event.map(|e| e.id).filter(|id| {
                 id.len() <= MAX_DELIVERY_ID_LEN && id.starts_with("evt_") && id.is_ascii()
             }),
@@ -283,7 +293,7 @@ impl Attempt<'_> {
                 "linear webhookTimestamp is outside the accepted window",
             );
         }
-        Ok(self.proof_of_content(matched))
+        Ok(self.proof_of_content(matched, true))
     }
 
     fn vercel(&self) -> Result<Proof, Refusal> {
@@ -299,7 +309,7 @@ impl Attempt<'_> {
             let tag = encode_hex_lower(&mac.finalize().into_bytes());
             tag.as_bytes().ct_eq(sent).into()
         });
-        Ok(self.proof_of_content(matched.ok_or(NO_MATCH)?))
+        Ok(self.proof_of_content(matched.ok_or(NO_MATCH)?, false))
     }
 
     /// GitLab's older secret token, sent as it is. Its newer signing tokens are Standard Webhooks.
@@ -359,7 +369,10 @@ impl Attempt<'_> {
         let domain = 32 + self.endpoint.scheme.domain_byte();
         let content = replay_key(domain, named.as_deref().or(timestamp), None, &self.req.body);
         Proof {
-            content: Some(content),
+            content: Some(SignedContent {
+                key: content,
+                has_time: timestamp.is_some(),
+            }),
             matched,
             replay_keys: tags
                 .iter()
@@ -372,12 +385,15 @@ impl Attempt<'_> {
         }
     }
 
-    fn proof_of_content(&self, matched: MatchedSecret) -> Proof {
+    fn proof_of_content(&self, matched: MatchedSecret, has_time: bool) -> Proof {
         let content = self.content_key(None);
         Proof {
             matched,
             replay_keys: vec![content.clone()],
-            content: Some(content),
+            content: Some(SignedContent {
+                key: content,
+                has_time,
+            }),
             delivery_id: None,
         }
     }

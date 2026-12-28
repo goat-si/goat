@@ -12,8 +12,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_contracts::WebhookSignatureEncoding;
 use goat2_contracts::public_webhook::SealedWebhookSecret;
+use hmac::Mac as _;
 
 use super::*;
+use WebhookIngressVerdict::{Accepted, RejectedReplay as Replay};
 
 const START_MS: u64 = 1_764_624_000_000;
 const MINUTE_MS: u64 = 60_000;
@@ -40,6 +42,9 @@ impl Hub {
             WebhookEndpoint::bearer_or_path_secret("url-token", token),
             WebhookEndpoint::for_sender("stripe", WebhookSender::Stripe, hub.secret.clone()),
             WebhookEndpoint::for_sender("linear", WebhookSender::Linear, hub.secret.clone()),
+            WebhookEndpoint::for_sender("vercel", WebhookSender::VercelSha1, hub.secret.clone()),
+            body_hmac(hub.secret.clone()),
+            unsigned_time(hub.secret.clone()),
         ] {
             let id = endpoint.config.webhook_id.clone();
             hub.ingress.register_endpoint(endpoint).unwrap();
@@ -86,6 +91,9 @@ impl Hub {
         let body = match webhook {
             "stripe" => format!(r#"{{"id":"evt_{n}"}}"#).into_bytes(),
             "linear" => format!(r#"{{"n":{n},"webhookTimestamp":{at_ms}}}"#).into_bytes(),
+            "github" | "vercel" | "body-hmac" | "unsigned-time" => {
+                format!(r#"{{"n":{n}}}"#).into_bytes()
+            }
             _ => BODY.to_vec(),
         };
         let headers: Vec<(&str, String)> = match webhook {
@@ -115,6 +123,19 @@ impl Hub {
                 format!("t={at},v1={}", sign(Some(&at), &body, hex, None)),
             )],
             "linear" => vec![("linear-signature", sign(None, &body, hex, None))],
+            "body-hmac" => vec![("x-signature", sign(None, &body, hex, None))],
+            "unsigned-time" => vec![
+                ("x-webhook-timestamp", at),
+                ("x-signature", sign(None, &body, hex, None)),
+            ],
+            "vercel" => {
+                let mut mac =
+                    hmac::Hmac::<sha1::Sha1>::new_from_slice(self.secret.as_bytes()).unwrap();
+                mac.update(&body);
+                let tag = mac.finalize().into_bytes();
+                let tag = tag.iter().map(|byte| format!("{byte:02x}")).collect();
+                vec![("x-vercel-signature", tag)]
+            }
             _ => vec![],
         };
         PublicWebhookDelivery {
@@ -135,6 +156,28 @@ impl Hub {
 
     fn live(&self, delivery: &PublicWebhookDelivery) -> WebhookEdgeAck {
         handle_relay_delivery(&self.ingress, &self.store, delivery).0
+    }
+
+    /// The same request, sent to this Hub's own address.
+    fn direct(&self, delivery: &PublicWebhookDelivery) -> WebhookIngressVerdict {
+        let body = URL_SAFE_NO_PAD.decode(&delivery.body_b64).unwrap();
+        let id = delivery.webhook_id.clone();
+        let request = InboundWebhookRequest::new(id, delivery.headers.clone(), body);
+        self.ingress.verify_delivery(&request).unwrap().verdict
+    }
+
+    /// The owner gives a webhook a new secret, without a grace for the old one.
+    fn replace_secret(&mut self, webhook: &str) {
+        self.secret = WebhookSecret::new(b"another-secret-0123456789".to_vec()).unwrap();
+        let secret = self.secret.clone();
+        let endpoint = match webhook {
+            "slack" => WebhookEndpoint::slack(webhook, secret),
+            "standard" => WebhookEndpoint::standard_webhooks(webhook, secret),
+            "github" => WebhookEndpoint::github(webhook, secret),
+            "body-hmac" => body_hmac(secret),
+            _ => panic!("no new secret for {webhook}"),
+        };
+        self.ingress.register_endpoint(endpoint).unwrap();
     }
 
     /// Move a webhook to another Hub, as a transfer does.
@@ -173,8 +216,16 @@ impl Hub {
     }
 
     fn store(&self, delivery: &PublicWebhookDelivery, id: &str) -> WebhookEdgeAck {
+        self.answer(delivery, id).0
+    }
+
+    fn answer(
+        &self,
+        delivery: &PublicWebhookDelivery,
+        id: &str,
+    ) -> (WebhookEdgeAck, Option<&'static str>) {
         let now = self.now.load(Ordering::SeqCst);
-        handle_kept_delivery(&self.ingress, &self.store, delivery, id, now).0
+        handle_kept_delivery(&self.ingress, &self.store, delivery, id, now)
     }
 
     fn pending(&self) -> usize {
@@ -182,14 +233,34 @@ impl Hub {
     }
 }
 
-const ALL: [&str; 6] = [
+fn body_hmac(secret: WebhookSecret) -> WebhookEndpoint {
+    let hex = WebhookSignatureEncoding::Hex;
+    WebhookEndpoint::body_hmac("body-hmac", secret, "x-signature".into(), None, hex)
+}
+
+/// It checks a time that its signature does not cover.
+fn unsigned_time(secret: WebhookSecret) -> WebhookEndpoint {
+    let mut config = body_hmac(secret.clone()).config;
+    config.webhook_id = "unsigned-time".into();
+    WebhookEndpoint::new(config, secret).with_timestamp_in_signed_payload(false)
+}
+
+const ALL: [&str; 9] = [
     "slack",
     "github",
     "standard",
     "url-token",
     "stripe",
     "linear",
+    "vercel",
+    "body-hmac",
+    "unsigned-time",
 ];
+/// Those whose signature holds forever.
+const UNTIMED: [&str; 3] = ["github", "vercel", "body-hmac"];
+/// The Hub can not tell whether it ran. The relay must not take this for an answer about the delivery.
+const MAY_HAVE_RUN: (WebhookEdgeAck, Option<&str>) =
+    (WebhookEdgeAck::Rejected(503), Some("may_have_run"));
 /// Those whose signature holds only for a while.
 const TIMED: [&str; 4] = ["slack", "standard", "stripe", "linear"];
 
@@ -424,7 +495,7 @@ fn what_relays_delivered_never_blocks_an_endpoint_and_stays_bounded() {
     let rows: i64 = db.query_row(rows, [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 50_000);
     // The row of the first one is gone. It still does not run again, and one that arrived later does run.
-    assert_eq!(hub.store(&first, "whbuf-1"), WebhookEdgeAck::Duplicate);
+    assert_eq!(hub.answer(&first, "whbuf-1"), MAY_HAVE_RUN);
     assert_eq!(hub.store(&later, "whbuf-2"), WebhookEdgeAck::Stored);
 }
 
@@ -453,11 +524,12 @@ fn a_webhook_that_moves_takes_along_what_relays_delivered() {
     assert_eq!(to.pending(), 0);
 }
 
-/// Rows from after everything so far and before everything that follows.
-fn fill(hub: &Hub, webhook: &str, prefix: &str, rows: u32) {
+/// Rows from after everything so far and before everything that follows, in a webhook that remembers a delivery for so
+/// many hours.
+fn fill(hub: &Hub, webhook: &str, prefix: &str, rows: u32, hours: u64) {
     let db = rusqlite::Connection::open(hub.store.path()).unwrap();
     hub.pass(MINUTE_MS);
-    let expires_ms = hub.now.load(Ordering::SeqCst) + 74 * HOUR_MS;
+    let expires_ms = hub.now.load(Ordering::SeqCst) + hours * HOUR_MS;
     hub.pass(MINUTE_MS);
     db.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
@@ -481,16 +553,153 @@ fn a_relay_id_outlives_everything_else_and_is_never_dropped_silently() {
     hub.pass(2 * HOUR_MS);
     let later = hub.delivery("url-token");
     assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Stored);
-    fill(&hub, "url-token", "filler:", 50_000);
+    fill(&hub, "url-token", "filler:", 50_000, 74);
     assert_eq!(hub.live(&later), WebhookEdgeAck::Stored);
     assert_eq!(hub.store(&later, "whbuf-2"), WebhookEdgeAck::Stored);
     assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);
     // Even with nothing but ids.
-    fill(&hub, "url-token", "relay:filler", 50_000);
+    fill(&hub, "url-token", "relay:filler", 50_000, 74);
     let latest = hub.delivery("url-token");
     assert_eq!(hub.store(&latest, "whbuf-3"), WebhookEdgeAck::Stored);
-    assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);
+    // Neither the one that ran nor one that never did gets an answer that would end it.
+    assert_eq!(hub.answer(&sent, "whbuf-1"), MAY_HAVE_RUN);
+    assert_eq!(hub.answer(&sent, "whbuf-never-came"), MAY_HAVE_RUN);
+    assert_eq!(hub.store(&latest, "whbuf-3"), WebhookEdgeAck::Duplicate);
     assert_eq!(hub.store(&latest, "whbuf-4"), WebhookEdgeAck::Stored);
+}
+
+/// Where the signature has no time of its own, only what is remembered stops a repeat, also days later.
+#[test]
+fn a_forgotten_request_without_a_signed_time_does_not_run_again() {
+    for webhook in UNTIMED {
+        let hub = Hub::new();
+        assert_eq!(hub.live(&hub.delivery(webhook)), WebhookEdgeAck::Stored);
+        fill(&hub, webhook, "sha256:filler", 50_000, 146);
+        assert_eq!(hub.live(&hub.event(webhook, 2)), WebhookEdgeAck::Stored);
+        run_everything(&hub);
+        hub.pass(71 * HOUR_MS);
+        let retry = hub.delivery(webhook);
+        let other = hub.event(webhook, 3);
+        // Past the replay keys of the first one.
+        hub.pass(2 * HOUR_MS);
+        for (delivery, id) in [(&retry, "whbuf-1"), (&other, "whbuf-2")] {
+            assert_eq!(hub.answer(delivery, id), MAY_HAVE_RUN, "{webhook}");
+        }
+        assert_eq!(hub.pending(), 0, "{webhook}");
+        // The owner sees both, and a sender that sends one again gets it through.
+        let refused = hub.store.list_ingress_rejections(webhook, 10).unwrap();
+        let verdicts: Vec<_> = refused.iter().map(|r| r.verdict.as_str()).collect();
+        assert_eq!(verdicts, ["may_have_run", "may_have_run"], "{webhook}");
+        assert_eq!(hub.live(&other), WebhookEdgeAck::Stored, "{webhook}");
+    }
+}
+
+/// The id of an event is all that ties a retry with a new time to it.
+#[test]
+fn a_forgotten_event_id_does_not_let_the_event_run_again() {
+    let hub = Hub::new();
+    assert_eq!(hub.live(&hub.delivery("stripe")), WebhookEdgeAck::Stored);
+    fill(&hub, "stripe", "id:filler", 50_000, 146);
+    assert_eq!(hub.live(&hub.event("stripe", 2)), WebhookEdgeAck::Stored);
+    run_everything(&hub);
+    hub.pass(71 * HOUR_MS);
+    let retry = hub.delivery("stripe");
+    hub.pass(2 * HOUR_MS);
+    assert_eq!(hub.answer(&retry, "whbuf-1"), MAY_HAVE_RUN);
+    assert_eq!(hub.pending(), 0);
+}
+
+/// A sender may repeat an event for three days, and a relay may keep that repeat for three more.
+#[test]
+fn a_late_retry_that_then_waited_for_days_is_the_same_event() {
+    for webhook in UNTIMED.into_iter().chain(["stripe"]) {
+        let hub = Hub::new();
+        assert_eq!(hub.live(&hub.delivery(webhook)), WebhookEdgeAck::Stored);
+        hub.pass(71 * HOUR_MS);
+        let retry = hub.delivery(webhook);
+        hub.pass(70 * HOUR_MS);
+        assert_eq!(hub.live(&hub.event(webhook, 2)), WebhookEdgeAck::Stored);
+        let ack = hub.store(&retry, "whbuf-1");
+        assert_eq!(ack, WebhookEdgeAck::Duplicate, "{webhook}");
+    }
+}
+
+/// As on the live path: with no signed time, the same body is a new delivery once the replay window is over.
+#[test]
+fn a_body_that_comes_again_after_its_window_is_a_new_delivery() {
+    for (webhook, window_ms) in [("unsigned-time", HOUR_MS), ("body-hmac", 73 * HOUR_MS)] {
+        for kept in [false, true] {
+            let hub = Hub::new();
+            assert_eq!(hub.direct(&hub.delivery(webhook)), Accepted);
+            hub.pass(window_ms);
+            let again = hub.delivery(webhook);
+            if kept {
+                hub.pass(HOUR_MS);
+                let ack = hub.store(&again, "whbuf-1");
+                assert_eq!(ack, WebhookEdgeAck::Stored, "{webhook}");
+            } else {
+                assert_eq!(hub.direct(&again), Accepted, "{webhook}");
+            }
+        }
+    }
+}
+
+/// A sender may know both addresses of a webhook, the relay's and the Hub's own.
+#[test]
+fn a_request_the_hub_took_itself_does_not_run_again_as_a_kept_one() {
+    for webhook in ALL.into_iter().filter(|webhook| *webhook != "url-token") {
+        let hub = Hub::new();
+        let sent = hub.delivery(webhook);
+        assert_eq!(hub.direct(&sent), Accepted, "{webhook}");
+        let mut kept = sent.clone();
+        kept.received_at_ms += MINUTE_MS;
+        // The next delivery drops the replay keys that are over.
+        hub.pass(72 * HOUR_MS + MINUTE_MS);
+        assert_eq!(hub.direct(&hub.event(webhook, 2)), Accepted, "{webhook}");
+        run_everything(&hub);
+        let ack = hub.store(&kept, "whbuf-1");
+        assert_eq!(ack, WebhookEdgeAck::Duplicate, "{webhook}");
+        assert_eq!(hub.pending(), 0, "{webhook}");
+    }
+}
+
+#[test]
+fn a_kept_request_that_ran_does_not_run_again_at_the_hubs_own_address() {
+    for webhook in ["slack", "standard", "github", "body-hmac"] {
+        for by_relay in [false, true] {
+            let mut hub = Hub::new();
+            let sent = hub.delivery(webhook);
+            hub.pass(MINUTE_MS);
+            assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Stored);
+            run_everything(&hub);
+            assert_eq!(hub.direct(&sent), Replay, "{webhook}");
+            // Signed again with the new secret, its time still inside the window.
+            hub.now.store(START_MS, Ordering::SeqCst);
+            hub.replace_secret(webhook);
+            let again = hub.delivery(webhook);
+            hub.pass(2 * MINUTE_MS);
+            if by_relay {
+                assert_eq!(hub.live(&again), WebhookEdgeAck::Duplicate, "{webhook}");
+            } else {
+                assert_eq!(hub.direct(&again), Replay, "{webhook}");
+            }
+            assert_eq!(hub.pending(), 0, "{webhook}");
+        }
+    }
+}
+
+/// A move takes what fits. What it leaves behind makes the new Hub careful, and it does not end what waits at a relay.
+#[test]
+fn a_delivery_that_never_ran_is_not_called_a_duplicate_after_a_move() {
+    let (from, to) = (Hub::new(), Hub::empty());
+    let waiting = from.delivery("url-token");
+    from.pass(2 * HOUR_MS);
+    let later = from.delivery("url-token");
+    fill(&from, "url-token", "relay:filler", 9_000, 74);
+    from.move_to(&to, "url-token");
+    to.pass(3 * HOUR_MS);
+    assert_eq!(to.answer(&waiting, "whbuf-1"), MAY_HAVE_RUN);
+    assert_eq!(to.store(&later, "whbuf-2"), WebhookEdgeAck::Stored);
 }
 
 #[test]
@@ -500,7 +709,7 @@ fn a_relay_id_moves_first_when_not_everything_fits() {
     from.pass(HOUR_MS);
     assert_eq!(from.store(&sent, "whbuf-1"), WebhookEdgeAck::Stored);
     run_everything(&from);
-    fill(&from, "url-token", "filler:", 9_000);
+    fill(&from, "url-token", "filler:", 9_000, 74);
     from.move_to(&to, "url-token");
     to.pass(HOUR_MS);
     assert_eq!(to.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);

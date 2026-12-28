@@ -1,9 +1,13 @@
-//! What relays delivered, remembered for as long as one of them may still bring it again.
+//! What this Hub took, remembered for as long as a relay may still bring it again.
 //!
-//! A relay may hand a delivery over days after it received it ([RelayPassage::Kept]). Its signature is checked against
-//! the time of arrival then, so the replay keys of a live delivery, which end with the signature's own time window, do
-//! not stop a repeat. These rows do. They are written in the transaction that stores the delivery, and only a kept
-//! delivery is checked against them. They do not count against the replay keys an endpoint may hold.
+//! A relay may hand a delivery over days after it received it ([Passage::Kept]). Its signature is checked against the
+//! time of arrival then, so the replay keys, which end with the signature's own time window, do not stop a repeat. These
+//! rows do. They are written for every proven delivery, whatever way it came, in the transaction that stores it. They do
+//! not count against the replay keys an endpoint may hold.
+//!
+//! There is room for a limited number. What had to go leaves the time up to which something is missing ([Forgotten]),
+//! and a kept delivery from before it is neither run nor called a duplicate: either could be wrong, and its sender has
+//! a success ([GatewayStoreError::MayHaveRun]).
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -14,28 +18,34 @@ const HOUR_MS: u64 = 3_600_000;
 pub(in crate::gateway) const MAX_KEPT_MS: u64 = 72 * HOUR_MS;
 /// How far the clocks of a relay and this machine may be apart.
 pub(in crate::gateway) const CLOCK_SKEW_MS: u64 = HOUR_MS / 12;
-/// The longest replay window (one hour) and the skews come on top of the 72 hours.
+/// How long a relay may still bring a repeat that arrived by now. The longest replay window (one hour) and the skews
+/// come on top of the 72 hours.
 const REMEMBER_MS: u64 = MAX_KEPT_MS + 2 * HOUR_MS;
-/// Rows of one webhook. Past it the oldest go, the relays' ids last, and [Forgotten] refuses what they would have
-/// stopped.
+/// Rows of one webhook. Past it the oldest go, the relays' ids last.
 const MAX_ROWS: i64 = 50_000;
 
-/// How a relay brought a delivery.
+/// How a delivery came to this Hub.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::gateway) enum RelayPassage<'a> {
-    /// While its sender waits.
+pub(in crate::gateway) enum Passage<'a> {
+    /// While its sender waits, through a relay or straight to this Hub.
     Live,
-    /// Later. The id stays the same however often the relay sends it.
+    /// Later, from a relay. The id stays the same however often the relay sends it.
     Kept { id: &'a str, arrived_at_ms: u64 },
 }
 
-/// What to remember of one delivery a relay brought.
-pub(in crate::gateway) struct RelaySeen<'a> {
-    pub(in crate::gateway) passage: RelayPassage<'a>,
-    /// Each key, and until which arrival another delivery with it is the same one.
-    pub(in crate::gateway) keys: Vec<(String, u64)>,
-    /// How long after its first arrival the signature's own time lets the same request arrive. None without such a time.
-    pub(in crate::gateway) signed_window_ms: Option<u64>,
+/// One name of a delivery: what was signed, or the id its sender gave it.
+pub(in crate::gateway) struct SeenKey {
+    pub(in crate::gateway) key: String,
+    /// How long after the first arrival another one under this name is the same delivery.
+    pub(in crate::gateway) window_ms: u64,
+    /// The name includes a signed time, so it never stands for another delivery.
+    pub(in crate::gateway) unique: bool,
+}
+
+/// What to remember of one delivery.
+pub(in crate::gateway) struct Seen<'a> {
+    pub(in crate::gateway) passage: Passage<'a>,
+    pub(in crate::gateway) keys: Vec<SeenKey>,
 }
 
 fn sql<T>(r: Result<T, rusqlite::Error>) -> Result<T, GatewayStoreError> {
@@ -46,33 +56,54 @@ fn ms(ms: u64) -> Result<i64, GatewayStoreError> {
     i64::try_from(ms).map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))
 }
 
-impl RelaySeen<'_> {
-    /// Whether this Hub stored the delivery before.
+impl Seen<'_> {
+    fn arrived_at_ms(&self, now_ms: u64) -> u64 {
+        match self.passage {
+            Passage::Live => now_ms,
+            Passage::Kept { arrived_at_ms, .. } => arrived_at_ms,
+        }
+    }
+
+    fn relay_key(&self) -> Option<String> {
+        match self.passage {
+            Passage::Live => None,
+            Passage::Kept { id, .. } => Some(format!("{RELAY_ID}{id}")),
+        }
+    }
+
+    /// Whether this Hub stored the delivery before. An error when it is a kept one and that is no longer known. A live
+    /// one never fails for that: its replay keys are complete for as long as its sender may repeat it.
     pub(super) fn is_repeat(
         &self,
         tx: &Connection,
         webhook: &str,
+        now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
-        let RelayPassage::Kept { id, arrived_at_ms } = self.passage else {
-            return Ok(false);
-        };
-        let arrived = ms(arrived_at_ms)?;
+        let arrived = ms(self.arrived_at_ms(now_ms))?;
+        let relay_key = self.relay_key();
         let mut same = sql(tx.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM webhook_relay_seen \
              WHERE webhook_id = ?1 AND seen_key = ?2 AND same_until_ms > ?3)",
         ))?;
-        let id = format!("relay:{id}");
-        for key in std::iter::once(&id).chain(self.keys.iter().map(|(key, _)| key)) {
+        for key in relay_key.iter().chain(self.keys.iter().map(|k| &k.key)) {
             if sql(same.query_row(params![webhook, key, arrived], |r| r.get(0)))? {
                 return Ok(true);
             }
         }
+        if relay_key.is_none() {
+            return Ok(false);
+        }
         let forgotten = Forgotten::load(tx, webhook)?;
-        let signed = match (forgotten.at, self.signed_window_ms) {
-            (Some(at), Some(window)) => arrived <= at.saturating_add(ms(window)?),
-            _ => false,
-        };
-        Ok(signed || forgotten.ids_at.is_some_and(|at| arrived <= at))
+        let mut unknown = forgotten.relay_ids.is_some_and(|at| arrived <= at);
+        for SeenKey { key, window_ms, .. } in &self.keys {
+            let at = forgotten.of(key);
+            let window = ms(*window_ms)?;
+            unknown |= at.is_some_and(|at| arrived <= at.saturating_add(window));
+        }
+        if unknown {
+            return Err(GatewayStoreError::MayHaveRun);
+        }
+        Ok(false)
     }
 
     pub(super) fn record(
@@ -81,24 +112,34 @@ impl RelaySeen<'_> {
         webhook: &str,
         now_ms: u64,
     ) -> Result<(), GatewayStoreError> {
-        let (id, at_ms) = match self.passage {
-            RelayPassage::Live => (None, now_ms),
-            RelayPassage::Kept { id, arrived_at_ms } => (Some(id), arrived_at_ms),
-        };
-        let until = ms(now_ms.saturating_add(REMEMBER_MS))?;
+        let arrived_at_ms = self.arrived_at_ms(now_ms);
+        let at = ms(arrived_at_ms)?;
         sql(tx.execute(
             "DELETE FROM webhook_relay_seen WHERE webhook_id = ?1 AND expires_at_ms <= ?2",
             params![webhook, ms(now_ms)?],
         ))?;
-        for (key, same_until_ms) in &self.keys {
-            put(tx, webhook, key, ms(at_ms)?, ms(*same_until_ms)?, until)?;
+        for key in &self.keys {
+            // A repeat may arrive at a relay as late as this, and wait there from then on.
+            let until_ms = arrived_at_ms.saturating_add(key.window_ms);
+            let same_until = if key.unique { i64::MAX } else { ms(until_ms)? };
+            let expires = ms(until_ms.max(now_ms).saturating_add(REMEMBER_MS))?;
+            put(tx, webhook, &key.key, at, same_until, expires)?;
         }
-        if let Some(id) = id {
-            let key = format!("relay:{id}");
-            put(tx, webhook, &key, ms(at_ms)?, i64::MAX, until)?;
+        if let Some(key) = self.relay_key() {
+            let expires = ms(now_ms.saturating_add(REMEMBER_MS))?;
+            put(tx, webhook, &key, at, i64::MAX, expires)?;
         }
         trim(tx, webhook, MAX_ROWS)
     }
+}
+
+/// What the keys start with that hold a relay's id and a sender's. The others hold signed content.
+const RELAY_ID: &str = "relay:";
+const SENDER_ID: &str = "id:";
+
+/// The key of the id a sender gave its delivery, here and among the replay keys.
+pub(in crate::gateway) fn sender_id_key(id: &str) -> String {
+    format!("{SENDER_ID}{id}")
 }
 
 fn put(
@@ -117,25 +158,27 @@ fn put(
     Ok(())
 }
 
-/// The latest arrivals among the rows that were dropped for space: a delivery from before them may have run.
+/// The latest arrivals among the rows that were dropped for space, for each kind of key. What such a row would have
+/// stopped may have run.
 #[derive(Clone, Copy, Default)]
 struct Forgotten {
-    /// Of signed content and senders' ids. Counts for signatures with a time.
-    at: Option<i64>,
-    /// Of relays' ids. Counts for every delivery.
-    ids_at: Option<i64>,
+    content: Option<i64>,
+    sender_ids: Option<i64>,
+    relay_ids: Option<i64>,
 }
 
 impl Forgotten {
     fn load(tx: &Connection, webhook: &str) -> Result<Self, GatewayStoreError> {
         let row = sql(tx
             .query_row(
-                "SELECT at_ms, ids_at_ms FROM webhook_relay_forgotten WHERE webhook_id = ?1",
+                "SELECT content_at_ms, sender_ids_at_ms, relay_ids_at_ms FROM webhook_relay_forgotten \
+                 WHERE webhook_id = ?1",
                 params![webhook],
                 |r| {
                     Ok(Forgotten {
-                        at: r.get(0)?,
-                        ids_at: r.get(1)?,
+                        content: r.get(0)?,
+                        sender_ids: r.get(1)?,
+                        relay_ids: r.get(2)?,
                     })
                 },
             )
@@ -143,27 +186,50 @@ impl Forgotten {
         Ok(row.unwrap_or_default())
     }
 
-    fn add(&mut self, key: &str, at: i64) {
-        let which = if key.starts_with("relay:") {
-            &mut self.ids_at
+    fn slot(&mut self, key: &str) -> &mut Option<i64> {
+        if key.starts_with(RELAY_ID) {
+            &mut self.relay_ids
+        } else if key.starts_with(SENDER_ID) {
+            &mut self.sender_ids
         } else {
-            &mut self.at
-        };
-        *which = (*which).max(Some(at));
+            &mut self.content
+        }
+    }
+
+    fn of(mut self, key: &str) -> Option<i64> {
+        *self.slot(key)
+    }
+
+    fn add(&mut self, key: &str, at: i64) {
+        let slot = self.slot(key);
+        *slot = (*slot).max(Some(at));
+    }
+
+    fn is_empty(self) -> bool {
+        self.content
+            .or(self.sender_ids)
+            .or(self.relay_ids)
+            .is_none()
     }
 
     /// Adds to what the webhook has.
     fn save(self, tx: &Connection, webhook: &str) -> Result<(), GatewayStoreError> {
         let held = Self::load(tx, webhook)?;
         sql(tx.execute(
-            "INSERT OR REPLACE INTO webhook_relay_forgotten (webhook_id, at_ms, ids_at_ms) VALUES (?1, ?2, ?3)",
-            params![webhook, self.at.max(held.at), self.ids_at.max(held.ids_at)],
+            "INSERT OR REPLACE INTO webhook_relay_forgotten \
+             (webhook_id, content_at_ms, sender_ids_at_ms, relay_ids_at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                webhook,
+                self.content.max(held.content),
+                self.sender_ids.max(held.sender_ids),
+                self.relay_ids.max(held.relay_ids),
+            ],
         ))?;
         Ok(())
     }
 }
 
-/// Drop the rows recorded first until keep are left.
+/// Drop rows until keep are left, first those that are over soonest.
 fn trim(tx: &Connection, webhook: &str, keep: i64) -> Result<(), GatewayStoreError> {
     let rows: i64 = sql(tx.query_row(
         "SELECT count(*) FROM webhook_relay_seen WHERE webhook_id = ?1",
@@ -227,16 +293,16 @@ pub(in crate::gateway) fn to_replay_keys(
             .map_err(|_| GatewayStoreError::CorruptData("invalid timestamp"))?;
         out.push((format!("{MOVED}{at}:{same_until}:{key}"), expires));
     }
-    if forgotten.at.or(forgotten.ids_at).is_some() {
+    if !forgotten.is_empty() {
         if room == 0 {
             return Err(GatewayStoreError::CorruptData(
                 "too many replay keys to move this webhook now",
             ));
         }
         let expires = now_ms.saturating_add(REMEMBER_MS);
-        let [at, ids_at] = [forgotten.at, forgotten.ids_at]
-            .map(|at| at.map_or(String::new(), |at| at.to_string()));
-        out.push((format!("{MOVED_HORIZON}{at}:{ids_at}"), expires));
+        let times = [forgotten.content, forgotten.sender_ids, forgotten.relay_ids];
+        let times = times.map(|at| at.map_or(String::new(), |at| at.to_string()));
+        out.push((format!("{MOVED_HORIZON}{}", times.join(":")), expires));
     }
     Ok(out)
 }
@@ -257,14 +323,20 @@ pub(in crate::gateway) fn from_replay_keys(
     const INVALID: GatewayStoreError = GatewayStoreError::CorruptData("invalid moved replay key");
     for (moved, expires) in moved {
         if let Some(times) = moved.strip_prefix(MOVED_HORIZON) {
-            let (at, ids_at) = times.split_once(':').ok_or(INVALID)?;
-            let time = |at: &str| match at {
-                "" => Ok(None),
-                at => at.parse().map(Some).map_err(|_| INVALID),
+            let times: Vec<Option<i64>> = times
+                .split(':')
+                .map(|at| match at {
+                    "" => Ok(None),
+                    at => at.parse().map(Some).map_err(|_| INVALID),
+                })
+                .collect::<Result<_, _>>()?;
+            let [content, sender_ids, relay_ids] = times[..] else {
+                return Err(INVALID);
             };
             let forgotten = Forgotten {
-                at: time(at)?,
-                ids_at: time(ids_at)?,
+                content,
+                sender_ids,
+                relay_ids,
             };
             forgotten.save(tx, webhook)?;
         } else if let Some(row) = moved.strip_prefix(MOVED) {

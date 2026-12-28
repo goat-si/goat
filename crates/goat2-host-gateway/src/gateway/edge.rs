@@ -16,7 +16,8 @@ use goat2_contracts::{WebhookIngressDecision, WebhookIngressVerdict};
 use rand::RngCore;
 use serde_json::{Value, json};
 
-use super::store::relay_seen::{CLOCK_SKEW_MS, MAX_KEPT_MS, RelayPassage};
+use super::store::MAY_HAVE_RUN;
+use super::store::relay_seen::{CLOCK_SKEW_MS, MAX_KEPT_MS, Passage};
 use super::webhooks::{
     InboundWebhookRequest, MAX_DELIVERY_ID_LEN, WebhookGatewayError, WebhookIngressGateway,
     has_valid_percent_encoding,
@@ -114,6 +115,7 @@ pub fn edge_error_code(
     match result {
         Err(WebhookGatewayError::Storage("outbox_full")) => Some("outbox_full"),
         Err(WebhookGatewayError::Storage("webhook_migrating")) => Some("migrating"),
+        Err(WebhookGatewayError::Storage(MAY_HAVE_RUN)) => Some(MAY_HAVE_RUN),
         Ok(d) if d.verdict == WebhookIngressVerdict::RejectedHold => Some("held"),
         _ => None,
     }
@@ -131,11 +133,14 @@ pub fn handle_relay_delivery(
     store: &super::store::GatewayStore,
     delivery: &PublicWebhookDelivery,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
-    from_relay(gateway, store, delivery, RelayPassage::Live)
+    from_relay(gateway, store, delivery, Passage::Live)
 }
 
 /// Store a delivery the relay kept while this Hub was offline. The relay sends it again under the same id until it has
 /// an answer, and it counts once. A signature is checked against the time the relay received it, 72 hours ago at most.
+///
+/// A 503 with the code may_have_run is the last word on a delivery without being an answer about it: this Hub can not
+/// tell whether it ran, and did not run it now. The relay must neither send it again nor treat it as settled.
 pub fn handle_kept_delivery(
     gateway: &WebhookIngressGateway,
     store: &super::store::GatewayStore,
@@ -152,7 +157,7 @@ pub fn handle_kept_delivery(
     {
         return (WebhookEdgeAck::Rejected(400), None);
     }
-    let passage = RelayPassage::Kept {
+    let passage = Passage::Kept {
         id: relay_delivery_id,
         arrived_at_ms,
     };
@@ -163,7 +168,7 @@ fn from_relay(
     gateway: &WebhookIngressGateway,
     store: &super::store::GatewayStore,
     delivery: &PublicWebhookDelivery,
-    passage: RelayPassage<'_>,
+    passage: Passage<'_>,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     match store.public_route(&delivery.webhook_id) {
         Ok(Some(route)) => {
@@ -174,7 +179,7 @@ fn from_relay(
             {
                 return (WebhookEdgeAck::Rejected(503), None);
             }
-            store_delivery(gateway, delivery, route.hub_epoch, Some(passage))
+            store_delivery(gateway, delivery, route.hub_epoch, passage)
         }
         Ok(None) => (WebhookEdgeAck::Rejected(404), None),
         Err(_) => (WebhookEdgeAck::Rejected(503), None),
@@ -189,14 +194,14 @@ pub fn handle_edge_delivery(
     delivery: &PublicWebhookDelivery,
     current_epoch: u64,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
-    store_delivery(gateway, delivery, current_epoch, None)
+    store_delivery(gateway, delivery, current_epoch, Passage::Live)
 }
 
 fn store_delivery(
     gateway: &WebhookIngressGateway,
     delivery: &PublicWebhookDelivery,
     current_epoch: u64,
-    passage: Option<RelayPassage<'_>>,
+    passage: Passage<'_>,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));

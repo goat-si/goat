@@ -67,6 +67,10 @@ pub enum GatewayStoreError {
     /// The webhook is fenced by an Auto-Hub transfer: a retryable `503` until the transfer finishes or aborts.
     #[error("gateway webhook is fenced by a transfer")]
     TransferFenced,
+    /// A delivery a relay kept may be one that ran: what would tell was dropped for space (relay_seen.rs). A 503 that
+    /// asking again does not change.
+    #[error("a late webhook delivery may have run already")]
+    MayHaveRun,
 }
 
 impl GatewayStoreError {
@@ -79,9 +83,13 @@ impl GatewayStoreError {
             Self::CorruptData(_) => "corrupt_data",
             Self::OutboxFull => "outbox_full",
             Self::TransferFenced => "webhook_migrating",
+            Self::MayHaveRun => MAY_HAVE_RUN,
         }
     }
 }
+
+/// The [GatewayStoreError::kind] of [GatewayStoreError::MayHaveRun], and what a relay is told.
+pub(super) const MAY_HAVE_RUN: &str = "may_have_run";
 
 /// Upper bound on SQLite WAL file size after checkpoints (64 MiB, matching `thread-store`).
 pub const GATEWAY_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -201,7 +209,7 @@ impl GatewayStore {
         keys: &[(String, u64)],
         now_ms: u64,
         signature_verified: bool,
-        relay: Option<&relay_seen::RelaySeen<'_>>,
+        seen: Option<&relay_seen::Seen<'_>>,
     ) -> Result<bool, GatewayStoreError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
@@ -232,8 +240,8 @@ impl GatewayStore {
                 return Ok(false);
             }
         }
-        if let Some(seen) = relay
-            && seen.is_repeat(&tx, &delivery.webhook_id)?
+        if let Some(seen) = seen
+            && seen.is_repeat(&tx, &delivery.webhook_id, now_ms)?
         {
             return Ok(false);
         }
@@ -272,7 +280,7 @@ impl GatewayStore {
         for ((key, _), expires) in keys.iter().zip(expirations) {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
         }
-        if let Some(seen) = relay {
+        if let Some(seen) = seen {
             seen.record(&tx, &delivery.webhook_id, now_ms)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
