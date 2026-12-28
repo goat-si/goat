@@ -1446,6 +1446,14 @@ fn plan_mode_of_one_account_is_not_shown_on_another() {
         "models": [], "checkedAt": "2026-12-29T00:00:00Z"
     }))
     .unwrap();
+    let target = |id: &str| ProviderTarget {
+        instance_id: id.into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
     let check = |id: &str, supports_plan_mode: bool| {
         let status = RegistryStatus {
             provider: probe.clone(),
@@ -1465,7 +1473,7 @@ fn plan_mode_of_one_account_is_not_shown_on_another() {
             error: None,
             usage: None,
         };
-        engine.checked_row(&source.inner, &settings, &omp_target(id), status, None, 0);
+        engine.checked_row(&source.inner, &settings, &target(id), status, None, 0);
     };
     check("with-plan", true);
     check("without-plan", false);
