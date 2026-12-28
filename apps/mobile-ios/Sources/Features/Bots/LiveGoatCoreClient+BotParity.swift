@@ -150,7 +150,7 @@ extension LiveGoatCoreClient {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
-            let effectiveMs = Int64(((visitedAt ?? Date()).timeIntervalSince1970 * 1000.0).rounded())
+            let effectiveMs = Int64(saturating: ((visitedAt ?? Date()).timeIntervalSince1970 * 1000.0).rounded())
             frames.markCardLocallyRead(scopedID: botScoped, visitedAtMs: effectiveMs)
             return
         }

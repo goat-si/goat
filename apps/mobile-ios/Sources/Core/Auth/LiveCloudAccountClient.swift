@@ -670,7 +670,7 @@ actor LiveCloudAccountClient: CloudAccountClient {
                   result.code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MobileLoginError.refused }
             pending = CloudPendingApproval(
                 requestId: result.requestId, nodeId: nodeId, machineName: member.name, code: result.code,
-                expiresAtMs: Int64(expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now
+                expiresAtMs: Int64(saturating: expiry.timeIntervalSince1970 * 1000), startedAtMs: Self.now
             )
             return snapshot()
         } catch is CancellationError {

@@ -157,7 +157,7 @@ public struct GoatCachedImage: @unchecked Sendable {
         self.platformImage = platformImage
         self.pixelSize = pixelSize
         self.animation = animation
-        let computedCost = max(1, Int(max(1, pixelSize.width) * max(1, pixelSize.height) * 4))
+        let computedCost = max(1, Int(saturating: max(1, pixelSize.width) * max(1, pixelSize.height) * 4))
         self.costBytes = max(1, costBytes ?? computedCost)
     }
 

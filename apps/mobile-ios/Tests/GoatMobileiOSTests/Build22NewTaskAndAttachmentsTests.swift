@@ -569,10 +569,11 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         let bounded = try await AttachmentDocumentSource.file(url).read(maxBytes: 100)
         let whole = try await AttachmentDocumentSource.file(url).read()
         XCTAssertEqual([bounded.count, whole.count], [100, 5000])
+        let archive = try ZipArchive(data: Build22Zip.make([.init("a", Data("x".utf8), crc: 1)]))
         do {
-            _ = try await AttachmentDocumentSource.deferred { throw ZipArchiveError.damaged }.read()
+            _ = try await AttachmentDocumentSource.zipEntry(archive, archive.entries[0]).read()
             XCTFail("the reason must reach the viewer")
-        } catch { XCTAssertEqual(error as? ZipArchiveError, .damaged) }
+        } catch { XCTAssertEqual(error as? ZipArchiveError, .damagedEntry) }
     }
 
     func testPasteInlineMovesTheTextOnceAndKeepsTheDraftWhenItDoesNotFit() async throws {
@@ -607,9 +608,9 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(URL(string: item.localURI))), Data("a".utf8), "the draft keeps its own copy")
     }
 
-    func testSentZipFilesAreStagedInTheThreadComposer() async {
+    func testSentZipFilesAreStagedInTheThreadComposer() async throws {
         let detail = ThreadDetailViewModel(threadID: "thr-1", machineID: "mac-studio", client: PreviewGoatCoreClient())
-        let message = await SentAttachmentContent.add(Data("hello".utf8), name: "notes.txt", to: detail)
+        let message = await SentAttachmentContent.add(try SentAttachmentFile(data: Data("hello".utf8), name: "notes.txt"), to: detail)
         XCTAssertNil(message)
         XCTAssertEqual(detail.stagedAttachments.map(\.fileName), ["notes.txt"])
         detail.removeStagedAttachment(id: detail.stagedAttachments[0].id)

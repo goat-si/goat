@@ -175,10 +175,10 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
                     _ = liveStore.ingestFrameTelemetry(
                         sessionID: subID,
                         seq: UInt64(max(0, f.seq)),
-                        frameWidth: UInt32(max(0, f.width)),
-                        frameHeight: UInt32(max(0, f.height)),
-                        viewportWidth: UInt32(max(0, f.viewportWidth ?? f.width)),
-                        viewportHeight: UInt32(max(0, f.viewportHeight ?? f.height)),
+                        frameWidth: UInt32(clamping: f.width),
+                        frameHeight: UInt32(clamping: f.height),
+                        viewportWidth: UInt32(clamping: f.viewportWidth ?? f.width),
+                        viewportHeight: UInt32(clamping: f.viewportHeight ?? f.height),
                         capturedAtMs: UInt64(max(0, f.capturedAtMs ?? 0)),
                         ageMs: 0
                     )

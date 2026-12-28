@@ -234,7 +234,7 @@ public enum NewTaskProjectPickerModel {
 
         let connectedIds = Set(context.environments.filter(\.isConnected).map(\.id))
         let labelsByEnvironment = Dictionary(
-            uniqueKeysWithValues: context.environments.map { ($0.id, $0.label) }
+            context.environments.map { ($0.id, $0.label) }, uniquingKeysWith: { _, latest in latest }
         )
 
         var clusters: [ProjectCluster] = []

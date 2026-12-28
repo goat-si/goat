@@ -11,7 +11,7 @@ private final class PullRequestCompletionState {
     func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: PullRequestRoutingClient) {
         let allowMentions = capabilities?.mentions ?? true; let sigils = capabilities?.referenceSigils ?? ["#"]
         guard let token = PullRequestMentionDetector.detect(in: text, allowMentions: allowMentions, referenceSigils: sigils) else {
-            activeToken = nil; items = []; isLoading = false; errorMessage = nil; return
+            clear(); return
         }
         activeToken = token; generation &+= 1; let gen = generation; isLoading = true; errorMessage = nil
         Task {
@@ -29,9 +29,12 @@ private final class PullRequestCompletionState {
 
     func apply(_ item: PullRequestFilterOptionItem, to text: String) -> String {
         guard let token = activeToken else { return text }
-        activeToken = nil; items = []; isLoading = false; errorMessage = nil
+        clear()
         return PullRequestMentionDetector.apply(item: item, to: text, token: token)
     }
+
+    /// An answer that is still on its way belongs to the text from before.
+    func clear() { generation &+= 1; activeToken = nil; items = []; isLoading = false; errorMessage = nil }
 }
 
 private func reviewPosition(from params: GoatPullRequestInlineCommentParams) -> ReviewPosition {
@@ -292,7 +295,7 @@ public struct PullRequestReviewRouteScreenView: View {
                         }
                     }
                     Text(isReviewing ? PRReviewRules.summaryHeading : GoatL10n.sourceTextInContext("noun", "Comment")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
-                    PRCompletionTray(state: completions) { textBinding.wrappedValue = completions.apply($0, to: bodyText) }
+                    PRCompletionTray(state: completions) { textBinding.wrappedValue = completions.apply($0, to: bodyText) }.disabled(isSubmitting)
                     PRMultilineEditorBox(text: textBinding, placeholder: isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : GoatL10n.sourceText("Write a comment…"), isDisabled: isSubmitting)
                     if isReviewing && !draftState.comments.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -605,7 +608,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
 
     private var replyBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PRCompletionTray(state: completions) { replyBody = completions.apply($0, to: replyBody) }
+            PRCompletionTray(state: completions) { replyBody = completions.apply($0, to: replyBody) }.disabled(isBusy)
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(ReviewDiscussionRules.replyPlaceholder, text: $replyBody, axis: .vertical)
                     .lineLimit(1...5).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color)
@@ -651,7 +654,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
         do {
             extraComments.append(try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: submitted))
-            if replyBody == submitted { replyBody = "" }
+            if replyBody == submitted { replyBody = ""; completions.clear() }
             noticeMessage = ReviewDiscussionRules.replyPosted; coordinator.bumpRefresh(for: params.target)
         } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback) }
     }

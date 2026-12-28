@@ -192,7 +192,7 @@ public enum SettingsMemoryV2Helpers {
         case .notDownloaded: return GoatL10n.sourceText("Not downloaded (keyword fallback)")
         case .downloading:
             if let pct = semantic.downloadPercent {
-                let display = pct.rounded() == pct ? "\(Int(pct))" : String(format: "%.1f", pct)
+                let display = pct.rounded() == pct ? "\(Int(saturating: pct))" : String(format: "%.1f", pct)
                 return GoatL10n.sourceText("Downloading \("\(display)%")")
             }
             return GoatL10n.sourceText("Downloading model...")

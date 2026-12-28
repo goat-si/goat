@@ -45,10 +45,10 @@ func mergeUsage(_ environments: [UsageEnvironmentRecord]) -> UsageMergedSeries {
             modelMap[model.id] = current
         }
         for bucket in environment.daily {
-            dailyMap[bucket.key] = add(dailyMap[bucket.key], bucket)
+            dailyMap[bucket.key] = dailyMap[bucket.key].map { $0.adding(bucket) } ?? bucket
         }
         for bucket in environment.hourly {
-            hourlyMap[bucket.key] = add(hourlyMap[bucket.key], bucket)
+            hourlyMap[bucket.key] = hourlyMap[bucket.key].map { $0.adding(bucket) } ?? bucket
         }
     }
     totals.unpricedShare = totals.records > 0
@@ -82,20 +82,32 @@ func mergeUsage(_ environments: [UsageEnvironmentRecord]) -> UsageMergedSeries {
     )
 }
 
-private func add(_ existing: UsageBucket?, _ next: UsageBucket) -> UsageBucket {
-    guard var existing else { return next }
-    existing.totalTokens += next.totalTokens
-    existing.costUsd += next.costUsd
-    existing.sessions += next.sessions
-    var providers = Dictionary(uniqueKeysWithValues: existing.byProvider.map { ($0.provider, $0) })
-    for amount in next.byProvider {
-        var current = providers[amount.provider] ?? UsageProviderAmount(provider: amount.provider, totalTokens: 0, costUsd: 0)
-        current.totalTokens += amount.totalTokens
-        current.costUsd += amount.costUsd
-        providers[amount.provider] = current
+extension UsageBucket {
+    func adding(_ next: UsageBucket) -> UsageBucket {
+        var sum = self
+        sum.totalTokens += next.totalTokens
+        sum.costUsd += next.costUsd
+        sum.sessions += next.sessions
+        sum.byProvider = (byProvider + next.byProvider).summedByProvider()
+        return sum
     }
-    existing.byProvider = Array(providers.values)
-    return existing
+}
+
+extension [UsageProviderAmount] {
+    /// One amount for each provider. A computer names a provider more than once when it has several accounts or names of it.
+    func summedByProvider() -> [UsageProviderAmount] {
+        var places: [UsageProviderKind: Int] = [:], sums: [UsageProviderAmount] = []
+        for amount in self {
+            if let place = places[amount.provider] {
+                sums[place].totalTokens += amount.totalTokens
+                sums[place].costUsd += amount.costUsd
+            } else {
+                places[amount.provider] = sums.count
+                sums.append(amount)
+            }
+        }
+        return sums
+    }
 }
 
 func makeTokensPhase(

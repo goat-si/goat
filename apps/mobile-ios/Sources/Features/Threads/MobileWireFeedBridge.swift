@@ -16,7 +16,7 @@ enum ThreadRFC3339Parser {
         }
         func parseMs(_ value: String) -> Int64? {
             lock.withLock {
-                (fractional.date(from: value) ?? plain.date(from: value)).map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) }
+                (fractional.date(from: value) ?? plain.date(from: value)).map { Int64(saturating: ($0.timeIntervalSince1970 * 1000.0).rounded()) }
             }
         }
     }

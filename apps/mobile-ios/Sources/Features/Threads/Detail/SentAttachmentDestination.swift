@@ -112,22 +112,19 @@ struct SentAttachmentContent: View {
 
     private var actions: AttachmentDocumentActions {
         guard let composer else { return AttachmentDocumentActions() }
-        return AttachmentDocumentActions(addToChat: { name, _, data in await Self.add(data, name: name, to: composer) })
+        return AttachmentDocumentActions(addToChat: { _, _, file in await Self.add(file, to: composer) })
     }
 
     /// Stages a file in the thread's composer through its own limits. Returns the composer's reason when it refuses.
-    static func add(_ data: Data, name: String, to composer: ThreadDetailViewModel) async -> String? {
-        do {
-            let file = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
-            let before = composer.stagedAttachments.count
-            await composer.stageImportedFileURLsAsync([file.url])
-            guard composer.stagedAttachments.count > before else {
-                return composer.sendErrorMessage ?? AttachmentViewerL10n.pick("Please try again.", "다시 시도하세요.")
-            }
-            return nil
-        } catch {
-            return error.localizedDescription
+    static func add(_ file: SentAttachmentFile, to composer: ThreadDetailViewModel) async -> String? {
+        let before = composer.stagedAttachments.count
+        await composer.stageImportedFileURLsAsync([file.url])
+        // The file goes away with its last owner, and the composer has its own copy only now.
+        withExtendedLifetime(file) {}
+        guard composer.stagedAttachments.count > before else {
+            return composer.sendErrorMessage ?? AttachmentViewerL10n.pick("Please try again.", "다시 시도하세요.")
         }
+        return nil
     }
 
     private var failure: some View {

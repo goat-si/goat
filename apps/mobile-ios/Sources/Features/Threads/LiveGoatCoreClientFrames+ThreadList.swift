@@ -300,7 +300,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                     remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities()
                 }
             }
-            let envCaps = Dictionary(uniqueKeysWithValues: envIDs.map { ($0, hostStatusByEnv[$0] ?? LiveHostStatusCapabilities()) })
+            let envCaps = Dictionary(envIDs.map { ($0, hostStatusByEnv[$0] ?? LiveHostStatusCapabilities()) }, uniquingKeysWith: { _, latest in latest })
             for (rNode, counts) in remoteNodeTransportCounts where envCaps[rNode] == nil && remoteCaps[rNode] == nil {
                 if let tEnv = counts.keys.min() { remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities() }
             }
@@ -354,7 +354,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         guard !rec.settled else { return false }
         let candidateMs: Int64?
         if let until = rec.snoozedUntil {
-            let wakeAtMs = Int64(until.timeIntervalSince1970 * 1000.0)
+            let wakeAtMs = Int64(saturating: until.timeIntervalSince1970 * 1000.0)
             if raisedHand {
                 if let f = rec.latestFailedAtMs, rec.snoozedAtMs == nil || f > (rec.snoozedAtMs ?? 0) { candidateMs = f }
                 else if rec.needsInput, let q = rec.needsYouAtMs, let s = rec.snoozedAtMs, q > s { candidateMs = q }

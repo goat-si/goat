@@ -276,6 +276,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     nonisolated(unsafe) private var didBecomeActiveObserver: (any NSObjectProtocol)?
 
     public override init() {
+        // Read here, before anything runs off the main thread. Later a background thread would have to wait for the main one.
+        _ = GoatDeviceFamily.isPad
         self.bootstrap = GoatAppBootstrap(
             identity: .current(),
             protectedDataGate: ProtectedDataGate(),
@@ -305,7 +307,6 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         GoatAppBootstrap.configureSharedURLCache()
-        _ = GoatDeviceFamily.isPad
         _ = bootstrap.crashCaptureManager.start()
         LiveStreamDiagnosticsStore.install()
         let inBackground = application.applicationState == .background

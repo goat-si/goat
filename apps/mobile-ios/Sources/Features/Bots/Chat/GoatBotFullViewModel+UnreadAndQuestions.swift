@@ -212,7 +212,7 @@ extension GoatBotFullViewModel {
             } == true)
         guard shouldPersistRemote else { return }
 
-        let targetMs = Int64((targetDate.timeIntervalSince1970 * 1000.0).rounded())
+        let targetMs = Int64(saturating: (targetDate.timeIntervalSince1970 * 1000.0).rounded())
         let dedupKey = "\(key)::\(targetMs)"
         guard lastPersistedVisitKey != dedupKey else { return }
         lastPersistedVisitKey = dedupKey

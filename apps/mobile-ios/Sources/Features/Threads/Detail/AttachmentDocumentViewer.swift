@@ -20,11 +20,11 @@ enum AttachmentViewerL10n {
     }
 }
 
-/// Where an attachment's bytes come from: memory (sent), a local draft file, or work done on demand (a ZIP entry).
+/// Where an attachment's bytes come from: memory (sent), a local draft file, or a ZIP entry.
 enum AttachmentDocumentSource: Sendable {
     case data(Data)
     case file(URL)
-    case deferred(@Sendable () throws -> Data)
+    case zipEntry(ZipArchive, ZipArchiveEntry)
 
     /// Reads off the main actor. maxBytes bounds a file read, so a large log never fills memory for its first megabyte.
     func read(maxBytes: Int? = nil) async throws -> Data {
@@ -37,9 +37,22 @@ enum AttachmentDocumentSource: Sendable {
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
                 return try handle.read(upToCount: maxBytes) ?? Data()
-            case .deferred(let load):
-                let data = try load()
+            case .zipEntry(let archive, let entry):
+                // Larger ones are only ever written to a file.
+                guard entry.sizeBytes <= ZipArchiveLimits.entryPreviewBytes else { throw ZipArchiveError.expands }
+                let data = try archive.contents(of: entry)
                 return maxBytes.map { Data(data.prefix($0)) } ?? data
+            }
+        }.value
+    }
+
+    /// The attachment as a file of its own, written off the main actor. A large file or ZIP entry never comes into memory for it.
+    func staged(name: String) async throws -> SentAttachmentFile {
+        try await Task.detached(priority: .userInitiated) {
+            switch self {
+            case .data(let data): try SentAttachmentFile(data: data, name: name)
+            case .file(let url): try SentAttachmentFile(name: name) { try FileManager.default.copyItem(at: url, to: $0) }
+            case .zipEntry(let archive, let entry): try SentAttachmentFile(name: name) { try archive.write(entry, to: $0) }
             }
         }.value
     }
@@ -170,7 +183,7 @@ enum AttachmentPasteInline {
 /// Screen-specific actions; each is hidden when the screen cannot do it.
 struct AttachmentDocumentActions {
     /// Adds the file to the composer. Returns a message when it could not.
-    var addToChat: (@MainActor (_ name: String, _ mimeType: String, _ data: Data) async -> String?)?
+    var addToChat: (@MainActor (_ name: String, _ mimeType: String, _ file: SentAttachmentFile) async -> String?)?
     /// Moves the text into the draft and drops the attachment. Returns a message when it could not.
     var pasteInline: (@MainActor (_ text: String) -> String?)?
     var removeFromDraft: (@MainActor () -> Void)?
@@ -253,9 +266,7 @@ struct AttachmentDocumentViewer: View {
     /// The file under its own name in a private folder, so Quick Look and the share sheet show the right title.
     private func stagedFile() async throws -> SentAttachmentFile {
         if case .file(let file) = phase { return file }
-        let data = try await source.read()
-        let name = name
-        return try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+        return try await source.staged(name: name)
     }
 
     // MARK: Content
@@ -399,8 +410,8 @@ struct AttachmentDocumentViewer: View {
         if let addToChat = actions.addToChat {
             Button(AttachmentViewerL10n.pick("Add to chat", "채팅에 추가"), systemImage: "plus.bubble") {
                 run(failure: AttachmentViewerL10n.pick("Could not add file to chat", "파일을 채팅에 추가할 수 없음")) {
-                    let data = try await source.read()
-                    if let message = await addToChat(name, mimeType, data) { throw AttachmentViewerError(message: message) }
+                    let file = try await stagedFile()
+                    if let message = await addToChat(name, mimeType, file) { throw AttachmentViewerError(message: message) }
                 }
             }
         }

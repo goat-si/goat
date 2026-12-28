@@ -659,7 +659,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
         func prefix(_ doc: String) -> String? {
             let l = doc.lowercased(), m = "/containers/data/application/"
             guard let r = l.range(of: m), l.hasSuffix("/documents"),
-                  UUID(uuidString: String(l[r.upperBound..<l.index(l.endIndex, offsetBy: -10)])) != nil else { return nil }
+                  UUID(uuidString: String(l[r.upperBound...].dropLast("/documents".count))) != nil else { return nil }
             return String(l[..<r.upperBound])
         }
         let src = try pathOf(attachmentURI), dst = "/" + (try pathOf(currentDocumentsURI)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))

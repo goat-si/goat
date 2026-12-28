@@ -9,7 +9,7 @@ extension LiveGoatCoreClient {
         }
         if let rfc = dict[rfcKey] as? String, !rfc.isEmpty,
            let date = LiveThreadRuntimeStore.parseRFC3339(rfc) {
-            return UInt64(max(0, date.timeIntervalSince1970 * 1000.0))
+            return UInt64(saturating: date.timeIntervalSince1970 * 1000.0)
         }
         return 0
     }

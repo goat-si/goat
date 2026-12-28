@@ -202,7 +202,7 @@ public enum NewTaskEnvironmentPickerModel {
         let selectedRepoKey = normalizedNewTaskRepositoryIdentity(selectedProject?.repositoryIdentity)
         let selectedBasename = selectedProject.flatMap { newTaskWorkspaceFolderName($0.workspaceRoot) }
         let selectedTitle = selectedProject?.title
-        let environmentsById = Dictionary(uniqueKeysWithValues: context.environments.map { ($0.id, $0) })
+        let environmentsById = Dictionary(context.environments.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
 
         func hostsSelectedRepository(_ project: NewTaskProjectOption) -> Bool {
             guard !project.isArchived, !project.isScratch,

@@ -66,7 +66,7 @@ extension ThreadsViewModel {
     private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
         let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
-        let released = Dictionary(uniqueKeysWithValues: plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } })
+        let released = Dictionary(plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } }, uniquingKeysWith: { _, latest in latest })
         let sequences = Dictionary(threads.map { ($0.id, $0.cardSequence) }, uniquingKeysWith: { first, _ in first })
         let reads = noteReads(of: plan.markReadIDs, sequences: sequences, client: client) + plan.groups.flatMap { noteReads(of: $0, client: client) }
         releasePriorityHolds(plan.releaseIDs)

@@ -497,7 +497,7 @@ public enum MarkdownBlockParser {
         for cell in delims {
             var s = cell.trimmingCharacters(in: .whitespaces)
             let lead = s.hasPrefix(":"), trail = s.hasSuffix(":")
-            if lead { s.removeFirst() }; if trail { s.removeLast() }
+            if lead { s.removeFirst() }; if trail, !s.isEmpty { s.removeLast() }
             guard !s.isEmpty, s.allSatisfy({ $0 == "-" }) else { return nil }
             alignments.append(lead && trail ? .center : (trail ? .trailing : .leading))
         }

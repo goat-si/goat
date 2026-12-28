@@ -367,7 +367,7 @@ public final class RustMediaStudioStoreBridge: @unchecked Sendable {
             assetId: item.id, environmentId: environmentID, kind: Self.toFfiKind(item.kind), source: .generated,
             modelId: item.model.isEmpty ? nil : item.model, aspectRatio: Self.normalizedRustAspectRatio(item.aspectRatio),
             mimeType: item.mimeType ?? (item.kind == .video ? "video/mp4" : "image/png"),
-            width: UInt32(max(0, item.width ?? 0)), height: UInt32(max(0, item.height ?? 0)),
+            width: UInt32(clamping: item.width ?? 0), height: UInt32(clamping: item.height ?? 0),
             byteSize: UInt64(item.previewImageData?.count ?? 0), prompt: item.prompt.isEmpty ? nil : item.prompt,
             createdAtMs: UInt64(max(0, item.createdAtMs)), jobId: nil, exportState: .idle
         ))

@@ -230,7 +230,7 @@ final class GroupSheetHandle: CoreStandInState<GroupSheetStandInState>, @uncheck
                 }
             }
             let ordered = shown.sorted {
-                (Self.rank($0), -$0.updatedAtMs, $0.machineId, $0.threadId) < (Self.rank($1), -$1.updatedAtMs, $1.machineId, $1.threadId)
+                (Self.rank($0), $1.updatedAtMs, $0.machineId, $0.threadId) < (Self.rank($1), $0.updatedAtMs, $1.machineId, $1.threadId)
             }
             return FfiGroupSheetView(
                 threads: ordered.map { FfiSheetThreadKey(machineId: $0.machineId, threadId: $0.threadId) },

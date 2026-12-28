@@ -330,7 +330,7 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
             let records = try await rpcs.listDeleteReceipts(environmentID: machineID)
             return Self.mapReceipts(records, labelByMachineID: [:])
         }
-        let labelByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0.label) })
+        let labelByID = Dictionary(targets.map { ($0.id, $0.label) }, uniquingKeysWith: { _, latest in latest })
         var all: [SettingsDeletedThreadReceipt] = []
         var firstError: (any Error)?
         var anySucceeded = false
