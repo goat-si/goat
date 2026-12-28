@@ -9,7 +9,7 @@
 //! and a kept delivery from before it is neither run nor called a duplicate: either could be wrong, and its sender has
 //! a success ([GatewayStoreError::MayHaveRun]).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::GatewayStoreError;
 
@@ -64,6 +64,10 @@ impl Seen<'_> {
         }
     }
 
+    pub(super) fn is_kept(&self) -> bool {
+        matches!(self.passage, Passage::Kept { .. })
+    }
+
     fn relay_key(&self) -> Option<String> {
         match self.passage {
             Passage::Live => None,
@@ -71,30 +75,62 @@ impl Seen<'_> {
         }
     }
 
-    /// Whether this Hub stored the delivery before. An error when it is a kept one and that is no longer known. A live
-    /// one never fails for that: its replay keys are complete for as long as its sender may repeat it.
+    /// Whether this Hub stored the delivery before. An error when it is a kept one and that is not certain. A live one
+    /// never fails for that: its replay keys are complete for as long as its sender may repeat it. Those are given too.
     pub(super) fn is_repeat(
         &self,
         tx: &Connection,
         webhook: &str,
+        replay_keys: &[(String, u64)],
         now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
         let arrived = ms(self.arrived_at_ms(now_ms))?;
         let relay_key = self.relay_key();
         let mut same = sql(tx.prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM webhook_relay_seen \
-             WHERE webhook_id = ?1 AND seen_key = ?2 AND same_until_ms > ?3)",
+            "SELECT at_ms FROM webhook_relay_seen \
+             WHERE webhook_id = ?1 AND seen_key = ?2 AND same_until_ms > ?3",
         ))?;
-        for key in relay_key.iter().chain(self.keys.iter().map(|k| &k.key)) {
-            if sql(same.query_row(params![webhook, key, arrived], |r| r.get(0)))? {
-                return Ok(true);
+        let mut seen_at = |key: &str| {
+            let at = same.query_row(params![webhook, key, arrived], |r| r.get::<_, i64>(0));
+            sql(at.optional())
+        };
+        if let Some(key) = &relay_key
+            && seen_at(key)?.is_some()
+        {
+            return Ok(true);
+        }
+        let mut unknown = false;
+        for SeenKey {
+            key,
+            window_ms,
+            unique,
+        } in &self.keys
+        {
+            match seen_at(key)? {
+                // The name came again for another delivery while this one waited. Whether this one ran before that is
+                // not known: a name has one row.
+                Some(at)
+                    if relay_key.is_some()
+                        && !unique
+                        && at > arrived.saturating_add(ms(*window_ms)?) =>
+                {
+                    unknown = true;
+                }
+                Some(_) => return Ok(true),
+                None => {}
             }
         }
         if relay_key.is_none() {
             return Ok(false);
         }
+        // The ones that depend on the secret have rows only from before the update (adopt_replay_keys).
+        let mut others =
+            (replay_keys.iter()).filter(|(key, _)| self.keys.iter().all(|k| k.key != *key));
+        if others.try_fold(false, |ran, (key, _)| Ok(ran || seen_at(key)?.is_some()))? {
+            return Ok(true);
+        }
         let forgotten = Forgotten::load(tx, webhook)?;
-        let mut unknown = forgotten.relay_ids.is_some_and(|at| arrived <= at);
+        unknown |= forgotten.relay_ids.is_some_and(|at| arrived <= at);
         for SeenKey { key, window_ms, .. } in &self.keys {
             let at = forgotten.of(key);
             let window = ms(*window_ms)?;
@@ -253,6 +289,26 @@ fn trim(tx: &Connection, webhook: &str, keep: i64) -> Result<(), GatewayStoreErr
         forgotten.add(&key, at);
     }
     forgotten.save(tx, webhook)
+}
+
+/// Once, when this memory is new to a database: what ran until then is known only by its replay keys. A repeat of it may
+/// arrive at a relay until such a key ends, and wait there from then on.
+pub(super) fn adopt_replay_keys(conn: &mut Connection) -> Result<(), GatewayStoreError> {
+    let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
+    let first = sql(tx.execute(
+        "INSERT OR IGNORE INTO gateway_migration_state VALUES ('relay_seen_adopts_replay_keys')",
+        [],
+    ))?;
+    if first == 0 {
+        return Ok(());
+    }
+    sql(tx.execute(
+        "INSERT OR IGNORE INTO webhook_relay_seen (webhook_id, seen_key, at_ms, same_until_ms, expires_at_ms) \
+         SELECT webhook_id, replay_key, expires_at_ms, expires_at_ms, expires_at_ms + ?1 \
+         FROM webhook_replay_nonces WHERE webhook_id IN (SELECT webhook_id FROM webhook_endpoints)",
+        params![ms(REMEMBER_MS)?],
+    ))?;
+    sql(tx.commit())
 }
 
 /// How the rows travel with a webhook that moves to another Hub: as replay keys with this start, which no other key has.

@@ -24,7 +24,7 @@ const BODY: &[u8] = br#"{"type":"event_callback"}"#;
 const TOKEN: &str = "routine-url-token-0123456789";
 
 struct Hub {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     store: Arc<GatewayStore>,
     ingress: WebhookIngressGateway,
     now: Arc<AtomicU64>,
@@ -53,22 +53,31 @@ impl Hub {
         hub
     }
 
-    fn empty() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+    /// The Hub's process on this folder.
+    fn open(
+        dir: &tempfile::TempDir,
+        now: &Arc<AtomicU64>,
+    ) -> (Arc<GatewayStore>, WebhookIngressGateway) {
         let store = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
-        let now = Arc::new(AtomicU64::new(START_MS));
-        let clock = Arc::clone(&now);
+        let clock = Arc::clone(now);
         let ingress = WebhookIngressGateway::with_store(
             Arc::new(move || clock.load(Ordering::SeqCst)),
             Arc::clone(&store),
         )
         .unwrap();
+        (store, ingress)
+    }
+
+    fn empty() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Arc::new(AtomicU64::new(START_MS));
+        let (store, ingress) = Hub::open(&dir, &now);
         let secret = WebhookSecret::new(b"signing-secret-0123456789".to_vec()).unwrap();
         store
             .relay_offers()
             .set([("hooks.example.com".to_owned(), 640 << 10)].into());
         Hub {
-            _dir: dir,
+            dir,
             store,
             ingress,
             now,
@@ -685,6 +694,63 @@ fn a_kept_request_that_ran_does_not_run_again_at_the_hubs_own_address() {
             }
             assert_eq!(hub.pending(), 0, "{webhook}");
         }
+    }
+}
+
+/// The first event still waits at the relay when the second one, under the same name, comes straight to the Hub.
+#[test]
+fn a_name_that_was_used_again_does_not_end_the_event_that_waits() {
+    let daily = |hub: &Hub, webhook: &str| {
+        let mut delivery = hub.delivery(webhook);
+        if webhook == "url-token" {
+            let headers = &mut delivery.headers;
+            headers.insert("idempotency-key".into(), "daily".into());
+            headers.insert("x-webhook-secret".into(), TOKEN.into());
+            delivery.url_secret = None;
+        }
+        delivery
+    };
+    for (webhook, hours) in [("url-token", 25), ("unsigned-time", 2)] {
+        // While the second one's replay keys last, and after them.
+        for later in [MINUTE_MS, 26 * HOUR_MS] {
+            let hub = Hub::new();
+            let first = daily(&hub, webhook);
+            hub.pass(hours * HOUR_MS);
+            let second = daily(&hub, webhook);
+            assert_eq!(hub.direct(&second), Accepted, "{webhook}");
+            hub.pass(later);
+            assert_eq!(hub.answer(&first, "whbuf-1"), MAY_HAVE_RUN, "{webhook}");
+            // The second one itself is known.
+            assert_eq!(hub.store(&second, "whbuf-2"), WebhookEdgeAck::Duplicate);
+            assert_eq!(hub.pending(), 1);
+        }
+    }
+}
+
+/// A version from before this memory left only its replay keys. They are carried over once.
+#[test]
+fn what_ran_before_the_update_does_not_run_again() {
+    for webhook in ["github", "vercel", "body-hmac", "stripe", "standard"] {
+        let mut hub = Hub::new();
+        assert_eq!(hub.direct(&hub.delivery(webhook)), Accepted, "{webhook}");
+        run_everything(&hub);
+        rusqlite::Connection::open(hub.store.path())
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE webhook_relay_seen; DROP TABLE webhook_relay_forgotten; \
+                 DELETE FROM gateway_migration_state;",
+            )
+            .unwrap();
+        (hub.store, hub.ingress) = Hub::open(&hub.dir, &hub.now);
+        // As late as the sender may repeat it, and then past every replay key.
+        hub.pass(if webhook == "standard" { 23 } else { 71 } * HOUR_MS);
+        let retry = hub.delivery(webhook);
+        hub.pass(50 * HOUR_MS);
+        assert_eq!(hub.direct(&hub.event(webhook, 2)), Accepted, "{webhook}");
+        run_everything(&hub);
+        let ack = hub.store(&retry, "whbuf-1");
+        assert_eq!(ack, WebhookEdgeAck::Duplicate, "{webhook}");
+        assert_eq!(hub.pending(), 0, "{webhook}");
     }
 }
 

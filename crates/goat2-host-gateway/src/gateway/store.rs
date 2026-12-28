@@ -138,11 +138,12 @@ impl GatewayStore {
         secrets: FileSecretStore,
     ) -> Result<Self, GatewayStoreError> {
         let path = path.as_ref().to_path_buf();
-        let conn = open_hardened_sqlite(&path)?;
+        let mut conn = open_hardened_sqlite(&path)?;
         init_schema(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
         migrate_webhook_secrets(&conn, &secrets)?;
         migrate_webhook_auth_mode(&conn)?;
         migrate_secret_rotation(&conn)?;
+        relay_seen::adopt_replay_keys(&mut conn)?;
         for (name, default) in [
             ("headers_json", "'{}'"),
             ("request_path", "''"),
@@ -234,16 +235,21 @@ impl GatewayStore {
             params![delivery.webhook_id, now],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
+        if let Some(seen) = seen
+            && seen.is_repeat(&tx, &delivery.webhook_id, keys, now_ms)?
+        {
+            return Ok(false);
+        }
         for (key, _) in keys {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM webhook_replay_nonces WHERE webhook_id = ?1 AND replay_key = ?2)", params![delivery.webhook_id, key], |r| r.get(0)).map_err(|_| GatewayStoreError::Sqlite)?;
             if exists {
-                return Ok(false);
+                // A replay key does not tell when its delivery arrived, and that may have been another one long after
+                // this one. Nothing else is known here.
+                return match seen {
+                    Some(seen) if seen.is_kept() => Err(GatewayStoreError::MayHaveRun),
+                    _ => Ok(false),
+                };
             }
-        }
-        if let Some(seen) = seen
-            && seen.is_repeat(&tx, &delivery.webhook_id, now_ms)?
-        {
-            return Ok(false);
         }
         let (count, bytes): (i64, i64) = tx
             .query_row(

@@ -291,9 +291,11 @@ impl WebhookIngressGateway {
                 return Err(WebhookGatewayError::UnknownEndpoint);
             };
             entry.prune_replay_cache(now_ms);
-            if keys
-                .iter()
-                .any(|(key, _)| entry.replay_cache.contains_key(key))
+            // For a kept one only the store can tell a repeat from a name that was used again.
+            if matches!(passage, Passage::Live)
+                && keys
+                    .iter()
+                    .any(|(key, _)| entry.replay_cache.contains_key(key))
             {
                 return Ok(REPLAY);
             }

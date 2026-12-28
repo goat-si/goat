@@ -52,6 +52,8 @@ Observed in source:
 | W18 | The signed content (whatever secret signed it) and the sender's id of every proven delivery are remembered in the transaction that stores it (`webhook_relay_seen`), also of one that came straight to the Hub, and the relay's id of a kept one. They travel with a webhook that moves | A crash between two commits ran a delivery twice. A request may reach the Hub's own address first and a relay later. Replay keys of timestamped schemes end minutes after the signature, too early to stop a late repeat |
 | W18a | A row stays 74 hours past the last moment a repeat may still arrive: 74 hours for content with a signed time and for a relay's id, 146 hours for GitHub, body HMAC, Vercel and Stripe event ids, 98 hours for other sender ids | A sender may repeat an untimed request after up to 72 hours, and that repeat may then wait 72 hours at the relay |
 | W18b | A live request is also checked against the content rows, for as long as its replay window lasts | Replay keys depend on the secret, so a request signed again after a rotation passed them |
+| W18c | The first start with this memory copies the replay keys an endpoint has into it | What ran before the update is known by nothing else, and a repeat of it may arrive until such a key ends and then wait |
+| W18d | A kept delivery whose name has a row from more than its window later is not a duplicate. It is set aside (W19a) | A sender may use a name again for another event, for example a daily key sent straight to the Hub while yesterday's waits |
 | W19 | These rows are apart from the 8,192 replay keys an endpoint may hold, 50,000 per webhook at most. The relays' ids go last, there and in a move. What goes for space leaves its latest arrival behind, for signed content, sender ids and relay ids each, under every scheme | With the replay keys they would turn busy webhooks into `429` |
 | W19a | A kept delivery that such a dropped row could have stopped gets `503` with the reason `may_have_run`, and nothing is stored. It is never called a duplicate, which would delete it. The owner sees it among the refused requests. See "When the Hub can not tell" | It may have run, and it may be one that never did |
 | W20 | A record that does not open any more is renamed to `.damaged`, one that may have run to `.may-have-run`. Neither is sent, and the ones behind it go on. They count against the limits of W5, and are deleted with their address or at their time | Their senders have a success. The answer would not change, so trying again would block the address for up to 72 hours. Without the limits they could fill the disk |
@@ -187,6 +189,7 @@ The commands and results on the final commit are in the pull request body. What 
 | No `429` from what is remembered, and a limit for it | `what_relays_delivered_never_blocks_an_endpoint_and_stays_bounded` |
 | Straight to the Hub, then late, and the other way round after a new secret | `a_request_the_hub_took_itself_does_not_run_again_as_a_kept_one`, `a_kept_request_that_ran_does_not_run_again_at_the_hubs_own_address` |
 | A repeat after three days that waits three more | `a_late_retry_that_then_waited_for_days_is_the_same_event` |
+| A name used again while the first event waits, and what ran before the update | `a_name_that_was_used_again_does_not_end_the_event_that_waits`, `what_ran_before_the_update_does_not_run_again` |
 | Same body again after its window, without a signed time | `a_body_that_comes_again_after_its_window_is_a_new_delivery` |
 | What was dropped, for signatures without a time and for event ids | `a_forgotten_request_without_a_signed_time_does_not_run_again`, `a_forgotten_event_id_does_not_let_the_event_run_again` |
 | No duplicate for one that never ran | `a_delivery_that_never_ran_is_not_called_a_duplicate_after_a_move`, `a_relay_id_outlives_everything_else_and_is_never_dropped_silently` |
@@ -238,7 +241,10 @@ this change against a new host (the shapes are compared, the old binaries were n
 11. A move takes 8,192 keys at most, replay keys included. A GitHub webhook uses four per delivery, so with more than about
     2,000 deliveries in the days before a move, kept deliveries of the next 72 hours are set aside (W19a). Slack and other
     signatures with a time are affected only for what arrived up to minutes after the latest dropped delivery.
-12. Deliveries accepted by a version from before `webhook_relay_seen` have only their replay keys. For three days after the
-    update, a late repeat of one of those can run again once its key is over.
-13. A sender id that is used again for another event after its window, while the first event still waits at a relay, makes the
-    first one a duplicate.
+12. Without a signature and without a sender id, two copies of a request look like two requests, on every way into the Hub.
+    This is so for a URL token, a bearer secret and GitLab's secret token. A sender that sends one of those to the relay
+    and to the Hub's own address runs it twice. An `Idempotency-Key` prevents that.
+13. A request signed with a secret whose grace is over when the Hub returns is refused with `401` and deleted at the relay
+    (W10). The owner sees it among the refused requests.
+14. Replay keys carried over by the update (W18c) hold the signature of the secret of that time. If the owner also changes the
+    secret within three days after it, a late repeat of an untimed request without a sender id can run again.
