@@ -26,7 +26,8 @@ cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-sc
 cargo rustc --release --locked -p goat2-host --bin goat2-host -- -C lto=fat
 ```
 
-The first step keeps thin LTO. The second reuses its dependencies and compiles only `goat2-host`.
+The first step keeps thin LTO. The second reuses its dependencies and compiles only `goat2-host`. Since #7581 the first step also builds
+`aside-acp`. A test compares both steps with the list of shipped binaries.
 
 ## Sizes
 
@@ -182,8 +183,8 @@ Measured on the same Mac without the unwind flags, by giving the script a false 
 
 ## Time against the job limit
 
-The macOS job may take 200 minutes with this change, and 120 before it (#7548). The last six successful nightlies took 29 to 45 minutes. In three of them the release
-Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
+The macOS job may take 200 minutes with this change, and 120 before it (#7548). The last six successful nightlies took 29 to 45
+minutes. In three of them the release Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
 to be equal. The table multiplies this Mac's slowest times by 2.3, which is a cautious estimate and no measurement:
 
 | Case | `dsymutil` as measured on a fat host | `dsymutil` as on a thin host, 21 minutes |
@@ -227,6 +228,7 @@ The coordinator read the second fix afterwards and asked for no change. NOT RUN:
 
 ## Open
 
+- The build of the final commit, on `goat2` with #7585 and #7587, is in the text of the pull request.
 - NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
 - `sample` and the debugger check of the ONNX exception passed on the fat host of `b647ab1ddfa`, as reported by another lane on another Mac.
 - NOT RUN: the whole `build-dev-app.sh` with packaging, and a real stop under memory pressure. The tests cover the
