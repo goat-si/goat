@@ -5,9 +5,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentAccessBasis, CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess,
-    CloudAgentLifecycle as Lifecycle, CloudAgentProviderIdKnown as Provider, CloudAgentRepoAccess,
-    CloudAgentRepoVisibility, CloudAgentRequest, CloudAgentResult, CloudAgentSessionState,
-    CloudAgentSpawnRequest, CommandError, MachineRef, ProviderInstanceId,
+    CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown as Provider,
+    CloudAgentProviderOverview, CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentRequest,
+    CloudAgentResult, CloudAgentSessionState, CloudAgentSpawnRequest, CommandError, MachineRef,
+    ProviderInstanceId,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::account_start::AccountRefusal;
@@ -33,6 +34,10 @@ struct Accounts {
     paused: AtomicBool,
     /// The host's provider policy forbids every account.
     forbidden: AtomicBool,
+    /// What each account's own program lists.
+    models: Vec<(&'static str, Vec<CloudAgentModel>)>,
+    /// Every account was signed in once more.
+    signed_in_again: AtomicBool,
 }
 
 fn refusal(reason: &'static str) -> AccountRefusal {
@@ -49,11 +54,14 @@ impl CloudAccounts for Accounts {
         if self.none {
             return Vec::new();
         }
+        let generation = 1 + u8::from(self.signed_in_again.load(Ordering::SeqCst));
         let row = |id: &str, status: &str, has_credential| CloudAccountRow {
             instance_id: id.into(),
             display_name: None,
-            health: serde_json::from_value(json!({ "status": status, "credentialGeneration": 1 }))
-                .unwrap(),
+            health: serde_json::from_value(
+                json!({ "status": status, "credentialGeneration": generation }),
+            )
+            .unwrap(),
             has_credential,
         };
         vec![
@@ -62,6 +70,10 @@ impl CloudAccounts for Accounts {
             row("shut", "closed", true),
             row("keyless", "open", false),
         ]
+    }
+    fn models(&self, id: &str) -> Vec<CloudAgentModel> {
+        let own = self.models.iter().find(|(account, _)| *account == id);
+        own.map(|(_, models)| models.clone()).unwrap_or_default()
     }
     fn check(&self, _: &CloudAccountRule, id: &str) -> Result<(), AccountRefusal> {
         match id {
@@ -129,6 +141,8 @@ struct Scripted {
     full: bool,
     /// Its machines do not sleep.
     sleepless: bool,
+    /// The cloud names a model of its own for each account it is asked about.
+    names_models: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,6 +238,15 @@ impl CloudAgentDriver for Scripted {
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         let note = ("probe", call.account_id.clone(), call.wake);
         self.calls.lock().unwrap().push(note);
+        if self.names_models {
+            call.keep_secret(READ_BY_DRIVER);
+            let mut named = model(&format!("cloud-of-{}", call.account_id), &["low", "high"]);
+            named.label = Some(format!("Model {READ_BY_DRIVER}"));
+            // What nobody can choose, or choose twice, is left out.
+            named.efforts.extend(["", " ", "low"].map(str::to_owned));
+            let again = model(&named.id, &["max"]);
+            call.learn_models(vec![named, model("", &["low"]), again]);
+        }
         let reached = |repo: &Repository| {
             repo.name() != "private" || self.reach.contains(&call.account_id.as_str())
         };
@@ -260,6 +283,25 @@ impl CloudAgentDriver for Scripted {
     async fn control(&self, call: &DriverCall<'_>, _: &SessionRow, _: &CloudAgentControl) -> Said {
         self.say("control", call).await
     }
+}
+
+fn model(id: &str, efforts: &[&str]) -> CloudAgentModel {
+    CloudAgentModel {
+        id: id.into(),
+        label: None,
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    }
+}
+
+/// The models of each account with something of its own, by account.
+fn own_models(provider: &CloudAgentProviderOverview) -> Vec<(&str, Vec<String>)> {
+    let accounts = provider.accounts.iter().filter_map(|account| {
+        let own = account.capabilities.as_ref()?;
+        let shown = |model: &CloudAgentModel| format!("{} {}", model.id, model.efforts.join(","));
+        let models = own.models.iter().map(shown).collect();
+        Some((account.provider_instance_id.as_str(), models))
+    });
+    accounts.collect()
 }
 
 struct Lab {
@@ -313,6 +355,12 @@ impl Lab {
         match self.run(json!({ "kind": "sessions" })).await.unwrap() {
             CloudAgentResult::Sessions { sessions, .. } => sessions,
             other => panic!("not a list: {other:?}"),
+        }
+    }
+    async fn overview(&self) -> CloudAgentProviderOverview {
+        match self.run(json!({ "kind": "overview" })).await.unwrap() {
+            CloudAgentResult::Overview { mut providers } => providers.remove(0),
+            other => panic!("not an overview: {other:?}"),
         }
     }
     /// A session the provider reported in lifecycle.
@@ -941,4 +989,79 @@ async fn a_step_the_provider_does_not_know_ends_no_other_step() {
     let (sent, slept) = tokio::join!(send, sleep);
     assert_eq!(slept.unwrap_err().reason, "not_supported");
     sent.unwrap();
+}
+
+/// Only lists, as [every_provider_of_this_build_is_listed].
+#[cfg(unix)]
+#[tokio::test]
+async fn two_accounts_of_claude_and_codex_each_show_the_models_they_may_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = CloudRuntimeDispatch::new(dir.path().into());
+    let accounts = Accounts {
+        models: vec![
+            ("one", vec![model("small", &["low", "high"])]),
+            (
+                "two",
+                vec![model("small", &["low"]), model("big", &["high", "max"])],
+            ),
+        ],
+        ..Accounts::default()
+    };
+    let call = CloudCall {
+        accounts: &accounts,
+        holder: None,
+    };
+    let answer = runtime.run(call, &CloudAgentRequest::Overview {}).await;
+    let CloudAgentResult::Overview { providers } = answer.unwrap() else {
+        panic!("not an overview")
+    };
+    for id in ["claudeCloud", "codexCloud"] {
+        let provider = (providers.iter().find(|p| p.provider_id.as_str() == id)).unwrap();
+        // An account whose program was not asked yet offers what the provider's entry names.
+        let expected = [
+            ("one", vec!["small low,high".to_owned()]),
+            (
+                "two",
+                vec!["small low".to_owned(), "big high,max".to_owned()],
+            ),
+        ];
+        assert_eq!(own_models(provider), expected, "{id}");
+        assert!(
+            provider.capabilities.as_ref().unwrap().models.len() > 2,
+            "{id}"
+        );
+        let own = provider.accounts[0].capabilities.as_ref().unwrap();
+        let shared = provider.capabilities.as_ref().unwrap();
+        assert_eq!(own.vm_presets, shared.vm_presets, "{id}");
+    }
+    // The programs of these accounts list models of this machine, which are not the ones of the cloud.
+    for id in ["devinCloud", "antigravityCloud"] {
+        let provider = (providers.iter().find(|p| p.provider_id.as_str() == id)).unwrap();
+        assert_eq!(own_models(provider), [], "{id}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn models_the_cloud_named_are_offered_until_the_account_is_signed_in_again() {
+    let lab = lab_with(Scripted {
+        names_models: true,
+        reach: vec!["one", "two"],
+        ..Scripted::default()
+    });
+    assert_eq!(own_models(&lab.overview().await), []);
+    // An overview asks no provider.
+    assert_eq!(lab.driver.calls(), []);
+    let check = |account: &str| {
+        json!({ "kind": "preflight", "input": { "providerId": "devinCloud", "providerInstanceId": account,
+            "repos": [{ "remoteUrl": "https://github.com/acme/private" }] } })
+    };
+    lab.run(check("two")).await.unwrap();
+    let seen = lab.overview().await;
+    let expected = [("two", vec!["cloud-of-two low,high".to_owned()])];
+    assert_eq!(own_models(&seen), expected);
+    let text = serde_json::to_string(&seen).unwrap();
+    assert!(!text.contains(READ_BY_DRIVER), "{text}");
+
+    lab.accounts.signed_in_again.store(true, Ordering::SeqCst);
+    assert_eq!(own_models(&lab.overview().await), []);
 }

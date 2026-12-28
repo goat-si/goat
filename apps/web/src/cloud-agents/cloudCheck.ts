@@ -7,6 +7,7 @@ import { checkCloudRepos, cloudFailure } from "./cloudAgentClient.ts";
 import type { CloudDraft } from "./cloudDraftStore.ts";
 import { gateView, type GateView } from "./cloudGate.ts";
 import { hasLocalWork } from "./cloudHandoff.ts";
+import { loadCloudAccounts } from "./cloudOverviews.ts";
 import { cloudTargetKey, type CloudTarget } from "./cloudTargets.ts";
 
 /** The folder a start or a handoff is about. */
@@ -92,6 +93,13 @@ export async function runCloudCheck(client: CheckClient, target: CloudTarget, ch
   const answer = await askGate(client, target, repo, refresh);
   if (!answer.ok) return settle({ ...start, phase: "failed", gate: null, message: answer.message });
   return settle({ ...start, phase: "done", ...answer.value, repo, status });
+}
+
+/** The check a person waits for in the panel. A provider names the account's models while it is asked, so what the account can do is
+ *  read again after it. */
+export async function checkCloudTarget(client: CheckClient, target: CloudTarget, checkout: CloudCheckout, refresh = false): Promise<void> {
+  const check = await runCloudCheck(client, target, checkout, refresh);
+  if (check.phase === "done") await loadCloudAccounts(client, target.machine);
 }
 
 export type StartDecision =

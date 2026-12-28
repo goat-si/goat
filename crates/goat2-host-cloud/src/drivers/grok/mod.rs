@@ -25,6 +25,7 @@ use goat2_contracts::{
     CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown,
     CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
 };
+use goat2_engine_acp::agents::grok_model::GROK_DEFAULT_MODEL_SLUG;
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 use serde_json::{Value, json};
@@ -35,7 +36,8 @@ use self::state::{Seen, repository};
 use self::stream::Story;
 use super::codex::access::Tools;
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate, variable,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
+    SessionUpdate, variable,
 };
 use crate::cloud::net::Failure;
 use crate::cloud::repos::Repository;
@@ -48,6 +50,8 @@ const ASK: Duration = Duration::from_secs(8);
 const SETTLE: Duration = Duration::from_secs(5);
 const STREAM_TIME: Duration = Duration::from_secs(2);
 const STOPS: usize = 3;
+/// The list of models is read next to the repositories and never holds them up for longer.
+const MODELS_TIME: Duration = Duration::from_secs(3);
 const PAUSE: Duration = Duration::from_secs(1);
 const INTEGRATIONS: &str = "https://grok.com/dashboard/integrations";
 const INSTEAD: &str = "With a Grok sign-in GOAT can start and read this agent, and cannot send it a message or stop it. Do that on the session's page, or add a CURSOR_API_KEY to the account's variables.";
@@ -301,6 +305,24 @@ impl CloudAgentDriver for GrokCloud {
         })
     }
 
+    /// With a key the API runs the agent, so its list counts. The program lists its own models, and grok cloud send takes no effort.
+    fn models_of(
+        &self,
+        target: Option<&ProviderTarget>,
+        known: KnownModels,
+    ) -> Vec<CloudAgentModel> {
+        if target.is_some_and(has_key) {
+            return known.cloud;
+        }
+        let mut models = known.program;
+        // A product name that stands for the session's current model.
+        models.retain(|model| model.id != GROK_DEFAULT_MODEL_SLUG);
+        for model in &mut models {
+            model.efforts.clear();
+        }
+        models
+    }
+
     fn instead(&self, target: &ProviderTarget) -> Option<&'static str> {
         (!has_key(target)).then_some(INSTEAD)
     }
@@ -316,7 +338,13 @@ impl CloudAgentDriver for GrokCloud {
                 .probe(repos, false, Some(INTEGRATIONS))
                 .await;
         }
-        let list = self.api.ask(call, "/repositories", None, call.left()).await;
+        let list = self.api.ask(call, "/repositories", None, call.left());
+        let models = self.api.ask(call, "/models", None, MODELS_TIME);
+        let (list, models) = tokio::join!(list, models);
+        // Without it the account goes on offering what was known.
+        if let Ok(models) = models {
+            call.learn_models(start::models(&models));
+        }
         let list = list.map_err(|failed| failed.error)?;
         let reached: HashSet<String> = (list["items"].as_array().into_iter().flatten())
             .filter_map(|item| repository(item["url"].as_str()?))

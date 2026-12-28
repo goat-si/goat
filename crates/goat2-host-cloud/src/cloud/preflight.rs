@@ -1,7 +1,8 @@
 //! What is known about repository access, per account, and when a provider may be asked again.
 //!
 //! One slot per (holder machine, provider, account), with one answer per repository and branch in it. One check runs per
-//! slot at a time. A provider's request to wait is kept apart from the answers, so forgetting answers never ends it.
+//! slot at a time. A provider's request to wait is kept apart from the answers, so forgetting answers never ends it. A slot also keeps
+//! the models the provider named for the account, which belong to its sign-in as the answers do.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -10,8 +11,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
-    CloudAgentInvalidateReasonKnown as Reason, CloudAgentProviderIdKnown, CloudAgentRepoAccess,
-    CloudAgentRepoVisibility,
+    CloudAgentInvalidateReasonKnown as Reason, CloudAgentModel, CloudAgentProviderIdKnown,
+    CloudAgentRepoAccess, CloudAgentRepoVisibility,
 };
 use tokio::time::Instant;
 
@@ -44,6 +45,8 @@ struct Answer {
 
 struct Slot {
     answers: HashMap<Repository, Answer>,
+    /// Empty until the provider named some.
+    models: Vec<CloudAgentModel>,
     /// The sign-in the answers belong to.
     generation: Option<u64>,
     /// Moves when answers are dropped, so a check that was running then stores nothing.
@@ -59,6 +62,7 @@ impl Slot {
     fn new(generation: Option<u64>) -> Self {
         Self {
             answers: HashMap::new(),
+            models: Vec::new(),
             generation,
             epoch: 0,
             rounds: 0,
@@ -159,12 +163,27 @@ impl PreflightCache {
             .or_insert_with(|| Slot::new(generation));
         if slot.generation != generation {
             slot.forget();
+            slot.models.clear();
             slot.generation = generation;
             slot.wait_until = None;
             slot.failures = 0;
         }
         slot.used = Instant::now();
         f(slot)
+    }
+
+    /// Keeps the models a provider named for the sign-in of generation. An empty list says nothing.
+    pub fn learn(&self, key: &SlotKey, generation: Option<u64>, models: Vec<CloudAgentModel>) {
+        if !models.is_empty() {
+            self.with(key, generation, |slot| slot.models = models);
+        }
+    }
+
+    /// The models named for the sign-in of generation. Makes no slot, so looking at every account pushes none out.
+    pub fn models(&self, key: &SlotKey, generation: Option<u64>) -> Vec<CloudAgentModel> {
+        let slots = self.slots();
+        let slot = slots.get(key).filter(|slot| slot.generation == generation);
+        slot.map(|slot| slot.models.clone()).unwrap_or_default()
     }
 
     /// The answer when everything is known or the provider may not be asked, else the repositories to ask about. An answer
@@ -328,6 +347,9 @@ impl PreflightCache {
             }
             let before = slot.answers.len();
             slot.epoch += 1;
+            if reason == Reason::SignedIn {
+                slot.models.clear();
+            }
             match reason {
                 Reason::WindowFocused => slot
                     .answers

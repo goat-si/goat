@@ -149,6 +149,25 @@ describe("the start request", () => {
     expect(currentChoices(stale, null)).toEqual(NO_CHOICES);
   });
 
+  it.each(["claudeCloud", "codexCloud", "grokCloud", "devinCloud", "antigravityCloud"] as const)("%s sends the model and effort of its own account, and no effort another model has", (providerId) => {
+    const shared = can({ models: [{ id: "shared", efforts: ["low"] }] });
+    const own = can({ models: [{ id: "big", label: "Big", efforts: ["low", "max"] }, { id: "small", efforts: ["low"] }, { id: "plain", efforts: [] }] });
+    const machine = overview([{ providerId, available: true, capabilities: shared, accounts: [{ providerInstanceId: "a", state: "ready", capabilities: own }, { providerInstanceId: "b", state: "ready" }] }]);
+    const sent = (account: string, model: string | null, effort: string | null) => {
+      const target = { providerId, providerInstanceId: account, machine: null };
+      const start = spawnInput({ target, prompt: "Go", repos: [], choices: { ...NO_CHOICES, model, effort }, capabilities: capabilitiesOf([machine], target) });
+      return [start.model, start.effort];
+    };
+    expect(sent("a", "big", "max")).toEqual(["big", "max"]);
+    expect(sent("a", "small", "max")).toEqual(["small", undefined]);
+    expect(sent("a", "plain", "low")).toEqual(["plain", undefined]);
+    // Without a model the provider decides both.
+    expect(sent("a", null, "low")).toEqual([undefined, undefined]);
+    // The other account may not use that model.
+    expect(sent("b", "big", "max")).toEqual([undefined, undefined]);
+    expect(sent("b", "shared", "low")).toEqual(["shared", "low"]);
+  });
+
   it("reads an amount in dollars", () => {
     expect(["", " ", "5", "$2.50", "2,5", "0.01"].map(limitCents)).toEqual([null, null, 500, 250, 250, 1]);
     for (const text of ["0", "0.00", "-1", "1.234", "five", "1e3", "999999999"]) expect(limitCents(text)).toBe("invalid");

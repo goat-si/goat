@@ -1,6 +1,6 @@
 // Demo cloud agents (?fake=<scene>&demo=cloud and the tests): cloud_agent and the Git steps of a handoff, answered as goat2-host does.
 // seen keeps every frame it answered, so a test can prove what was asked and what never was. Nothing here talks to a provider.
-import type { CloudAgentCapabilities, CloudAgentProviderOverview, CloudAgentRepoResult, CloudAgentRequest, CloudAgentSessionState, GitStatusFile, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
+import type { CloudAgentCapabilities, CloudAgentModel, CloudAgentProviderOverview, CloudAgentRepoResult, CloudAgentRequest, CloudAgentSessionState, GitStatusFile, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
 import type { FakeCommandFrame } from "./fake-host/types.ts";
 import type { CommandError, CommandResult, CommandValue } from "./wire.ts";
 
@@ -61,6 +61,8 @@ export class FakeCloudAgents {
   sessions = sessions();
   /** What an account answers for the repository. Unlisted: accessible. */
   access: Record<string, Partial<CloudAgentRepoResult>> = {};
+  /** The models a provider names for an account when it is asked about it. The next overview shows them, as on the host. */
+  named: Record<string, CloudAgentModel[]> = {};
   /** The next frames of a kind that are refused, by frame type or cloud_agent kind. */
   refusals: Record<string, CommandError> = {};
   branch: string | null = "main";
@@ -168,6 +170,13 @@ export class FakeCloudAgents {
     } });
   }
 
+  private learn(account: string): void {
+    const models = this.named[account];
+    if (!models) return;
+    this.providers = this.providers.map((provider) => ({ ...provider, accounts: provider.accounts.map((entry) =>
+      entry.providerInstanceId === account ? { ...entry, capabilities: { ...(entry.capabilities ?? provider.capabilities ?? CAN), models } } : entry) }));
+  }
+
   private cloud(frame: Frame<"cloud_agent">): Answer {
     const request: CloudAgentRequest = frame.request;
     switch (request.kind) {
@@ -176,6 +185,7 @@ export class FakeCloudAgents {
       case "sessions": return ok({ cloudAgent: { kind: "sessions", sessions: frame.machine ? [] : this.sessions } });
       case "preflight": {
         const account = request.input.providerInstanceId ?? "";
+        this.learn(account);
         const repoResults = request.input.repos.map((repo): CloudAgentRepoResult => {
           if (!repo.remoteUrl) return { access: "scratch_only", visibility: "unknown" };
           const branchKnown = !repo.branch || this.pushed.has(repo.branch);

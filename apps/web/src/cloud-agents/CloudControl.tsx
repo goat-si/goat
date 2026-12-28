@@ -10,7 +10,7 @@ import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useNewThreadDraft } from "../newThreadDraft.ts";
 import { CloudPanel } from "./CloudPanel.tsx";
-import { checkKey, runCloudCheck, startDecision, useCloudCheck } from "./cloudCheck.ts";
+import { checkCloudTarget, checkKey, startDecision, useCloudCheck } from "./cloudCheck.ts";
 import { changeCloudDraft, useCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
 import { useCloudRead } from "./cloudReads.ts";
@@ -34,7 +34,7 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
 
   useCloudRead(client, "accounts", () => loadCloudAccounts(client, null));
   // Another account, folder or branch is another key, wherever it was changed.
-  useCloudRead(key === null ? null : client, "check:" + key, async () => { if (target && checkout) await runCloudCheck(client, target, checkout); });
+  useCloudRead(key === null ? null : client, "check:" + key, async () => { if (target && checkout) await checkCloudTarget(client, target, checkout); });
 
   if (!accounts.some(offersCloud)) return null;
   const account = target ? findAccount(accounts, target) : null;
