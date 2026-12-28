@@ -521490,7 +521490,7 @@
             "value" : "Отозвать"
           }
         },
-        "zh-Hans" : {
+        "zh" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "撤销"
@@ -521549,7 +521549,7 @@
             "value" : "Отзыв…"
           }
         },
-        "zh-Hans" : {
+        "zh" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在撤销…"
@@ -521608,7 +521608,7 @@
             "value" : "Всегда разрешено"
           }
         },
-        "zh-Hans" : {
+        "zh" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "始终允许"
@@ -521667,7 +521667,7 @@
             "value" : "Подробности"
           }
         },
-        "zh-Hans" : {
+        "zh" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "详情"
