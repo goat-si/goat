@@ -1,3 +1,4 @@
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 
 use goat2_contracts::{GoogleWorkspaceData, LogEvent, RunId, RunStarted, ThreadCreated};
@@ -99,6 +100,7 @@ fn a_note_on_an_older_thread_does_not_hide_its_earlier_data() {
         vec![LogEvent::GoogleWorkspaceData(GoogleWorkspaceData {
             connectors: vec!["google-drive".into()],
             history_checked: false,
+            ..Default::default()
         })],
     )
     .unwrap();

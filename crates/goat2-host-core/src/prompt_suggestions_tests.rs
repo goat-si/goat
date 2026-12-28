@@ -1,3 +1,4 @@
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -777,6 +778,16 @@ async fn the_background_model_never_sees_workspace_data_without_consent() {
     create(&host, &plain);
     host.note_workspace_data(&marked, &["gmail".to_owned()].into())
         .unwrap();
+    let model = host.store().card(&marked).unwrap().engine.model_selection;
+    assert!(host.may_send_thread_to(&marked, &model), "full access");
+    let changed = goat2_contracts::ThreadChanged {
+        runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
+        ..Default::default()
+    };
+    let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
+    for id in [&marked, &plain] {
+        host.append(id, vec![line.clone()]).unwrap();
+    }
     let mark = host.tracked_tasks();
     run(&host, &marked, 1, "user", "completed");
     assert!(host.tracked_tasks() > mark, "the fallback started");

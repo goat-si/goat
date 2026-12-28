@@ -48,6 +48,7 @@ impl_fake_host! {
                     _ => goat2_contracts::AgentToolListing::Core,
                 },
                 client: None,
+                aside_turn: None,
             }),
             _ => self
                 .outside_tokens

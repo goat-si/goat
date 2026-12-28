@@ -294,6 +294,27 @@ fn upsert_approval_card(
     }
 }
 
+/// Puts log lines in the order of their `seq`. A line without one stays behind every line that came before it, so its place
+/// is that of the highest `seq` so far. Comparing such a line by arrival and the others by `seq` is no total order, and
+/// Rust's sort can panic on that.
+pub(super) fn in_seq_order<T>(
+    lines: impl IntoIterator<Item = T>,
+    seq_of: impl Fn(&T) -> Option<i64>,
+) -> Vec<T> {
+    let mut highest = i64::MIN;
+    let mut placed: Vec<(i64, T)> = lines
+        .into_iter()
+        .map(|line| {
+            let seq = seq_of(&line);
+            highest = highest.max(seq.unwrap_or(highest));
+            (seq.unwrap_or(highest), line)
+        })
+        .collect();
+    // The sort is stable: lines of one place stay in the order they came.
+    placed.sort_by_key(|(place, _)| *place);
+    placed.into_iter().map(|(_, line)| line).collect()
+}
+
 /// Projects open approval cards from a `read_page` / `HostFrame::Page` JSON document,
 /// honoring `checkpoint.fold.{openRequests,pendingRequests,openApprovals}`, `request.opened`,
 /// and `request.resolved` in ascending `seq` order.
@@ -321,23 +342,12 @@ pub fn parse_approvals_from_page_json(
         .cloned()
         .unwrap_or_default();
 
-    let mut indexed: Vec<(usize, Option<i64>, Value)> = lines
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let seq = v.get("seq").and_then(Value::as_i64);
-            (i, seq, v)
-        })
-        .collect();
-    indexed.sort_by(|a, b| match (a.1, b.1) {
-        (Some(sa), Some(sb)) if sa != sb => sa.cmp(&sb),
-        _ => a.0.cmp(&b.0),
-    });
+    let lines = in_seq_order(lines, |line| line.get("seq").and_then(Value::as_i64));
 
     let mut open_by_id: BTreeMap<String, BotApprovalCard> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    for (_, _, entry) in indexed {
+    for entry in lines {
         let Some(obj) = entry.as_object() else {
             continue;
         };

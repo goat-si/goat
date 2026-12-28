@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::core::scope_ceiling;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::remote_symmetry::{RemoteQueueCall, without_host};
 
 // ------------------------------------------------------------------ Queue
@@ -124,7 +125,7 @@ async fn queue_write(
     };
     // The new text is the caller's, and the queued message then runs on the other thread's model.
     if matches!(call, RemoteQueueCall::Edit(_))
-        && let Err(refusal) = host.admit_into_thread(&card.id, [&caller.thread_id])
+        && let Err(refusal) = host.admit_from_senders(&card.id, [&caller.thread_id])
     {
         return refusal.into();
     }

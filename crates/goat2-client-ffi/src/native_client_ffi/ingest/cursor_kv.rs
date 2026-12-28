@@ -1,10 +1,10 @@
-//! Unbounded SQLite `card_sync_cursor` KV persistence in `conversations.sqlite` (`kv_entries`).
+//! SQLite `card_sync_cursor` KV persistence in `conversations.sqlite` (`kv_entries`).
 //!
 //! Eliminates the legacy 256–512 KiB flat-file cap so 21-host / 10,000+ card fleets always resume
 //! via fast delta sync (`subscribe_cards(after: cursor)`) after cold start:
 //! - Single-row fast path (`version = 1`) for cursors `<= 512 KiB`.
-//! - Crash-safe nonce-versioned chunked path (`version = 2`) for cursors `> 512 KiB` with ZERO
-//!   upper cap: records a 0-byte nonce-index key with the first chunk batch, writes chunks in
+//! - Crash-safe nonce-versioned chunked path (`version = 2`) for cursors `> 512 KiB` up to
+//!   `CURSOR_MAX_BYTES`: records a 0-byte nonce-index key with the first chunk batch, writes chunks in
 //!   bounded `<= 4 MiB` batches, atomically swaps the manifest last, and prunes ALL stale/orphaned
 //!   nonces (including any left by mid-write crashes or concurrent writes).
 //! - Causal durability: `set_card_sync_cursor` refuses commits while writes are paused/suspended
@@ -24,7 +24,12 @@ use super::super::pipeline::MegazordInner;
 use super::super::types::FfiNativeClientError;
 
 const CURSOR_KV_SINGLE_MAX_BYTES: usize = 512 * 1024;
-const CURSOR_KV_CHUNK_BYTES: usize = 512 * 1024;
+pub(super) const CURSOR_KV_CHUNK_BYTES: usize = 512 * 1024;
+/// Largest cursor that is written or read, about 50 times that of 10,000 cards. A damaged manifest can name any size,
+/// and a phone that runs out of memory ends the app.
+pub(super) const CURSOR_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Chunks read at once (4 MiB of whole ones).
+const CURSOR_READ_PAGE_CHUNKS: u32 = 8;
 const CURSOR_KV_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Bounded stale-nonce cleanup pairs per batch (`256 * 2 = 512 <= MAX_OPS_PER_BATCH = 1024`).
 const CURSOR_STALE_NONCE_CLEANUP_BATCH: usize = 256;
@@ -128,6 +133,18 @@ fn parse_nonce_from_index_key(prefix: &str, key: &str) -> Option<u64> {
     u64::from_str_radix(suffix, 16).ok()
 }
 
+/// Adds a chunk, or returns false without copying it when the cursor would pass the size its manifest names.
+pub(super) fn push_cursor_chunk(out: &mut Vec<u8>, chunk: &[u8], total_bytes: usize) -> bool {
+    let fits = out
+        .len()
+        .checked_add(chunk.len())
+        .is_some_and(|len| len <= total_bytes);
+    if fits {
+        out.extend_from_slice(chunk);
+    }
+    fits
+}
+
 fn cursor_chunk_key(prefix: &str, index: u32) -> String {
     format!("{prefix}{index:06}")
 }
@@ -177,7 +194,8 @@ impl MegazordInner {
     }
 
     /// Read persisted `card_sync_cursor` for `environment_id` from SQLite (`conversations.sqlite`)
-    /// with transparent reassembly for arbitrarily large multi-chunk cursors (no 512 KiB cap).
+    /// with transparent reassembly of multi-chunk cursors up to `CURSOR_MAX_BYTES`. Rows that do not match
+    /// their manifest are no cursor, so the cards are synced again from the start.
     pub(crate) fn get_card_sync_cursor_internal(
         &self,
         environment_id: &str,
@@ -206,7 +224,11 @@ impl MegazordInner {
         let Ok(manifest) = serde_json::from_slice::<ChunkedCursorManifest>(&entry.value) else {
             return Ok(None);
         };
-        if !manifest.chunked || manifest.chunks == 0 {
+        let is_readable = manifest.chunked
+            && (1..=CURSOR_MAX_BYTES).contains(&manifest.total_bytes)
+            && u32::try_from(manifest.total_bytes.div_ceil(CURSOR_KV_CHUNK_BYTES))
+                == Ok(manifest.chunks);
+        if !is_readable {
             return Ok(None);
         }
 
@@ -224,7 +246,7 @@ impl MegazordInner {
                     prefix.clone(),
                     after_key.clone(),
                     None,
-                    MAX_KV_LIST_LIMIT,
+                    CURSOR_READ_PAGE_CHUNKS,
                 )
                 .map_err(|e| FfiNativeClientError::SubsystemFailed {
                     subsystem: "conversation_cache".into(),
@@ -241,7 +263,9 @@ impl MegazordInner {
                 if row.key != want_key {
                     return Ok(None);
                 }
-                out.extend_from_slice(&row.value);
+                if !push_cursor_chunk(&mut out, &row.value, manifest.total_bytes) {
+                    return Ok(None);
+                }
                 after_key = Some(row.key);
                 expected_idx += 1;
             }
@@ -254,7 +278,7 @@ impl MegazordInner {
     }
 
     /// Persist `card_sync_cursor` for `environment_id` into SQLite (`conversations.sqlite`) with
-    /// NO 512 KiB cap and strict causal durability: serialized on `shell_write_queue`, refuses
+    /// a cap of `CURSOR_MAX_BYTES` and strict causal durability: serialized on `shell_write_queue`, refuses
     /// while paused/suspended or after any dropped/failed card persistence, drains pending shell
     /// card writes first, and writes with `CacheWriteClass::Optional` so a cursor NEVER outruns
     /// the persisted v3 `shell_cards` and concurrent chunked writes can never delete each other's
@@ -269,6 +293,12 @@ impl MegazordInner {
             return Err(FfiNativeClientError::InvalidInput {
                 field: "cursor".into(),
                 reason: "must not be empty (use clear_card_sync_cursor to remove)".into(),
+            });
+        }
+        if cursor.len() > CURSOR_MAX_BYTES {
+            return Err(FfiNativeClientError::InvalidInput {
+                field: "cursor".into(),
+                reason: format!("must be at most {CURSOR_MAX_BYTES} bytes"),
             });
         }
         if !self.cache_writes_enabled.load(Ordering::Acquire) {

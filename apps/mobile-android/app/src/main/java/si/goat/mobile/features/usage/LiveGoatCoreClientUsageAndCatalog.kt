@@ -17,6 +17,7 @@ import si.goat.mobile.features.threads.ComposerModelBlock
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerOptionValue
+import si.goat.mobile.features.threads.ComposerProviderSourceResolver
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ProviderAccountLook
@@ -103,6 +104,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val usageKind = UsageProviderKind.fromId(driver) ?: UsageProviderKind.fromId(instanceId)
             if (usageKind != null) configuredProviders.add(usageKind)
             val block = modelBlock(provider)
+            val providerSources = ComposerProviderSourceResolver.parse(provider.optJSONObject("probe")?.optJSONArray("providerSources"))
             (provider.optJSONObject("probe")?.optJSONArray("models") ?: provider.optJSONArray("models")).forEachObj { rawModel ->
                 val slug = rawModel.optNonNullString("slug").trim().ifEmpty { rawModel.optNonNullString("id").trim() }
                 if (slug.isEmpty() || instanceId.isEmpty()) return@forEachObj
@@ -114,10 +116,11 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 if (seenModels.add("$instanceId\u0000$slug")) {
                     val label = rawModel.optNonNullString("name").trim().ifEmpty { rawModel.optNonNullString("displayName").trim() }
                         .ifEmpty { rawModel.optNonNullString("label").trim() }.ifEmpty { slug }
+                    val subProvider = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }
                     modelOptions.add(ComposerModelOption(
                         id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = desc.uiEffortLabels(), modes = desc.uiModes(),
                         isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
-                        subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
+                        subtitle = subProvider, subProvider = subProvider, providerSources = providerSources, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
                         providerDriver = driver, providerAccountLabel = accountLabel,
                         providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,

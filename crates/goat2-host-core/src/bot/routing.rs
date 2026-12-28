@@ -14,6 +14,7 @@
 //! tool names) and `orchestration-v2/DispatchModeLimit.ts` (runtime mode ranks). The route table is
 //! `<dataDir>/decision-routes.json` (v1 `decision_routes` in SQLite).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 

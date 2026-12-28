@@ -321,14 +321,19 @@ impl<K: ArtifactCacheKv> EnvironmentRows<'_, K> {
         let mut entries = self.texts()?;
         entries.retain(|(known, _)| *known != key);
         entries.push((key, size));
-        let mut total: usize = entries.iter().map(|(_, size)| size).sum();
+        // The sizes come from the store and can be anything. A sum that stops at the largest number is still over the limit.
+        // It is added up again from what stays, because taking a size from a sum that stopped would leave too little.
+        let stored = |from: usize| {
+            entries[from..]
+                .iter()
+                .fold(0usize, |sum, (_, size)| sum.saturating_add(*size))
+        };
         let mut excess = 0;
         while excess + 1 < entries.len()
             && (entries.len() - excess
                 > usize::try_from(self.limits.max_texts_per_env).unwrap_or(1)
-                || total > limit(self.limits.max_total_text_bytes_per_env))
+                || stored(excess) > limit(self.limits.max_total_text_bytes_per_env))
         {
-            total -= entries[excess].1;
             excess += 1;
         }
         for (old, _) in entries.drain(..excess) {

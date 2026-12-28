@@ -130,6 +130,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
     isAside && config.includes("asideAccount") ? tr("providers.aside.account") : null,
     isAside && config.includes("asideProfile") ? tr("providers.aside.profile") : null,
     isAside && config.includes("asideHost") ? tr("providers.aside.host") : null,
+    isAside && e.shareActiveThreadMcp ? tr("providers.aside.shareThread") : null,
     isDefaultAntigravity && config.includes("useSystemLogin") ? tr("providers.details.summary.agySystemLogin") : null,
     variables.length ? tr(variables.length === 1 ? "providers.details.summary.variablesOne" : "providers.details.summary.variablesOther", { count: variables.length }) : null,
     customHome ? tr("providers.details.summary.customHome") : null,
@@ -241,6 +242,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
             <AsideDetailsFields
               instanceId={e.instanceId}
               config={config}
+              sharesActiveThread={e.shareActiveThreadMcp === true}
               busy={act.busy !== null}
               patch={patch}
               field={field}

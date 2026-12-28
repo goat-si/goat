@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use super::keyring::{VaultBackend, VaultKeys, blocking, default_keys};
 use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
-use super::store::{FileSecretStore, replace_file, write_exclusive};
+use super::store::{FileSecretStore, write_verified};
 use records::{MigrationState, VaultCore};
 
 pub(crate) mod envelope;
@@ -347,6 +347,13 @@ impl ManagedSecretsVault {
         self.core.rotate_master_key()
     }
 
+    /// Whether `candidate` is the passphrase of this vault. It is tried on the vault's own key file: neither a key already
+    /// in memory nor the configured passphrase answers for it, and asking unlocks, locks and records nothing. Unavailable
+    /// when the vault has no passphrase or its key file cannot be read.
+    pub fn verify_passphrase(&self, candidate: HostSecret<String>) -> Result<bool, VaultError> {
+        self.core.verify_passphrase(candidate)
+    }
+
     /// Returns true if a secret with the given case-insensitive name is present in the vault
     /// without reading raw value files.
     pub fn has_secret_by_name(&self, name: &str) -> Result<bool, VaultError> {
@@ -404,7 +411,8 @@ impl ManagedSecretsVault {
             self.core.unlock_to_write(&held)?.replace_record(
                 &managed_record(&entry),
                 input.value.as_str().as_bytes(),
-                || self.change_index(&before, &index),
+                || self.write_index(&index),
+                || self.put_index_back(&before),
             )?;
             Ok(entry)
         })
@@ -434,7 +442,8 @@ impl ManagedSecretsVault {
             self.core.unlock_to_write(&held)?.replace_record(
                 &managed_record(&updated),
                 value.as_str().as_bytes(),
-                || self.change_index(&before, &index),
+                || self.write_index(&index),
+                || self.put_index_back(&before),
             )?;
             Ok(updated)
         })
@@ -460,6 +469,7 @@ impl ManagedSecretsVault {
 
         index.entries.remove(pos);
         self.write_index(&index)?;
+        self.core.count_removal(&held);
         Ok(id)
     }
 
@@ -467,24 +477,20 @@ impl ManagedSecretsVault {
         read_index_file(&self.index_path)
     }
 
-    /// Writes `index`; when that fails, even after the file was replaced, `before` goes back like
-    /// the value does.
-    fn change_index(
-        &self,
-        before: &VaultIndexFile,
-        index: &VaultIndexFile,
-    ) -> Result<(), VaultError> {
-        self.write_index(index).inspect_err(|_| {
-            let _ = self.write_index(before);
-        })
+    fn put_index_back(&self, before: &VaultIndexFile) {
+        if self.write_index(before).is_err() {
+            tracing::warn!("the previous secrets metadata could not be put back");
+        }
     }
 
     fn write_index(&self, index: &VaultIndexFile) -> Result<(), VaultError> {
         let bytes = serde_json::to_vec_pretty(index).map_err(|_| VaultError::Storage)?;
-        write_index_atomic(&self.dir, &self.index_path, &bytes).map_err(|_| {
-            tracing::warn!("managed secrets metadata index could not be persisted");
-            VaultError::Storage
-        })
+        goat2_engine_api::private_fs::create_private_dir_all(&self.dir)
+            .and_then(|()| write_verified(&self.index_path, &bytes))
+            .map_err(|_| {
+                tracing::warn!("managed secrets metadata index could not be persisted");
+                VaultError::Storage
+            })
     }
 }
 
@@ -629,20 +635,6 @@ fn tighten_if_present(path: &Path) {
         }
         _ => {}
     }
-}
-
-fn write_index_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
-    let tmp = dir.join(format!("{INDEX_FILENAME}.{}.tmp", uuid::Uuid::new_v4()));
-    let write_res = write_exclusive(&tmp, bytes, true).and_then(|()| replace_file(&tmp, path));
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename.
-    #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 #[cfg(test)]

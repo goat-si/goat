@@ -119,6 +119,20 @@ fn threads_without_a_launcher_come_last_and_a_group_of_unknown_age_first() {
 }
 
 #[test]
+fn totals_too_large_to_add_up_keep_the_limit() {
+    let mut orphans = group("orphans", 5, 99);
+    orphans.is_owner_missing = true;
+    let mut planner = planner(vec![
+        group("a", u64::MAX, 2),
+        group("b", u64::MAX, 1),
+        orphans,
+    ]);
+    // The other groups still need more than the limit, so the threads without a launcher wait.
+    assert_eq!(keys(&planner.next_reads()), ["a", "b"]);
+    assert!(planner.status().is_loading);
+}
+
+#[test]
 fn a_long_list_stops_at_the_limit_and_goes_on_when_asked() {
     let totals = |key: &str| if key == "a" { 450 } else { 250 };
     let mut planner = planner(vec![group("a", 450, 1_000), group("b", 250, 900)]);

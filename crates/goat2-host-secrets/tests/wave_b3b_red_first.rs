@@ -215,10 +215,12 @@ fn keychain_wait_notice_threshold_is_1500ms_and_emits_waiting_then_auto_clears()
             Duration::from_millis(15),
             Duration::from_secs(5),
             move |ev| {
-                if ev.phase == KeychainWaitPhase::Waiting {
+                let waiting = ev.phase == KeychainWaitPhase::Waiting;
+                slow_sink.lock().unwrap().push(ev);
+                // Told only once the event is recorded, because the receiver counts the events.
+                if waiting {
                     let _ = waiting_tx.send(());
                 }
-                slow_sink.lock().unwrap().push(ev);
             },
             move || {
                 release_rx.recv().expect("released after waiting notice");

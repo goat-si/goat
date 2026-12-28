@@ -87,7 +87,7 @@ impl EngineFactory for FakeEngine {
         shared.cache_requests.1 += 1;
         Ok(())
     }
-    fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
+    fn supports_plan_mode(&self, _: &str, _: &goat2_contracts::ProviderProbeResult) -> bool {
         self.lock_shared().supports_plan_mode
     }
     async fn generate_text(

@@ -312,6 +312,7 @@ async fn create_child(
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     let args = json!({"task": "look", "mode": "async", "clientRequestId": key});
     service.call(&breaker, grant, "task.create", args).await

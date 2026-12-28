@@ -13,6 +13,26 @@ pub(crate) struct FakeKeyring {
     pub refuse_failure: Arc<Mutex<Option<KeychainProbeFailure>>>,
     pub tier: Arc<Mutex<Option<KeychainTier>>>,
     pub asked_tiers: Arc<Mutex<Vec<Option<KeychainTier>>>>,
+    /// Which keychain took each key, by key id. A key is found only there.
+    key_tiers: Arc<Mutex<HashMap<String, Option<KeychainTier>>>>,
+    pub notes: Arc<Mutex<Vec<FakeNote>>>,
+    /// Notes fail like this while keys still work.
+    pub refuse_notes: Arc<Mutex<Option<KeychainProbeFailure>>>,
+    /// Keys can be read this many more times.
+    pub loads_left: Arc<Mutex<Option<usize>>>,
+    /// Deleting a key fails.
+    pub keeps_keys: Arc<AtomicBool>,
+    /// Called with the name of each note before it is stored.
+    pub on_store_note: Arc<Mutex<Option<OnStoreNote>>>,
+}
+
+pub(crate) type OnStoreNote = Box<dyn Fn(&str) + Send>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FakeNote {
+    pub name: String,
+    pub tier: Option<KeychainTier>,
+    pub bytes: Vec<u8>,
 }
 
 impl FakeKeyring {
@@ -30,6 +50,31 @@ impl FakeKeyring {
         }
         Ok(())
     }
+
+    fn notes_ready(&self) -> Result<(), KeyStoreUnavailable> {
+        self.ready()?;
+        match *self.refuse_notes.lock().unwrap() {
+            Some(failure) => Err(KeyStoreUnavailable::new(failure)),
+            None => Ok(()),
+        }
+    }
+
+    /// The keychains a note may be in, the first one to be written.
+    fn keychains(&self, note: Note<'_>) -> Vec<Option<KeychainTier>> {
+        match (note.keychain, *self.tier.lock().unwrap()) {
+            (NoteKeychain::Of(tier), _) => vec![tier],
+            (NoteKeychain::Usable, None) => vec![None],
+            // Like a build without the entitlement, which reaches the login keychain only.
+            (NoteKeychain::Usable, Some(KeychainTier::LoginKeychain)) => {
+                vec![Some(KeychainTier::LoginKeychain)]
+            }
+            (NoteKeychain::Usable, tier) => vec![tier, Some(KeychainTier::LoginKeychain)],
+        }
+    }
+
+    fn is_in(&self, slot: KeySlot<'_>, tier: Option<KeychainTier>) -> bool {
+        self.key_tiers.lock().unwrap().get(slot.key_id) == Some(&tier)
+    }
 }
 
 impl KeyStore for FakeKeyring {
@@ -44,6 +89,14 @@ impl KeyStore for FakeKeyring {
     ) -> Result<Option<VaultMasterKey>, KeyStoreUnavailable> {
         self.ready()?;
         self.asked_tiers.lock().unwrap().push(tier);
+        if let Some(left) = &mut *self.loads_left.lock().unwrap() {
+            *left = left
+                .checked_sub(1)
+                .ok_or(KeyStoreUnavailable::unavailable())?;
+        }
+        if !self.is_in(slot, tier) {
+            return Ok(None);
+        }
         let keys = self.keys.lock().unwrap();
         Ok(keys
             .get(slot.key_id)
@@ -60,16 +113,74 @@ impl KeyStore for FakeKeyring {
             .lock()
             .unwrap()
             .insert(slot.key_id.to_owned(), *key.expose_master_key());
-        Ok(*self.tier.lock().unwrap())
+        let tier = *self.tier.lock().unwrap();
+        let mut tiers = self.key_tiers.lock().unwrap();
+        tiers.insert(slot.key_id.to_owned(), tier);
+        Ok(tier)
     }
 
     fn delete(
         &self,
         slot: KeySlot<'_>,
-        _: Option<KeychainTier>,
+        tier: Option<KeychainTier>,
     ) -> Result<(), KeyStoreUnavailable> {
         self.ready()?;
-        self.keys.lock().unwrap().remove(slot.key_id);
+        if self.keeps_keys.load(Ordering::SeqCst) {
+            return Err(KeyStoreUnavailable::unavailable());
+        }
+        if self.is_in(slot, tier) {
+            self.keys.lock().unwrap().remove(slot.key_id);
+        }
+        Ok(())
+    }
+
+    fn delete_everywhere(&self, slot: KeySlot<'_>) -> Result<(), KeyStoreUnavailable> {
+        for tier in [
+            None,
+            Some(KeychainTier::DataProtection),
+            Some(KeychainTier::LoginKeychain),
+        ] {
+            self.delete(slot, tier)?;
+        }
+        if *self.tier.lock().unwrap() == Some(KeychainTier::LoginKeychain) {
+            return Err(KeyStoreUnavailable::new(
+                KeychainProbeFailure::PermissionDenied,
+            ));
+        }
+        Ok(())
+    }
+
+    fn load_note(&self, note: Note<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
+        self.notes_ready()?;
+        let notes = self.notes.lock().unwrap();
+        let found = self.keychains(note).into_iter().find_map(|tier| {
+            let mut here = notes.iter().filter(|n| n.name == note.name);
+            here.find(|n| n.tier == tier)
+        });
+        Ok(found.map(|note| Zeroizing::new(note.bytes.clone())))
+    }
+
+    fn store_note(&self, note: Note<'_>, bytes: &[u8]) -> Result<(), KeyStoreUnavailable> {
+        self.notes_ready()?;
+        if let Some(look) = &*self.on_store_note.lock().unwrap() {
+            look(note.name);
+        }
+        let tier = self.keychains(note)[0];
+        let mut notes = self.notes.lock().unwrap();
+        notes.retain(|n| n.name != note.name || n.tier != tier);
+        notes.push(FakeNote {
+            name: note.name.to_owned(),
+            tier,
+            bytes: bytes.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn delete_note(&self, note: Note<'_>) -> Result<(), KeyStoreUnavailable> {
+        self.notes_ready()?;
+        let keychains = self.keychains(note);
+        let mut notes = self.notes.lock().unwrap();
+        notes.retain(|n| n.name != note.name || !keychains.contains(&n.tier));
         Ok(())
     }
 }

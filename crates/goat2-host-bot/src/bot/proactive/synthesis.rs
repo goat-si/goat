@@ -2,6 +2,7 @@
 //! no tools and no thread; everything it may use is in the prompt. A provider that is not proven
 //! tool-free, a spent budget or a failed call gets a short text built here instead, at no cost.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -136,7 +137,7 @@ pub(super) struct Context {
 pub(super) fn preferences(host: &Host, bot: &BotProfile) -> String {
     if !goat2_host_core::bot::capabilities::personal_memory_access(host, &bot.session_thread_id)
         || !brief::notes_allowed(host, &bot.session_thread_id)
-        || host.may_hold_workspace_data(&bot.session_thread_id)
+        || host.keeps_workspace_data(&bot.session_thread_id)
     {
         return String::new();
     }
@@ -487,10 +488,10 @@ pub(super) fn recent_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
     brief::tail(host, thread, &[])
 }
 
-/// [recent_chat] for the message writer: nothing from a chat that holds Google Workspace data.
+/// [recent_chat] for the message writer: nothing from a chat whose Google Workspace data stays there.
 pub(super) fn quotable_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
     let said = recent_chat(host, thread);
-    if host.may_hold_workspace_data(thread) {
+    if host.keeps_workspace_data(thread) {
         Vec::new()
     } else {
         said

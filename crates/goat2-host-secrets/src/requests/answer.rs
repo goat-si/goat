@@ -113,7 +113,11 @@ impl SecretRequests {
             }
             _ => None,
         };
-        let name = self.name_of(&thread_id, &item.request_id);
+        let request_key = self.request_key(&thread_id, &item.request_id);
+        // This answer's own ref, whatever an earlier answer had.
+        let name = SecretRef::random()
+            .store_name()
+            .ok_or(Reason::StoreFailed)?;
         // A value of another machine's Vault goes into a page and nowhere else.
         if from_other_vault && (item.delivery.is_some() || item.site_origin.is_none()) {
             return Err(Reason::AnswerMismatch.into());
@@ -122,7 +126,7 @@ impl SecretRequests {
         // review 5), with the status checked again under the lock: a second answer then sees the
         // first one's status, so it can neither recreate a value already handed out nor delete a
         // value another answer recorded. Provider reads above stay concurrent (v1 admission).
-        let slot = AnswerSlot::take(name.clone());
+        let slot = AnswerSlot::take(request_key.clone());
         let _answering = slot.lock.lock().await;
         let current = self
             .ledger
@@ -155,23 +159,21 @@ impl SecretRequests {
             let _guard = self.lock();
             // Only a leftover no answer confirmed goes; a confirmed value belongs to a recorded
             // answer (round 8 P2).
-            let confirmed = matches!(
-                self.store.get(&name),
-                Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
-                    .is_ok_and(|stored| stored.unconfirmed.is_none())
-            );
-            if confirmed {
+            let earlier = self.answers_to(&request_key);
+            if earlier.confirmed().is_some() {
                 return Err(Reason::AlreadyAnswered.into());
             }
-            if !self.remove_logged(&name) {
+            let gone = |answer: &refs::StoredAnswer| self.remove_logged(&answer.name);
+            // Another value that cannot be read may be a leftover too, but an unconfirmed one is never used.
+            if earlier.own_unread || !earlier.found.iter().all(gone) {
                 return Err(Reason::StoreFailed.into());
             }
         }
         let mut encoded_written = Vec::new();
         // Created before recording, so the request never shows saved before storage. Under the
         // answer lock with the request still pending, a value already there is one an earlier
-        // answer left without a record (a crash, or a removal that failed): this answer's value
-        // replaces it (final review 6; v1 kept the old one, :244-245).
+        // answer left without a record (a crash, or a removal that failed): it goes, and this
+        // answer's value gets a ref of its own (final review 6; v1 kept the old one, :244-245).
         if !declined {
             let value = match &mut answer {
                 SecretRequestAnswer::Reference { .. } => reference_value
@@ -217,28 +219,28 @@ impl SecretRequests {
                 code_expires_at: None,
                 password_expires_at: None,
                 unconfirmed: Some(true),
+                request_key: Some(request_key.clone()),
             };
             let encoded = serde_json::to_vec(&stored).map_err(|_| Reason::StoreFailed)?;
-            unconfirmed.armed = true;
             encoded_written.clone_from(&encoded);
-            let stored = match self.store.create(&name, &encoded) {
-                Err(error) if error.is_already_exists() => {
-                    let _guard = self.lock();
-                    // Only a leftover no answer confirmed is replaced; a confirmed value belongs
-                    // to a recorded answer and is never overwritten.
-                    let leftover = match self.store.get(&name) {
-                        Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
-                            .map_or(true, |existing| existing.unconfirmed == Some(true)),
-                        Ok(None) => true,
-                        Err(_) => false,
-                    };
-                    if !leftover {
-                        unconfirmed.armed = false;
-                        return Err(Reason::AlreadyAnswered.into());
-                    }
-                    self.store.set(&name, &encoded)
+            let stored = {
+                let _guard = self.lock();
+                let earlier = self.answers_to(&request_key);
+                // Only a leftover no answer confirmed is replaced; a confirmed value belongs
+                // to a recorded answer.
+                if earlier.confirmed().is_some() {
+                    return Err(Reason::AlreadyAnswered.into());
                 }
-                other => other,
+                // A leftover that cannot be deleted is emptied. The sweep takes what is left of it.
+                let wiped = earlier.found.iter().all(|leftover| {
+                    self.remove_logged(&leftover.name)
+                        || self.store.set(&leftover.name, b"").is_ok()
+                });
+                if !wiped {
+                    return Err(Reason::StoreFailed.into());
+                }
+                unconfirmed.armed = true;
+                self.store.create(&name, &encoded)
             };
             if let Err(error) = stored {
                 tracing::warn!(
