@@ -119,6 +119,9 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "duplicate_task" => before(Conflict),
         // Provider accounts. The owning machine keeps a refused edit under its key, so the key is not released.
         "account_paused" => before(FailedPrecondition),
+        "preflight_blocked" => before(FailedPrecondition),
+        "account_mismatch" => before(FailedPrecondition),
+        "identity_unconfirmed" => before(FailedPrecondition),
         "account_disabled" => before(FailedPrecondition),
         "ambiguous_account" => before(InvalidRequest),
         // No account of the driver takes work now. Nothing was started, so the same key may start it later.

@@ -36,6 +36,18 @@ pub use bot_ops::{bot_api_policy, slack_channel_policy};
 mod bot_channel;
 pub use bot_channel::bot_channel_policy;
 
+/// Whether a phone needs owner trust for this frame, on top of its scopes: a chat approval, and the click that approves
+/// a change to GOAT itself.
+pub(in crate::ws) fn needs_owner_trust(frame: &ClientFrame) -> bool {
+    match frame {
+        ClientFrame::SendChatApproval { .. } => true,
+        ClientFrame::ResolveRequest { request_id, .. } => {
+            goat2_host_ports::mcp::control_plane::is_control_approval(request_id)
+        }
+        _ => false,
+    }
+}
+
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
 /// Intentionally has NO wildcard arm so any newly added [ClientFrame] requires an explicit

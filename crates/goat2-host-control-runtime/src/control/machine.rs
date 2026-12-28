@@ -842,7 +842,8 @@ pub async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> Su
     forget_authorized(host, &args.node_id, key).await
 }
 
-pub(super) async fn forget_authorized(
+/// Unlinks a machine and retires its control record. The caller holds the approval.
+pub async fn forget_authorized(
     host: &Host,
     node_id: &str,
     client_request_id: String,

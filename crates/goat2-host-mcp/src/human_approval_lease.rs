@@ -22,9 +22,7 @@ use goat2_contracts::human_approval::{
     canonical_args_hash, check_identifier,
 };
 use goat2_host_kit::push::sign::{PushSigner, node_id};
-use goat2_host_kit::remote_audit::{
-    RemoteAuditInput, RemoteAuditLogger, RemoteAuditOutcome, RemoteAuditSurface,
-};
+use goat2_host_kit::remote_audit::{RemoteAuditLogger, RemoteAuditOutcome};
 use goat2_host_kit::util::new_id;
 use goat2_host_ports::human_approval::{
     ActionDescription, ActionRequest, ApprovalClock, ApprovalPolicy, ApproverKey, ApproverKeys,
@@ -32,7 +30,10 @@ use goat2_host_ports::human_approval::{
 };
 use serde_json::{Value, json};
 
+use self::audit::Entry;
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
+
+mod audit;
 
 /// How long a person has to answer.
 pub const OFFER_TTL_MS: i64 = 10 * 60 * 1000;
@@ -94,7 +95,8 @@ struct PendingLease {
 }
 
 struct ActiveLease {
-    requester: ApprovalRequester,
+    offer: ActionOffer,
+    terms: LeaseTerms,
     approver: ApproverKey,
     remaining: BTreeMap<LeaseKey, u8>,
     risks: BTreeMap<LeaseKey, ApprovalRiskClass>,
@@ -137,6 +139,16 @@ impl std::fmt::Debug for LeaseGrantRequest {
             .field("uses", &self.uses)
             .finish_non_exhaustive()
     }
+}
+
+/// A lease that can still be used.
+#[derive(Debug, Clone)]
+pub struct LeaseStanding {
+    /// What the person read and approved.
+    pub offer: ActionOffer,
+    pub terms: LeaseTerms,
+    /// Uses left, without the grants that have none.
+    pub remaining: BTreeMap<LeaseKey, u8>,
 }
 
 /// Permission for one call. It cannot be copied, and [HumanApprovalGate::start] uses it up.
@@ -219,83 +231,6 @@ impl StartedExecution {
             ExecutionOutcome::Failed => (RemoteAuditOutcome::Error, Some("execution_failed")),
         };
         Entry::of("finish", &self.approved).write(&self.audit, outcome, code)
-    }
-}
-
-/// One line of the audit log. It has no place for arguments, displayed text or the agent's reason.
-struct Entry<'a> {
-    event: &'static str,
-    action: &'a str,
-    /// Offer id or lease id.
-    reference: &'a str,
-    /// `node:`, `key:` or `by:` and an id. The log refuses ids that look like a token, which a bare node id can.
-    caller: String,
-    role: &'a str,
-    thread_id: Option<&'a str>,
-}
-
-impl<'a> Entry<'a> {
-    fn asked(
-        event: &'static str,
-        action: &'a str,
-        reference: &'a str,
-        by: &'a ApprovalRequester,
-    ) -> Self {
-        Self {
-            event,
-            action,
-            reference,
-            caller: format!("node:{}", by.machine),
-            role: if by.origin.is_agent() {
-                "agent"
-            } else {
-                "person"
-            },
-            thread_id: Some(by.thread_id.as_str()),
-        }
-    }
-
-    fn of(event: &'static str, approved: &'a Approved) -> Self {
-        Self::asked(
-            event,
-            &approved.request.action,
-            &approved.reference,
-            &approved.request.requester,
-        )
-    }
-
-    fn write(
-        &self,
-        log: &RemoteAuditLogger,
-        outcome: RemoteAuditOutcome,
-        code: Option<&str>,
-    ) -> Result<(), Refusal> {
-        let input = RemoteAuditInput {
-            surface: RemoteAuditSurface::ThreadDispatch,
-            caller_node_id: self.caller.clone(),
-            caller_role: self.role.to_owned(),
-            action: format!(
-                "human_approval.{}/{}/{}",
-                self.event, self.action, self.reference
-            ),
-            target_thread_id: self.thread_id.map(str::to_owned),
-            target_project_id: None,
-            outcome,
-            error_code: code.map(str::to_owned),
-        };
-        let wanted = input.clone();
-        let written = log.record(input).map_err(|error| {
-            tracing::warn!(kind = ?error.kind(), "human approval audit record could not be written");
-            Refusal::AuditUnavailable
-        })?;
-        // The log replaces an identifier it does not accept. Such a record proves nothing about this call.
-        if written.action != wanted.action
-            || written.caller_node_id != wanted.caller_node_id
-            || written.target_thread_id != wanted.target_thread_id
-        {
-            return Err(Refusal::AuditUnavailable);
-        }
-        Ok(())
     }
 }
 
@@ -571,9 +506,10 @@ impl HumanApprovalGate {
         state.leases.insert(
             pending.lease_id,
             ActiveLease {
-                requester: offer.requester.clone(),
+                offer: offer.clone(),
                 approver,
-                remaining: terms.grants,
+                remaining: terms.grants.clone(),
+                terms,
                 risks: pending.risks,
                 ends: pending.ends,
                 revoked: pending.revoked,
@@ -616,7 +552,7 @@ impl HumanApprovalGate {
             if lease.ends.passed(now) {
                 return Err(Refusal::LeaseExpired);
             }
-            if lease.requester != request.requester {
+            if lease.offer.requester != request.requester {
                 return Err(Refusal::RequestMismatch);
             }
             if lease
@@ -641,6 +577,27 @@ impl HumanApprovalGate {
         };
         Entry::of("use", &approved).write(&self.audit, RemoteAuditOutcome::Ok, None)?;
         Ok(ExecutionPermit(approved))
+    }
+
+    /// The leases that can still be used, soonest end first.
+    pub fn leases(&self) -> Vec<LeaseStanding> {
+        let mut state = self.state();
+        let now = state.now(&*self.clock);
+        let mut standing: Vec<LeaseStanding> = (state.leases.values())
+            .filter(|lease| !lease.ends.passed(now) && !lease.revoked.load(Ordering::SeqCst))
+            .map(|lease| {
+                let mut remaining = lease.remaining.clone();
+                remaining.retain(|_, uses| *uses > 0);
+                LeaseStanding {
+                    offer: lease.offer.clone(),
+                    terms: lease.terms.clone(),
+                    remaining,
+                }
+            })
+            .filter(|lease| !lease.remaining.is_empty())
+            .collect();
+        standing.sort_by_key(|lease| lease.terms.expires_at_ms);
+        standing
     }
 
     /// Ends a lease now, also one the person has not answered yet. No permit of it starts afterwards, and work that is
@@ -823,85 +780,6 @@ impl HumanApprovalGate {
         }
     }
 
-    fn record_offer_refusal(
-        &self,
-        offer: &ActionOffer,
-        caller: &ApprovalRequester,
-        refusal: Refusal,
-    ) {
-        // A rejection has its own record.
-        if refusal == Refusal::Rejected {
-            return;
-        }
-        let entry = Entry::asked("refuse", &offer.action, &offer.offer_id, caller);
-        if *caller != offer.requester {
-            return self.record_stranger(&entry, refusal);
-        }
-        let key = (offer.offer_id.clone(), offer.nonce);
-        let mut state = self.state();
-        let recorded = state.offers.get_mut(&key).map(|o| &mut o.refusals);
-        let record = take_record(recorded);
-        drop(state);
-        if record {
-            self.record_refusal(&entry, refusal);
-        }
-    }
-
-    fn record_lease_refusal(&self, lease_id: &str, caller: &ApprovalRequester, refusal: Refusal) {
-        let mut state = self.state();
-        let Some(lease) = state.leases.get_mut(lease_id) else {
-            drop(state);
-            return self.record_stranger(
-                &Entry::asked("refuse", LEASE_ACTION, "unknown", caller),
-                refusal,
-            );
-        };
-        let own = lease.requester == *caller;
-        let record = own && take_record(Some(&mut lease.refusals));
-        drop(state);
-        let entry = Entry::asked("refuse", LEASE_ACTION, lease_id, caller);
-        if !own {
-            self.record_stranger(&entry, refusal);
-        } else if record {
-            self.record_refusal(&entry, refusal);
-        }
-    }
-
-    /// A refusal of an offer this gate did not make. None of its text goes to the log.
-    fn record_unknown(&self, refusal: Refusal) {
-        let entry = Entry {
-            event: "refuse",
-            action: "unknown",
-            reference: "unknown",
-            caller: "unknown".into(),
-            role: "unknown",
-            thread_id: None,
-        };
-        self.record_stranger(&entry, refusal);
-    }
-
-    fn record_stranger(&self, entry: &Entry<'_>, refusal: Refusal) {
-        let now = self.clock.monotonic_ms();
-        {
-            let mut state = self.state();
-            let last = state.last_stranger_refusal;
-            if last.is_some_and(|last| now - last < STRANGER_REFUSAL_INTERVAL_MS) {
-                return;
-            }
-            state.last_stranger_refusal = Some(now);
-        }
-        self.record_refusal(entry, refusal);
-    }
-
-    fn record_refusal(&self, entry: &Entry<'_>, refusal: Refusal) {
-        // The call is refused either way, and a failed write already left a warning.
-        let _ = entry.write(
-            &self.audit,
-            RemoteAuditOutcome::Denied,
-            Some(refusal.code()),
-        );
-    }
-
     /// When something that starts now ends, on the gate's time line and as a date for people.
     fn deadline(&self, ttl_ms: i64) -> (Deadline, i64) {
         let now = self.state().now(&*self.clock);
@@ -941,9 +819,9 @@ impl State {
     }
 }
 
-/// A lease covers neither the highest risk nor a call that hands out a secret: its grants do not name the sink.
+/// A lease covers no destructive or trust action, and no call that hands out a secret: its grants do not name the sink.
 fn fits_a_lease(description: &ActionDescription) -> bool {
-    description.risk_class != ApprovalRiskClass::R4 && description.sink_digest.is_none()
+    description.risk_class <= ApprovalRiskClass::R2 && description.sink_digest.is_none()
 }
 
 /// A key that signs without asking proves no person. It is enough for the lowest risk, when a person started the work
@@ -956,16 +834,6 @@ fn check_unattended_key(offer: &ActionOffer, key: &ApproverKey) -> Result<(), Re
         return Err(Refusal::SelfApproval);
     }
     Ok(())
-}
-
-fn take_record(refusals: Option<&mut u8>) -> bool {
-    match refusals {
-        Some(refusals) if *refusals < MAX_RECORDED_REFUSALS => {
-            *refusals += 1;
-            true
-        }
-        _ => false,
-    }
 }
 
 fn verified(public_key: &[u8; 32], message: &[u8], signature: &[u8]) -> bool {

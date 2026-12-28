@@ -98,7 +98,7 @@ pub enum HandoffApproval {
         request_id: String,
         approval_digest: String,
     },
-    /// A `control.run` plan with steps a person has to make. No request is open for it.
+    /// A `control.run` plan that waits for a person's answer to the request the handoff names.
     ControlPlan { control_plan: ControlPlanReview },
 }
 
@@ -109,16 +109,6 @@ impl HandoffApproval {
             request_id: request_id.into(),
             approval_digest,
         }))
-    }
-}
-
-impl Handoff {
-    /// True when no request is open for this handoff, so nothing will ever answer it.
-    pub fn has_no_request(&self) -> bool {
-        matches!(
-            self.approval.as_deref(),
-            Some(HandoffApproval::ControlPlan { .. })
-        )
     }
 }
 
@@ -387,7 +377,6 @@ mod tests {
             approval
         );
         assert_eq!(nh_json["next"]["path"], "thread.launch");
-        assert!(!approval.has_no_request());
 
         // A plan review travels in the same place and reads back as itself.
         let plan: goat2_contracts::ActionPlan = serde_json::from_value(json!({
@@ -410,7 +399,6 @@ mod tests {
             })),
             ..approval
         };
-        assert!(handoff.has_no_request());
         let wire = serde_json::to_value(&handoff).unwrap();
         assert_eq!(wire["controlPlan"]["highestRisk"], "R2Sensitive");
         assert!(wire.get("requestId").is_none());

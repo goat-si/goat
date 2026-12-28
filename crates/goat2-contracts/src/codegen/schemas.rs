@@ -526,6 +526,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
+    schema_file::<ControlApprovalsSnapshot>(&mut files, "ControlApprovalsSnapshot");
+    schema_file::<ControlLeaseRevokeRequest>(&mut files, "ControlLeaseRevokeRequest");
+    schema_file::<ControlUndoRequest>(&mut files, "ControlUndoRequest");
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
     schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
     schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");

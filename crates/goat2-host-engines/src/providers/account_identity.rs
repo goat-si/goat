@@ -2,6 +2,7 @@
 //! the account a caller means (docs/design/devlog/2026-12-29-ucp-p1-email-account-identity.md). Addresses are compared in
 //! full and stay inside the host. [super::account_select] and [super::sign_in_check] connect it to the live providers.
 
+use goat2_contracts::account_settings::full_address;
 use goat2_contracts::{ServerProviderAuth, ServerProviderAuthStatus};
 
 use super::usage_account;
@@ -24,14 +25,6 @@ pub fn same_account(driver: &str, a: SignIn<'_>, b: SignIn<'_>) -> bool {
         (scope.is_some() || !usage_account::needs_account_id(driver)).then_some((address, scope))
     };
     key(a).is_some_and(|a| key(b) == Some(a))
-}
-
-/// A full address, trimmed and lowercased. A masked one (`b•••@example.com`) fits several accounts, so it names nobody.
-fn full_address(text: &str) -> Option<String> {
-    let address = text.trim().to_lowercase();
-    let (local, domain) = address.rsplit_once('@')?;
-    let cut = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '•' | '…' | '*');
-    (!local.is_empty() && !domain.is_empty() && !address.contains(cut)).then_some(address)
 }
 
 /// The full address a sign-in reaches its provider with.

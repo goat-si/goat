@@ -46,7 +46,7 @@ fn approval() -> ActionApproval {
         offer_hash: [1; 32],
         decision: HumanApprovalDecision::Approve,
         approver_key_id: "key_h".into(),
-        uv_method: UvMethod::BiometryCurrentSet,
+        uv_method: UvMethod::InAppConfirmation,
         signature: vec![5; 64],
     }
 }
@@ -142,7 +142,6 @@ fn every_answer_and_lease_field_is_signed() {
         |a| a.decision = HumanApprovalDecision::Reject,
         |a| a.approver_key_id.push('x'),
         |a| a.uv_method = UvMethod::DeviceKey,
-        |a| a.uv_method = UvMethod::AndroidAuthPerUse,
     ];
     for change in changes {
         let mut changed = approval();

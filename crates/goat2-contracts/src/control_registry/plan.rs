@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::ControlRiskClass::{R2Sensitive, R3Destructive, R4TrustRoot};
 use super::{ControlDescriptor, ControlRiskClass, ControlWrite, control};
-use crate::{ClientFrame, HostSettings, MachineRef};
+use crate::{ClientFrame, ExpectedAccount, HostSettings, MachineRef};
 
 /// The only plan schema this build reads.
 pub const ACTION_PLAN_SCHEMA: u16 = 1;
@@ -34,6 +34,7 @@ pub enum PlanError {
     StepId,
     Host(String),
     Name(&'static str),
+    Account,
     UnknownSetting,
     NotWritable { id: &'static str, how: &'static str },
     Value(&'static str),
@@ -56,6 +57,10 @@ impl fmt::Display for PlanError {
             Self::Name(field) => write!(
                 f,
                 "{field} must be 1 to {MAX_NAME_UTF16} characters without control characters"
+            ),
+            Self::Account => write!(
+                f,
+                "set_default_account needs an instanceId, or expected with the full address of the account; a masked address names nobody"
             ),
             Self::UnknownSetting => write!(f, "no such setting; find its key with control.find"),
             Self::NotWritable { id, how } => {
@@ -185,8 +190,15 @@ impl ControlFrame {
 pub enum ControlAction {
     /// Make sure an account of a provider exists. Signing in stays with the person.
     EnsureProviderAccount { driver: String, instance_id: String },
-    /// Choose the account new work of a provider uses.
-    SetDefaultAccount { driver: String, instance_id: String },
+    /// Choose the account new work of a provider uses: by its id, by the account it has to be signed in to, or both.
+    SetDefaultAccount {
+        driver: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance_id: Option<String>,
+        /// Nothing changes unless the account is confirmed as this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<ExpectedAccount>,
+    },
     /// Change one host setting.
     UpdateSetting(SettingUpdate),
     /// Run one of the listed control actions.
@@ -211,18 +223,31 @@ impl ControlAction {
         }
     }
 
-    /// The new value a dry run shows.
+    /// The new value a dry run shows. An address is masked.
     pub fn after(&self) -> Value {
         match self {
             Self::UpdateSetting(update) => update.value().clone(),
             Self::EnsureProviderAccount {
                 driver,
                 instance_id,
-            }
-            | Self::SetDefaultAccount {
+            } => json!({ "driver": driver, "instanceId": instance_id }),
+            Self::SetDefaultAccount {
                 driver,
                 instance_id,
-            } => json!({ "driver": driver, "instanceId": instance_id }),
+                expected,
+            } => {
+                let mut after = json!({ "driver": driver });
+                if let Some(instance_id) = instance_id {
+                    after["instanceId"] = json!(instance_id);
+                }
+                if let Some(expected) = expected {
+                    after["account"] = json!(expected.masked());
+                    if let Some(account_id) = &expected.account_id {
+                        after["accountId"] = json!(account_id);
+                    }
+                }
+                after
+            }
             Self::InvokeControlFrame { frame } => json!(frame),
         }
     }
@@ -255,13 +280,24 @@ impl ControlAction {
             Self::EnsureProviderAccount {
                 driver,
                 instance_id,
-            }
-            | Self::SetDefaultAccount {
-                driver,
-                instance_id,
             } => {
                 check_name("driver", driver)?;
                 check_name("instanceId", instance_id)
+            }
+            Self::SetDefaultAccount {
+                driver,
+                instance_id,
+                expected,
+            } => {
+                check_name("driver", driver)?;
+                if let Some(instance_id) = instance_id {
+                    check_name("instanceId", instance_id)?;
+                }
+                match expected {
+                    Some(expected) if !expected.is_valid() => Err(PlanError::Account),
+                    None if instance_id.is_none() => Err(PlanError::Account),
+                    _ => Ok(()),
+                }
             }
             Self::UpdateSetting(_) => Ok(()),
             Self::InvokeControlFrame { frame } => {

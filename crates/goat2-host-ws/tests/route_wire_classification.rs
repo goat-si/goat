@@ -159,6 +159,7 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/pen/pair/result", Wire::NoStore),
+    ("/api/control/approvals", Wire::NoStore),
     ("/api/control/proofs/{thread_id}", Wire::NoStore),
     (
         "/api/control/proofs/{thread_id}/frames/{frame_ref}",

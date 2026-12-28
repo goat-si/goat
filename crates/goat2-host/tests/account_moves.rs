@@ -188,6 +188,7 @@ impl T {
     async fn set_default(&self, id: &str) -> ProviderAccounts {
         let edit = ProviderAccountEdit::SetDefault {
             instance_id: id.into(),
+            expected: None,
         };
         self.edit(&format!("default-{id}"), edit).await
     }

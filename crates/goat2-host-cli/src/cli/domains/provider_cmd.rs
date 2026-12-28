@@ -519,6 +519,7 @@ impl On<'_> {
         let account = resolve_account_of(&providers, &driver, wanted)?;
         let edit = ProviderAccountEdit::SetDefault {
             instance_id: account.instance_id.clone(),
+            expected: None,
         };
         let mut accounts = client.edit_accounts(self.machine, &driver, edit).await?;
         let mut moving = move_threads;

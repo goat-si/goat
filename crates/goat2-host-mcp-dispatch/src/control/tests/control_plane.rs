@@ -3,62 +3,44 @@
 use goat2_contracts::{ControlPlanReview, ControlRiskClass};
 
 use super::*;
-use crate::api::HandoffApproval;
 use crate::mcp::control_extended::handle_host;
 use crate::mcp::control_plane::precheck_run;
 
-async fn person_run(mode: RuntimeMode) -> (Host, FakeEngine, tempfile::TempDir, Caller) {
+pub(super) async fn person_run(mode: RuntimeMode) -> (Host, FakeEngine, tempfile::TempDir, Caller) {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
     let (_, caller) = start_person_run(&host, &codex, "control-plane", mode, &cwd).await;
     (host, codex, dir, caller)
 }
 
-async fn call(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+pub(super) async fn call(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
     handle_host(host, caller, path, args)
         .await
         .expect("handled")
 }
 
-fn set(id: &str, key: &str, value: Value) -> Value {
+pub(super) fn set(id: &str, key: &str, value: Value) -> Value {
     json!({"id": id, "action": {"type": "update_setting", "key": key, "value": value}})
 }
 
-fn plan(steps: &[Value]) -> Value {
+pub(super) fn plan(steps: &[Value]) -> Value {
     json!({"schema": 1, "steps": steps, "maxParallel": 4})
 }
 
-fn run_args(steps: &[Value], key: &str) -> Value {
+pub(super) fn run_args(steps: &[Value], key: &str) -> Value {
     json!({"plan": plan(steps), "clientRequestId": key})
 }
 
 /// Calls control.run as the router does: the checks before the key, then the handler.
-async fn run(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+pub(super) async fn run(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     match precheck_run(host, caller, &args).await {
         Ok(()) => call(host, caller, "control.run", args).await,
         Err(refused) => refused,
     }
 }
 
-fn review_of(result: SurfaceResult) -> ControlPlanReview {
-    let SurfaceResult::NeedsHuman { handoff, next, .. } = result else {
-        panic!("expected needs_human, got {result:?}");
-    };
-    assert_eq!(handoff.kind, "control_plan");
-    assert!(handoff.has_no_request() && next.is_none());
-    assert!(
-        handoff.title.starts_with("Nothing ran."),
-        "{}",
-        handoff.title
-    );
-    match handoff.approval.map(|approval| *approval) {
-        Some(HandoffApproval::ControlPlan { control_plan }) => control_plan,
-        other => panic!("expected a plan, got {other:?}"),
-    }
-}
-
 /// The person's own change, as the Settings page makes it.
-async fn person_sets(host: &Host, key: &str, value: Value) {
+pub(super) async fn person_sets(host: &Host, key: &str, value: Value) {
     let patch = Map::from_iter([(key.to_owned(), value)]);
     let id = crate::util::new_id("ui");
     let frame = super::super::settings::build_human_update_frame("ui".into(), id, &patch).unwrap();
@@ -257,7 +239,8 @@ async fn every_routine_setting_can_be_taken_back() {
     )
     .await;
     // Computer use back on widens access, so a person decides about the whole reverse.
-    let review = review_of(undo);
+    let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
+    assert!(review.needs_human);
     assert_eq!(review.skipped, []);
     assert_eq!(review.steps.len(), steps.len());
     let widening: Vec<&str> = (review.steps.iter())
@@ -364,50 +347,7 @@ async fn a_run_belongs_to_the_exact_request_id() {
 }
 
 #[tokio::test]
-async fn a_plan_with_one_step_for_a_person_runs_nothing_and_opens_no_card() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
-    let before = host.settings_store().get();
-    let account = json!({"type": "set_default_account", "driver": "codex", "instanceId": "codex"});
-    let delete = json!({"type": "invoke_control_frame", "frame": {"type": "delete_thread", "threadId": "t"}});
-    for (step, risk) in [
-        (
-            set("b", "goatBotAlerts", json!("off")),
-            ControlRiskClass::R1Person,
-        ),
-        (
-            json!({"id": "b", "action": account}),
-            ControlRiskClass::R1Person,
-        ),
-        (
-            set("b", "vaultFenceEnabled", json!(false)),
-            ControlRiskClass::R2Sensitive,
-        ),
-        (
-            set("b", "computerUseEnabled", json!(true)),
-            ControlRiskClass::R2Sensitive,
-        ),
-        (
-            json!({"id": "b", "action": delete}),
-            ControlRiskClass::R3Destructive,
-        ),
-    ] {
-        let steps = [set("a", "promptSuggestions", json!(false)), step];
-        let review = review_of(run(&host, &caller, run_args(&steps, "mixed")).await);
-        assert_eq!(review.highest_risk, risk);
-        assert_eq!(review.steps.len(), 2);
-        assert_eq!(review.plan_hash.len(), 64);
-        // The handler alone answers the same.
-        review_of(call(&host, &caller, "control.run", run_args(&steps, "mixed")).await);
-    }
-    assert_eq!(host.settings_store().get(), before);
-    assert!(opened_grant_requests(&host, &caller.thread_id).is_empty());
-    let runs = ok_val(call(&host, &caller, "control.status", json!({})).await);
-    assert_eq!(runs["runs"], json!([]));
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn asking_before_outside_actions_goes_on_alone_and_off_only_with_a_person() {
+async fn asking_before_outside_actions_goes_on_alone() {
     let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
     let on = [set("confirm", "finalConfirm", json!(true))];
     let out = ok_val(run(&host, &caller, run_args(&on, "on")).await);
@@ -434,12 +374,10 @@ async fn asking_before_outside_actions_goes_on_alone_and_off_only_with_a_person(
         json!({"runId": out["runId"]}),
     )
     .await;
-    let review = review_of(undo);
+    let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
+    assert!(review.needs_human);
     assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
     assert!(review.steps[0].expands_access && review.steps[0].diff.before_hidden);
-    let args = json!({"plan": review.plan, "clientRequestId": "off"});
-    review_of(run(&host, &caller, args).await);
-    assert!(host.settings_store().get().final_confirm);
     host.shutdown().await;
 }
 
@@ -459,16 +397,6 @@ async fn outside_full_access_a_routine_plan_waits_for_the_usual_card() {
     let out = ok_val(run(&host, &caller, args).await);
     assert_eq!(out["state"], "applied");
     assert!(!host.settings_store().get().prompt_suggestions);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_run_nobody_started_is_held_to_the_same_rules() {
-    let (host, _codex, _dir, person) = person_run(RuntimeMode::FullAccess).await;
-    let caller = unattended_run(&host, &person.thread_id).await;
-    let steps = [set("a", "finalConfirm", json!(false))];
-    let review = review_of(run(&host, &caller, run_args(&steps, "x")).await);
-    assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
     host.shutdown().await;
 }
 

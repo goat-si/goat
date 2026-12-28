@@ -75,8 +75,8 @@
     "path": "control.plan",
     "name": "goat_control_plan",
     "summary": "Check a plan of GOAT changes without changing anything.",
-    "description": "Dry run of a typed plan. Returns the difference and risk of every step, whether each machine can be reached, which steps run together, whether a person has to decide, and the planHash.",
-    "guide": "A plan has schema 1, 1 to 64 steps and maxParallel 1 to 4. Each step has its own id, an optional host, and one action: update_setting {key, value}, set_default_account {driver, instanceId}, ensure_provider_account {driver, instanceId}, or invoke_control_frame {frame}. The first sensitive or destructive step always runs alone. Pass the returned plan and planHash to control.run.",
+    "description": "Dry run of a typed plan. Returns the difference and risk of every step, which steps run together, whether a person has to decide, and the planHash. When a step names a linked machine, preflight says which machines are ready, what holds the others, and which one goes first.",
+    "guide": "A plan has schema 1, 1 to 64 steps and maxParallel 1 to 4. Each step has its own id, an optional host, and one action: update_setting {key, value}, set_default_account {driver, instanceId, expected: {email, accountId}}, ensure_provider_account {driver, instanceId}, or invoke_control_frame {frame}. The first sensitive or destructive step always runs alone. For an account switch, expected names the account you mean by its full address: the switch is refused with account_mismatch or identity_unconfirmed when the entry is not signed in to it, and instanceId may be left out on this machine. A plan with preflight.blocked cannot run until the machine named in its remediation is ready. Pass the returned plan and planHash to control.run.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,
@@ -158,6 +158,28 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "description": "Account actions: the account."
+                      },
+                      "expected": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "set_default_account: switch only while the account is signed in as this one.",
+                        "properties": {
+                          "email": {
+                            "type": "string",
+                            "minLength": 3,
+                            "maxLength": 320,
+                            "description": "Its full address. A masked one is refused."
+                          },
+                          "accountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "The provider's account or workspace id, when the address has several."
+                          }
+                        },
+                        "required": [
+                          "email"
+                        ]
                       },
                       "frame": {
                         "type": "object",
@@ -269,9 +291,9 @@
   {
     "path": "control.run",
     "name": "goat_control_run",
-    "summary": "Apply a plan of GOAT changes, or learn what a person must decide.",
-    "description": "Applies a plan whose steps are all routine (R0) with settings.write authorization. When any step is above R0, nothing runs and the answer is needs_human with the planHash, the highest risk and the difference of every step.",
-    "guide": "Pass the plan from control.plan with its planHash and a clientRequestId. needs_human with kind control_plan means no step ran: tell the person which steps they have to make in GOAT's Settings, or leave those steps out and run the rest. No approval card opens for it. Read the outcome per machine with control.status and take a run back with control.undo.",
+    "summary": "Apply a plan of GOAT changes. A person approves anything above routine with one click.",
+    "description": "Applies a plan. Routine steps (R0) run with settings.write authorization. When any step is above R0, GOAT opens one approval card in this thread with every change, waits for the person, applies the plan the moment they approve, and returns the result with its receiptId.",
+    "guide": "Pass the plan from control.plan with its planHash and a clientRequestId. The call waits while the person decides, up to 10 minutes. The click applies the plan even when this call was cut off: call again with the same arguments to read the result, nothing runs twice. In goat_run the call answers needs_human, and the cell goes on after the answer. capability_denied means the person declined, so do not ask again in this run. approval_state_changed means a value changed after the card opened: plan again. preflight_blocked means a machine of the plan is not ready and nothing was sent. The person may also allow the same personal or sensitive change for an hour in this run, and then no card opens for it. Destructive changes and changes that widen access always ask. Read the outcome per machine with control.status and take a run back with control.undo.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
@@ -357,6 +379,28 @@
                         "minLength": 1,
                         "maxLength": 256,
                         "description": "Account actions: the account."
+                      },
+                      "expected": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "set_default_account: switch only while the account is signed in as this one.",
+                        "properties": {
+                          "email": {
+                            "type": "string",
+                            "minLength": 3,
+                            "maxLength": 320,
+                            "description": "Its full address. A masked one is refused."
+                          },
+                          "accountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "The provider's account or workspace id, when the address has several."
+                          }
+                        },
+                        "required": [
+                          "email"
+                        ]
                       },
                       "frame": {
                         "type": "object",
@@ -525,8 +569,8 @@
     "path": "control.undo",
     "name": "goat_control_undo",
     "summary": "Build the plan that takes a control run back.",
-    "description": "Builds the reverse plan of one control.run of this thread and changes nothing. The reverse is classed by its own direction: when putting a value back widens access, the answer is needs_human.",
-    "guide": "Pass the runId from control.run or control.status. Settings that changed again since the run are left alone and listed in skipped. Apply the returned plan with control.run.",
+    "description": "Builds the reverse plan of one control.run of this thread and changes nothing. The reverse is classed by its own direction, and control.run asks the person when it has to.",
+    "guide": "Pass the runId from control.run or control.status. Settings that changed again since the run are left alone and listed in skipped, and so are values only the person knows. The person can take those back in Settings > Agent approvals. Apply the returned plan with control.run.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,

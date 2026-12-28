@@ -955,16 +955,12 @@ pub(super) async fn execute_code_run(
             .await;
 
         let handoff_id = abort.handoff.handoff_id.clone();
-        // A control plan opens no request: a pin or a stored script would wait for an answer that never comes.
-        let waits = !abort.handoff.has_no_request();
-        if waits {
-            journal.pin_for_request(caller.thread_id.as_str(), &lineage_id, &handoff_id, None);
-        }
+        journal.pin_for_request(caller.thread_id.as_str(), &lineage_id, &handoff_id, None);
 
         let already_bound = ephemeral_scripts
             .as_ref()
             .and_then(|store| store.blob_id_for_request(&handoff_id));
-        if waits && already_bound.is_none() {
+        if already_bound.is_none() {
             let script_blob_id = ephemeral_scripts.as_ref().map(|store| {
                 store.insert(
                     caller.thread_id.as_str(),
@@ -988,7 +984,7 @@ pub(super) async fn execute_code_run(
                 .await;
         }
 
-        if waits && !abort.handoff.title.contains(&lineage_id) {
+        if !abort.handoff.title.contains(&lineage_id) {
             abort.handoff.title = format!(
                 "{} After approval, resume goat_run with the same code and lineageId '{lineage_id}'.",
                 abort.handoff.title

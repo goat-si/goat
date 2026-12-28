@@ -411,9 +411,9 @@ pub(super) async fn connection(
                             send(&tx, HostFrame::command_err(req_id.clone(), error));
                             continue;
                         }
-                        // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
+                        // Lane W2-B12: a chat approval, and a click on a change to GOAT itself, need a listed owner-trust pairing.
                         if let Some(ref p) = phone
-                            && matches!(frame, ClientFrame::SendChatApproval { .. })
+                            && phone::policy::needs_owner_trust(&frame)
                             && !p.may_answer_chat_approval()
                         {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);

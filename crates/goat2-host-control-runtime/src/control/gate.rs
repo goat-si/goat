@@ -772,6 +772,23 @@ fn standing_or_open(
     Ok(Standing::Pending(id))
 }
 
+/// Whether the caller's run may still write: it is live, its thread is not archived and not in Plan mode. For a write a
+/// person approved in another way than this gate. Answers with the run fence, which nobody holds while a command or
+/// another machine answers.
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
+pub async fn check_live_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
+    let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    check_preconditions(host, caller)?;
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return Err(plan_mode_read_only(path));
+    }
+    Ok(fenced)
+}
+
 /// Acquires the thread's run fence and verifies control-plane write authorization under that fence.
 /// Returns the held fence guard on authorization so the caller's write commits atomically within
 /// the active run.

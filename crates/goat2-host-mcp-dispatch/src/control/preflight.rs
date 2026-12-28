@@ -6,11 +6,12 @@
 //! status answer. Whoever runs the plan contacts only [FleetPreflightReport::targets]. An offline or outdated
 //! machine is never in that list.
 //!
-//! Plans above [PlanRisk::R1] go to one healthy machine first (the canary) and to the rest in a second wave.
+//! Plans above [ApprovalRiskClass::R1] go to one healthy machine first (the canary) and to the rest in a second wave.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 
+use goat2_contracts::human_approval::ApprovalRiskClass;
 use goat2_contracts::{FleetMachine, HostPressureLevel, MachineRef, MachineState};
 use serde::Serialize;
 
@@ -18,20 +19,9 @@ use crate::api::WsHost;
 use crate::core::Host;
 use crate::ws::peer::{MESH_MIN_PROTOCOL, MESH_PROTOCOL, PeerHostStatus, build_peer_host_status};
 
-/// The risk class of a plan, from a change with no lasting effect (R1) to one that cannot be undone (R4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum PlanRisk {
-    R1,
-    R2,
-    R3,
-    R4,
-}
-
-impl PlanRisk {
-    /// Whether one machine has to take the plan before the others do.
-    pub fn needs_canary(self) -> bool {
-        self > Self::R1
-    }
+/// Whether one machine has to take a plan of this class before the others do.
+fn needs_canary(risk: ApprovalRiskClass) -> bool {
+    risk > ApprovalRiskClass::R1
 }
 
 /// One action of a plan and what it needs from a machine.
@@ -45,12 +35,20 @@ pub struct RequiredAction {
     pub capability: Option<String>,
     /// The action ends or disturbs running work (a restart, an update), so the machine must have none.
     pub needs_idle: bool,
+    /// The only machine it runs on, by node id. None when it runs on every one.
+    pub on: Option<String>,
+}
+
+impl RequiredAction {
+    fn runs_on(&self, node_id: &str) -> bool {
+        self.on.as_deref().is_none_or(|on| on == node_id)
+    }
 }
 
 /// What a plan asks of the fleet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightRequest {
-    pub risk: PlanRisk,
+    pub risk: ApprovalRiskClass,
     pub actions: Vec<RequiredAction>,
     /// All or nothing: one machine that is not ready stops the whole plan. By default such machines are skipped.
     pub require_every_host: bool,
@@ -245,7 +243,7 @@ pub enum PlanBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetPreflightReport {
-    pub risk: PlanRisk,
+    pub risk: ApprovalRiskClass,
     /// Every machine once, the ready ones first in the order they run, then the others by node id.
     pub hosts: Vec<HostPreflightEntry>,
     /// The machine that goes first and alone. None for an R1 plan and for a blocked one.
@@ -298,7 +296,7 @@ pub fn evaluate(
         Some(PlanBlock::HostNotReady)
     } else if ready.is_empty() {
         Some(PlanBlock::NoReadyHost)
-    } else if request.risk.needs_canary() && !healthy_first {
+    } else if needs_canary(request.risk) && !healthy_first {
         Some(PlanBlock::NoHealthyCanary)
     } else {
         None
@@ -308,7 +306,7 @@ pub fn evaluate(
     let mut canary = None;
     if blocked.is_none() {
         let mut order: Vec<String> = ready.iter().map(|(h, _)| h.node_id.clone()).collect();
-        if request.risk.needs_canary() {
+        if needs_canary(request.risk) {
             let rest = order.split_off(1);
             canary = order.first().cloned();
             waves.push(order);
@@ -437,15 +435,15 @@ fn check(
                 "{name} has not reported what it supports yet. Try again in a moment. Nothing was sent there."
             ),
         );
-        entry.missing_capabilities = capability_gaps(request, &BTreeSet::new());
+        entry.missing_capabilities = capability_gaps(request, &host.node_id, &BTreeSet::new());
         return entry;
     };
 
-    let missing = capability_gaps(request, &reported.capabilities);
+    let missing = capability_gaps(request, &host.node_id, &reported.capabilities);
     let interrupts: Vec<String> = request
         .actions
         .iter()
-        .filter(|a| a.needs_idle)
+        .filter(|a| a.needs_idle && a.runs_on(&host.node_id))
         .map(|a| a.path.clone())
         .collect();
     let busy = reported.active_runs > 0 && !interrupts.is_empty();
@@ -481,10 +479,11 @@ fn check(
 /// Each capability the plan needs and `advertised` lacks, once, in the plan's order.
 fn capability_gaps(
     request: &PreflightRequest,
+    node_id: &str,
     advertised: &BTreeSet<String>,
 ) -> Vec<CapabilityGap> {
     let mut gaps: Vec<CapabilityGap> = Vec::new();
-    for action in &request.actions {
+    for action in request.actions.iter().filter(|a| a.runs_on(node_id)) {
         let Some(capability) = &action.capability else {
             continue;
         };

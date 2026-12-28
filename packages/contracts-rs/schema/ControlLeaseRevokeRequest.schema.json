@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The body of `POST /api/control/approvals/revoke`.",
+  "properties": {
+    "leaseId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "leaseId"
+  ],
+  "title": "ControlLeaseRevokeRequest",
+  "type": "object"
+}

@@ -4,12 +4,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use goat2_contracts::{ProviderAuthFailureReason, ProviderAuthResponse};
+use goat2_contracts::{ProviderAccountEdit, ProviderAuthFailureReason, ProviderAuthResponse};
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_store::{LaneAStore, ThreadStore};
 use tokio::sync::Semaphore;
 
-use super::super::account_edit::DefaultRefusal;
+use super::super::account_edit::{DefaultRefusal, EditRefusal};
 use super::super::auth::{auth_terminal, idle_auth};
 use super::super::refresh::status_only;
 use super::*;
@@ -1316,6 +1316,37 @@ async fn the_default_moves_only_to_an_entry_confirmed_as_the_expected_account() 
     let unchecked = unconfirmed("personal", UnconfirmedReason::NotChecked);
     assert_eq!(f.switch("personal", KYC02), Err(unchecked));
     assert_eq!(f.default_account().as_deref(), Some("work"));
+}
+
+/// The same check behind the edit that settings, commands and linked machines send.
+#[tokio::test]
+async fn an_edit_that_names_the_account_stores_nothing_for_another_one() {
+    let f = fixture(CLAUDE);
+    f.signed_in("work", KYC09).await;
+    let edit = |email: &str| ProviderAccountEdit::SetDefault {
+        instance_id: "work".into(),
+        expected: Some(goat2_contracts::ExpectedAccount {
+            email: email.into(),
+            account_id: None,
+        }),
+    };
+    let send = |email: &str| f.providers().edit_account(&f.host, f.name, edit(email));
+    let refused = |email: &str| match send(email) {
+        Err(EditRefusal::NoDefault { reason, message }) => {
+            assert!(!message.contains('@'), "{message}");
+            reason
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(KYC02), "account_mismatch");
+    f.signed_in("work", "").await;
+    assert_eq!(refused(KYC09), "identity_unconfirmed");
+    assert!(send("b\u{2022}\u{2022}\u{2022}@gmail.com").is_err());
+    assert_eq!(f.default_account(), None);
+    f.signed_in("work", KYC09).await;
+    send(KYC09).unwrap();
+    assert_eq!(f.default_account().as_deref(), Some("work"));
+    assert!(!format!("{:?}", edit(KYC09)).contains("bitkyc"));
 }
 
 #[tokio::test]

@@ -985,3 +985,21 @@ fn a_phone_cannot_change_where_captures_hide_secrets() {
         assert!(!temporary_web_frame_allowed(&update));
     }
 }
+
+/// The click that approves a control plan is the person's own, so a phone without owner trust cannot send it.
+#[test]
+fn a_click_on_a_control_plan_needs_owner_trust() {
+    let resolve = |id: &str| ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "r".into(),
+        client_request_id: "c".into(),
+        thread_id: "thr_1".into(),
+        request_id: id.into(),
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        text: None,
+        answers: None,
+        option_id: None,
+    };
+    assert!(needs_owner_trust(&resolve("grant_control_1")));
+    assert!(!needs_owner_trust(&resolve("grant_1")));
+}

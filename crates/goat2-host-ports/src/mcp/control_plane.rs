@@ -3,7 +3,7 @@
 //! the host (goat2-host-mcp-dispatch, mcp/control_plane.rs) decodes the same arguments. What may change, and how risky
 //! that is, comes from [goat2_contracts::CONTROL_REGISTRY].
 
-use goat2_contracts::{ActionPlan, ControlScope, is_valid_sha256_hex};
+use goat2_contracts::{ActionPlan, ControlScope, RequestId, is_valid_sha256_hex};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,6 +17,16 @@ pub const PATHS: &[&str] = &[
     "control.status",
     "control.undo",
 ];
+
+/// Ids of the cards that ask a person about a control plan. The first part is a grant request's prefix: the end of the
+/// run closes them.
+pub const APPROVAL_PREFIX: &str = "grant_control_";
+
+/// Whether this request asks a person about a control plan. The click itself is the person's approval, so only the
+/// machine's own app and a phone its owner trusts may answer it. Typed words and other machines may not.
+pub fn is_control_approval(id: &RequestId) -> bool {
+    id.as_str().starts_with(APPROVAL_PREFIX)
+}
 
 pub const MAX_FIND_LIMIT: u32 = 100;
 pub const MAX_STATUS_LIMIT: u32 = 50;
@@ -162,18 +172,6 @@ fn bad_limit(limit: Option<u32>, max: u32) -> Option<String> {
         .then(|| format!("limit must be 1 to {max}"))
 }
 
-/// The machine the router asks a settings.write approval for: this one (None) when any step runs here, else the
-/// machine of the first step. The host checks every machine of the plan before the router gets here.
-pub fn run_gate_target(args: &Value) -> Option<String> {
-    let args: ControlRunArgs = serde_json::from_value(args.clone()).ok()?;
-    let steps = args.plan.steps();
-    if steps.iter().any(|step| step.host.is_none()) {
-        return None;
-    }
-    let host = steps.first()?.host.as_deref()?;
-    Some(format!("mcp_host:{host}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,22 +204,5 @@ mod tests {
         assert!(problem("control.status", &json!({"runId": "../x"})).is_some());
         assert!(problem("control.undo", &json!({})).is_some());
         assert_eq!(problem("bot.list", &json!({"x": 1})), None);
-    }
-
-    #[test]
-    fn the_first_approval_names_this_machine_when_a_step_runs_here() {
-        let step = |id: &str, host: Option<&str>| json!({"id": id, "host": host, "action": {"type": "update_setting", "key": "finalConfirm", "value": true}});
-        assert_eq!(
-            run_gate_target(&run(json!([step("a", Some("mini")), step("b", None)]))),
-            None
-        );
-        assert_eq!(
-            run_gate_target(&run(json!([
-                step("a", Some("mini")),
-                step("b", Some("studio"))
-            ])))
-            .as_deref(),
-            Some("mcp_host:mini")
-        );
     }
 }
