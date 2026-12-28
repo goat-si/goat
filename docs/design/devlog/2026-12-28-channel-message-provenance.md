@@ -67,6 +67,16 @@ Round 3 (Codex `gpt-6.1-terra`, xhigh, commit `477c5f3f95`), asked for by the ow
 | P2 saved room names grow without bound | Fixed: the newest 1,024 are kept on every save. |
 | P2 a Pool replica labels a webhook post `Person` | Not changed. The replica text starts with the full external trigger note, so its origin is stated. A separate label needs a new field or role, which older peers refuse (`deny_unknown_fields`), and the replica would then not arrive at all. |
 
+The same reviewer checked those fixes at `cd2176fa01` and asked for changes again:
+
+| Finding | Result |
+|---|---|
+| P1 the lease fence of a managed lookup reads stores on a Tokio worker | Fixed: the lookup's request runs on a blocking thread, at most four per connection. The other managed Slack calls ran their fence on a worker before this branch and still do. |
+| P1 a personal bot's `users.info` can still start in the moment before the cancellation arrives | Not changed. The message was accepted while the setting was on, the answer is thrown away, and no request starts once the cancellation has arrived. The `slack.*` tools check the setting once before their request in the same way. |
+| P2 the Pool replica label | Not changed, as above. A version handshake for one label is left for a change of that contract. In the brief the marker is written with a full-width bracket, and the origin stays readable. |
+
+These last changes are covered by tests and were not reviewed again.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Reviewed SHA (date) |
 |---|---|---|---|
@@ -74,9 +84,9 @@ Round 3 (Codex `gpt-6.1-terra`, xhigh, commit `477c5f3f95`), asked for by the ow
 
 ## Verification Proofs
 For the name lookup (decisions 10 to 12), on macOS arm64 on the branch merged with `goat2` at `6fb06edf28`:
-- The same nine crates as below: 6,048 passed, 2 failed, 4 ignored. `auto_hub_7510_standby_on...` and `force_stop_answers_when_the_engine_never_stops` failed under load and passed alone. After the round 3 fixes `goat2-host-channels` and `goat2-host-slack` ran again in full: 603 passed. Clippy with `-D warnings` and fmt pass.
+- The same nine crates as below: 6,048 passed, 2 failed, 4 ignored. `auto_hub_7510_standby_on...` and `force_stop_answers_when_the_engine_never_stops` failed under load and passed alone. After the round 3 fixes `goat2-host-channels` and `goat2-host-slack` ran again in full: 605 passed. Clippy with `-D warnings` and fmt pass.
 - `pnpm --filter @goat2/channels-bridge test`: 160 passed, typecheck clean.
-- Regression proof: without the call in the managed inbound path all 8 tests of `managed_slack_names_tests.rs` fail. They start from frames without names against a local Slack API. Without the abort, `a_room_lookup_ends_with_its_caller` fails.
+- Regression proof: without the call in the managed inbound path the 8 tests of `managed_slack_names_tests.rs` at that point fail. With the request on a worker, `a_lookup_that_waits_for_a_store_holds_up_nothing_else` fails. They start from frames without names against a local Slack API. Without the abort, `a_room_lookup_ends_with_its_caller` fails.
 - `NOT RUN:` a live Slack, Discord or Telegram message, the scopes of the installed managed Slack app, and the deploy of the bridge worker.
 
 For the first PR head, run on macOS arm64 at `d2d55f1cab` (or on the same tree just before that commit), with `TMPDIR` inside `~/.cache/goat2/scratch`:

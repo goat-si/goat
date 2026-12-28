@@ -95,6 +95,22 @@ fn only_a_named_room_or_person_of_the_question_gives_a_name() {
     assert_eq!(Found::sender(&users, "U3"), Found::Unnamed);
 }
 
+/// Counts requests and never answers one.
+#[derive(Default)]
+struct Silent {
+    asked: std::sync::atomic::AtomicUsize,
+    running: Arc<()>,
+}
+
+#[async_trait::async_trait]
+impl SlackToolIo for Silent {
+    async fn request(&self, _: &str, _: Value, _: Duration) -> Result<Value, SlackTransportError> {
+        let _running = self.running.clone();
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
 #[tokio::test]
 async fn turning_the_member_lookup_off_stops_a_running_request() {
     let names = Mutex::new(SlackNames::default());
@@ -113,30 +129,80 @@ async fn turning_the_member_lookup_off_stops_a_running_request() {
         })
     };
     let set = |on| names.lock().unwrap().set_member_lookup(CONN, on);
+    let io = Arc::new(Silent::default());
+    let asked = || io.asked.load(std::sync::atomic::Ordering::SeqCst);
+    let in_time = Duration::from_secs(5);
     assert!(begin().is_none(), "off until turned on");
 
     // Turned off before the request was made: it is never made.
     set(true);
     let mut ticket = begin().unwrap();
     set(false);
-    let asked = std::cell::Cell::new(false);
-    assert_eq!(ticket.run(async { asked.set(true) }).await, None);
-    assert!(!asked.get());
+    let answer = ticket.ask(io.clone(), "slack/user_lookup", json!({})).await;
+    assert!(answer.is_none() && asked() == 0);
     assert!(!ticket.finish(Found::Name("Alice".into())));
 
-    // Turned off while Slack is slow: the request ends.
-    set(true);
-    let mut ticket = begin().unwrap();
-    let request = ticket.run(std::future::pending::<()>());
-    let off = async {
-        tokio::task::yield_now().await;
-        set(false);
-    };
-    let (answer, ()) =
-        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(request, off) })
+    // Turned off while Slack is slow, or its task is stopped: the request ends.
+    for stop_task in [false, true] {
+        set(true);
+        names.lock().unwrap().lookups.clear();
+        let before = asked();
+        let mut ticket = begin().unwrap();
+        let mut request = Box::pin(ticket.ask(io.clone(), "slack/user_lookup", json!({})));
+        let started = async {
+            while asked() == before {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut request => panic!("Slack never answers"),
+            () = started => {}
+        }
+        if stop_task {
+            drop(request);
+            drop(ticket);
+        } else {
+            set(false);
+            assert!(
+                tokio::time::timeout(in_time, request)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let ended = async {
+            while Arc::strong_count(&io.running) > 1 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(in_time, ended)
             .await
             .expect("the request went on");
-    assert_eq!(answer, None);
+    }
+}
+
+#[test]
+fn one_connection_runs_only_a_few_lookups_at_once() {
+    let mut names = SlackNames::default();
+    let mut begun = Vec::new();
+    for n in 0..10 {
+        begun.extend(names.begin(NameKind::Room, &key(CONN, &format!("C{n}")), 0));
+    }
+    assert_eq!(begun.len(), RUNNING_PER_CONNECTION);
+    assert!(
+        names
+            .begin(NameKind::Room, &key("slack-2", "C1"), 0)
+            .is_some()
+    );
+    let first = key(CONN, "C0");
+    assert!(names.finish(
+        NameKind::Room,
+        &first,
+        begun[0].0,
+        Found::Name("ops".into()),
+        0
+    ));
+    assert!(names.begin(NameKind::Room, &key(CONN, "C9"), 0).is_some());
 }
 
 #[test]

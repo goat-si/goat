@@ -25,6 +25,8 @@ pub(super) const REFRESH_AFTER_MS: u64 = 60 * 60 * 1000;
 pub(super) const FORGET_AFTER_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(super) const FIRST_BACKOFF_MS: u64 = 60 * 1000;
 pub(super) const LONGEST_BACKOFF_MS: u64 = 60 * 60 * 1000;
+/// Each running lookup holds a blocking thread. A room left out is asked about at its next message.
+const RUNNING_PER_CONNECTION: usize = 4;
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connection id, then the workspace, room or user id: two connections never share a name.
@@ -151,6 +153,12 @@ impl SlackNames {
             Some(Lookup::Waiting { failures, .. }) => *failures,
             None => 0,
         };
+        let running = self.lookups.iter().filter(|((_, running), lookup)| {
+            running.0 == key.0 && matches!(lookup, Lookup::Running { .. })
+        });
+        if running.count() >= RUNNING_PER_CONNECTION {
+            return None;
+        }
         if self.lookups.len() >= NAME_LIMIT {
             self.lookups.retain(|_, lookup| match lookup {
                 Lookup::Running { .. } => true,
@@ -334,14 +342,36 @@ struct Ticket<'a> {
 }
 
 impl Ticket<'_> {
-    /// Runs `request`, unless the lookup is or becomes unwanted: then the request is dropped.
-    async fn run<T>(&mut self, request: impl Future<Output = T>) -> Option<T> {
+    /// Asks Slack, unless the lookup is or becomes unwanted: then the request is dropped, also when
+    /// this ticket goes away with its task. The lease fence reads stores on every attempt, so the
+    /// request runs on a blocking thread and never holds up a worker that messages need.
+    async fn ask(
+        &mut self,
+        io: Arc<dyn SlackToolIo>,
+        method: &'static str,
+        params: Value,
+    ) -> Option<Result<Value, SlackTransportError>> {
         let wanted = self.wanted.take()?;
-        tokio::select! {
-            biased;
-            _ = wanted => None,
-            answer = request => Some(answer),
+        let runtime = tokio::runtime::Handle::current();
+        let asked = tokio::task::spawn_blocking(move || {
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = wanted => None,
+                    // The transport's own deadline may start only once it runs the request.
+                    answer = tokio::time::timeout(
+                        LOOKUP_TIMEOUT,
+                        io.request(method, params, LOOKUP_TIMEOUT),
+                    ) => Some(answer.unwrap_or(Err(SlackTransportError::Timeout(LOOKUP_TIMEOUT)))),
+                }
+            })
+        });
+        let answer = asked.await.ok().flatten();
+        if let Some(Err(error)) = &answer {
+            let connection_id = &self.key.0;
+            tracing::info!(%connection_id, method, %error, "a Slack name was not learned; the note keeps the id");
         }
+        answer
     }
 
     fn finish(&self, found: Found) -> bool {
@@ -385,20 +415,11 @@ pub async fn learn_names(
     let Ok(Some((io, lease_seq))) = tokio::task::spawn_blocking(open).await else {
         return;
     };
-    let ask = async |method: &str, field: &str, value: &str| {
-        let params = json!({ "connectionId": id, "leaseSeq": lease_seq, field: value });
-        // The transport's own deadline may start only once it runs the request.
-        tokio::time::timeout(LOOKUP_TIMEOUT, io.request(method, params, LOOKUP_TIMEOUT))
-            .await
-            .unwrap_or(Err(SlackTransportError::Timeout(LOOKUP_TIMEOUT)))
-            .inspect_err(|error| {
-                tracing::info!(connection_id = %id, method, %error, "a Slack name was not learned; the note keeps the id");
-            })
-    };
+    let params = |field: &str, value: &str| json!({ "connectionId": id, "leaseSeq": lease_seq, field: value });
     let room = async {
         let Some(mut ticket) = room else { return };
-        let request = ask("slack/channel_info", "channelId", &event.channel_id);
-        let found = match ticket.run(request).await {
+        let params = params("channelId", &event.channel_id);
+        let found = match ticket.ask(io.clone(), "slack/channel_info", params).await {
             Some(Ok(answer)) => Found::room(&answer, &event.channel_id),
             Some(Err(error)) => Found::from_error(&error),
             None => return,
@@ -415,8 +436,8 @@ pub async fn learn_names(
     };
     let sender = async {
         let Some(mut ticket) = sender else { return };
-        let request = ask("slack/user_lookup", "userId", &event.user_id);
-        match ticket.run(request).await {
+        let params = params("userId", &event.user_id);
+        match ticket.ask(io.clone(), "slack/user_lookup", params).await {
             Some(Ok(answer)) => ticket.finish(Found::sender(&answer, &event.user_id)),
             Some(Err(error)) => ticket.finish(Found::from_error(&error)),
             None => false,
@@ -489,6 +510,12 @@ impl SlackChannelManager {
     pub fn cached_user_name(&self, connection_id: &str, user_id: &str) -> Option<String> {
         let key = key(connection_id, user_id);
         self.names().get(NameKind::Sender, key, now_ms())
+    }
+
+    /// Holds the connections' lock, as a slow store write does.
+    #[cfg(test)]
+    pub(crate) fn hold_connections(&self) -> impl Drop + '_ {
+        self.connections.lock().unwrap()
     }
 
     #[cfg(test)]

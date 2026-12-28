@@ -372,3 +372,46 @@ async fn a_removed_connection_forgets_its_rooms_and_shutdown_ends_a_stalled_look
     assert_eq!(again.slack().cached_channel_name(A, ROOM), None);
     assert!(managed_slack::workspace(&again.supervisor().deps, A).is_none());
 }
+
+/// A slow store write holds the connections' lock while a lookup retries. On this one-worker
+/// runtime a lookup that waited for the lock on the worker would stop everything else.
+#[tokio::test]
+async fn a_lookup_that_waits_for_a_store_holds_up_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let slack = Slack::start(|_, _| (429, json!({"ok": false, "error": "ratelimited"}))).await;
+    let mut rig = Rig::new(manager(dir.path()).with_slack_api_base(slack.base.clone()));
+    let stalled = slack.gate.clone().write_owned().await;
+    rig.message().await;
+    eventually(|| slack.asked("conversations.info") == 1).await;
+
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let manager = rig.mgr.slack().clone();
+    let writer = std::thread::spawn(move || {
+        let _lock = manager.hold_connections();
+        held_tx.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(5)).is_ok()
+    });
+    held.await.unwrap();
+    // Slack answers 429, and the retry checks the lease against the held lock.
+    drop(stalled);
+    let mut ticks = tokio::time::interval(Duration::from_millis(10));
+    for _ in 0..50 {
+        ticks.tick().await;
+    }
+    release.send(()).unwrap();
+    assert!(writer.join().unwrap(), "the lookup stopped the worker");
+    rig.lookups_end().await;
+    rig.mgr.shutdown().await;
+}
+
+async fn eventually(mut done: impl FnMut() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("in time");
+}
