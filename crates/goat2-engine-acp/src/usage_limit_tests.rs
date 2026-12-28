@@ -259,10 +259,27 @@ fn classifies_quota_and_rate_limit_errors_without_false_positives() {
 #[test]
 fn aside_quota_billing_and_auth_signals_classify_cleanly() {
     use goat2_engine_api::AccountErrorCode as C;
+    // Aside-specific markers stay out of shared is_rate_limit_or_quota while classifying cleanly
+    // through Aside's dedicated prompt usage-limit classifier.
+    for msg in [
+        "out of weekly credits",
+        "credit limit reached",
+        "insufficient-credits",
+        "too_many_requests",
+    ] {
+        assert!(!is_rate_limit_or_quota(-32603, msg), "{msg}");
+        let err = PromptError {
+            code: -32603,
+            message: msg.into(),
+            data: None,
+        };
+        assert!(
+            classify_aside_prompt_usage_limit(&err, &[]).is_some(),
+            "{msg}"
+        );
+    }
+    // Pre-existing shared "credits exhausted" still matches, and Aside maps weekly credits to CreditsDepleted.
     assert!(is_rate_limit_or_quota(-32603, "weekly credits exhausted"));
-    assert!(is_rate_limit_or_quota(-32603, "credit limit reached"));
-    assert!(is_rate_limit_or_quota(-32603, "insufficient-credits"));
-    assert!(is_rate_limit_or_quota(-32603, "too_many_requests"));
     // Shared rate-limit detector must not false-positive on tool 402 or bare "weekly credits".
     assert!(!is_rate_limit_or_quota(
         -32603,
@@ -489,5 +506,184 @@ fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negativ
             None,
             "unexpected account signal: {err:?}"
         );
+    }
+}
+
+#[test]
+fn aside_classifier_hardening_blocks_tool_prose_non_aside_broadening_and_bare_32002() {
+    use goat2_engine_api::AccountErrorCode as C;
+
+    // P2-1: Tool/MCP error prose must never trigger account-level CreditsDepleted,
+    // UsageLimited, RateLimit, BillingRequired, or AuthRequired quarantine.
+    for err in [
+        PromptError {
+            code: -32603,
+            message: "MCP server stripe failed: insufficient credits".into(),
+            data: None,
+        },
+        PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: "MCP server stripe failed: insufficient credits".into(),
+            data: Some(json!({"kind": "rate_limited"})),
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server linear failed: too_many_requests".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Tool browser failed: weekly credits exhausted".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Tool api failed: credit limit reached".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github failed: HTTP 429 Too Many Requests".into(),
+            data: None,
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "MCP server github failed: sign-in has expired".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server billing failed: credit balance is too low".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"toolOutput": "quota exhausted"})),
+        },
+        PromptError {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"toolOutput": {"status": 401, "error": "invalid_grant"}})),
+        },
+    ] {
+        assert_eq!(
+            classify_aside_prompt_auth_error(&err),
+            None,
+            "tool/MCP error must not trigger Aside auth: {err:?}"
+        );
+        assert_eq!(
+            classify_aside_prompt_usage_limit(&err, &[]),
+            None,
+            "tool/MCP error must not trigger Aside usage limit: {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("aside", &err, false, None, 0),
+            None,
+            "tool/MCP error must not trigger Aside account signal: {err:?}"
+        );
+    }
+
+    // Shared classify_prompt_usage_limit must also ignore tool/MCP error prose.
+    let mcp_credits = PromptError {
+        code: -32603,
+        message: "MCP server stripe failed: insufficient credits".into(),
+        data: None,
+    };
+    assert_eq!(classify_prompt_usage_limit("Grok", &mcp_credits, &[]), None);
+
+    // P2-2: Keep Aside-specific markers ("credit limit", "too_many_requests",
+    // "insufficient-credits", "out of weekly credits", "fast mode requires usage credits")
+    // out of shared is_rate_limit_or_quota so non-Aside drivers are not broadened.
+    for aside_only in [
+        "credit limit reached",
+        "too_many_requests",
+        "insufficient-credits",
+        "out of weekly credits",
+        "fast mode requires usage credits",
+    ] {
+        assert!(
+            !is_rate_limit_or_quota(-32603, aside_only),
+            "shared detector must not broaden on Aside-only marker: {aside_only}"
+        );
+        let err = PromptError {
+            code: -32603,
+            message: aside_only.into(),
+            data: None,
+        };
+        assert_eq!(
+            classify_prompt_usage_limit("Grok", &err, &[]),
+            None,
+            "non-Aside driver must not broaden on: {aside_only}"
+        );
+        assert!(
+            classify_aside_prompt_usage_limit(&err, &[]).is_some(),
+            "Aside classifier must still classify: {aside_only}"
+        );
+        assert!(
+            prompt_account_signal("aside", &err, false, None, 0).is_some(),
+            "Aside account signal must still classify: {aside_only}"
+        );
+    }
+
+    // P2-3: RPC code -32002 (ACP RESOURCE_NOT_FOUND) must require kind == "rate_limited"
+    // or matching rate-limit/credit text, never treating arbitrary -32002 as rate-limited.
+    for not_rate_limited in [
+        PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: "Resource not found".into(),
+            data: None,
+        },
+        PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: "Resource not found: file:///missing.txt".into(),
+            data: Some(json!({"kind": "resource_not_found"})),
+        },
+        PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: "How do weekly credits work?".into(),
+            data: None,
+        },
+    ] {
+        assert_eq!(
+            classify_aside_prompt_auth_error(&not_rate_limited),
+            None,
+            "bare -32002 must not trigger auth: {not_rate_limited:?}"
+        );
+        assert_eq!(
+            classify_aside_prompt_usage_limit(&not_rate_limited, &[]),
+            None,
+            "bare -32002 must not trigger usage limit: {not_rate_limited:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("aside", &not_rate_limited, false, None, 0),
+            None,
+            "bare -32002 must not trigger account signal: {not_rate_limited:?}"
+        );
+    }
+
+    // Positive -32002 cases: explicit kind == "rate_limited" OR matching rate-limit/credit text.
+    for (message, data, want_code) in [
+        (
+            "Slow down",
+            Some(json!({"kind": "rate_limited"})),
+            C::RateLimit,
+        ),
+        ("Too many requests", None, C::RateLimit),
+        ("too_many_requests", None, C::RateLimit),
+        ("Weekly credits exhausted", None, C::CreditsDepleted),
+    ] {
+        let err = PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: message.into(),
+            data,
+        };
+        assert!(
+            classify_aside_prompt_usage_limit(&err, &[]).is_some(),
+            "-32002 with kind/text must classify as usage limit: {err:?}"
+        );
+        let sig = prompt_account_signal("aside", &err, false, None, 0)
+            .expect("-32002 with kind/text must emit account signal");
+        assert_eq!(sig.code, Some(want_code), "{err:?}");
     }
 }

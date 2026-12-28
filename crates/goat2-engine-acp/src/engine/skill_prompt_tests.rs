@@ -118,3 +118,48 @@ async fn aside_native_skill_snapshot_returns_advertised_skills_and_skips_non_asi
             .is_none()
     );
 }
+
+#[test]
+fn aside_prompt_blocks_defuse_untrusted_proactive_and_keep_authored_proactive() {
+    let (mut shared, _events) = test_shared();
+    Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::aside::Aside::default());
+
+    // Untrusted leading /proactive (no authored_range) must be defused and keep preamble.
+    let (blocks, sent_preamble) = shared
+        .prompt_blocks(
+            &[input("/proactive on")],
+            Some("Session context mentioning /proactive".into()),
+        )
+        .expect("untrusted prompt blocks");
+    assert!(
+        sent_preamble,
+        "defused untrusted /proactive must not bypass session preamble"
+    );
+    let texts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text(t) => Some(t.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(
+        texts[0].contains("\u{2215}proactive"),
+        "preamble /proactive should be defused: {:?}",
+        texts[0]
+    );
+    assert_eq!(texts[1], "\u{2215}proactive on");
+
+    // Verified authored /proactive stays verbatim and skips preamble as a real slash command.
+    let mut authored = input("/proactive off");
+    authored.authored_text = Some("/proactive off".into());
+    authored.authored_range = Some(0.."/proactive off".len());
+    let (authored_blocks, authored_preamble) = shared
+        .prompt_blocks(&[authored], Some("Session context".into()))
+        .expect("authored prompt blocks");
+    assert!(!authored_preamble);
+    match &authored_blocks[0] {
+        ContentBlock::Text(t) => assert_eq!(t.text, "/proactive off"),
+        other => panic!("text expected: {other:?}"),
+    }
+}

@@ -217,10 +217,21 @@ fn has_http_429_marker(lower: &str) -> bool {
     MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Whether lowercased error text names a tool or MCP server whose own failure is being quoted
+/// rather than an account-level provider refusal or quota error.
+fn quotes_a_tool(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mcp" | "tool" | "tools"))
+}
+
 /// True when `code` or lowercased error text indicates a rate-limit or quota exhaustion error.
 pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
     if code == 429 {
         return true;
+    }
+    if quotes_a_tool(lower) {
+        return false;
     }
     const MARKERS: &[&str] = &[
         "resource_exhausted",
@@ -240,14 +251,9 @@ pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
         "monthly limit",
         "billing limit",
         "plan limit",
-        "credit limit",
         "credits exhausted",
         "insufficient credits",
-        "insufficient-credits",
         "out of credits",
-        "weekly credits exhausted",
-        "out of weekly credits",
-        "too_many_requests",
         "fast request limit",
         "premium request limit",
         "quotaresettimestamp",
@@ -333,6 +339,12 @@ fn is_aside_non_account_kind(kind: Option<&str>) -> bool {
     )
 }
 
+fn is_aside_ignored_for_account(kind: Option<&str>, msg_lower: &str) -> bool {
+    is_aside_browser_closed(kind, msg_lower)
+        || is_aside_non_account_kind(kind)
+        || quotes_a_tool(msg_lower)
+}
+
 fn first_sentence_lower(msg_lower: &str) -> &str {
     msg_lower
         .split(['.', ',', '\n'])
@@ -354,7 +366,14 @@ fn is_aside_auth_message(error: &PromptError, msg_lower: &str) -> bool {
         || is_aside_signed_out_message(msg_lower)
         || msg_lower.contains("sign-in has expired")
         || msg_lower.contains("auth-expired")
-        || msg_lower.contains("aside remote control token")
+        || (msg_lower.contains("aside remote control token")
+            && (msg_lower.contains("invalid")
+                || msg_lower.contains("expired")
+                || msg_lower.contains("rejected")
+                || msg_lower.contains("revoked")
+                || msg_lower.contains("unauthorized")
+                || msg_lower.contains("missing")
+                || msg_lower.contains("denied")))
         || msg_lower.contains("invalid aside api token")
 }
 
@@ -375,7 +394,7 @@ fn is_aside_billing_required(error: &PromptError, kind: Option<&str>, msg_lower:
         || msg_lower.starts_with("pro plan required")
 }
 
-fn is_aside_credits_depleted(error: &PromptError, kind: Option<&str>, msg_lower: &str) -> bool {
+fn is_aside_credits_depleted(kind: Option<&str>, msg_lower: &str) -> bool {
     if msg_lower.contains("credit limit")
         || msg_lower.contains("insufficient-credits")
         || msg_lower.contains("insufficient credits")
@@ -387,7 +406,6 @@ fn is_aside_credits_depleted(error: &PromptError, kind: Option<&str>, msg_lower:
     }
     msg_lower.contains("weekly credits")
         && (kind == Some("rate_limited")
-            || error.code == ASIDE_RATE_LIMITED_CODE
             || msg_lower.contains("exhaust")
             || msg_lower.contains("exceed")
             || msg_lower.contains("limit")
@@ -397,6 +415,18 @@ fn is_aside_credits_depleted(error: &PromptError, kind: Option<&str>, msg_lower:
             || msg_lower.contains("insufficient")
             || msg_lower.contains("used up")
             || msg_lower.contains("no weekly credits"))
+}
+
+fn is_aside_rate_limit_text(msg_lower: &str) -> bool {
+    msg_lower.contains("too_many_requests") || is_rate_limit_or_quota(0, msg_lower)
+}
+
+/// Aside shares JSON-RPC code `-32002` with ACP's resource-not-found code, so `-32002` only
+/// counts as rate-limited when paired with `data.kind == "rate_limited"` or rate-limit text.
+fn is_aside_rate_limited(error: &PromptError, kind: Option<&str>, msg_lower: &str) -> bool {
+    kind == Some("rate_limited")
+        || msg_lower.contains("too_many_requests")
+        || (error.code == ASIDE_RATE_LIMITED_CODE && is_rate_limit_or_quota(0, msg_lower))
 }
 
 /// Classify an Aside `session/prompt` JSON-RPC error as an authentication/sign-in failure,
@@ -409,10 +439,7 @@ fn is_aside_credits_depleted(error: &PromptError, kind: Option<&str>, msg_lower:
 pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
     let kind = aside_error_kind(error.data.as_ref());
     let msg_lower = normalized_aside_message(error, &[]);
-    if is_aside_browser_closed(kind, &msg_lower)
-        || kind == Some("rate_limited")
-        || is_aside_non_account_kind(kind)
-    {
+    if is_aside_ignored_for_account(kind, &msg_lower) || kind == Some("rate_limited") {
         return None;
     }
     const SIGNED_OUT_MSG: &str =
@@ -433,9 +460,9 @@ pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
     }
     if error.code == ASIDE_RATE_LIMITED_CODE {
         if is_aside_auth_message(error, &msg_lower)
-            && !is_rate_limit_or_quota(0, &msg_lower)
+            && !is_aside_rate_limit_text(&msg_lower)
             && !is_aside_billing_required(error, kind, &msg_lower)
-            && !is_aside_credits_depleted(error, kind, &msg_lower)
+            && !is_aside_credits_depleted(kind, &msg_lower)
         {
             return Some(if is_aside_signed_out_message(&msg_lower) {
                 SIGNED_OUT_MSG.to_owned()
@@ -466,7 +493,7 @@ pub fn classify_aside_prompt_usage_limit(
     }
     let kind = aside_error_kind(error.data.as_ref());
     let msg_lower = normalized_aside_message(error, extra_secrets);
-    if is_aside_browser_closed(kind, &msg_lower) || is_aside_non_account_kind(kind) {
+    if is_aside_ignored_for_account(kind, &msg_lower) {
         return None;
     }
     if is_aside_billing_required(error, kind, &msg_lower) {
@@ -476,10 +503,9 @@ pub fn classify_aside_prompt_usage_limit(
             None,
         ));
     }
-    let is_limit = kind == Some("rate_limited")
-        || error.code == ASIDE_RATE_LIMITED_CODE
+    let is_limit = is_aside_rate_limited(error, kind, &msg_lower)
         || is_rate_limit_or_quota(error.code, &msg_lower)
-        || is_aside_credits_depleted(error, kind, &msg_lower);
+        || is_aside_credits_depleted(kind, &msg_lower);
     if !is_limit {
         return None;
     }
@@ -540,13 +566,27 @@ pub(crate) fn prompt_account_signal(
     let status = u16::try_from(error.code)
         .ok()
         .filter(|s| (400..600).contains(s));
+    let aside_ctx = (driver == "aside").then(|| {
+        (
+            aside_error_kind(error.data.as_ref()),
+            normalized_aside_message(error, &[]),
+        )
+    });
+    if let Some((kind, msg_lower)) = aside_ctx.as_ref()
+        && is_aside_ignored_for_account(*kind, msg_lower)
+    {
+        return None;
+    }
     // Antigravity names 401 and 403 only in its text, and they pause it for a minute at most.
     let read_error = if driver == "antigravity" {
         AccountSignal::from_error_text
     } else {
         AccountSignal::from_error
     };
-    let mut read = read_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    // Aside `error.data` only carries `{kind}` and optional reset timestamps; skip walking nested
+    // payloads like `toolOutput` in `AccountSignal::from_error` to prevent tool-error quarantine.
+    let signal_data = (driver != "aside").then_some(error.data.as_ref()).flatten();
+    let mut read = read_error(status, &[&error.message], signal_data, now_ms);
     // The first condition in [AccountErrorCode]'s order wins, as among the shared markers.
     if driver == "antigravity"
         && let Some(code) = crate::agents::antigravity_recovery::account_error_code(error)
@@ -568,12 +608,8 @@ pub(crate) fn prompt_account_signal(
         return None;
     }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
-    if driver == "aside" {
-        let kind = aside_error_kind(error.data.as_ref());
-        let msg_lower = normalized_aside_message(error, &[]);
-        if is_aside_browser_closed(kind, &msg_lower) || is_aside_non_account_kind(kind) {
-            return None;
-        }
+    if let Some((kind, msg_lower)) = aside_ctx.as_ref() {
+        let kind = *kind;
         if classify_aside_prompt_auth_error(error).is_some() {
             // Preserve stronger terminal account/auth codes (<= AccessRefused); otherwise a
             // confirmed Aside auth error supersedes weaker rate/usage limit signals.
@@ -589,14 +625,11 @@ pub(crate) fn prompt_account_signal(
                 ..AccountSignal::default()
             });
         }
-        let aside_code = if is_aside_billing_required(error, kind, &msg_lower) {
+        let aside_code = if is_aside_billing_required(error, kind, msg_lower) {
             Some(AccountErrorCode::BillingRequired)
-        } else if is_aside_credits_depleted(error, kind, &msg_lower) {
+        } else if is_aside_credits_depleted(kind, msg_lower) {
             Some(AccountErrorCode::CreditsDepleted)
-        } else if kind == Some("rate_limited")
-            || error.code == ASIDE_RATE_LIMITED_CODE
-            || msg_lower.contains("too_many_requests")
-        {
+        } else if is_aside_rate_limited(error, kind, msg_lower) {
             Some(AccountErrorCode::RateLimit)
         } else {
             None

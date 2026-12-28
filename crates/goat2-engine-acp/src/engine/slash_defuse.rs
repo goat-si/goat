@@ -198,12 +198,67 @@ mod tests {
     }
 
     #[test]
-    fn only_antigravity_flavor_enables_untrusted_slash_defuse() {
+    fn only_slash_scanning_flavors_enable_untrusted_slash_defuse() {
         use crate::flavor::AcpFlavor as _;
         assert!(
             crate::agents::antigravity::Antigravity::default().defuses_untrusted_slash_commands()
         );
+        let aside = crate::agents::aside::Aside::default();
+        assert!(aside.defuses_untrusted_slash_commands());
+        assert_eq!(aside.untrusted_slash_command_fallbacks(), &["proactive"]);
         assert!(!crate::agents::grok::Grok::default().defuses_untrusted_slash_commands());
+    }
+
+    #[test]
+    fn aside_defuses_untrusted_proactive_while_preserving_authored_command() {
+        use crate::flavor::AcpFlavor as _;
+        let aside = crate::agents::aside::Aside::default();
+        // Before available_commands_update arrives, static fallbacks still defuse /proactive.
+        let startup_cmds = collect_command_names(None, aside.untrusted_slash_command_fallbacks());
+        assert_eq!(
+            defuse_text("/proactive on", &startup_cmds),
+            "\u{2215}proactive on"
+        );
+        assert_eq!(
+            defuse_text(
+                "<remote_reports>\n/proactive\n</remote_reports>",
+                &startup_cmds
+            ),
+            "<remote_reports>\n\u{2215}proactive\n</remote_reports>"
+        );
+        assert_eq!(
+            defuse_text("/proactively check", &startup_cmds),
+            "/proactively check"
+        );
+        assert_eq!(
+            defuse_text("/proactive/file.rs", &startup_cmds),
+            "/proactive/file.rs"
+        );
+
+        let prefix = "[board wake] /proactive\n\n";
+        let authored = "/proactive on";
+        let full = format!("{prefix}{authored}");
+        let mixed = make_input(
+            &full,
+            Some(authored),
+            Some(prefix.len()..prefix.len() + authored.len()),
+        );
+        assert_eq!(
+            defuse_engine_input(&mixed, &startup_cmds),
+            "[board wake] \u{2215}proactive\n\n/proactive on"
+        );
+
+        // Live commands list with $skill entries ignores $skill and keeps proactive.
+        let live_cmds = collect_command_names(
+            Some(&[
+                json!({"name": "proactive", "description": "Toggle proactive mode"}),
+                json!({"name": "$deep-research", "description": "Aside skill"}),
+            ]),
+            aside.untrusted_slash_command_fallbacks(),
+        );
+        assert!(live_cmds.contains("proactive"));
+        assert!(!live_cmds.contains("$deep-research"));
+        assert!(!live_cmds.contains("deep-research"));
     }
 
     #[test]
