@@ -278,6 +278,12 @@ impl Worker {
         if !self.claim(id)? {
             return Ok(());
         }
+        // A transfer that came after an earlier attempt claimed the holder keeps the newest event: it
+        // runs on the other Hub, and this run uses the holder's own request.
+        let latest = match latest {
+            Some(row) if self.claim(&row.delivery_id)? => Some(row),
+            _ => None,
+        };
         let verified = self.verified(id)?;
         let latest_id = latest.map(|row| row.delivery_id.as_str());
         let limit = self.runner.max_delivery_age(&holder.webhook_id)?;
@@ -300,6 +306,13 @@ impl Worker {
         self.runner
             .admit_webhook(&self.host, &combined, &intake)
             .await?;
+        // The run's log row carries the holder's own signature flag.
+        if verified
+            && let Some(latest) = latest_id
+            && !self.verified(latest)?
+        {
+            self.runner.note_unsigned_request(holder, latest)?;
+        }
         self.settle(ledger, Some(key), holder, latest_id)
     }
 
@@ -703,6 +716,61 @@ mod tests {
             .unwrap();
         assert_eq!(left, 2, "the transfer still finds both rows");
         assert!(rig.rows(&task).is_empty());
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_retried_burst_leaves_a_newest_event_the_transfer_took() {
+        use crate::webhook_durability_tests::{Rig, coalesce, delivery, now_ms, schedule};
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::open(dir.path()).await;
+        let task = rig.task(
+            "Build {{body.sha}}",
+            schedule(None, coalesce("{{body.pr}}"), None),
+            false,
+        );
+        let worker = Worker {
+            runner: Runner(Arc::clone(rig.host.scheduled_tasks())),
+            host: rig.host.clone(),
+            gateway: Arc::clone(&rig.gateway),
+        };
+        let holder = delivery(&task, "holder", r#"{"pr":1,"sha":"aaa"}"#, now_ms());
+        let latest = delivery(&task, "latest", r#"{"pr":1,"sha":"bbb"}"#, now_ms() + 1);
+        let mut ledger = Ledger::load(dir.path(), &task);
+        for row in [&holder, &latest] {
+            rig.enqueue(row);
+            worker.deliver(&mut ledger, row).await.unwrap();
+        }
+        // An earlier attempt claimed the holder and failed; then the fence came.
+        assert!(worker.claim("holder").unwrap());
+        let db = rusqlite::Connection::open(dir.path().join("gateway.sqlite")).unwrap();
+        db.execute(
+            "INSERT INTO webhook_transfer_fences (webhook_id, transfer_id, role, created_at_ms) VALUES (?1, 't', 'source', 0)",
+            [&task],
+        )
+        .unwrap();
+        let key = ledger.windows().keys().next().unwrap().clone();
+        worker
+            .fire(&mut ledger, &key, &holder, Some(&latest))
+            .await
+            .unwrap();
+        let left: String = db
+            .query_row(
+                "SELECT group_concat(delivery_id) FROM webhook_outbox",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, "latest");
+        assert!(rig.prompt("holder").unwrap().starts_with("Build <"));
+        assert!(
+            !rig.prompt("holder")
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .contains("bbb")
+        );
         rig.close().await;
     }
 }

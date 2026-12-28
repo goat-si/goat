@@ -20,8 +20,8 @@ const PRIVATE_FILE: u32 = 0o600;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long a replay key is remembered (GOAT 1 parity).
 pub(super) const REPLAY_RETENTION_MS: i64 = 7 * DAY_MS;
-/// Replay keys remembered per task: seven days at an endpoint's default limit of 60 requests a
-/// minute, so only an endpoint with a raised limit can lose its oldest keys early.
+/// Replay keys remembered per task: seven days at the 60 requests a minute every routine's endpoint
+/// is registered with. Past it the oldest go early, which beats refusing new events.
 const MAX_REPLAY_KEYS: usize = 7 * 24 * 60 * 60;
 /// Expired keys are dropped each time a task's key count reaches a multiple of this.
 const PRUNE_EVERY: usize = 1_000;

@@ -131,7 +131,7 @@ impl Rig {
     }
 
     /// The prompt delivery id started its fresh thread with, if it ran.
-    fn prompt(&self, id: &str) -> Option<String> {
+    pub(crate) fn prompt(&self, id: &str) -> Option<String> {
         self.host
             .store()
             .read_after(&ThreadId::new(format!("thr-{id}")), 0)
@@ -191,7 +191,7 @@ fn replay(key: &str) -> Option<StoredWebhookDedupe> {
     })
 }
 
-fn coalesce(key: &str) -> Option<StoredWebhookDedupe> {
+pub(crate) fn coalesce(key: &str) -> Option<StoredWebhookDedupe> {
     Some(StoredWebhookDedupe {
         replay_key: None,
         coalesce_key: Some(key.into()),
@@ -918,7 +918,7 @@ async fn a_run_that_already_started_is_not_recorded_as_failed_after_the_task_is_
 }
 
 #[tokio::test]
-async fn signed_and_unsigned_events_never_share_a_run() {
+async fn a_burst_of_signed_and_unsigned_events_is_one_run_and_the_log_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::open(dir.path()).await;
     let task = rig.task(
@@ -944,10 +944,15 @@ async fn signed_and_unsigned_events_never_share_a_run() {
     rig.consume();
     eventually("both events to be held", || rig.rows(&task).len() == 2).await;
     rig.close_windows();
-    eventually("both windows", || rig.outbox().is_empty()).await;
-    assert!(rig.prompt("signed").unwrap().contains("aaa"));
-    assert!(rig.prompt("unsigned").unwrap().contains("bbb"));
-    assert!(rig.row(&task, "signed").signature_verified);
+    eventually("the window", || rig.outbox().is_empty()).await;
+    assert!(rig.prompt("signed").unwrap().contains("bbb"));
+    assert_eq!(rig.prompt("unsigned"), None);
+    let run = rig.row(&task, "signed");
+    assert_eq!(run.outcome, "accepted");
+    assert_eq!(
+        run.error.as_deref(),
+        Some("ran with the request of delivery unsigned, which had no verified signature")
+    );
     assert!(!rig.row(&task, "unsigned").signature_verified);
     rig.close().await;
 }

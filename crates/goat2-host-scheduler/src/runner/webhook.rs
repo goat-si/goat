@@ -339,6 +339,27 @@ impl Runner {
             .is_some_and(|record| record.outcome == "dispatch_failed"))
     }
 
+    /// Says on a verified delivery's log row that it ran with the unsigned request of latest, which
+    /// joined its burst.
+    pub(super) fn note_unsigned_request(
+        &self,
+        holder: &crate::gateway::store::PendingWebhook,
+        latest: &str,
+    ) -> Result<(), ScheduleError> {
+        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+        let id = &holder.delivery_id;
+        if store
+            .get_delivery(&holder.webhook_id, id)?
+            .is_some_and(|record| record.outcome == "accepted" && record.error.is_none())
+        {
+            let note = format!(
+                "ran with the request of delivery {latest}, which had no verified signature"
+            );
+            store.record_webhook_filter_reason(id, &note)?;
+        }
+        Ok(())
+    }
+
     /// Ends a delivery that will not be tried again and records why. One whose input already reached
     /// its thread is recorded as accepted instead, and a recorded outcome is never replaced.
     pub(super) fn refuse_webhook(

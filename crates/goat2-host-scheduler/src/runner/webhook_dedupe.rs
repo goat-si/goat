@@ -248,17 +248,9 @@ impl Runner {
         let coalesce = dedupe
             .coalesce_key
             .as_deref()
-            .and_then(|template| resolve_key(template, delivery))
-            // A run is logged as signed or not, so events that differ in it never share one.
-            .map(|key| {
-                format!(
-                    "{}-{}",
-                    key.hash,
-                    if signature_verified { "s" } else { "u" }
-                )
-            });
+            .and_then(|template| resolve_key(template, delivery));
         let joins = coalesce.as_ref().and_then(|key| {
-            let window = ledger.windows().get(key)?;
+            let window = ledger.windows().get(&key.hash)?;
             (received < window.due_at_ms && !ledger.holds(id)).then(|| window.clone())
         });
         if let Some(error) = self.replayed(ledger, dedupe, delivery, joins.as_ref(), now)? {
@@ -278,12 +270,12 @@ impl Runner {
                 let into = format!("combined into the run of delivery {}", window.holder);
                 log("coalesced", Some(into))?;
             }
-            ledger.join_window(&key, burst_event(delivery))?;
+            ledger.join_window(&key.hash, burst_event(delivery))?;
             return Ok(Gate::Joined {
                 replaced: (window.latest != window.holder).then_some(window.latest),
             });
         }
-        if ledger.windows().len() >= MAX_OPEN_WINDOWS && !ledger.windows().contains_key(&key) {
+        if ledger.windows().len() >= MAX_OPEN_WINDOWS && !ledger.windows().contains_key(&key.hash) {
             tracing::warn!(task_id = %task.id, "too many open webhook windows; the event runs alone");
             return Ok(Gate::Run);
         }
@@ -295,7 +287,7 @@ impl Runner {
             log("pending", None)?;
         }
         let window = Window::open(burst_event(delivery), i64::from(seconds) * 1000);
-        ledger.open_window(&key, window)?;
+        ledger.open_window(&key.hash, window)?;
         Ok(Gate::Held)
     }
 
