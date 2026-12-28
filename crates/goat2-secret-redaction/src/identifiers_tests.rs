@@ -1021,3 +1021,133 @@ fn an_id_with_a_line_in_it_stays_whole() {
         assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
     }
 }
+
+#[test]
+fn ids_behind_numbers_as_keys_are_replaced() {
+    for (text, want) in [
+        (
+            r#"userIds={0: "alice", 1: "bob"}"#,
+            r#"userIds={0: "[PERSON_1]", 1: "[PERSON_2]"}"#,
+        ),
+        (
+            r#"channelIds={0: "ops-hidden", 1: "eng-private"}"#,
+            r#"channelIds={0: "[CHAT_1]", 1: "[CHAT_2]"}"#,
+        ),
+        (
+            r#"deviceIds=[0: "qzed", 1: "abcd"]"#,
+            r#"deviceIds=[0: "[DEVICE_1]", 1: "[DEVICE_2]"]"#,
+        ),
+        (
+            "userIds={123456789: 'alice'}",
+            "userIds={[PERSON_1]: '[PERSON_2]'}",
+        ),
+        (
+            r#"userIds=[1001 = "alice"]"#,
+            r#"userIds=[[PERSON_1] = "[PERSON_2]"]"#,
+        ),
+        (
+            r#"userIds={"0": "alice", "1": "bob"}"#,
+            r#"userIds={"0": "[PERSON_1]", "1": "[PERSON_2]"}"#,
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn an_ordinary_field_beside_ids_stays_and_does_not_spread() {
+    let prose = "the type, name, version, status, retry and reason of alice";
+    for (text, want) in [
+        (
+            r#"{"channelId":{"type":"slack","name":"x"}}"#,
+            r#"{"channelId":{"type":"slack","name":"x"}}"#,
+        ),
+        (
+            "userIds=alice [away], version: 1.2.3",
+            "userIds=[PERSON_1] [away], version: 1.2.3",
+        ),
+        (
+            "userIds: alice: timed out, retry: 3",
+            "userIds: [PERSON_1]: timed out, retry: 3",
+        ),
+        (
+            "userIds=alice,status -> ok",
+            "userIds=[PERSON_1],status -> ok",
+        ),
+        (
+            "userIds: alice: timed out, reason: network",
+            "userIds: [PERSON_1]: timed out, reason: network",
+        ),
+        (
+            "userIds: alice: timed out, attempts: 3",
+            "userIds: [PERSON_1]: timed out, attempts: 3",
+        ),
+        (
+            "userIds=alice => failed,sizes => 2",
+            "userIds=[PERSON_1] => failed,sizes => 2",
+        ),
+        (
+            "deviceIds => Q01E,sizes => 2",
+            "deviceIds => [DEVICE_1],sizes => 2",
+        ),
+        (
+            "deviceIds=Q01E, sha256: a, retry_count: 4",
+            "deviceIds=[DEVICE_1], sha256: a, retry_count: 4",
+        ),
+        (
+            r#"userIds={"type":"slack","name":"x"}"#,
+            r#"userIds={"type":"slack","name":"x"}"#,
+        ),
+        (
+            r#"{"userId":{"kind":"bot","label":"y"}}"#,
+            r#"{"userId":{"kind":"bot","label":"y"}}"#,
+        ),
+    ] {
+        let text = format!("{text}\n{prose}");
+        let mut names = Pseudonyms::new();
+        names.learn(&text);
+        let once = names.scrub(&text);
+        let (line, rest) = once.split_once('\n').unwrap();
+        assert_eq!(line, want);
+        let rest = rest.replace("[PERSON_1]", "alice");
+        assert_eq!(rest, prose, "{text}");
+        assert_eq!(names.scrub(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn a_guess_is_hidden_where_it_stands_only() {
+    for (text, want) in [
+        (
+            "userIds: alice: away, bob: here\nbob and alice",
+            "userIds: [PERSON_1]: away, [PERSON_2]: here\nbob and [PERSON_1]",
+        ),
+        (
+            "userIds=alice=2,bob=3\nbob",
+            "userIds=[PERSON_1],[PERSON_2]\nbob",
+        ),
+        (
+            "userIds=alice,bob => failed\nbob",
+            "userIds=[PERSON_1],[PERSON_2] => failed\nbob",
+        ),
+        (
+            "userIds={\"alice\": 3}\nalice",
+            "userIds={\"[PERSON_1]\": 3}\nalice",
+        ),
+        // Nothing makes these a guess.
+        (
+            "userIds=alice,bob\nbob",
+            "userIds=[PERSON_1],[PERSON_2]\n[PERSON_2]",
+        ),
+        (
+            "deviceIds: Q01E7: away, Q0AF7: here\nQ0AF7",
+            "deviceIds: [DEVICE_1]: away, [DEVICE_2]: here\n[DEVICE_2]",
+        ),
+    ] {
+        let mut names = Pseudonyms::new();
+        names.learn(text);
+        assert_eq!(names.scrub(text), want);
+    }
+}

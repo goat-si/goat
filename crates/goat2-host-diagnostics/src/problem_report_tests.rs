@@ -589,6 +589,7 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
         "userIds=eng-private => failed",
         "userId=auth0|ops-hidden: timed out",
         "userIds=auth0|QX98: not found",
+        r#"channelIds={0: "ops-hidden", 1: "eng-private"}"#,
     ];
     for list in lists {
         // The check of a share finds each of them by itself.
@@ -646,6 +647,32 @@ fn a_report_scrubbed_twice_keeps_the_fields_beside_an_id() {
                 text.contains(&format!("devices=2, deviceId=[DEVICE_1], {kept}")),
                 "{name}: {text}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_field_beside_ids_changes_nothing_else_in_a_report() {
+    let bundle = report_of(
+        "userIds=alice,status -> ok".into(),
+        json!({
+            "note": r#"{"channelId":{"type":"slack","name":"x"}}"#,
+            "recentLogs": [
+                { "level": "warn", "message": "userIds=alice [away], version: 1.2.3" },
+                { "level": "warn", "message": "userIds: alice: timed out, retry: 3" },
+                { "level": "warn", "message": "the type, name, version, status and retry of alice" },
+            ],
+        }),
+    );
+    let kept = "the type, name, version, status and retry of [PERSON_1]";
+    assert_eq!(bundle.summary, "userIds=[PERSON_1],status -> ok");
+    for (name, text) in every_text(&bundle) {
+        assert!(!text.contains("alice"), "{name}: {text}");
+        if matches!(
+            name.as_str(),
+            "README.md" | "diagnostics.json" | "report" | "preview"
+        ) {
+            assert!(text.contains(kept), "{name}: {text}");
         }
     }
 }

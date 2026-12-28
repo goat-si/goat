@@ -463,6 +463,12 @@ impl Pseudonyms {
                 self.devices.push(bare);
             }
         }
+        self.unlearned_marker(kind, value)
+    }
+
+    /// The marker for a value in this one place. The rest of the export does not go by it.
+    fn unlearned_marker(&mut self, kind: IdentifierKind, value: &str) -> String {
+        let plain = value.to_ascii_lowercase();
         // One device written with and without dashes, or one MAC address in three styles, is one thing.
         let key = match kind {
             IdentifierKind::Device => plain.replace('-', ""),
@@ -513,14 +519,18 @@ impl Pseudonyms {
         let is_id = |value: &str| judged(one, value).is_some();
         let (items, end) = lists::items(text, start, many, &is_id);
         let mut copied = start;
-        for item in items {
+        for lists::Item { range: item, guess } in items {
             let value = &text[item.clone()];
             if self.keeps(one, value) {
                 continue;
             }
             if let Some(kind) = judged(one, value) {
                 out.push_str(&text[copied..item.start]);
-                out.push_str(&self.labelled_marker(kind, value));
+                out.push_str(&if guess {
+                    self.unlearned_marker(kind, value)
+                } else {
+                    self.labelled_marker(kind, value)
+                });
                 copied = item.end;
             }
         }

@@ -108,6 +108,58 @@ fn note_len(after: &str, colon: bool) -> Option<usize> {
     ends.then(|| after.len() - rest.len() + usize::from(close.is_some()))
 }
 
+/// Last words of names that fields have and ids do not.
+const FIELD_WORDS: &[&str] = &[
+    "at", "attempt", "attempts", "base64", "bytes", "code", "commit", "count", "duration",
+    "elapsed", "error", "event", "host", "http2", "index", "ipv4", "ipv6", "kind", "label",
+    "level", "limit", "md5", "message", "mode", "model", "ms", "name", "path", "platform", "port",
+    "reason", "result", "retries", "retry", "role", "sha1", "sha256", "size", "sizes", "source",
+    "state", "status", "time", "title", "total", "type", "url", "value", "version",
+];
+
+fn is_field_word(name: &str) -> bool {
+    let last = name.rsplit(['_', '-', '.']).next().unwrap_or(name);
+    FIELD_WORDS.contains(&last.to_ascii_lowercase().as_str())
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// How a state or note is written behind an item: its sign, and whether it has a digit in it.
+type Style = (char, bool);
+
+/// The style of what stands behind an item or a name.
+fn style_of(after: &str) -> Option<Style> {
+    let text = after_blanks(after);
+    let (sign, value) =
+        if let Some(value) = text.strip_prefix("->").or_else(|| text.strip_prefix("=>")) {
+            ('>', value)
+        } else if let Some(value) = text.strip_prefix(['=', ':']) {
+            (if text.starts_with('=') { '=' } else { ':' }, value)
+        } else if text.len() < after.len() && text.starts_with(['[', '(']) {
+            ('[', &text[1..])
+        } else {
+            return None;
+        };
+    let value = after_blanks(value);
+    let mut read = value.chars().take(MAX_NOTE);
+    let mut read = read
+        .by_ref()
+        .take_while(|c| !matches!(c, ',' | ';' | '\n' | ']' | ')' | '}'))
+        .peekable();
+    // The end of a base64 text has a sign, but no value behind it.
+    read.peek()?;
+    Some((sign, read.any(|c| c.is_ascii_digit())))
+}
+
+/// One item of a list.
+pub(crate) struct Item {
+    pub(crate) range: Range<usize>,
+    /// Whether only the place says that it is an id. It could be the name of a field, so nothing else in an export goes by it.
+    pub(crate) guess: bool,
+}
+
 struct Walk<'a> {
     text: &'a str,
     start: usize,
@@ -128,15 +180,15 @@ struct Walk<'a> {
     /// Whether a field without a blank ("model:x") can follow. Only where the list has this form too, and no item begins like
     /// that: "a4:83" and "slack:general" can be ids.
     colons: bool,
-    /// Whether each item comes with a state or note ("Q01E=online, Q0AF=offline"). Then a name and a sign are an item.
-    pairs: bool,
+    /// How the state behind the first item is written ("Q01E=online"). Only a word with the same behind it is an item as well.
+    style: Option<Style>,
     /// Whether a sign stands before the next item, so that it says something about the one before.
     value: bool,
     /// Whether the last item can be the index of one in a list ("0 => \"a\"").
     index: bool,
     /// Whether the name of the list makes an id of this text.
     is_id: &'a dyn Fn(&str) -> bool,
-    items: Vec<Range<usize>>,
+    items: Vec<Item>,
 }
 
 /// The items of the list at "start", and where it ends. For "many" see [Walk::many].
@@ -145,7 +197,7 @@ pub(crate) fn items(
     start: usize,
     many: bool,
     is_id: &dyn Fn(&str) -> bool,
-) -> (Vec<Range<usize>>, usize) {
+) -> (Vec<Item>, usize) {
     let mut walk = Walk {
         text,
         start,
@@ -159,7 +211,7 @@ pub(crate) fn items(
         colons: text[..start]
             .trim_end_matches(['"', '\'', '\\'])
             .ends_with(':'),
-        pairs: false,
+        style: None,
         value: false,
         index: false,
         is_id,
@@ -179,12 +231,24 @@ impl<'a> Walk<'a> {
         self.text[at..].trim_start().chars().next()
     }
 
-    /// Whether this text in front of a sign is an item and no name of a field. Under the name of ids that is the case for all that
-    /// can be an id and has no name of ids itself. Only further on in a list without brackets it has to look like one, because
-    /// "version=1.2.3" can stand there too.
-    fn is_item(&self, name: &str, at: usize) -> bool {
-        let sure = self.depth > 0 || at == self.start || self.pairs;
-        !speaks_of_ids(name) && (sure || is_id_like(name)) && (self.is_id)(name)
+    /// Whether this text in front of a sign, with "after" behind it, is an item and no name of a field.
+    fn is_item(&self, name: &str, at: usize, after: &str) -> bool {
+        if !self.many || speaks_of_ids(name) || is_field_word(name) || !(self.is_id)(name) {
+            return false;
+        }
+        if is_id_like(name) || self.depth > 0 || at == self.start {
+            return true;
+        }
+        match (self.style, style_of(after)) {
+            (Some(first), Some(this)) => first == this,
+            // "alice,bob => failed": the note can be one on all of them. "sizes => 2" is a field.
+            (None, Some(('>' | '[', digit))) => !digit,
+            _ => false,
+        }
+    }
+
+    fn push(&mut self, range: Range<usize>, guess: bool) {
+        self.items.push(Item { range, guess });
     }
 
     /// Whether a field begins at "at": a name, a sign and the start of a value. "within" says that "at" is inside of a word, where
@@ -209,9 +273,10 @@ impl<'a> Walk<'a> {
             || apart && (bare || self.set) && sign.starts_with(['[', '{'])
         {
             // Also how a state is written behind an id: "Q01E -> offline", "Q01E [usb]".
-            return known;
+            let bare_after = bare && !within && at != self.start;
+            return known || bare_after && !self.is_item(name, at, &rest[length..]);
         }
-        if !within && self.is_item(name, at) {
+        if !within && self.is_item(name, at, &rest[length..]) {
             return false;
         }
         // Whether a value in quotes or brackets begins here.
@@ -358,13 +423,16 @@ impl<'a> Walk<'a> {
         let close = self.text.len() - tail.len();
         if tail.starts_with(quote) {
             let item = &self.text[start..end];
-            if names_field(&tail[1..]) && !self.is_item(item, self.at) {
+            let named = names_field(&tail[1..]);
+            let index = named && item.len() <= 3 && is_number(item);
+            let field = named && !index && !self.is_item(item, self.at, &tail[1..]);
+            if field && !(self.depth > 0 && self.many && is_field_word(item)) {
                 return false;
             }
-            if !self.value || is_id_like(item) {
-                self.items.push(start..end);
+            if !index && !field && (!self.value || is_id_like(item)) {
+                self.push(start..end, named && !is_id_like(item));
             }
-            self.index = false;
+            self.index = is_number(item);
             self.at = close + 1;
             self.skip_note();
         } else if close > end {
@@ -373,7 +441,7 @@ impl<'a> Walk<'a> {
                 .find(quote)
                 .map_or(self.text.len(), |more| close + more + 1);
         } else {
-            self.items.push(start..end);
+            self.push(start..end, false);
             self.at = end;
         }
         self.fresh = false;
@@ -423,19 +491,25 @@ impl<'a> Walk<'a> {
         } else {
             self.bracket_note(end).filter(|_| self.fresh)
         };
-        let pair = word.trim_end_matches('=').contains('=');
-        let index = word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit());
+        // "alice=online" is read as a whole.
+        let pair = word.trim_end_matches('=').find('=');
+        let style = style_of(&self.text[from + pair.unwrap_or(word.len())..]);
+        let index = is_number(word);
+        let short = index && word.len() <= 3;
+        let signed = !short && (colon || names_field(&self.text[end..]));
         let alone = if bare {
-            // "a,b" and the last one of "a, b". Where the first one has a note, all have.
+            // "a,b" and the last one of "a, b". Where the first one has a state, all have.
             self.first
                 || self.text[..from].ends_with(',')
-                || self.pairs && (note.is_some() || pair)
-                || !self.pairs && matches!(next, None | Some(',' | '"' | '\'' | '\\' | '\n'))
+                || self.style.is_some() && style == self.style
+                || self.style.is_none()
+                    && matches!(next, None | Some(',' | '"' | '\'' | '\\' | '\n'))
         } else {
             self.many
                 && self.fresh
-                && (!index && (colon || names_field(&self.text[end..]))
-                    || pair
+                && !(signed && is_field_word(word))
+                && (signed
+                    || pair.is_some()
                     || note.is_some()
                     || matches!(
                         self.follows(end),
@@ -443,7 +517,9 @@ impl<'a> Walk<'a> {
                     ))
         };
         if word.contains(char::is_alphanumeric) && (alone || is_id_like(word)) {
-            self.items.push(from..from + word.len());
+            let sure = is_id_like(word) || bare && self.first;
+            let guess = !sure && (signed || pair.is_some() || bare && style.is_some());
+            self.push(from..from + word.len(), guess);
         } else if bare {
             return false;
         }
@@ -453,8 +529,10 @@ impl<'a> Walk<'a> {
         } else {
             self.skip_note();
         }
-        self.pairs |= self.first && (note.is_some() || pair);
-        self.value = colon;
+        if self.first {
+            self.style = style;
+        }
+        self.value = colon && !index;
         self.index = index;
         self.colons &= !(self.first && word.contains(':'));
         self.fresh = false;
