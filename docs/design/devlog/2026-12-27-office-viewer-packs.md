@@ -140,8 +140,10 @@ compatibility with Hancom Office. The files stay outside the repository.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `08b356bf29` plus this commit |
-| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
+| `goat2_hwp_viewer` | this lane | PR B (#7550), Hangul documents | `2c7df66849` plus this commit |
+| `goat2_office_pack_release` | landed | PR C (#7551), publishes the packs | `b6e921ec90` on `goat2` |
+| `goat2_office_pack_hwp` | landed | PR A (#7545), on-demand pack for docx, xlsx, pptx | `1f3037478a` on `goat2` |
+| `goat2_office_pack_stall` | landed | #7662, frozen first download | `da23612faa` on `goat2` |
 
 ## Verification Proofs
 
@@ -352,9 +354,25 @@ Review (gpt-6.1-terra, xhigh), two rounds: three P1, all fixed. The fix for the 
 
 NOT RUN: a disk that really stops answering, the installed app, Windows, Linux, a real published pack.
 
+## PR B on `2c7df66849`, with `goat2` at `8c16219bb7` merged (2026-12-29)
+
+`goat2` held PR A as a squash, so git saw most shared files as added twice. Each was merged against `8e2de7fd97`, the last commit of
+PR A in this branch. The difference to `goat2` is the Hangul work and two backlog entries.
+
+New: a crashed engine can no longer be marked as sound again (`trapped` in `hangul-document.ts`). A browser test in which the Hangul
+pack worker blocks in every write: the page ends it, and Try again opens the `.hwp` file from memory. With the rule of #7662 switched
+off, that test fails.
+
+Observed on macOS arm64: 280 web unit tests, 22 Office, Hangul and pack browser tests and 27 desktop tests passed. Web and desktop
+typecheck, web, hosted and main process build and `pnpm check:ratchets` exit 0. Desktop app: Office packs 11 of 11, Hangul 13 of 13,
+damaged files 7 of 7, file on another machine 6 of 6. Hosted build 8 of 8. The desktop runs used stock Electron with this commit's
+main process and web files, a stand-in release and the host built for PR A.
+
+NOT RUN: the installed app, a download from the published packs, hosted sign-in, Windows and Linux, a new measurement of the package size.
+
 ## Open Gaps
 
-1. The packs are not published, so PR A must not ship in a Nightly before PR C.
+1. The Hangul pack is published by the first release that contains PR B. The installed app has not been checked with it.
 2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions and no longer applied. They are removed
    instead of corrected: the packages now ship their own texts, and the generator reads every file in a `LICENSES` folder.
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
