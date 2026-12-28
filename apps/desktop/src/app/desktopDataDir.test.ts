@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -30,6 +30,19 @@ test("an existing desktop data dir keeps the read bits its owner chose", { skip:
     assert.equal(statSync(root).mode & 0o777, 0o755);
   } finally {
     chmodSync(root, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a data dir path that names a credential or hides a character is refused before anything is created", () => {
+  const root = mkdtempSync(join(tmpdir(), "goat2-desktop-data-"));
+  try {
+    for (const segment of ["backup.keychain-db", "app-firebase-adminsdk-prod", "da\u202Eta"]) {
+      const parent = join(root, segment);
+      assert.throws(() => prepareDesktopDataDir(join(parent, "data")), /credential or invisible Unicode control/u, segment);
+      assert.equal(existsSync(parent), false, segment);
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -38,6 +38,8 @@ describe("desktop boot bundle", async () => {
       "shell/DesktopShellEnvironment.ts",
       "shell/externalLauncher.ts",
       "tray/DesktopTray.ts",
+      // Built once the subsystems are installed (main.ts installSubsystems), after the first window opens.
+      "window/DesktopApplicationMenu.ts",
       "cliShim.ts",
       // Reached only through the installed tray or renderer IPC (P4-A): the tray emergency stop, the tray menu payload
       // parser and file drags.
@@ -80,6 +82,13 @@ describe("desktop boot bundle", async () => {
       const chunk = output.output.find((item) => item.type === "chunk" && item.fileName === file);
       assert.ok(chunk !== undefined && chunk.type === "chunk");
       assert.doesNotMatch(chunk.code, /\bfrom\s*["']@goat2\/secret-redaction["']/u, file + " imports @goat2/secret-redaction");
+    }
+  });
+
+  it("keeps the data folder's credential path guard in the boot chunk", () => {
+    // main.ts runs it before it creates the data folder, so it can wait for no other chunk and no package.
+    for (const guard of ["app/desktopDataDir.ts", "app/sensitivePath.ts"]) {
+      assert.ok(boot.modules.has(guard), guard + " is not in the boot chunk");
     }
   });
 

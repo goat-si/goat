@@ -1,3 +1,5 @@
+// The path guard desktopDataDir.ts runs before anything is written. It is app code, part of the boot chunk, so a missing or
+// broken @goat2/secret-redaction package can neither stop main.ts before it shows a dialog (#5639) nor switch the guard off.
 const SENSITIVE_FILE_NAMES = new Set([
   ".enpassdb",
   ".keychain-db",

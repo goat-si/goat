@@ -77,12 +77,7 @@ import {
 import { prepareDesktopDataDir } from "./app/desktopDataDir.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
-import {
-  attachDevToolsCloseShortcut,
-  configureApplicationMenu,
-  type MainWindowContentsCommand,
-  type MainWindowZoomDirection,
-} from "./window/DesktopApplicationMenu.ts";
+import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 import {
   getWindowTitleBarOptions,
   readWindowBackground,
@@ -619,7 +614,7 @@ function createWindow(): BrowserWindow {
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
-  attachDevToolsCloseShortcut(win.webContents, PLATFORM);
+  lazy.attachDevToolsCloseShortcut(win.webContents, PLATFORM);
   backgroundThrottling.attachWindow(win, { observeClose: false });
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
@@ -910,7 +905,7 @@ const boot = () => {
       ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
         run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });
-    refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
+    refreshApplicationMenu = () => lazy.configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
     desktopTray = installDesktopTraySafe({
       DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain,
