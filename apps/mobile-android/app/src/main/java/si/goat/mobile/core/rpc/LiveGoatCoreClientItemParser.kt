@@ -4,6 +4,7 @@ import si.goat.mobile.features.threads.detail.ThreadScheduledInputs
 import si.goat.mobile.features.threads.detail.ThreadItemFactsStore
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.DirectWorkflowRunUniFfi
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
 import si.goat.mobile.core.ffi.RustBotChatCleanViewDecision
 import si.goat.mobile.core.ffi.RustBotChatCleanViewInput
@@ -378,7 +379,9 @@ internal object LiveGoatCoreClientItemParser {
             else -> ""
         }
         val remoteObj = item.optJSONObject("remote")
-        FeedRowFactsStore.recordSubagent(subagentId, FeedSubagentFacts(id, runId, item.optNonNullString("prompt").trim(), item.optNonNullString("result").trim()))
+        FeedRowFactsStore.recordSubagent(subagentId, FeedSubagentFacts(
+            id, runId, item.optNonNullString("prompt").trim(), item.optNonNullString("result").trim(),
+        ))
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.SUBAGENT, authorLabel = title, body = "", timestampLabel = timestampLabel,
             subagent = SubagentCallPayload(
@@ -391,6 +394,7 @@ internal object LiveGoatCoreClientItemParser {
                 isProviderNative = item.optNonNullString("origin").trim().equals("provider_native", ignoreCase = true),
                 remoteHost = remoteObj?.optNonNullString("host")?.trim()?.ifEmpty { null },
                 workflow = item.optJSONObject("workflow")?.optNonNullString("name")?.trim()?.ifEmpty { null },
+                workflowRun = item.optJSONObject("workflow")?.let { DirectWorkflowRunUniFfi.itemView(item.toString()) },
             ),
             runId = runId, createdAtEpochMs = tsMs,
         )
@@ -455,6 +459,7 @@ internal object LiveGoatCoreClientItemParser {
         val explicitRole = obj.optNonNullString("role").trim().lowercase()
         val rawType = obj.optNonNullString("type").trim().lowercase()
         ThreadRequestWireParser.parseSpecialRequestFeedItem(obj, id, timestampLabel, runId, tsMs, itemSeq)?.let { return it }
+        ThreadWakeTrigger.feedItem(obj, id, timestampLabel, runId, tsMs, itemSeq)?.let { return it }
         val rawKind = (rawType.ifBlank { obj.optNonNullString("kind") }).ifBlank { explicitRole.ifBlank { "assistant" } }.lowercase()
         val rawBodyCheck = obj.optNonNullString("text")
         val flatAttribution = if (rawType == "input.accepted" || explicitRole == "user" || rawKind.contains("user")) {

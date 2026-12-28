@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wf_queued">En attente</string>
+    <string name="wf_running">En cours</string>
+    <string name="wf_completed">Terminé</string>
+    <string name="wf_failed">Échec</string>
+    <string name="wf_interrupted">Interrompu</string>
+    <string name="wf_stopped">Arrêté</string>
+    <string name="wf_unknown">Inconnu</string>
+    <string name="wf_workflow">Workflow</string>
+    <string name="wf_subagent">Sous-agent</string>
+    <string name="wf_background_work">travail en arrière-plan</string>
+    <string name="wf_agents_done">%1$d agents sur %2$d ont terminé</string>
+    <string name="wf_failed_count">%1$d en échec</string>
+    <string name="wf_phase">Phase %1$d sur %2$d</string>
+    <string name="wf_show_more">Afficher %1$d de plus</string>
+    <string name="wf_show_less">Afficher moins</string>
+    <string name="wf_not_listed">Agents non affichés : %1$d</string>
+    <string name="wf_no_steps_yet">Aucune étape enregistrée pour le moment.</string>
+    <string name="wf_other_tasks">Autres tâches en cours : %1$d</string>
+    <string name="wf_stop_named">Arrêter %1$s</string>
+    <string name="wf_stop_all_title">Arrêter le travail de tous les agents (%1$d) ?</string>
+    <string name="wf_stop">Arrêter</string>
+    <string name="wf_no_reason">Aucune raison indiquée</string>
+    <string name="wf_limit_resets">Réinitialisation de la limite : %1$s</string>
+    <string name="wf_not_started">Cet agent n’a pas encore commencé.</string>
+    <string name="wf_agent_place">Agent %1$d sur %2$d de la liste</string>
+    <string name="wf_previous">Agent précédent</string>
+    <string name="wf_next">Agent suivant</string>
+    <string name="wf_continued_after">Reprise après %1$s</string>
+    <string name="wf_fact_phase">Phase</string>
+    <string name="wf_fact_model">Modèle</string>
+    <string name="wf_fact_tokens">Jetons</string>
+    <string name="wf_fact_tool_calls">Appels d’outils</string>
+    <string name="wf_fact_time">Durée</string>
+    <string name="wf_hours">%1$s h</string>
+    <string name="wf_minutes">%1$s min</string>
+    <string name="wf_seconds">%1$s s</string>
+    <string name="wf_milliseconds">%1$s ms</string>
+    <string name="wf_expanded">Développé</string>
+    <string name="wf_collapsed">Réduit</string>
+</resources>

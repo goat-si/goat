@@ -151,7 +151,7 @@ async fn harness_with_ceiling(
         .unwrap();
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
-        max_children: goat2_contracts::limits::MAX_CHILDREN_PER_BOT,
+        max_children: 4,
         ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
     };
     let stall = StallRecorder::open(dir.path()).unwrap();

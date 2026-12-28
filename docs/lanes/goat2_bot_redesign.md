@@ -133,8 +133,10 @@ from now on.
    end tracking from the remote report first.
 4. Resolved (Wave 6). A bot's `task.create` on another machine goes through
    `work_ledger::admit_remote_start`, with the same answers as local work
-   (maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause). Queued and joined
-   answers name the host. The entry is marked remote (`WorkEntry.remote`) and
+   (JOINED_NOTE, STOPPED_AGAIN, fan-out pause). Joined answers name the host.
+   The first version also limited a bot to 4 lanes and queued the rest. That limit
+   is gone since 2026-12-28 (`docs/design/devlog/2026-12-28-bot-lane-limit-removed.md`):
+   a lane only tracks work. The entry is marked remote (`WorkEntry.remote`) and
    records the correlation id of each launch frame before the frame leaves. If
    that write fails, the frame does not leave. No recorded correlation is ever
    dropped: once 8 frames of one piece of work are unanswered, further frames
@@ -156,14 +158,14 @@ from now on.
      or the silence bound, because an answer alone never proves the work ended.
    - A report from the peer, checked against the correlation and the peer
      (`remote_dispatch::handle_deliver_origin_report` →
-     `work_ledger::remote_reported`): `completed` or `failed` frees the lane
-     and promotes the queue. This covers the worker's own `origin.report` and the
+     `work_ledger::remote_reported`): `completed` or `failed` frees the lane.
+     This covers the worker's own `origin.report` and the
      report the peer sends at each run end. `progress` and `needs_input` restart
      the silence clock.
    - No report for `remote_silence_ms` (default 4 h, `DEFAULT_REMOTE_SILENCE_MS`,
-     kept in the stored `WorkConfig`): `watchdog::scan` frees the lane, wakes
-     the bot once with `REMOTE_SILENT` and promotes the queue. The alert tells the
-     bot to check the worker with `thread.status` and the host. A promoted remote
+     kept in the stored `WorkConfig`): `watchdog::scan` frees the lane and
+     wakes the bot once with `REMOTE_SILENT`. The alert tells the
+     bot to check the worker with `thread.status` and the host. A released remote
      piece the bot never started is freed after the same bound.
 
    A remote worker has no card on this machine. So it never gets a STALLED alert,

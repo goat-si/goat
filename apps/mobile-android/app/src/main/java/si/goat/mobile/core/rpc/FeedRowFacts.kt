@@ -32,7 +32,12 @@ internal data class FeedPreparationFailure(val runId: String?, val canRetry: Boo
 internal enum class FeedRunEnd { FAILED, INTERRUPTED, UNKNOWN }
 
 /** What a provider's own subagent was asked and answered. Its steps come with `get_turn_item`. */
-internal data class FeedSubagentFacts(val itemId: String, val runId: String?, val prompt: String, val result: String)
+internal data class FeedSubagentFacts(
+    val itemId: String,
+    val runId: String?,
+    val prompt: String,
+    val result: String,
+)
 
 /** What a turn item says beyond the fields every feed row has. */
 internal data class FeedRowFacts(
@@ -46,6 +51,8 @@ internal data class FeedRowFacts(
     val preparation: FeedPreparationFailure? = null,
     val runEnd: FeedRunEnd? = null,
     val isRetrying: Boolean = false,
+    /** Set on the input of a turn that the end of background work started. */
+    val wake: ThreadWakeTrigger? = null,
 )
 
 /** The facts of the items in memory, newest kept, beside [TurnItemRichMetadataStore]. */

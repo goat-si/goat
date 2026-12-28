@@ -90,6 +90,22 @@ impl PermissionMode {
         }
     }
 
+    /// This mode, narrowed to the one the launch arguments pin. A pinned mode that allows more is
+    /// not taken: the thread's own mode is the most a session gets.
+    pub fn narrowed_to(self, pinned: Option<Self>) -> Self {
+        let reach = |mode: Self| match mode {
+            Self::Plan => 0,
+            Self::DontAsk => 1,
+            Self::Default => 2,
+            Self::AcceptEdits => 3,
+            Self::Auto => 4,
+            Self::BypassPermissions => 5,
+        };
+        pinned
+            .filter(|pinned| reach(*pinned) < reach(self))
+            .unwrap_or(self)
+    }
+
     /// Resolve the effective permission mode from `runtime_mode` and `interaction_mode`.
     /// `ProviderInteractionMode::Plan` always enforces `PermissionMode::Plan` (read-only planning).
     pub fn for_modes(mode: RuntimeMode, interaction_mode: Option<ProviderInteractionMode>) -> Self {

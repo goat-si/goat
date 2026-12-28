@@ -39,6 +39,13 @@ fn claude_and_codex_rows_let_their_own_skill_win_a_name_and_others_let_the_host_
     assert_eq!(claude, vec![own.clone(), skill("host-only")]);
     let codex = row_skills("codex", vec![host.clone()], Some(vec![own.clone()])).unwrap();
     assert_eq!(codex, vec![own.clone()]);
+    let aside = row_skills(
+        "aside",
+        vec![host.clone(), skill("host-only")],
+        Some(vec![own.clone()]),
+    )
+    .unwrap();
+    assert_eq!(aside, vec![own.clone(), skill("host-only")]);
     let grok = row_skills("grok", vec![host.clone()], Some(vec![own.clone()])).unwrap();
     assert_eq!(grok, vec![host.clone()]);
     // No list of its own (a failed or unsupported discovery): the host's skills only.

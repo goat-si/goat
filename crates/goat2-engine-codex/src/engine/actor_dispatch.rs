@@ -1,5 +1,9 @@
 //! Starting turns: goal control, the dispatch state machine, `turn/start`, compaction and steers.
 
+use std::ops::Range;
+
+use goat2_engine_api::CodexGoalCommand;
+
 use super::*;
 
 impl Dispatch {
@@ -27,6 +31,17 @@ fn with_native_skills(
     Ok(items)
 }
 
+/// The goal command that opens `input`, and where its author's words stand in the text. A command
+/// nobody vouches for is an ordinary message, and what the host added after one is no part of it.
+fn goal_command(input: &EngineInput) -> Option<(CodexGoalCommand<'_>, Range<usize>)> {
+    let range = input.verified_authored_range().ok().flatten()?;
+    if !input.text[..range.start].trim().is_empty() {
+        return None;
+    }
+    let command = goat2_engine_api::codex_goal_command(&input.text[range.clone()])?;
+    Some((command, range))
+}
+
 impl Actor {
     pub(super) async fn start_turn(
         &mut self,
@@ -44,12 +59,12 @@ impl Actor {
             return;
         }
         let goal_control = if inputs.len() == 1 && inputs[0].attachments.is_empty() {
-            match goat2_engine_api::codex_goal_command(&inputs[0].text) {
-                Some(goat2_engine_api::CodexGoalCommand::Show) => Some(GoalControl::Show),
-                Some(goat2_engine_api::CodexGoalCommand::Pause) => Some(GoalControl::Pause),
-                Some(goat2_engine_api::CodexGoalCommand::Clear) => Some(GoalControl::Clear),
-                Some(goat2_engine_api::CodexGoalCommand::Resume) => Some(GoalControl::Resume),
-                Some(goat2_engine_api::CodexGoalCommand::Set(objective)) => {
+            match goal_command(&inputs[0]).map(|(command, _)| command) {
+                Some(CodexGoalCommand::Show) => Some(GoalControl::Show),
+                Some(CodexGoalCommand::Pause) => Some(GoalControl::Pause),
+                Some(CodexGoalCommand::Clear) => Some(GoalControl::Clear),
+                Some(CodexGoalCommand::Resume) => Some(GoalControl::Resume),
+                Some(CodexGoalCommand::Set(objective)) => {
                     let length = objective.chars().count();
                     if length > 4000 {
                         let _ = reply.send(TurnStartResult::Declined { reason: format!("The goal objective is {length} characters; Codex supports at most 4000. Shorten it and send /goal again. The current goal was not changed.") });
@@ -76,14 +91,16 @@ impl Actor {
         }
         let mut codex_inputs = inputs.clone();
         if matches!(goal_control, Some(GoalControl::SetPaused)) {
-            let Some(goat2_engine_api::CodexGoalCommand::Set(objective)) =
-                goat2_engine_api::codex_goal_command(&inputs[0].text)
-            else {
+            let Some((CodexGoalCommand::Set(objective), typed)) = goal_command(&inputs[0]) else {
                 unreachable!()
             };
-            codex_inputs[0].text = format!(
+            let task = format!(
                 "This thread's goal is already set. Do not call create_goal. Start working on it now: {objective}"
             );
+            let input = &mut codex_inputs[0];
+            input.authored_range = Some(typed.start..typed.start + task.len());
+            input.text.replace_range(typed, &task);
+            input.authored_text = Some(task);
         }
         let input = match attachments::codex_input(
             &self.spec_thread,
@@ -192,11 +209,9 @@ impl Actor {
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         let thread = self.codex_thread.clone();
-        let objective = dispatch.inputs.first().and_then(|input| {
-            match goat2_engine_api::codex_goal_command(&input.text) {
-                Some(goat2_engine_api::CodexGoalCommand::Set(text)) => Some(text.to_owned()),
-                _ => None,
-            }
+        let objective = (dispatch.inputs.first()).and_then(|input| match goal_command(input) {
+            Some((CodexGoalCommand::Set(text), _)) => Some(text.to_owned()),
+            _ => None,
         });
         tokio::spawn(async move {
             // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;

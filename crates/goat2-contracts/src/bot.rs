@@ -642,7 +642,7 @@ pub struct ChannelListBotNotesResult {
 crate::open_enum! {
     /// [BotWorkRow::state]: where a bot's piece of work stands (PRD part7/multi-bot "screens").
     pub enum BotWorkState {
-        /// Waiting for a free lane (the ledger's `maxLanes` queue).
+        /// Not started yet: a host of an earlier version keeps it behind its limit on the bot's lanes.
         Queued => "queued",
         Working => "working",
         /// The worker has an open question or approval for a person.
