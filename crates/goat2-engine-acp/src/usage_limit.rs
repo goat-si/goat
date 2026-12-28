@@ -240,9 +240,16 @@ pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
         "monthly limit",
         "billing limit",
         "plan limit",
+        "credit limit",
         "credits exhausted",
         "insufficient credits",
+        "insufficient-credits",
         "out of credits",
+        "weekly credits",
+        "fast mode requires usage credits",
+        "payment_required",
+        "payment required",
+        "too_many_requests",
         "fast request limit",
         "premium request limit",
         "quotaresettimestamp",
@@ -294,6 +301,170 @@ pub fn resolve_rate_limit_stop(
 
 /// The JSON-RPC code of ACP's "authentication required".
 const AUTH_REQUIRED_CODE: i32 = -32000;
+
+/// Aside `aside-acp` JSON-RPC code for authentication required (`goat2-aside-acp::errors::ERR_AUTH_REQUIRED`).
+pub const ASIDE_AUTH_REQUIRED_CODE: i32 = -32000;
+
+/// Aside `aside-acp` JSON-RPC code for rate/credit exhaustion (`goat2-aside-acp::errors::ERR_RATE_LIMITED`).
+pub const ASIDE_RATE_LIMITED_CODE: i32 = -32002;
+
+fn aside_error_kind(data: Option<&Value>) -> Option<&str> {
+    data.and_then(|v| v.get("kind")).and_then(Value::as_str)
+}
+
+fn normalized_aside_error_text(error: &PromptError, extra_secrets: &[String]) -> String {
+    let safe_msg =
+        sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
+    let mut data_strings = Vec::new();
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = MAX_JSON_NODES;
+        collect_json_strings(data, 0, &mut budget, &mut data_strings);
+    }
+    let combined = if data_strings.is_empty() {
+        safe_msg
+    } else {
+        let joined = sanitize_error_text(
+            bounded_slice(&data_strings.join(" "), MAX_SCAN_BYTES),
+            extra_secrets,
+        );
+        format!("{safe_msg} {joined}")
+    };
+    combined.to_ascii_lowercase().replace('\u{2019}', "'")
+}
+
+fn is_aside_browser_closed(kind: Option<&str>, lower: &str) -> bool {
+    kind == Some("browser_closed")
+        || lower.contains("aside isn't running")
+        || lower.contains("aside is not running")
+        || lower.contains("aside browser isn't running")
+        || lower.contains("aside browser is not running")
+        || lower.contains("aside is closed")
+        || lower.contains("aside browser is closed")
+}
+
+fn is_aside_signed_out_text(lower: &str) -> bool {
+    lower.contains("sign in first")
+        || lower.contains("not signed in")
+        || lower.contains("signed out of aside")
+        || lower.contains("aside login")
+}
+
+fn is_aside_auth_text(error: &PromptError, lower: &str) -> bool {
+    states_refused_sign_in(&error.message)
+        || is_aside_signed_out_text(lower)
+        || lower.contains("sign-in has expired")
+        || lower.contains("auth-expired")
+        || lower.contains("aside remote control token")
+        || lower.contains("invalid aside api token")
+}
+
+fn is_aside_billing_required(lower: &str) -> bool {
+    lower.contains("payment_required")
+        || lower.contains("payment required")
+        || lower.contains("pro plan required")
+        || lower.contains("upgrade to pro")
+}
+
+fn is_aside_credits_depleted(lower: &str) -> bool {
+    lower.contains("weekly credits")
+        || lower.contains("credit limit")
+        || lower.contains("insufficient-credits")
+        || lower.contains("insufficient credits")
+        || lower.contains("out of credits")
+        || lower.contains("credits exhausted")
+        || lower.contains("fast mode requires usage credits")
+}
+
+/// Classify an Aside `session/prompt` JSON-RPC error as an authentication/sign-in failure,
+/// returning a secret-free user-facing prompt for `EngineEvent::AuthRequired`.
+///
+/// Recognizes `goat2-aside-acp`'s `ERR_AUTH_REQUIRED` (`-32000`, `data.kind = "signed_out" | "auth_required"`),
+/// HTTP `401`, Aside-specific sign-in expiry phrasing, and `-32002` when paired with explicit
+/// signed-out/auth-expired text (never misclassifying `browser_closed`, `-32002` rate limits,
+/// or a tool/MCP server's own HTTP 401 refusal).
+pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
+    let kind = aside_error_kind(error.data.as_ref());
+    let lower = normalized_aside_error_text(error, &[]);
+    if is_aside_browser_closed(kind, &lower)
+        || matches!(
+            kind,
+            Some("rate_limited" | "invalid_selection" | "aside_offline" | "cancelled")
+        )
+    {
+        return None;
+    }
+    const SIGNED_OUT_MSG: &str =
+        "Aside is signed out. Sign in inside Aside or run `aside login`, then try again.";
+    const AUTH_EXPIRED_MSG: &str = "Aside authentication expired or was rejected. Sign in again in Aside or check your Remote Control token.";
+    if kind == Some("signed_out") {
+        return Some(SIGNED_OUT_MSG.to_owned());
+    }
+    if kind == Some("auth_required") {
+        return Some(AUTH_EXPIRED_MSG.to_owned());
+    }
+    if error.code == ASIDE_AUTH_REQUIRED_CODE || error.code == 401 {
+        return Some(if is_aside_signed_out_text(&lower) {
+            SIGNED_OUT_MSG.to_owned()
+        } else {
+            AUTH_EXPIRED_MSG.to_owned()
+        });
+    }
+    if error.code == ASIDE_RATE_LIMITED_CODE {
+        if is_aside_auth_text(error, &lower)
+            && !is_rate_limit_or_quota(0, &lower)
+            && !is_aside_billing_required(&lower)
+            && !is_aside_credits_depleted(&lower)
+        {
+            return Some(if is_aside_signed_out_text(&lower) {
+                SIGNED_OUT_MSG.to_owned()
+            } else {
+                AUTH_EXPIRED_MSG.to_owned()
+            });
+        }
+        return None;
+    }
+    if is_aside_auth_text(error, &lower) {
+        return Some(if is_aside_signed_out_text(&lower) {
+            SIGNED_OUT_MSG.to_owned()
+        } else {
+            AUTH_EXPIRED_MSG.to_owned()
+        });
+    }
+    None
+}
+
+/// Classify an Aside `session/prompt` JSON-RPC error as a quota, credit, billing, or rate-limit
+/// failure, returning `(user_message, optional_rfc3339_reset_at)` for `EngineEvent::UsageLimited`.
+pub fn classify_aside_prompt_usage_limit(
+    error: &PromptError,
+    extra_secrets: &[String],
+) -> Option<(String, Option<String>)> {
+    if classify_aside_prompt_auth_error(error).is_some() {
+        return None;
+    }
+    let kind = aside_error_kind(error.data.as_ref());
+    let lower = normalized_aside_error_text(error, extra_secrets);
+    if is_aside_browser_closed(kind, &lower)
+        || matches!(
+            kind,
+            Some("invalid_selection" | "aside_offline" | "cancelled")
+        )
+    {
+        return None;
+    }
+    let is_limit = kind == Some("rate_limited")
+        || error.code == ASIDE_RATE_LIMITED_CODE
+        || error.code == 402
+        || is_rate_limit_or_quota(error.code, &lower)
+        || is_aside_billing_required(&lower)
+        || is_aside_credits_depleted(&lower);
+    if !is_limit {
+        return None;
+    }
+    let reset_at = extract_reset_at(&error.message, error.data.as_ref(), extra_secrets);
+    let message = format_usage_limit_message("Aside", reset_at.as_deref());
+    Some((message, reset_at))
+}
 
 /// Whether the agent's message is itself a refused sign-in: its first sentence says that and nothing else. A
 /// message that only quotes one (a tool or an MCP server that was refused) is not.
@@ -375,6 +546,39 @@ pub(crate) fn prompt_account_signal(
         return None;
     }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
+    if driver == "aside" {
+        let kind = aside_error_kind(error.data.as_ref());
+        let lower = normalized_aside_error_text(error, &[]);
+        if is_aside_browser_closed(kind, &lower) {
+            return None;
+        }
+        let aside_auth = classify_aside_prompt_auth_error(error).is_some();
+        if aside_auth {
+            if read
+                .as_ref()
+                .is_none_or(|s| s.code.is_none() && s.http_status.is_none())
+            {
+                read.get_or_insert_default().http_status = Some(401);
+            }
+            return read;
+        }
+        let aside_code = if is_aside_billing_required(&lower) || error.code == 402 {
+            Some(AccountErrorCode::BillingRequired)
+        } else if is_aside_credits_depleted(&lower) {
+            Some(AccountErrorCode::CreditsDepleted)
+        } else if kind == Some("rate_limited") || error.code == ASIDE_RATE_LIMITED_CODE {
+            Some(AccountErrorCode::RateLimit)
+        } else {
+            None
+        };
+        if let Some(code) = aside_code
+            && read
+                .as_ref()
+                .is_none_or(|s| s.code.is_none_or(|existing| existing as u8 > code as u8))
+        {
+            read.get_or_insert_default().code = Some(code);
+        }
+    }
     if driver == "grok"
         && error.code == GROK_RATE_LIMIT_CODE
         && read.as_ref().is_none_or(|s| s.code.is_none())
@@ -389,6 +593,15 @@ pub(crate) fn prompt_account_signal(
         read.get_or_insert_default().http_status = Some(401);
     }
     let Some((_, reset_at)) = usage_limit else {
+        if driver == "aside"
+            && let Some(signal) = read
+        {
+            if signal.reset_at_ms.is_none() {
+                let reset_at = extract_reset_at(&error.message, error.data.as_ref(), &[]);
+                return Some(signal.with_reset_at(reset_at.as_deref()));
+            }
+            return Some(signal);
+        }
         return read;
     };
     let mut signal = read.unwrap_or_default();
@@ -700,5 +913,189 @@ mod tests {
             data: None,
         };
         assert_eq!(classify_prompt_usage_limit("Grok", &benign, &[]), None);
+    }
+
+    #[test]
+    fn aside_quota_billing_and_auth_signals_classify_cleanly() {
+        use goat2_engine_api::AccountErrorCode as C;
+        assert!(is_rate_limit_or_quota(-32603, "weekly credits exhausted"));
+        assert!(is_rate_limit_or_quota(-32603, "credit limit reached"));
+        assert!(is_rate_limit_or_quota(
+            -32603,
+            "fast mode requires usage credits"
+        ));
+        assert!(is_rate_limit_or_quota(-32603, "payment_required"));
+
+        let rate_err = PromptError {
+            code: -32002,
+            message: "Fast mode requires usage credits".into(),
+            data: Some(json!({"kind": "rate_limited"})),
+        };
+        let signal = prompt_account_signal("aside", &rate_err, false, None, 0)
+            .expect("aside -32002 must produce an account signal");
+        assert_eq!(signal.code, Some(C::CreditsDepleted));
+
+        let payment_err = PromptError {
+            code: -32603,
+            message: "PAYMENT_REQUIRED: Pro plan required".into(),
+            data: Some(json!({"kind": "remote_unavailable"})),
+        };
+        let payment_sig = prompt_account_signal("aside", &payment_err, false, None, 0)
+            .expect("aside PAYMENT_REQUIRED must produce an account signal");
+        assert_eq!(payment_sig.code, Some(C::BillingRequired));
+
+        let signed_out = PromptError {
+            code: -32000,
+            message: "Sign in first".into(),
+            data: Some(json!({"kind": "signed_out"})),
+        };
+        let auth_sig = prompt_account_signal("aside", &signed_out, false, None, 0)
+            .expect("aside signed_out must produce an auth signal");
+        assert_eq!(auth_sig.http_status, Some(401));
+    }
+
+    #[test]
+    fn classify_aside_prompt_auth_and_usage_helpers_cover_codes_messages_and_negatives() {
+        use goat2_engine_api::AccountErrorCode as C;
+
+        // Auth errors: -32000 signed_out / auth_required, HTTP 401, and -32002 with auth wording.
+        for err in [
+            PromptError {
+                code: ASIDE_AUTH_REQUIRED_CODE,
+                message: "Sign in first".into(),
+                data: Some(json!({"kind": "signed_out"})),
+            },
+            PromptError {
+                code: ASIDE_AUTH_REQUIRED_CODE,
+                message: "The openai-codex sign-in has expired.".into(),
+                data: Some(json!({"kind": "auth_required"})),
+            },
+            PromptError {
+                code: ASIDE_RATE_LIMITED_CODE,
+                message: "Signed out of Aside".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "The openai-codex sign-in has expired.".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                classify_aside_prompt_auth_error(&err).is_some(),
+                "expected auth classification for {err:?}"
+            );
+            assert_eq!(
+                classify_aside_prompt_usage_limit(&err, &[]),
+                None,
+                "auth errors must never be classified as usage limits: {err:?}"
+            );
+            let sig = prompt_account_signal("aside", &err, false, None, 0).unwrap();
+            assert_eq!(sig.http_status, Some(401), "{err:?}");
+        }
+
+        // Quota / credit / billing errors with reset_at extraction and secret redaction.
+        let secret = "aside_secret_tok_987654321";
+        let quota_err = PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: format!("Weekly credits exhausted for {secret}"),
+            data: Some(json!({
+                "kind": "rate_limited",
+                "resetsAt": "2026-12-30T00:00:00Z"
+            })),
+        };
+        let (msg, reset_at) =
+            classify_aside_prompt_usage_limit(&quota_err, &[secret.into()]).unwrap();
+        assert!(msg.contains("Aside usage limit reached"), "{msg}");
+        assert!(!msg.contains(secret), "secret leaked: {msg}");
+        assert_eq!(reset_at.as_deref(), Some("2026-12-30T00:00:00Z"));
+        let quota_sig =
+            prompt_account_signal("aside", &quota_err, false, Some(&(msg, reset_at)), 0).unwrap();
+        assert_eq!(quota_sig.code, Some(C::CreditsDepleted));
+        assert!(quota_sig.reset_at_ms.is_some());
+
+        for (code, message, data, want_code) in [
+            (
+                ASIDE_RATE_LIMITED_CODE,
+                "Too many requests",
+                Some(json!({"kind": "rate_limited"})),
+                C::RateLimit,
+            ),
+            (
+                -32603,
+                "credit limit reached for this workspace",
+                None,
+                C::CreditsDepleted,
+            ),
+            (-32603, "quota exhausted", None, C::UsageLimit),
+            (
+                -32603,
+                "PAYMENT_REQUIRED: upgrade to Pro",
+                Some(json!({"kind": "remote_unavailable"})),
+                C::BillingRequired,
+            ),
+        ] {
+            let err = PromptError {
+                code,
+                message: message.into(),
+                data,
+            };
+            assert_eq!(classify_aside_prompt_auth_error(&err), None, "{message}");
+            let limit = classify_aside_prompt_usage_limit(&err, &[]);
+            assert!(limit.is_some(), "expected usage limit for {message}");
+            let sig = prompt_account_signal("aside", &err, false, limit.as_ref(), 0).unwrap();
+            assert_eq!(sig.code, Some(want_code), "{message}");
+        }
+
+        // Negative cases: closed browser (ASCII & curly apostrophe), tool 401/403 refusals,
+        // invalid selection, offline, and benign errors must NOT trigger auth or usage limits.
+        for err in [
+            PromptError {
+                code: -32603,
+                message: "Aside isn\u{2019}t running. Open Aside and sign in first.".into(),
+                data: Some(json!({"kind": "browser_closed"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Aside isn't running. Open Aside and sign in first.".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error: gh is not logged in".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32602,
+                message: "Model foo/bar is not available for this account.".into(),
+                data: Some(json!({"kind": "invalid_selection"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "The remote host is offline".into(),
+                data: Some(json!({"kind": "aside_offline"})),
+            },
+        ] {
+            assert_eq!(
+                classify_aside_prompt_auth_error(&err),
+                None,
+                "unexpected auth classification: {err:?}"
+            );
+            assert_eq!(
+                classify_aside_prompt_usage_limit(&err, &[]),
+                None,
+                "unexpected usage limit classification: {err:?}"
+            );
+            assert_eq!(
+                prompt_account_signal("aside", &err, false, None, 0),
+                None,
+                "unexpected account signal: {err:?}"
+            );
+        }
     }
 }

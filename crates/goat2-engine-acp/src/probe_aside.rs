@@ -14,9 +14,11 @@
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    CatalogFreshness, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
-    ServerProviderState,
+    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderProbeResult,
+    ProviderUsageSnapshot, ProviderUsageWindow, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderState, UsageWindowKind,
 };
+use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate};
 use goat2_secret_redaction::redact_diagnostic;
 use serde_json::Value;
 
@@ -36,6 +38,9 @@ use crate::wire::find_model_config_option;
 /// Longer than the bridge waits for Remote Control and then for `aside usage` (goat2-aside-acp remote.rs
 /// 17 s, cli.rs 19 s), and 6 s under the host's bound on one check.
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
+const ASIDE_WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
+const MAX_PLAN_LABEL_CHARS: usize = 64;
+const MAX_CREDIT_BALANCE_CHARS: usize = 32;
 
 fn empty_probe(
     installed: bool,
@@ -103,10 +108,149 @@ fn account_label(source: &str, model_meta: Option<&Value>) -> String {
     }
 }
 
+fn usage_field<'a>(usage: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    names
+        .iter()
+        .find_map(|name| usage.get(*name).filter(|v| !v.is_null()))
+}
+
+fn aside_usage_plan_label(usage: &Value) -> Option<String> {
+    let raw = usage_field(usage, &["planName", "plan_name"])?.as_str()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PLAN_LABEL_CHARS)
+        .collect();
+    let name = cleaned.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let is_trial =
+        usage_field(usage, &["isTrial", "is_trial"]).and_then(Value::as_bool) == Some(true);
+    let named_trial = name.to_ascii_lowercase().contains("trial");
+    Some(if is_trial && !named_trial {
+        format!("{name} Trial")
+    } else {
+        name.to_owned()
+    })
+}
+
+fn aside_usage_credits(usage: &Value) -> Option<ProviderCreditsSnapshot> {
+    let value = usage_field(usage, &["addOnCredits", "add_on_credits"])?;
+    let shown = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.trim().to_owned(),
+        _ => return None,
+    };
+    if shown.is_empty() || shown.len() > MAX_CREDIT_BALANCE_CHARS {
+        return None;
+    }
+    let amount = shown
+        .trim_start_matches('$')
+        .replace(',', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
+    Some(ProviderCreditsSnapshot {
+        has_credits: amount > 0.0,
+        unlimited: false,
+        balance: Some(shown),
+    })
+}
+
+/// Convert `aside-acp`'s `model._meta.usage` (`AsideUsageSummary`) into a GOAT 2 Usage Dashboard
+/// [`ProviderUsageSnapshot`]. Returns `None` when `usage` is absent or reports neither a weekly
+/// quota percentage nor spendable add-on credits.
+pub fn aside_usage_meta_to_snapshot(
+    instance_id: ProviderInstanceId,
+    model_meta: Option<&Value>,
+    checked_at: String,
+) -> Option<ProviderUsageSnapshot> {
+    let usage = model_meta?.get("usage").filter(|v| v.is_object())?;
+    let percent = |names: &[&str]| {
+        usage_field(usage, names)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 100.0))
+    };
+    let used_percent = percent(&["usedPercent", "used_percent"])
+        .or_else(|| percent(&["remainingPercent", "remaining_percent"]).map(|left| 100.0 - left));
+    let resets_at = usage_field(usage, &["resetsAt", "resets_at"])
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| goat2_usage::time::parse_rfc3339_ms(s).filter(|&ms| ms > 0))
+        .map(goat2_usage::time::rfc3339_ms);
+
+    let mut windows = Vec::new();
+    if let Some(used_percent) = used_percent {
+        let label = match aside_usage_plan_label(usage) {
+            Some(plan) => format!("{plan} · Weekly"),
+            None => "Weekly".to_owned(),
+        };
+        windows.push(ProviderUsageWindow {
+            id: "weekly".to_owned(),
+            kind: UsageWindowKind::Weekly,
+            label,
+            model_ids: None,
+            used_percent,
+            resets_at,
+            window_duration_mins: Some(ASIDE_WEEKLY_WINDOW_MINS),
+            exhausted: None,
+            observed_at: None,
+        });
+    }
+
+    let credits = aside_usage_credits(usage);
+    if windows.is_empty()
+        && !credits
+            .as_ref()
+            .is_some_and(ProviderCreditsSnapshot::spendable)
+    {
+        return None;
+    }
+
+    Some(ProviderUsageSnapshot {
+        provider_instance_id: instance_id,
+        account_id: None,
+        checked_at,
+        windows,
+        status: None,
+        status_detail: None,
+        credits: credits.map(Box::new),
+        reset_credits: None,
+    })
+}
+
 pub async fn check_aside_provider_status(
     factory: &AcpEngineFactory,
     config: &ProbeConfig,
 ) -> ProviderProbeResult {
+    let instance_id = ProviderInstanceId::new(config.instance_id.as_deref().unwrap_or("aside"));
+    check_aside_provider_status_with_usage(factory, config, &instance_id)
+        .await
+        .probe
+}
+
+/// Probe Aside readiness, live models/sources, and Usage Dashboard quota snapshot in a single
+/// bounded ACP probe session.
+pub async fn check_aside_provider_status_with_usage(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    instance_id: &ProviderInstanceId,
+) -> ProbeOutcome {
+    if !config.enabled {
+        return ProbeOutcome {
+            probe: empty_probe(
+                true,
+                ServerProviderState::Disabled,
+                auth_status(ServerProviderAuthStatus::Unknown),
+                Some("Disabled in settings.".to_owned()),
+                None,
+            ),
+            usage: ProbeUsageUpdate::Clear,
+        };
+    }
     let cwd = config
         .cwd
         .clone()
@@ -115,13 +259,16 @@ pub async fn check_aside_provider_status(
     let command = match effective_command(factory, config, &cwd) {
         Ok(cmd) => cmd,
         Err(err) => {
-            return empty_probe(
-                false,
-                ServerProviderState::Error,
-                auth_status(ServerProviderAuthStatus::Unknown),
-                Some(redact_diagnostic(&err.to_string())),
-                None,
-            );
+            return ProbeOutcome {
+                probe: empty_probe(
+                    false,
+                    ServerProviderState::Error,
+                    auth_status(ServerProviderAuthStatus::Unknown),
+                    Some(redact_diagnostic(&err.to_string())),
+                    None,
+                ),
+                usage: ProbeUsageUpdate::Clear,
+            };
         }
     };
     let environment = command_environments(&command).1;
@@ -130,31 +277,37 @@ pub async fn check_aside_provider_status(
 
     let bridge_path = resolve_executable(&command.program, Some(&cwd), &environment);
     let Some(resolved_bridge) = bridge_path else {
-        return empty_probe(
-            false,
-            ServerProviderState::Error,
-            auth_status(ServerProviderAuthStatus::Unknown),
-            Some(
-                "aside-acp bridge executable was not found beside goat2-host or on PATH. Reinstall GOAT or configure binaryPath in Settings > Providers > Aside."
-                    .to_owned(),
+        return ProbeOutcome {
+            probe: empty_probe(
+                false,
+                ServerProviderState::Error,
+                auth_status(ServerProviderAuthStatus::Unknown),
+                Some(
+                    "aside-acp bridge executable was not found beside goat2-host or on PATH. Reinstall GOAT or configure binaryPath in Settings > Providers > Aside."
+                        .to_owned(),
+                ),
+                None,
             ),
-            None,
-        );
+            usage: ProbeUsageUpdate::Clear,
+        };
     };
     let bridge_display = resolved_bridge.to_string_lossy().into_owned();
 
     let aside_cli = resolve_executable(std::path::Path::new("aside"), Some(&cwd), &environment);
     if aside_cli.is_none() && !has_token {
-        return empty_probe(
-            false,
-            ServerProviderState::Warning,
-            auth_status(ServerProviderAuthStatus::Unauthenticated),
-            Some(
-                "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
-                    .to_owned(),
+        return ProbeOutcome {
+            probe: empty_probe(
+                false,
+                ServerProviderState::Warning,
+                auth_status(ServerProviderAuthStatus::Unauthenticated),
+                Some(
+                    "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
+                        .to_owned(),
+                ),
+                Some(bridge_display),
             ),
-            Some(bridge_display),
-        );
+            usage: ProbeUsageUpdate::Clear,
+        };
     }
 
     let timeout = resolve_provider_probe_timeout("aside", ASIDE_PROBE_TIMEOUT_MS, &environment);
@@ -173,13 +326,21 @@ pub async fn check_aside_provider_status(
             } else {
                 redact_aside_text(&failure.message, configured_token.as_deref())
             };
-            return empty_probe(
-                true,
-                ServerProviderState::Warning,
-                auth_status(ServerProviderAuthStatus::Unauthenticated),
-                Some(detail),
-                Some(bridge_display),
-            );
+            let usage = if failure.timed_out {
+                ProbeUsageUpdate::Unchanged
+            } else {
+                ProbeUsageUpdate::Clear
+            };
+            return ProbeOutcome {
+                probe: empty_probe(
+                    true,
+                    ServerProviderState::Warning,
+                    auth_status(ServerProviderAuthStatus::Unauthenticated),
+                    Some(detail),
+                    Some(bridge_display),
+                ),
+                usage,
+            };
         }
     };
 
@@ -294,7 +455,23 @@ pub async fn check_aside_provider_status(
     };
 
     let now = checked_at_now();
-    ProviderProbeResult {
+    let usage = if ready {
+        match aside_usage_meta_to_snapshot(instance_id.clone(), model_meta, now.clone()) {
+            Some(snapshot) => ProbeUsageUpdate::Snapshot(snapshot),
+            None if model_meta
+                .and_then(|m| m.get("usage"))
+                .is_some_and(Value::is_object) =>
+            {
+                ProbeUsageUpdate::Clear
+            }
+            None => ProbeUsageUpdate::Unchanged,
+        }
+    } else if browser_closed {
+        ProbeUsageUpdate::Unchanged
+    } else {
+        ProbeUsageUpdate::Clear
+    };
+    let probe = ProviderProbeResult {
         installed: true,
         version,
         installed_version: None,
@@ -314,7 +491,8 @@ pub async fn check_aside_provider_status(
             CatalogFreshness::CuratedFallback
         }),
         catalog_fetched_at: ready.then_some(now),
-    }
+    };
+    ProbeOutcome { probe, usage }
 }
 
 #[cfg(test)]
@@ -708,5 +886,218 @@ done"#,
                 ("mode", &serde_json::json!(wire))
             );
         }
+    }
+
+    #[test]
+    fn aside_usage_meta_to_snapshot_parses_weekly_plan_resets_and_credits() {
+        let id = ProviderInstanceId::new("aside");
+        let checked_at = "2026-12-29T12:00:00.000Z".to_owned();
+
+        // Full AsideUsageSummary with trial flag and add-on credits.
+        let full = serde_json::json!({
+            "usage": {
+                "planSlug": "pro",
+                "planName": "Pro",
+                "remainingPercent": 63,
+                "usedPercent": 37,
+                "resetsAt": "2026-12-31T00:00:00+00:00",
+                "addOnCredits": 12.5,
+                "isTrial": true
+            }
+        });
+        let snap =
+            aside_usage_meta_to_snapshot(id.clone(), Some(&full), checked_at.clone()).unwrap();
+        assert_eq!(snap.provider_instance_id, id);
+        assert_eq!(snap.checked_at, checked_at);
+        assert_eq!(snap.status, None);
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].id, "weekly");
+        assert_eq!(snap.windows[0].kind, UsageWindowKind::Weekly);
+        assert_eq!(snap.windows[0].label, "Pro Trial · Weekly");
+        assert_eq!(snap.windows[0].used_percent, 37.0);
+        assert_eq!(
+            snap.windows[0].resets_at.as_deref(),
+            Some("2026-12-31T00:00:00.000Z")
+        );
+        assert_eq!(snap.windows[0].window_duration_mins, Some(10_080));
+        let credits = snap.credits.as_deref().unwrap();
+        assert!(credits.has_credits);
+        assert!(!credits.unlimited);
+        assert_eq!(credits.balance.as_deref(), Some("12.5"));
+
+        // remainingPercent-only fallback, already-trial plan name (no duplicate "Trial"),
+        // and invalid/epoch resetsAt rejected.
+        let remaining_only = serde_json::json!({
+            "usage": {
+                "planName": "Pro Trial",
+                "isTrial": true,
+                "remainingPercent": 25.5,
+                "resetsAt": "1970-01-01T00:00:00Z"
+            }
+        });
+        let snap2 =
+            aside_usage_meta_to_snapshot(id.clone(), Some(&remaining_only), checked_at.clone())
+                .unwrap();
+        assert_eq!(snap2.windows[0].label, "Pro Trial · Weekly");
+        assert_eq!(snap2.windows[0].used_percent, 74.5);
+        assert_eq!(snap2.windows[0].resets_at, None);
+        assert_eq!(snap2.credits, None);
+
+        // Spendable add-on credits alone (without weekly percent) still emit a snapshot.
+        let credits_only = serde_json::json!({
+            "usage": { "addOnCredits": "8.25" }
+        });
+        let snap3 =
+            aside_usage_meta_to_snapshot(id.clone(), Some(&credits_only), checked_at.clone())
+                .unwrap();
+        assert!(snap3.windows.is_empty());
+        assert_eq!(
+            snap3.credits.as_deref(),
+            Some(&ProviderCreditsSnapshot {
+                has_credits: true,
+                unlimited: false,
+                balance: Some("8.25".to_owned()),
+            })
+        );
+
+        // Missing usage, empty usage, or non-spendable/malformed credits without weekly quota -> None.
+        for meta in [
+            serde_json::json!({}),
+            serde_json::json!({"usage": null}),
+            serde_json::json!({"usage": {"planName": "Free"}}),
+            serde_json::json!({"usage": {"addOnCredits": 0}}),
+            serde_json::json!({"usage": {"addOnCredits": -5}}),
+            serde_json::json!({"usage": {"addOnCredits": "not-a-number"}}),
+        ] {
+            assert_eq!(
+                aside_usage_meta_to_snapshot(id.clone(), Some(&meta), checked_at.clone()),
+                None,
+                "{meta}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthenticated_states()
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_aside_cli = dir.path().join("aside");
+        std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let run_with_meta = |name: &str, meta_json: &str| {
+            let session_path = dir.path().join(format!("{name}.json"));
+            let session_json = format!(
+                r#"{{"sessionId":"acp_probe_u","configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"value":"aside/normal","name":"Normal"}}],"_meta":{meta_json}}}]}}"#
+            );
+            std::fs::write(&session_path, session_json).unwrap();
+            let path = dir.path().join(name);
+            let script = format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}}}\n' "$id"
+      ;;
+    *'"session/new"'*)
+      result=$(cat "{}")
+      printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+      ;;
+    *)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+      ;;
+  esac
+done
+"#,
+                session_path.display()
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let id = ProviderInstanceId::new("aside");
+        let base_config = ProbeConfig {
+            launch: Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    (
+                        "PATH".into(),
+                        format!("{}:/usr/bin:/bin", dir.path().display()),
+                    ),
+                    ("ASIDE_API_TOKEN".into(), String::new()),
+                ]),
+            }),
+            ..ProbeConfig::default()
+        };
+
+        // 1. Browser closed -> Unknown auth, Unchanged usage (never wipes cached dashboard).
+        let closed_bin = run_with_meta(
+            "aside-acp-closed",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"Aside isn't running"}}"#,
+        );
+        let closed_factory = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(closed_bin),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let closed =
+            check_aside_provider_status_with_usage(&closed_factory, &base_config, &id).await;
+        assert_eq!(closed.probe.auth.status, ServerProviderAuthStatus::Unknown);
+        assert_eq!(closed.usage, ProbeUsageUpdate::Unchanged);
+
+        // 2. Signed out -> Unauthenticated, Clear usage.
+        let signed_out_bin = run_with_meta(
+            "aside-acp-signed-out",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}}"#,
+        );
+        let signed_out_factory = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(signed_out_bin),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let signed_out =
+            check_aside_provider_status_with_usage(&signed_out_factory, &base_config, &id).await;
+        assert_eq!(
+            signed_out.probe.auth.status,
+            ServerProviderAuthStatus::Unauthenticated
+        );
+        assert_eq!(signed_out.usage, ProbeUsageUpdate::Clear);
+
+        // 3. Ready without `usage` object -> Unchanged (preserves prior snapshot on omitted billing).
+        let no_usage_bin = run_with_meta(
+            "aside-acp-no-usage",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true}"#,
+        );
+        let no_usage_factory = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(no_usage_bin),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let no_usage =
+            check_aside_provider_status_with_usage(&no_usage_factory, &base_config, &id).await;
+        assert_eq!(no_usage.probe.status, ServerProviderState::Ready);
+        assert_eq!(no_usage.usage, ProbeUsageUpdate::Unchanged);
+
+        // 4. Ready with empty `usage: {}` -> Clear (account explicitly reports no weekly/credit quota).
+        let empty_usage_bin = run_with_meta(
+            "aside-acp-empty-usage",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{}}"#,
+        );
+        let empty_usage_factory = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(empty_usage_bin),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let empty_usage =
+            check_aside_provider_status_with_usage(&empty_usage_factory, &base_config, &id).await;
+        assert_eq!(empty_usage.probe.status, ServerProviderState::Ready);
+        assert_eq!(empty_usage.usage, ProbeUsageUpdate::Clear);
     }
 }
