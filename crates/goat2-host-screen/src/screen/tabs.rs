@@ -850,8 +850,6 @@ async fn dispatch_step(
                 | TabMethod::Route
                 | TabMethod::Unroute
                 | TabMethod::ClearStorage
-                | TabMethod::ExportState
-                | TabMethod::ImportState
                 | TabMethod::Evaluate
                 | TabMethod::Dialog
                 | TabMethod::Upload => match page_request(
