@@ -23,6 +23,8 @@ mod instances;
 mod approval_scope_tests;
 #[cfg(test)]
 mod fence_tests;
+#[cfg(all(test, unix))]
+mod page_wait_tests;
 
 /// The answer to an agent while the Vault fence is on. It asked for another program, home folder or sign-in of an account, and
 /// GOAT starts some of those without the fence. It holds for another machine as well: an agent there would get around its own

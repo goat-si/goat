@@ -91,7 +91,7 @@ Commands:
   config export
   provider list [--all-hosts] [--host <host>]
   provider add <driver> [--alias <name>] [--login] [--host <host>]
-  provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
+  provider login [<id|driver:alias>] [--resume <flow_id>] [--handoff browser|aside] [--host <host>]
   provider logout <id|driver:alias> [--host <host>]
   provider use <driver> <id|alias> [--move-threads] [--host <host>]
   provider pause <id|driver:alias> --on|--off [--host <host>]

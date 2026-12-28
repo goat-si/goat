@@ -1,4 +1,63 @@
 use super::*;
+/// Tools the pinned driver still offers and later drivers dropped. GOAT sends none, so it names none, and the driver
+/// refuses what its manifest does not name.
+const RETIRED: &[&str] = &[
+    "verify_state",
+    "run_script",
+    "get_guide",
+    "page",
+    "browser_click",
+    "browser_dialog",
+    "browser_download",
+    "browser_fill_secret",
+    "browser_key",
+    "browser_motion_policy",
+    "browser_navigate",
+    "browser_pointer",
+    "browser_select",
+    "browser_set_input_files",
+    "browser_type",
+];
+
+#[test]
+fn a_manifest_names_only_tools_of_the_drivers_generation() {
+    let released: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/cua/upstream-0.87.0-linux-tools.json"
+    ))
+    .unwrap();
+    for version in ["0.87.0", "0.87.0-goat.1", "0.88.1-goat.3", "1.0.0"] {
+        let tools = ToolSet::of_version(version);
+        assert_eq!(tools, ToolSet::Merged, "{version}");
+        for read_only in [false, true] {
+            for tool in tools.startup_tools(read_only) {
+                assert!(released.contains_key(tool), "{tool} is not in 0.87.0");
+            }
+            for tool in tools.extra_tools(read_only) {
+                assert!(!released.contains_key(tool), "{tool} needs no listing");
+            }
+        }
+    }
+    for version in ["0.79.2-goat.7", "0.79.2-goat.8", "0.86.0", "", "new"] {
+        let tools = ToolSet::of_version(version);
+        assert_eq!(tools, ToolSet::Split, "{version}");
+        assert!(tools.extra_tools(false).is_empty());
+        assert_eq!(
+            tools.startup_tools(false),
+            [ALLOWED_TOOLS, HOST_ONLY_TOOLS].concat()
+        );
+    }
+    let read_only = ToolSet::Merged.startup_tools(true);
+    assert_eq!(
+        read_only,
+        [
+            "check_permissions",
+            "list_apps",
+            "list_windows",
+            "get_window_state"
+        ]
+    );
+}
+
 #[test]
 fn pinned_tools_are_partitioned() {
     let pinned: BTreeSet<String> = serde_json::from_str(include_str!(
@@ -11,14 +70,14 @@ fn pinned_tools_are_partitioned() {
     assert!(allowed.is_disjoint(&excluded));
     assert!(host_only.is_disjoint(&allowed));
     assert!(host_only.is_disjoint(&excluded));
-    assert_eq!(
-        allowed
-            .union(&excluded)
-            .chain(&host_only)
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        pinned
-    );
+    let named: BTreeSet<String> = allowed
+        .union(&excluded)
+        .chain(&host_only)
+        .cloned()
+        .collect();
+    assert_eq!(named.difference(&pinned).count(), 0);
+    let left: BTreeSet<&str> = pinned.difference(&named).map(String::as_str).collect();
+    assert_eq!(left, RETIRED.iter().copied().collect());
 }
 #[test]
 fn production_manifest_grants_only_tools_goat_sends() {
@@ -36,6 +95,7 @@ fn production_manifest_grants_only_tools_goat_sends() {
         "set_window_frame",
         "move_window_to_current_space",
         "run_script",
+        "verify_state",
         "end_session",
         "get_session",
         "list_sessions",
@@ -52,7 +112,6 @@ fn production_manifest_grants_only_tools_goat_sends() {
         "press_key",
         "run_steps",
         "zoom",
-        "verify_state",
         "start_session",
         "set_agent_cursor_badge",
         // Host-only: allowed so the driver admits the host's own secret fill.
@@ -189,7 +248,7 @@ fn matches_v1_typescript_on_a_real_listing() {
     );
     for dropped in v1_set.difference(&allowed) {
         assert!(
-            EXCLUDED_TOOLS.iter().any(|(name, _)| name == dropped),
+            RETIRED.contains(dropped) || EXCLUDED_TOOLS.iter().any(|(name, _)| name == dropped),
             "{dropped}"
         );
     }

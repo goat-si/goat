@@ -13,9 +13,9 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
     private typealias Host = LaunchedHost
 
     #if canImport(UIKit)
-    private func iso(_ minutesAgo: Double) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -minutesAgo * 60)) }
+    func iso(_ minutesAgo: Double) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -minutesAgo * 60)) }
 
-    private func card(_ id: String, _ title: String, running: Bool = false, unread: Bool = false, asks: Bool = false, minutesAgo: Double,
+    func card(_ id: String, _ title: String, running: Bool = false, unread: Bool = false, asks: Bool = false, minutesAgo: Double,
                       launcher: String? = nil) -> [String: Any] {
         var card = Host.card(id, running: running, unread: unread, launcher: launcher)
         card["title"] = title
@@ -26,7 +26,7 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         return card
     }
 
-    private static let work = [
+    static let work = [
         "Check the coupon rounding", "Move the address form to the new fields", "Find slow queries in the order list", "Write the refund test",
         "Compare tax rules for Canada", "Remove the old banner", "Read the error report from Friday", "Update the size chart",
     ]
@@ -71,7 +71,7 @@ final class LaunchedSheetSnapshotTests: XCTestCase {
         return LiveGoatCoreClientProjections.encodeJSON(["externalJobDetail": detail])
     }
 
-    private func render(_ view: some View, scheme: ColorScheme, locale: Locale, name: String, height: CGFloat = 844,
+    func render(_ view: some View, scheme: ColorScheme, locale: Locale, name: String, height: CGFloat = 844,
                         to directory: URL) async throws {
         GoatL10n.setActiveLocale(locale)
         let palette = GoatColorPalette.resolved(for: scheme), size = CGSize(width: 390, height: height)

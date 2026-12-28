@@ -267,13 +267,15 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             guard let id = (o["id"] as? String)?.trimmedNonEmpty, (o["archivedAt"] as? String)?.trimmedNonEmpty == nil, (o["archived"] as? Bool) != true else { return nil }
             let path = ((o["workspaceRoot"] as? String) ?? (o["root"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let title = ((o["title"] as? String) ?? (o["name"] as? String))?.trimmedNonEmpty ?? (path.isEmpty ? id : URL(fileURLWithPath: path).lastPathComponent)
-            return LiveProjectDetail(
+            var detail = LiveProjectDetail(
                 id: id, environmentID: peer.nodeID, title: title, workspaceRoot: path,
                 repositoryIdentity: (((o["repositoryIdentity"] as? [String: Any])?["canonicalKey"] as? String) ?? (o["repositoryIdentity"] as? String))?.trimmedNonEmpty,
                 isPinned: (o["pinnedAt"] as? String)?.trimmedNonEmpty != nil || (o["pinned"] as? Bool) == true, isArchived: false,
                 isScratch: (o["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID), isGitRepository: wtIDs.contains(id) || ((o["isGitRepository"] as? Bool) ?? false),
                 defaultModelID: ((o["defaultModelSelection"] as? [String: Any])?["model"] as? String)?.trimmedNonEmpty, threadEnvMode: (o["defaultThreadEnvMode"] as? String).flatMap(ProjectThreadEnvMode.init(rawValue:)) ?? .inherit, submoduleMode: .inherit
             )
+            detail.sectionCard = ProjectSectionCard(project: o)
+            return detail
         }
         frames.catalog.recordOpenedFleetProjects(details, forNodeID: peer.nodeID)
         frames.threadList.facts.recordProjectDefaults((opts["projects"] as? [[String: Any]]) ?? [], environmentID: peer.nodeID)

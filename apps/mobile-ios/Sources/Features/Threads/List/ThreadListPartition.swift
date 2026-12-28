@@ -135,7 +135,10 @@ public enum ThreadListPartition {
             if input.preferences.workingShelfEnabled && life.isWorking {
                 return .working
             }
-            return .active
+            // Web placeRoot (sidebarPartitionCache.ts): an idle thread that nobody kept active stands under Settled. Only the
+            // section says so. Holds and launch folds go on with the stored state.
+            let isIdle = ![.working, .waiting].contains(thread.status) && !life.isWorking && !life.isWaiting && !life.hasQueuedSend
+            return current.caps.contains(.settlement) && isIdle && !life.isKeptActive ? .settled : .active
         }
 
         let hasAnyThreads = live.contains { !$0.isHiddenLineageChild } || !runningBotThreads.isEmpty
@@ -229,6 +232,8 @@ public enum ThreadListPartition {
             return (left, lhs.offset) < (right, rhs.offset)
         }.map(\.element)
 
+        settled = Self.ordered(settled, by: input.preferences.sort)
+
         // A selected folded child keeps its outermost root visible in shelves & paging windows.
         let routeAncestors = ancestorIDs(of: input.selectedThreadID, parentByChildID: fold.parentByChildID)
         let selectedRootID = routeAncestors.last ?? input.selectedThreadID
@@ -245,7 +250,7 @@ public enum ThreadListPartition {
                     || life.needsInput || life.hasChildAttention
                     || lift == .approval || lift == .input || lift == .working
                 return !thread.isPinned && !activeWork && !life.hasQueuedSend
-            })
+            }, canSettle: { lifecycle.capabilities(forMachine: $0.machineID).contains(.settlement) })
         let visibleWorking = prefs.workingShelfExpanded ? working : working.filter(isSelectedRoot)
         let visibleSnoozed = prefs.snoozedShelfExpanded ? orderedSnoozed : orderedSnoozed.filter(isSelectedRoot)
         let pagedSettled = settled.filter { !window.hidden.contains($0.id) }
@@ -300,6 +305,16 @@ public enum ThreadListPartition {
             if counts.total > 0 { items.append(.launchGroup(ThreadListLaunchGroupModel(thread: thread, counts: counts))) }
         }
 
+        let quietIDs = Set(settled.map(\.id))
+        let projects = input.projectView.flatMap { view in
+            projectBlocks(input, view: view, threads: (orderedPriority + active + working + settled).map { thread in
+                projectThread(
+                    thread, life: lifecycle.lifecycle(for: thread.id), lift: effectiveLift(for: thread.id), isQuiet: quietIDs.contains(thread.id),
+                    canSettle: lifecycle.capabilities(forMachine: thread.machineID).contains(.settlement)
+                )
+            }, pinned: pinned, snoozed: orderedSnoozed, selectedRootID: selectedRootID)
+        }
+
         var items: [ThreadListItem] = []
         if !pinned.isEmpty {
             items.append(.pinnedHeader(count: pinned.count))
@@ -311,40 +326,49 @@ public enum ThreadListPartition {
                 )
             }
         }
-        if !windowPriority.isEmpty {
+        for block in projects?.blocks ?? [] {
+            items.append(.projectHeader(block.header))
+            for row in block.rows {
+                appendRow(row.thread, variant: row.isBusy || row.counts.unread > 0 ? .card : .slim, snoozed: false, pinned: false, into: &items)
+            }
+            if let more = block.more { items.append(.projectMore(more)) }
+        }
+        if projects == nil, !windowPriority.isEmpty {
             items.append(.priorityHeader(count: windowPriority.count))
             for thread in windowPriority {
                 appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
         var activeItems: [ThreadListItem] = []
-        for (index, thread) in windowActive.enumerated() {
+        for (index, thread) in (projects == nil ? windowActive : []).enumerated() {
             appendRow(
                 thread, variant: .card, snoozed: false, pinned: false,
                 moveIndex: index, moveCount: windowActive.count, into: &activeItems
             )
         }
-        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty {
+        // The shelf below is called Threads, as on the web, where the rows above it have no title.
+        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty && settled.isEmpty {
             items.append(.threadsDivider)
         }
         items += activeItems
-        if !working.isEmpty {
+        if projects == nil, !working.isEmpty {
             items.append(.shelfHeader(.working, count: working.count, expanded: prefs.workingShelfExpanded))
             for thread in visibleWorking {
                 appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
+        let hiddenSettled = max(0, settled.count - pagedSettled.count)
+        if projects == nil, !settled.isEmpty {
+            items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
+            for thread in visibleSettled {
+                appendRow(thread, variant: .slim, snoozed: false, pinned: false, into: &items)
+            }
+        }
+        // Last, as on the web.
         if !orderedSnoozed.isEmpty {
             items.append(.shelfHeader(.snoozed, count: orderedSnoozed.count, expanded: prefs.snoozedShelfExpanded))
             for thread in visibleSnoozed {
                 appendRow(thread, variant: .slim, snoozed: true, pinned: false, into: &items)
-            }
-        }
-        let hiddenSettled = max(0, settled.count - pagedSettled.count)
-        if !settled.isEmpty {
-            items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
-            for thread in visibleSettled {
-                appendRow(thread, variant: .slim, snoozed: false, pinned: false, into: &items)
             }
         }
         var foldedUnseenByParentID: [String: [String]] = [:]
@@ -358,7 +382,7 @@ public enum ThreadListPartition {
         }
         var layout = ThreadListLayout(
             items: items,
-            priorityThreadIDs: windowPriority.map(\.id),
+            priorityThreadIDs: projects == nil ? windowPriority.map(\.id) : [],
             workingCount: working.count,
             snoozedCount: orderedSnoozed.count,
             settledCount: settled.count,
@@ -373,6 +397,7 @@ public enum ThreadListPartition {
             let groups = unreadGroups(under: thread, fold: fold)
             if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
         }
+        layout.projects = projects?.state
         return layout
     }
 

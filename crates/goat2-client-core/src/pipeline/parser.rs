@@ -736,9 +736,11 @@ pub fn parse_pipeline_frame(raw_json: &str) -> ParsedPipelineFrame {
                         .collect()
                 })
                 .unwrap_or_default();
+            let has_left = obj.get("reason").and_then(Value::as_str) == Some("thread_missing");
             ParsedPipelineFrame::CardsReset {
                 machine_id,
                 epoch,
+                has_left,
                 cards,
             }
         }

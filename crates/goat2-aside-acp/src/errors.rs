@@ -10,6 +10,7 @@ pub const ERR_AUTH_REQUIRED: i64 = -32000;
 pub const ERR_RATE_LIMITED: i64 = -32002;
 pub const ERR_INVALID_PARAMS: i64 = -32602;
 pub const ERR_INTERNAL: i64 = -32603;
+pub const ERR_REQUEST_CANCELLED: i64 = -32800;
 
 /// An error's kind and text as the model option's metadata carries them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

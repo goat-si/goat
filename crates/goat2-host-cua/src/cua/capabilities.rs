@@ -28,9 +28,7 @@ use serde_json::{Map, Value, json};
 use super::desktop::input_plan::driver_version_at_least;
 use super::desktop::settle::WindowSettleOptions;
 use super::driver::CuaError;
-use super::manifest::{
-    ALLOWED_TOOLS, AdmittedApp, HOST_ONLY_TOOLS, capability_manifest, is_excluded_application,
-};
+use super::manifest::{AdmittedApp, ToolSet, capability_manifest, is_excluded_application};
 
 /// Minimum `cua-driver` release supporting the `v0.79.2-goat.1` additive contract capabilities.
 pub const V0792_CAPABILITIES_MIN_DRIVER_VERSION: &str = "0.79.2-goat.1";
@@ -176,11 +174,7 @@ pub fn capability_manifest_with_v0792_opt_in(
     applications: &[AdmittedApp],
     opt_in: V0792ManifestOptIn,
 ) -> String {
-    let mut tools: Vec<&str> = ALLOWED_TOOLS
-        .iter()
-        .chain(HOST_ONLY_TOOLS.iter())
-        .copied()
-        .collect();
+    let mut tools = ToolSet::of_version(super::pin::DRIVER_VERSION).startup_tools(false);
     if opt_in.rich_paste {
         tools.push(ClipboardWriteRichInput::TOOL_NAME);
     }

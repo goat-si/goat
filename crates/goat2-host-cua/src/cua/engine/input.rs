@@ -144,6 +144,12 @@ impl CuaAppEngine {
                 "Request foreground approval with computer_use.request({ foreground: true }) first.",
             ));
         }
+        let set_value_has_it = tool == "set_value"
+            && foreground_granted
+            && match inner.driver.as_ref() {
+                Some(driver) => driver.set_value_takes_delivery_mode().await,
+                None => false,
+            };
         let settle = SettleRequest::from_args(tool, args_map);
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let driver_version = inner
@@ -283,6 +289,7 @@ impl CuaAppEngine {
                 args_map,
                 foreground_granted,
                 active_foreground_lease,
+                set_value_has_it,
             );
             let window_point = {
                 let bound_ref: &BoundWindow = bound;
@@ -441,6 +448,7 @@ impl CuaAppEngine {
                 &forwarding_opts,
                 foreground_granted,
                 active_foreground_lease,
+                set_value_has_it,
                 &driver_version,
             )
             .await?;

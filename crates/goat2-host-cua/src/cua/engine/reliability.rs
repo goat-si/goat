@@ -546,6 +546,7 @@ impl CuaAppEngine {
         recovered_token: &str,
         foreground_granted: bool,
         active_foreground_lease: bool,
+        set_value_has_it: bool,
         driver_version: &str,
     ) -> Result<(Map<String, Value>, Option<(f64, f64)>), AppError> {
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
@@ -609,6 +610,7 @@ impl CuaAppEngine {
             args_map,
             foreground_granted,
             active_foreground_lease,
+            set_value_has_it,
         );
         let bound_ref: &BoundWindow = bound;
         let token_of = |el: &Map<String, Value>| resolve(el, bound_ref);
@@ -650,6 +652,7 @@ impl CuaAppEngine {
         forwarding_opts: &crate::cua::desktop::bound::InputForwardingOptions,
         mut foreground_granted: bool,
         mut active_foreground_lease: bool,
+        set_value_has_it: bool,
         driver_version: &str,
     ) -> Result<(InputDispatch, Option<&'static str>, Option<String>), AppError> {
         let initial_clipboard_intent = inner.clipboard_intent;
@@ -686,6 +689,7 @@ impl CuaAppEngine {
                 args_map,
                 foreground_granted,
                 active_foreground_lease,
+                set_value_has_it,
                 &refused,
             )
         {
@@ -741,6 +745,7 @@ impl CuaAppEngine {
             &new_token,
             foreground_granted,
             active_foreground_lease,
+            set_value_has_it,
             driver_version,
         )?;
         let recovered_clipboard_intent = inner.clipboard_intent;
@@ -775,6 +780,7 @@ impl CuaAppEngine {
                     args_map,
                     foreground_granted,
                     active_foreground_lease,
+                    set_value_has_it,
                     &refused_after_stale,
                 )
             {
@@ -818,7 +824,7 @@ impl CuaAppEngine {
 /// Strictly requires:
 /// - Active window foreground lease AND current foreground authorization (`foreground_granted`).
 /// - Caller did NOT set `send: true`.
-/// - `tool` accepts `delivery_mode` on this OS (`supports_foreground_delivery_mode(tool)`).
+/// - `tool` accepts `delivery_mode` (`supports_foreground_delivery_mode`).
 /// - The initial request was NOT already sent with `delivery_mode: "foreground"`.
 /// - The refusal is strictly pre-dispatch (`Effect::NotSent`, `nothingSent == true`,
 ///   `effectStarted == false`, `possibleCommit != true`) with raw/refusal code
@@ -829,12 +835,13 @@ pub(crate) fn should_escalate_background_unavailable_to_foreground(
     args_map: &Map<String, Value>,
     foreground_granted: bool,
     active_foreground_lease: bool,
+    set_value_has_it: bool,
     refused: &AppReply,
 ) -> bool {
     if !active_foreground_lease
         || !foreground_granted
         || args_map.get("send") == Some(&Value::Bool(true))
-        || !supports_foreground_delivery_mode(tool)
+        || !supports_foreground_delivery_mode(tool, set_value_has_it)
         || forwarded.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
         || refused.effect != Effect::NotSent
     {

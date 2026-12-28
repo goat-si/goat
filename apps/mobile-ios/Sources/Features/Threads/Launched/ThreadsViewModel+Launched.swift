@@ -6,6 +6,7 @@ extension ThreadsViewModel {
     func syncLaunched(client: any GoatCoreClientProtocol) async {
         let groups = ReadyClient.find(client, as: (any LaunchedGroupsClient).self)
         launchedSheets.refreshJobs(from: groups)
+        syncMainListFill(client: client)
         let targets = groups?.launchPageTargets() ?? [:]
         if targets != launchPages { launchPages = targets }
         for model in launchedSheets.openGroups { await syncGroupSheet(model, client: client) }

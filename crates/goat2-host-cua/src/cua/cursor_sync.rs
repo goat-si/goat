@@ -330,6 +330,15 @@ impl CursorSyncOutcome {
         self.theme_ok && self.motion_ok && self.badge_ok && self.enabled_ok && !self.transport_lost
     }
 
+    /// Notes why a cursor call ends the sync, if it does: the driver is gone, the session is over, or this driver
+    /// process has no cursor.
+    fn ends_at(&mut self, reply: &EnvelopeReply) -> bool {
+        self.transport_lost = is_driver_connection_lost(&reply.envelope);
+        self.session_dead = is_session_dead_envelope(&reply.envelope);
+        self.overlay_unavailable = is_cursor_overlay_facility_unavailable(&reply.envelope);
+        self.transport_lost || self.session_dead || self.overlay_unavailable
+    }
+
     /// True when the cursor state is settled for this driver generation (either applied cleanly
     /// or proven unavailable for the lifetime of this driver process) so callers should cache it
     /// instead of re-sending failing cursor RPCs on every call.
@@ -379,6 +388,11 @@ pub trait DriverCursorPort: Send + Sync {
         args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply;
+
+    /// Whether the driver's cursor has a theme and a motion to set. From 0.87.0 on it has one look.
+    fn has_cursor_style(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]
@@ -390,6 +404,10 @@ impl DriverCursorPort for CuaDriver {
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
         self.call_envelope(tool, args, deadline).await
+    }
+
+    fn has_cursor_style(&self) -> bool {
+        self.tool_set() == super::manifest::ToolSet::Split
     }
 }
 
@@ -597,128 +615,45 @@ pub async fn sync_driver_cursor_for(
     session: &str,
     deadline: tokio::time::Instant,
 ) -> CursorSyncOutcome {
-    let theme = call_typed(port, cursor_theme_input_for(config, session), deadline).await;
-    if is_driver_connection_lost(&theme.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: false,
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: true,
-            session_dead: false,
-        };
+    let mut out = CursorSyncOutcome {
+        theme_ok: false,
+        motion_ok: false,
+        badge_ok: false,
+        enabled_ok: false,
+        overlay_unavailable: false,
+        transport_lost: false,
+        session_dead: false,
+    };
+    if port.has_cursor_style() {
+        let theme = call_typed(port, cursor_theme_input_for(config, session), deadline).await;
+        out.theme_ok = is_settled_ok(&theme.envelope);
+        if out.ends_at(&theme) {
+            return out;
+        }
+        let motion = call_typed(port, cursor_motion_input_for(config, session), deadline).await;
+        out.motion_ok = is_settled_ok(&motion.envelope);
+        if out.ends_at(&motion) {
+            return out;
+        }
+    } else {
+        // There is nothing to set, so nothing is left to do.
+        out.theme_ok = true;
+        out.motion_ok = true;
     }
-    if is_session_dead_envelope(&theme.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: false,
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: false,
-            session_dead: true,
-        };
-    }
-    if is_cursor_overlay_facility_unavailable(&theme.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: false,
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: true,
-            transport_lost: false,
-            session_dead: false,
-        };
-    }
-
-    let motion = call_typed(port, cursor_motion_input_for(config, session), deadline).await;
-    if is_driver_connection_lost(&motion.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: true,
-            session_dead: false,
-        };
-    }
-    if is_session_dead_envelope(&motion.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: false,
-            session_dead: true,
-        };
-    }
-    if is_cursor_overlay_facility_unavailable(&motion.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: false,
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: true,
-            transport_lost: false,
-            session_dead: false,
-        };
-    }
-
     let badge = call_typed(port, cursor_badge_input_for(config, session), deadline).await;
-    if is_driver_connection_lost(&badge.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: is_settled_ok(&motion.envelope),
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: true,
-            session_dead: false,
-        };
+    out.badge_ok = is_settled_ok(&badge.envelope);
+    if out.ends_at(&badge) {
+        return out;
     }
-    if is_session_dead_envelope(&badge.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: is_settled_ok(&motion.envelope),
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: false,
-            transport_lost: false,
-            session_dead: true,
-        };
-    }
-    if is_cursor_overlay_facility_unavailable(&badge.envelope) {
-        return CursorSyncOutcome {
-            theme_ok: is_settled_ok(&theme.envelope),
-            motion_ok: is_settled_ok(&motion.envelope),
-            badge_ok: false,
-            enabled_ok: false,
-            overlay_unavailable: true,
-            transport_lost: false,
-            session_dead: false,
-        };
-    }
-
     let enabled = call_typed(
         port,
         cursor_enabled_input_for(config.effective_enabled(), session),
         deadline,
     )
     .await;
-    let transport_lost = is_driver_connection_lost(&enabled.envelope);
-    let session_dead = is_session_dead_envelope(&enabled.envelope);
-    CursorSyncOutcome {
-        theme_ok: is_settled_ok(&theme.envelope),
-        motion_ok: is_settled_ok(&motion.envelope),
-        badge_ok: is_settled_ok(&badge.envelope),
-        enabled_ok: is_settled_ok(&enabled.envelope),
-        overlay_unavailable: is_cursor_overlay_facility_unavailable(&enabled.envelope),
-        transport_lost,
-        session_dead,
-    }
+    out.enabled_ok = is_settled_ok(&enabled.envelope);
+    out.ends_at(&enabled);
+    out
 }
 
 /// Explicitly hides the native agent cursor and verifies confirmation from the driver.
