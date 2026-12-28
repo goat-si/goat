@@ -593,11 +593,11 @@ impl Shared {
                         })?
                     })
                 {
-                    if conflict.is_some() {
-                        self.note_shared_desktop();
+                    // A conflict nobody can be told of goes to the person instead.
+                    if conflict.is_none() || self.note_shared_desktop() {
+                        let _ = responder.respond(selected(&option_id));
+                        return;
                     }
-                    let _ = responder.respond(selected(&option_id));
-                    return;
                 }
             }
             Disposition::Deny => {
@@ -892,17 +892,18 @@ impl Shared {
         }
     }
 
-    /// Say once in a turn that the agent and GOAT act on the desktop at the same time.
-    fn note_shared_desktop(&self) {
+    /// Say once in a turn that the agent and GOAT act on the desktop at the same time. False between turns,
+    /// where the thread takes no notice.
+    fn note_shared_desktop(&self) -> bool {
         let mut out = Vec::new();
         {
             let mut guard = self.state();
             let state = &mut *guard;
             let Some(turn) = state.turn.as_mut() else {
-                return;
+                return false;
             };
             if state.desktop_notice_turn.as_deref() == Some(&turn.turn_id) {
-                return;
+                return true;
             }
             state.desktop_notice_turn = Some(turn.turn_id.clone());
             turn.projector.notice(
@@ -914,6 +915,7 @@ impl Shared {
         for event in out {
             emit(self, event);
         }
+        true
     }
 
     /// The strict MCP sandbox's answer to a permission for `identity`, decided under the state
@@ -1174,6 +1176,75 @@ mod tests {
     use super::*;
     use crate::flavor::SubagentUpdate;
 
+    /// The subagent `child-1` of turn 1 still works after that turn ended.
+    fn with_background_child(shared: &Shared) {
+        let turn_id = turn_id_of(&shared.session_id(), &shared.launch_nonce, 1);
+        let mut guard = shared.state();
+        let state = &mut *guard;
+        state.turn_counter = 1;
+        state.subagents.set_session("sess-1");
+        let mut first = active_turn(1, "go");
+        first.turn_id = turn_id;
+        let launch = SubagentUpdate {
+            native_task_id: "task-1".into(),
+            child_session_id: Some("child-1".into()),
+            prompt: "look around".into(),
+            title: None,
+            model: None,
+            status: TurnItemStatus::Running,
+            result: None,
+        };
+        let mut owner = Some(TurnRef {
+            turn_id: &first.turn_id,
+            projector: &mut first.projector,
+        });
+        let flavor = Arc::clone(&shared.flavor);
+        state
+            .subagents
+            .apply(flavor.as_ref(), launch, &mut owner, &mut Vec::new());
+    }
+
+    /// Between turns no notice can reach the thread, so not even full access lets a subagent use the desktop
+    /// beside GOAT without a word: the person gets the approval with its warning.
+    #[tokio::test]
+    async fn a_background_subagent_never_shares_the_desktop_unnoticed() {
+        let (mut shared, mut events) = test_shared();
+        let fields = Arc::get_mut(&mut shared).unwrap();
+        fields.flavor = Arc::new(
+            crate::registry::RegistryAgentFlavor::new(
+                "devin",
+                crate::LaunchCommand::new("devin", [] as [&str; 0]),
+                false,
+            )
+            .with_computer_use_arbitration(ComputerUseArbitration::Warn),
+        );
+        fields.desktop_control = Some(Arc::new(|| true));
+        fields.policy.get_mut().unwrap().runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
+        with_background_child(&shared);
+        let params = json!({
+            "sessionId": "child-1",
+            "toolCall": {"toolCallId": "c-1", "title": "Tool", "kind": "other",
+                "_meta": {"cognition.ai/inferenceToolName": "computer"},
+                "rawInput": {"action": "left_click"}},
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+            ]
+        });
+        let (responder, _lines) =
+            test_responder("session/request_permission", params.clone()).await;
+        shared.on_permission(params, responder);
+        let card = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            EngineEvent::SessionRequestOpened { item, .. } => serde_json::to_string(&item).ok(),
+            _ => None,
+        });
+        let card = card.expect("the person is asked");
+        assert!(
+            card.contains(computer_use::DESKTOP_SHARED_WARNING),
+            "{card}"
+        );
+    }
+
     /// The person answers a background subagent's request while a later turn runs: that turn did
     /// nothing they declined, whatever the request was for.
     #[tokio::test]
@@ -1186,31 +1257,7 @@ mod tests {
             shared.policy.lock().unwrap().runtime_mode =
                 goat2_contracts::RuntimeMode::ApprovalRequired;
             let turn = |counter| turn_id_of(&shared.session_id(), &shared.launch_nonce, counter);
-            {
-                let mut guard = shared.state();
-                let state = &mut *guard;
-                state.turn_counter = 1;
-                state.subagents.set_session("sess-1");
-                let mut first = active_turn(1, "go");
-                first.turn_id = turn(1);
-                let launch = SubagentUpdate {
-                    native_task_id: "task-1".into(),
-                    child_session_id: Some("child-1".into()),
-                    prompt: "look around".into(),
-                    title: None,
-                    model: None,
-                    status: TurnItemStatus::Running,
-                    result: None,
-                };
-                let mut owner = Some(TurnRef {
-                    turn_id: &first.turn_id,
-                    projector: &mut first.projector,
-                });
-                let flavor = Arc::clone(&shared.flavor);
-                state
-                    .subagents
-                    .apply(flavor.as_ref(), launch, &mut owner, &mut Vec::new());
-            }
+            with_background_child(&shared);
             let params = json!({
                 "sessionId": "child-1",
                 "toolCall": {"toolCallId": "c-1", "title": "Change it", "kind": kind,

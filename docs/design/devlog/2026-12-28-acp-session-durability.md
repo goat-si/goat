@@ -19,7 +19,8 @@ Base `76d9aa1b39b19ce2681784d9b0fc3ef974448d8e`, branch
   not answer within two seconds leaves the message as sent.
 - **Desktop.** The host tells registry agents whether its own desktop helper is active. `warn` is the default,
   `deny` and `off` are the other values of `computerUseArbitration`. A call for which the agent asks no permission
-  cannot be held back.
+  cannot be held back. A subagent that asks between turns goes to the person even in full access, because no notice
+  can reach the thread then.
 - **Subagents.** A stop cancels the child's own session. A run whose single subagent has a readable session waits for
   it as a batch does. `run_workflow` is a row of child work. Version 2 child frames are read for every registry agent
   except Claude Code, whose Agent call already has the row.
