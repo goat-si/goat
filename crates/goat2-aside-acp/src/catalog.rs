@@ -196,8 +196,13 @@ impl AsideCatalog {
 
         let first_user_model = models.first().map(|m: &AsideModelEntry| m.id.clone());
         let aside_label = aside_source_label(usage.as_ref());
+        // Only models Aside manages: a provider the person connected has another prefix.
+        let removed = |id: &str| {
+            id.strip_prefix("aside/")
+                .is_some_and(|name| local.removed.iter().any(|r| r == id || r == name))
+        };
         for mut model in local.models {
-            if !seen_models.insert(model.id.clone()) {
+            if removed(&model.id) || !seen_models.insert(model.id.clone()) {
                 continue;
             }
             if model.provider == "aside" {
@@ -240,12 +245,6 @@ impl AsideCatalog {
             vec![SPEED_STANDARD.to_owned(), SPEED_FAST.to_owned()]
         };
 
-        let removed = |id: &str| {
-            local
-                .removed
-                .iter()
-                .any(|r| r == id || id.strip_prefix("aside/") == Some(r))
-        };
         let keep_all =
             models.is_empty() && removed(ASIDE_NORMAL_MODEL_ID) && removed(ASIDE_INSTANT_MODEL_ID);
         for builtin in [

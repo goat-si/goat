@@ -31,6 +31,7 @@ echo >> "$root/argv.log"
 case "$1" in
   usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   exec)
+    case "$*" in *HANG_PLEASE) : > "$root/hanging"; while :; do sleep 0.02; done ;; esac
     echo x >> "$root/execs"
     echo "created new session: ses_$(wc -l < "$root/execs" | tr -d ' ')" >&2
     case "$*" in *FAIL_PLEASE*) echo "Error: provider failed" >&2; exit 1 ;; esac
@@ -134,6 +135,11 @@ impl Client {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params).await;
+        self.answer(id).await
+    }
+
+    async fn send(&mut self, method: &str, params: Value) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -141,6 +147,10 @@ impl Client {
             .write_all(format!("{request}\n").as_bytes())
             .await
             .expect("write");
+        id
+    }
+
+    async fn answer(&mut self, id: u64) -> Value {
         loop {
             let line =
                 tokio::time::timeout(std::time::Duration::from_secs(15), self.lines.next_line())
@@ -340,7 +350,13 @@ async fn comments_and_trailing_commas_are_accepted_and_strings_are_kept() {
 #[tokio::test]
 async fn removed_models_hide_only_models_aside_manages() {
     let fx = Fixture::new();
-    fx.write("u/0/models.json", &models("opencodex", &["normal"]));
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "aside": {"models": [{"id": "normal"}]},
+            "opencodex": {"models": [{"id": "normal"}]}
+        }}),
+    );
     fx.write(
         "u/0/settings.json",
         &json!({"asideModelCatalog": {"removed": ["normal", "opencodex/normal"]}}),
@@ -499,5 +515,51 @@ async fn a_change_after_a_failed_first_run_does_not_resume_the_old_model() {
     client.prompt(&session, "go on").await;
     let run = fx.calls("exec").pop().expect("run");
     assert!(run.contains("--model aside/instant"), "{run}");
+    assert!(fx.calls("session resume").is_empty());
+}
+
+#[tokio::test]
+async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_permission() {
+    let fx = Fixture::new();
+    let mut client = Client::start(&fx.config);
+    let session = client.new_session().await["sessionId"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    client.prompt(&session, "remember the blue door").await;
+    client
+        .call(
+            "session/set_mode",
+            json!({"sessionId": session, "modeId": "guard"}),
+        )
+        .await;
+    let run = client
+        .send(
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": "HANG_PLEASE"}]}),
+        )
+        .await;
+    let hanging = fx.dir.path().join("hanging");
+    let started = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while !hanging.exists() {
+            // discipline-allow: test-fixed-sleep bounded readiness poll for the fake child's start marker
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    started.await.expect("the run starts");
+    client
+        .send("session/cancel", json!({"sessionId": session}))
+        .await;
+    assert_eq!(
+        client.answer(run).await["result"]["stopReason"],
+        "cancelled"
+    );
+
+    client.prompt(&session, "go on").await;
+    let last = fx.calls("exec").pop().expect("run");
+    assert!(
+        last.contains("--permission guard") && last.contains("go on"),
+        "{last}"
+    );
     assert!(fx.calls("session resume").is_empty());
 }

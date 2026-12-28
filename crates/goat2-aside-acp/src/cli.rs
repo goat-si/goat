@@ -27,6 +27,9 @@ use crate::usage::AsideUsageSummary;
 /// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
 const USAGE_TIMEOUT_SECS: u64 = 19;
 
+/// Longest stderr line read; the rest of a longer one is dropped.
+const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
+
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
 pub enum CliStreamEvent {
@@ -279,16 +282,24 @@ pub async fn run_streaming_turn(
 
     let stderr_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
-        let mut line = String::new();
+        let mut line = Vec::new();
         let mut parser = StderrLineParser::default();
         let mut open = true;
+        let mut line_ended = true;
         while open {
             line.clear();
-            open = reader.read_line(&mut line).await.is_ok_and(|n| n > 0);
-            let events = if open {
-                parser.feed_line(&line)
-            } else {
+            open = (&mut reader)
+                .take(MAX_STDERR_LINE_BYTES)
+                .read_until(b'\n', &mut line)
+                .await
+                .is_ok_and(|n| n > 0);
+            let starts_line = std::mem::replace(&mut line_ended, line.ends_with(b"\n"));
+            let events = if !open {
                 parser.finish()
+            } else if starts_line {
+                parser.feed_line(&String::from_utf8_lossy(&line))
+            } else {
+                Vec::new()
             };
             for ev in events {
                 match &ev {
@@ -606,6 +617,17 @@ mod tests {
     }
 
     #[test]
+    fn a_parenthesis_inside_a_string_does_not_keep_a_call_open() {
+        assert_eq!(
+            tools("type(text: ':(')\nopen(url)\n > ok\n"),
+            [
+                tool("cli-tool-1", "type", "text: ':('", ""),
+                tool("cli-tool-2", "open", "url", "ok"),
+            ]
+        );
+    }
+
+    #[test]
     fn tool_output_over_several_lines_is_reported_whole() {
         assert_eq!(
             tools(
@@ -639,6 +661,8 @@ mod tests {
         let found = tools(&text);
         assert_eq!((found.len(), found[0].0.as_str()), (1, "tc_3"));
         assert!(found[0].2.len() < 20_000 && found[0].3.len() < 20_000);
+        let one_line = tools(&format!("run({}) [tc_4]\n", "a".repeat(100_000)));
+        assert!(one_line[0].2.len() < 20_000);
 
         // Prose that looks like the start of a call stays a thought.
         let events = feed("Thinking: compare\nfoo(bar and more\nError: stopped\n");

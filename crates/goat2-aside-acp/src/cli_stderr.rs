@@ -107,7 +107,7 @@ impl StderrLineParser {
                 let text = format!("{}({}\n", call.name, call.args.text);
                 vec![CliStreamEvent::ThoughtDelta(text)]
             }
-            Block::Call(call) => vec![self.start_tool(call.name, call.args.text, None)],
+            Block::Call(call) => vec![self.start_tool(call.name, &call.args.text, None)],
             Block::Output(output) if output.unreported => vec![CliStreamEvent::ToolResult {
                 id: output.id,
                 output: output.text.text.trim_end().to_owned(),
@@ -149,7 +149,7 @@ impl StderrLineParser {
             && !(depth < 0 && matches!(self.block, Block::Call(_)))
         {
             let mut events = self.finish();
-            events.push(self.start_tool(name.to_owned(), args.to_owned(), Some(id.to_owned())));
+            events.push(self.start_tool(name.to_owned(), args, Some(id.to_owned())));
             return Some(events);
         }
         if matches!(self.block, Block::Call(_)) {
@@ -159,7 +159,7 @@ impl StderrLineParser {
             && let Some(args) = rest.strip_suffix(')')
         {
             let mut events = self.finish();
-            events.push(self.start_tool(name.to_owned(), args.to_owned(), None));
+            events.push(self.start_tool(name.to_owned(), args, None));
             return Some(events);
         }
         if depth <= 0 {
@@ -234,19 +234,21 @@ impl StderrLineParser {
             std::mem::take(&mut call.args.text),
         );
         self.block = Block::None;
-        vec![self.start_tool(name, args, id)]
+        vec![self.start_tool(name, &args, id)]
     }
 
-    fn start_tool(&mut self, name: String, args: String, id: Option<String>) -> CliStreamEvent {
+    fn start_tool(&mut self, name: String, args: &str, id: Option<String>) -> CliStreamEvent {
         let id = id.unwrap_or_else(|| {
             self.tool_seq += 1;
             format!("cli-tool-{}", self.tool_seq)
         });
         self.active_tool_id = Some(id.clone());
+        let mut preview = BoundedText::default();
+        preview.push(args.trim());
         CliStreamEvent::ToolStart {
             id,
             name,
-            args_preview: args.trim().to_owned(),
+            args_preview: preview.text,
         }
     }
 }
@@ -267,12 +269,34 @@ fn split_call_id(line: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((args, id))
 }
 
+/// Open minus closed parentheses, those inside quotes left out. A line whose quotes do not pair up
+/// (an apostrophe, a string over several lines) counts all of them.
 fn parenthesis_balance(line: &str) -> i64 {
-    line.chars()
-        .map(|c| match c {
+    let (mut all, mut outside) = (0, 0);
+    let mut quote = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        let step = match c {
             '(' => 1,
             ')' => -1,
+            '\\' if quote.is_some() => {
+                chars.next();
+                0
+            }
+            '"' | '\'' | '`' => {
+                match quote {
+                    None => quote = Some(c),
+                    Some(open) if open == c => quote = None,
+                    Some(_) => {}
+                }
+                0
+            }
             _ => 0,
-        })
-        .sum()
+        };
+        all += step;
+        if quote.is_none() {
+            outside += step;
+        }
+    }
+    if quote.is_none() { outside } else { all }
 }

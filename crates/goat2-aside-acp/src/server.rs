@@ -164,7 +164,13 @@ impl ServerContext {
         fallback
     }
 
-    pub(crate) fn persist_session(&self, sess: &LiveSession) -> Result<(), AsideError> {
+    /// Writes a session's current state, if it still exists. The session lock is held until the file is
+    /// written, so an older state never replaces a newer one.
+    pub(crate) async fn persist_session(&self, acp_session_id: &str) -> Result<(), AsideError> {
+        let sessions = self.sessions.lock().await;
+        let Some(sess) = sessions.get(acp_session_id) else {
+            return Ok(());
+        };
         let record = StoredSessionRecord {
             acp_session_id: sess.acp_session_id.clone(),
             aside_session_id: sess.aside_session_id.clone(),
@@ -194,7 +200,7 @@ impl ServerContext {
         aside_session_id: &str,
         created_with: Option<&SessionSelection>,
     ) -> Result<(), AsideError> {
-        let updated = {
+        {
             let mut sessions = self.sessions.lock().await;
             let Some(sess) = sessions.get_mut(acp_session_id) else {
                 return Ok(());
@@ -207,9 +213,8 @@ impl ServerContext {
                 sess.committed_selection = Some(selection.clone());
             }
             sess.aside_session_id = Some(aside_session_id.to_owned());
-            sess.clone()
-        };
-        self.persist_session(&updated)
+        }
+        self.persist_session(acp_session_id).await
     }
 
     pub(crate) async fn stop_journal_entry(&self, entry: &ActiveSessionJournalEntry) -> bool {
@@ -540,13 +545,14 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         remote_host_id: host_id,
         recent_summary: Vec::new(),
     };
-    if let Err(err) = ctx.persist_session(&live) {
+    ctx.sessions.lock().await.insert(session_id.clone(), live);
+    if let Err(err) = ctx.persist_session(&session_id).await {
+        ctx.sessions.lock().await.remove(&session_id);
         if let Some(req_id) = id {
             ctx.send_error(req_id, &err);
         }
         return;
     }
-    ctx.sessions.lock().await.insert(session_id.clone(), live);
 
     let result = json!({
         "sessionId": session_id,
@@ -658,13 +664,18 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
     };
 
     let selection = sess.selection.clone();
-    if let Err(err) = ctx.persist_session(&sess) {
+    // A turn may have changed a session that is already live.
+    ctx.sessions
+        .lock()
+        .await
+        .entry(session_id.clone())
+        .or_insert(sess);
+    if let Err(err) = ctx.persist_session(&session_id).await {
         if let Some(req_id) = id {
             ctx.send_error(req_id, &err);
         }
         return;
     }
-    ctx.sessions.lock().await.insert(session_id.clone(), sess);
 
     let result = json!({
         "sessionId": session_id,
@@ -734,7 +745,7 @@ async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, p
         sess.clone()
     };
 
-    if let Err(err) = ctx.persist_session(&updated_sess) {
+    if let Err(err) = ctx.persist_session(session_id).await {
         if let Some(req_id) = id {
             ctx.send_error(req_id, &err);
         }
@@ -797,7 +808,7 @@ async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>, params: Va
             return;
         }
     };
-    let updated_sess = {
+    {
         let mut sessions = ctx.sessions.lock().await;
         let Some(sess) = sessions.get_mut(session_id) else {
             if let Some(req_id) = id {
@@ -806,9 +817,8 @@ async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>, params: Va
             return;
         };
         sess.selection.mode = normalized.to_owned();
-        sess.clone()
-    };
-    if let Err(err) = ctx.persist_session(&updated_sess) {
+    }
+    if let Err(err) = ctx.persist_session(session_id).await {
         if let Some(req_id) = id {
             ctx.send_error(req_id, &err);
         }

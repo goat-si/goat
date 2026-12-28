@@ -179,22 +179,16 @@ pub(crate) async fn handle_session_prompt(
 
     match turn_result {
         Ok((assistant_text, stop_reason)) => {
-            let updated_live = {
-                let mut sessions = ctx.sessions.lock().await;
-                if let Some(live) = sessions.get_mut(&session_id) {
-                    if let Some(ref sid) = snap.aside_session_id {
-                        live.aside_session_id = Some(sid.clone());
-                    }
+            if let Some(live) = ctx.sessions.lock().await.get_mut(&session_id) {
+                // Without a session of its own (cancelled before it had one), the turn's options belong
+                // to no session: the previous one still runs with the options it had.
+                if let Some(ref sid) = snap.aside_session_id {
+                    live.aside_session_id = Some(sid.clone());
                     live.committed_selection = Some(snap.selection.clone());
-                    record_summary_turn(&mut live.recent_summary, &prompt_text, &assistant_text);
-                    Some(live.clone())
-                } else {
-                    None
                 }
-            };
-            if let Some(live) = updated_live
-                && let Err(err) = ctx.persist_session(&live)
-            {
+                record_summary_turn(&mut live.recent_summary, &prompt_text, &assistant_text);
+            }
+            if let Err(err) = ctx.persist_session(&session_id).await {
                 if let Some(req_id) = id {
                     ctx.send_error(req_id, &err);
                 }
@@ -247,16 +241,15 @@ async fn update_session_transport(
     transport: TransportMode,
     remote_host_id: Option<String>,
 ) -> Result<(), AsideError> {
-    let updated = {
+    {
         let mut sessions = ctx.sessions.lock().await;
         let Some(live) = sessions.get_mut(session_id) else {
             return Ok(());
         };
         live.transport = transport;
         live.remote_host_id = remote_host_id;
-        live.clone()
-    };
-    ctx.persist_session(&updated)
+    }
+    ctx.persist_session(session_id).await
 }
 
 async fn run_remote_turn(

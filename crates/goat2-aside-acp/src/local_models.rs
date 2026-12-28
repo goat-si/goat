@@ -4,9 +4,9 @@
 //! catalog needs, and parse errors are never reported (serde can quote a value in them).
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -95,15 +95,15 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
         .host
         .as_deref()
         .is_none_or(|host| host.trim().eq_ignore_ascii_case("local"));
-    let Some(account_dir) = config
+    let Some((home, account)) = config
         .aside_home
         .as_deref()
         .filter(|_| on_this_machine)
-        .and_then(|home| account_dir(home, config.account.as_deref()))
+        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
     else {
         return LocalAsideModels::default();
     };
-    let models = read_metadata::<ModelsFile>(&account_dir.join("models.json"))
+    let models = read_metadata::<ModelsFile>(home, &["u", &account, "models.json"])
         .map(|file| file.providers)
         .unwrap_or_default()
         .into_iter()
@@ -116,7 +116,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
                 .filter_map(move |model| model_entry(&slug, model))
         })
         .collect();
-    let settings = read_metadata::<SettingsFile>(&account_dir.join("settings.json"));
+    let settings = read_metadata::<SettingsFile>(home, &["u", &account, "settings.json"]);
     let (default_model, managed) = settings
         .map(|file| (file.default_model, file.aside_model_catalog))
         .unwrap_or_default();
@@ -127,21 +127,18 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
     }
 }
 
-/// <home>/u/<id>, with no symbolic link below the home folder.
-fn account_dir(home: &Path, selector: Option<&str>) -> Option<PathBuf> {
+/// The name of the account's folder below <home>/u.
+fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
     let selected = selector
         .map(str::trim)
         .filter(|account| !account.is_empty() && *account != "default");
     let id = match selected {
         Some(account) => selected_account_id(account)?,
-        None => read_metadata::<AccountsFile>(&home.join("accounts.json"))
+        None => read_metadata::<AccountsFile>(home, &["accounts.json"])
             .and_then(|file| file.current_account_id)
             .unwrap_or(0),
     };
-    let accounts = home.join("u");
-    let dir = accounts.join(id.to_string());
-    let is_real_folder = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    (is_real_folder(&accounts) && is_real_folder(&dir)).then_some(dir)
+    Some(id.to_string())
 }
 
 /// The number in "u1" or "u1:<profile>".
@@ -155,27 +152,56 @@ fn selected_account_id(selector: &str) -> Option<u32> {
         .flatten()
 }
 
-fn read_metadata<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let usable = |meta: std::fs::Metadata| meta.is_file() && meta.len() <= MAX_FILE_BYTES;
-    if !usable(path.symlink_metadata().ok()?) {
-        return None;
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    // The file can be swapped for a link or a pipe after the check above.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    );
-    let file = options.open(path).ok()?;
-    if !usable(file.metadata().ok()?) {
+fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> {
+    let file = open_below(home, below)?;
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_FILE_BYTES)
+    {
         return None;
     }
     let mut content = Vec::new();
     file.take(MAX_FILE_BYTES).read_to_end(&mut content).ok()?;
     blank_comments_and_trailing_commas(&mut content);
     serde_json::from_slice(&content).ok()
+}
+
+/// Opens a file below the home folder, following no symbolic link there. Every step starts from the
+/// folder already open, so a folder swapped for a link meanwhile is refused too.
+#[cfg(unix)]
+fn open_below(home: &Path, below: &[&str]) -> Option<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut open = File::open(home).ok()?;
+    for (index, name) in below.iter().enumerate() {
+        let folder = if index + 1 < below.len() {
+            libc::O_DIRECTORY
+        } else {
+            0
+        };
+        let name = std::ffi::CString::new(*name).ok()?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | folder;
+        // SAFETY: the folder and the name outlive the call, and a returned descriptor is ours alone.
+        open = unsafe {
+            let descriptor = libc::openat(open.as_raw_fd(), name.as_ptr(), flags);
+            if descriptor < 0 {
+                return None;
+            }
+            File::from_raw_fd(descriptor)
+        };
+    }
+    Some(open)
+}
+
+#[cfg(not(unix))]
+fn open_below(home: &Path, below: &[&str]) -> Option<File> {
+    let mut path = home.to_path_buf();
+    for name in below {
+        path.push(name);
+        if path.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    File::open(path).ok()
 }
 
 fn is_plain_text(id: &str) -> bool {
