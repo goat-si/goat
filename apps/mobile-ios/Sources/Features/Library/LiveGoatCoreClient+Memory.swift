@@ -38,7 +38,7 @@ public final class GoatMemoryRustStore: @unchecked Sendable {
     ) {
         let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
         let seededRevs: [String: String] = lock.withLock {
-            entryByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+            entryByPath = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { _, latest in latest })
             for file in files {
                 if let explicit = revisions[file.path], !explicit.isEmpty {
                     revisionByPath[file.path] = explicit
@@ -233,7 +233,7 @@ extension LiveGoatCoreClient {
             environmentID, "memory_list_files", "memoryFiles", ["includeConflicts": includeConflicts]
         )
         let store = LiveMemoryStoreRegistry.shared.store(for: environmentID)
-        let revisions = Dictionary(uniqueKeysWithValues: entries.map { ($0.path, $0.revision) })
+        let revisions = Dictionary(entries.map { ($0.path, $0.revision) }, uniquingKeysWith: { _, latest in latest })
         store.hydrate(
             files: entries.map {
                 HostMemoryFileEntry(

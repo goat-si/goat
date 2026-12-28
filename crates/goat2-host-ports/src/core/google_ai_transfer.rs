@@ -5,20 +5,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use goat2_contracts::{
     BotProfile, BotRole, GoogleAiTransferPolicy, GoogleAiTransferPolicyState, GoogleWorkspaceData,
-    HostSettings, LogEvent, ModelSelection, ThreadId,
+    HostSettings, LogEvent, ModelSelection,
 };
 use goat2_host_connectors::ConnectorService;
 use goat2_host_connectors::google_ai_transfer::{
     GeminiKeyUse, KnownServers, TransferConsentStore, TransferDecision, TransferStoreError,
-    TransferSubject, WORKSPACE_CONNECTORS, classify, connectors_in_line, decide,
-    workspace_connectors_of, workspace_connectors_of_config, workspace_connectors_of_input,
+    TransferSubject, WORKSPACE_CONNECTORS, classify, decide, workspace_connectors_of,
+    workspace_connectors_of_config, workspace_connectors_of_input,
 };
 use goat2_host_engines::providers::Providers;
 use goat2_host_engines::providers::transfer_facts::{GeminiKey, TransferFacts};
-use goat2_host_store::ThreadStore;
 use serde_json::{Value, json};
 
 use crate::api::{TransferCommandError, TransferStates};
+
+#[path = "google_ai_transfer/history.rs"]
+mod history;
+pub use history::{MarkFinding, review_workspace_data, scan_workspace_data};
 
 /// Voice and media keys by the id clients see and consent to.
 const KEYED_RECEIVERS: [&str; 7] = [
@@ -31,19 +34,64 @@ const KEYED_RECEIVERS: [&str; 7] = [
     "media-gen:xai",
 ];
 
+/// Which data was on its way to which AI account, for the words and for clients. Empty where no chat
+/// is involved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransferAbout {
+    pub connectors: WorkspaceSet,
+    /// The AI account as the person knows it.
+    pub receiver: String,
+    pub provider_instance_id: String,
+}
+
 /// Why Google Workspace data may not go to a provider now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferRefusal {
     Blocked {
         reason: Option<String>,
+        about: TransferAbout,
     },
     ConsentRequired {
-        connectors: BTreeSet<String>,
+        about: TransferAbout,
     },
     /// The person agreed for another account, plan or key of this provider.
     FingerprintStale,
     /// The host could not check, so it does not send.
     Unavailable,
+}
+
+/// The app a connector stands for, by the name people know.
+fn app_name(connector: &str) -> &str {
+    match connector {
+        "gmail" => "Gmail",
+        "google-calendar" => "Google Calendar",
+        "google-drive" => "Google Drive",
+        "google-docs" => "Google Docs",
+        "google-sheets" => "Google Sheets",
+        "google-slides" => "Google Slides",
+        other => other,
+    }
+}
+
+/// The AI account behind a provider driver, by the name people know.
+fn account_name(driver: &str) -> &str {
+    match driver {
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "antigravity" => "Antigravity",
+        "grok" => "Grok",
+        "cursor" => "Cursor",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        other => other,
+    }
+}
+
+impl TransferAbout {
+    fn apps(&self) -> String {
+        let names: Vec<&str> = self.connectors.iter().map(|c| app_name(c)).collect();
+        names.join(", ")
+    }
 }
 
 impl TransferRefusal {
@@ -56,13 +104,51 @@ impl TransferRefusal {
         }
     }
 
-    pub fn message(&self) -> String {
+    fn about(&self) -> Option<&TransferAbout> {
         match self {
-            Self::Blocked { .. } => "This AI account cannot receive Google Workspace data. Choose another provider for this chat.".into(),
-            Self::ConsentRequired { .. } => "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.".into(),
-            Self::FingerprintStale => "The AI account, plan or key changed since you allowed Google Workspace data. Review it in Settings > Connectors, then try again.".into(),
-            Self::Unavailable => "GOAT could not check whether Google Workspace data may go to this AI account. Try again.".into(),
+            Self::Blocked { about, .. } | Self::ConsentRequired { about } => {
+                (!about.connectors.is_empty()).then_some(about)
+            }
+            _ => None,
         }
+    }
+
+    /// The web app reads the two sentences about a chat back (workspaceRefusal.ts), so change both.
+    pub fn message(&self) -> String {
+        match (self, self.about()) {
+            (Self::Blocked { .. }, Some(about)) => format!(
+                "This chat holds Google Workspace data ({}), and {} cannot receive it. Choose another AI account for this chat.",
+                about.apps(),
+                about.receiver
+            ),
+            (Self::ConsentRequired { .. }, Some(about)) => format!(
+                "This chat holds Google Workspace data ({}), and {} needs your permission to receive it. Allow it, then try again.",
+                about.apps(),
+                about.receiver
+            ),
+            (Self::Blocked { .. }, None) => "This AI account cannot receive Google Workspace data. Choose another provider for this chat.".into(),
+            (Self::ConsentRequired { .. }, None) => "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.".into(),
+            (Self::FingerprintStale, _) => "The AI account, plan or key changed since you allowed Google Workspace data. Review it in Settings > Connectors, then try again.".into(),
+            (Self::Unavailable, _) => "GOAT could not check whether Google Workspace data may go to this AI account. Try again.".into(),
+        }
+    }
+
+    /// What a client needs to offer the way out.
+    pub fn details(&self) -> Value {
+        let mut details = json!({ "googleAiTransfer": self.code() });
+        if let Self::Blocked {
+            reason: Some(reason),
+            ..
+        } = self
+        {
+            details["reason"] = json!(reason);
+        }
+        if let Some(about) = self.about() {
+            details["connectors"] = json!(about.connectors);
+            details["receiver"] = json!(about.receiver);
+            details["providerInstanceId"] = json!(about.provider_instance_id);
+        }
+        details
     }
 }
 
@@ -99,12 +185,7 @@ impl From<TransferRefusal> for goat2_contracts::CommandError {
             reason: refusal.code().to_owned(),
             message: refusal.message(),
             retryable: refusal == TransferRefusal::Unavailable,
-            details: match &refusal {
-                TransferRefusal::Blocked {
-                    reason: Some(reason),
-                } => Some(json!({ "reason": reason })),
-                _ => None,
-            },
+            details: Some(refusal.details()),
         }
     }
 }
@@ -226,7 +307,10 @@ fn connect_refusal(
 ) -> Option<TransferRefusal> {
     let refusal = |state: &GoogleAiTransferPolicyState| match decide(state, data, store) {
         TransferDecision::Allowed => None,
-        TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked { reason }),
+        TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked {
+            reason,
+            about: TransferAbout::default(),
+        }),
         TransferDecision::ConsentRequired { connectors } => {
             let instance = state.provider_instance_id.as_deref().unwrap_or_default();
             let print = state.fingerprint.as_deref().unwrap_or_default();
@@ -236,7 +320,9 @@ fn connect_refusal(
             Some(if stale {
                 TransferRefusal::FingerprintStale
             } else {
-                TransferRefusal::ConsentRequired { connectors }
+                TransferRefusal::ConsentRequired {
+                    about: TransferAbout::default(),
+                }
             })
         }
     };
@@ -329,13 +415,31 @@ impl TransferPolicy<'_> {
         let Some(state) = self.state(selection.instance_id.as_str(), Some(&selection.model)) else {
             return Some(TransferRefusal::Unavailable);
         };
+        let id = selection.instance_id.as_str();
+        let about = |connectors: WorkspaceSet| TransferAbout {
+            connectors,
+            receiver: self.account_name(id),
+            provider_instance_id: id.to_owned(),
+        };
         match decide(&state, data, &self.connectors.transfer_consents) {
             TransferDecision::Allowed => None,
-            TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked { reason }),
+            TransferDecision::Blocked { reason } => Some(TransferRefusal::Blocked {
+                reason,
+                about: about(data.clone()),
+            }),
             TransferDecision::ConsentRequired { connectors } => {
-                Some(TransferRefusal::ConsentRequired { connectors })
+                Some(TransferRefusal::ConsentRequired {
+                    about: about(connectors),
+                })
             }
         }
+    }
+
+    fn account_name(&self, instance_id: &str) -> String {
+        let instance = self.providers.instance(instance_id);
+        let driver = instance.as_ref().map_or(instance_id, |i| i.driver.as_str());
+        let named = instance.as_ref().and_then(|i| i.display_name.clone());
+        named.unwrap_or_else(|| account_name(driver).to_owned())
     }
 
     fn per_provider(&self) -> BTreeMap<String, GoogleAiTransferPolicyState> {
@@ -466,55 +570,8 @@ pub fn workspace_data_event(connectors: &WorkspaceSet, history_checked: bool) ->
     LogEvent::GoogleWorkspaceData(GoogleWorkspaceData {
         connectors: connectors.iter().cloned().collect(),
         history_checked,
+        ..GoogleWorkspaceData::default()
     })
-}
-
-/// Looks through a thread older than the recorded set, with the threads its content came from.
-pub fn scan_workspace_data(
-    store: &dyn ThreadStore,
-    known: &KnownServers,
-    connectors: Option<&ConnectorService>,
-    id: &ThreadId,
-) -> Result<WorkspaceSet, TaintUnavailable> {
-    let mut found = WorkspaceSet::new();
-    let mut seen = BTreeSet::new();
-    let mut waiting = vec![id.clone()];
-    while let Some(id) = waiting.pop() {
-        if !seen.insert(id.as_str().to_owned()) {
-            continue;
-        }
-        let Some(card) = store.card(&id) else {
-            continue;
-        };
-        let recorded = store
-            .fold(&id)
-            .and_then(|fold| fold.google_workspace_connectors);
-        if let Some(recorded) = recorded {
-            found.extend(recorded);
-            continue;
-        }
-        // Calls the gateway let through before this policy, whatever is left of their rows.
-        let called = connectors.map(|svc| svc.google_access.called_by(&id));
-        found.extend(called.into_iter().flatten().map(str::to_owned));
-        let lines = store.read_after(&id, 0).map_err(|_| TaintUnavailable)?;
-        for line in &lines {
-            found.extend(connectors_in_line(line, known));
-            // Content that came from another thread leaves no tool call here.
-            match &line.event {
-                LogEvent::ChildReported(report) => {
-                    waiting.push(report.child_thread_id.clone());
-                }
-                LogEvent::InputAccepted(input) => {
-                    waiting.extend(input.sender_thread_id.clone());
-                }
-                _ => {}
-            }
-        }
-        waiting.extend(card.forked_from.map(|from| from.thread_id));
-        waiting.extend(card.side_chat_of);
-        waiting.extend(card.parent.map(|parent| parent.thread_id));
-    }
-    Ok(found)
 }
 
 /// Configured servers that point at Google Workspace, whatever they are called.

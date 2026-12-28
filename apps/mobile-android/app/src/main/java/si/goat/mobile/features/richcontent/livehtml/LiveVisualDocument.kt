@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
@@ -157,7 +157,7 @@ fun LongSourceText(text: String, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
     val pieces = remember(text) { sourcePieces(text) }
     val digits = remember(pieces) { pieces.last { it.number != null }.number.toString().length }
-    SelectionContainer(modifier = modifier) {
+    GoatSelectionContainer(modifier = modifier) {
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
             items(pieces) { piece ->
                 Row(modifier = Modifier.fillMaxWidth()) {

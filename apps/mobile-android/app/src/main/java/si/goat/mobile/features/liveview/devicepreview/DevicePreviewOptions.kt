@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -48,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -218,7 +218,7 @@ internal fun DeviceToolVersionsDialog(
             )
         },
         text = {
-            SelectionContainer(
+            GoatSelectionContainer(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             ) {
                 Text(

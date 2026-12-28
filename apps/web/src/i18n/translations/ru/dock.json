@@ -52,6 +52,7 @@
   "dock.resend.header": "Сообщение не подтверждено",
   "dock.resend.resend": "Повторная отправка",
   "dock.resend.resendDescription": "Отправить сообщение ещё раз",
+  "dock.resend.workspaceHeader": "Сообщение не отправлено",
   "dock.secret.header": "Секрет",
   "dock.secret.placeholder": "Введите секрет выше или откажитесь от ввода, чтобы продолжить",
   "dock.signin.acceptDescription": "Подтвердить вход и продолжить",

@@ -153,6 +153,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     internal val cachedBotConnectorBindingsByEnv = ConcurrentHashMap<String, Map<String, BotConnectorBindings>>()
     internal val cachedConnectorGrantsByEnv = ConcurrentHashMap<String, List<SettingsConnectorGrant>>()
+    internal val cachedConnectorsLoadFailedByEnv = ConcurrentHashMap<String, Boolean>()
     internal val selectedConnectorBotIdByEnv = ConcurrentHashMap<String, String>()
     internal val cachedConnectorOAuthUrlById = ConcurrentHashMap<String, String>()
     internal val cachedApprovalsByEnv = ConcurrentHashMap<String, List<SettingsConnectorApproval>>()
@@ -339,6 +340,15 @@ internal class LiveSettingsSuiteService(
         cachedWebSessions = LiveSettingsSuiteParsers.parseWebSessions(root)
         val pendingIds = root.optJSONArray("pendingRevocations")
         pendingWebSessionRevokeNotice = root.optBoolean("pendingRevokeAll", false) || (pendingIds != null && pendingIds.length() > 0)
+    }
+
+    override suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> {
+        val target = environmentId?.takeIf { it.isNotBlank() }
+            ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+        if (!runtime.isConnected(target) || isRelayedImpl(target) || targetEnvironmentId() != target) {
+            return M4CResult.Failure(M4CServiceError.Offline("The computer for this approval is offline or changed."))
+        }
+        return applyConnectorGrantRevokeImpl(target, grantKey)
     }
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {

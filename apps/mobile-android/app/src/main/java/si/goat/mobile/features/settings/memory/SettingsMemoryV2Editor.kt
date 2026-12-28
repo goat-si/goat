@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -39,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -134,7 +134,7 @@ private fun MemoryConflictNotice(theirs: MemoryConflict, saving: Boolean, action
             )
             if (shown) {
                 Surface(color = colors.groupedCard, shape = RoundedCornerShape(GoatRadius.Segment)) {
-                    SelectionContainer(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(10.dp)) {
+                    GoatSelectionContainer(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(10.dp)) {
                         Text(theirs.content, style = GoatTokens.MonoStyle, color = colors.foregroundMuted)
                     }
                 }

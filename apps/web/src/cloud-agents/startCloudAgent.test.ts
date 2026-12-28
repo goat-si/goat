@@ -7,7 +7,7 @@ import type { CloudCheckout } from "./cloudCheck.ts";
 import { changeCloudChoices, pickCloudTarget, readCloudDraft, resetCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts } from "./cloudOverviews.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
-import { startAndShow, startCloudFromComposer } from "./startCloudAgent.ts";
+import { startAndKeep, startCloudFromComposer } from "./startCloudAgent.ts";
 
 const place = vi.hoisted(() => ({ checkout: null as unknown }));
 vi.mock("./draftCheckout.ts", () => ({ draftCheckout: () => place.checkout }));
@@ -71,7 +71,7 @@ it("has no way to start with a choice that is gone", async () => {
   offer([]);
   await loadCloudAccounts(client, null);
   if (!target) throw new Error("no account");
-  expect(await startAndShow(client, { target, prompt: "Go", repos: [], choices })).toMatchObject({ ok: false, outcome: "refused", reason: "choice_gone" });
+  expect(await startAndKeep(client, { target, prompt: "Go", repos: [], choices })).toMatchObject({ ok: false, outcome: "refused", reason: "choice_gone" });
   expect(starts()).toEqual([]);
 });
 

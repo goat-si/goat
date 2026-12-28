@@ -166,7 +166,7 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
-                let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: normalizedScheme) { [weak self] result, error in
+                let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: normalizedScheme) { @Sendable [weak self] result, error in
                     Task { @MainActor in self?.finish(result, error: error) }
                 }
                 browser.presentationContextProvider = self

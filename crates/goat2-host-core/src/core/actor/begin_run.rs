@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{checkpoint::PreviousRun, core::settle};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 #[path = "begin_run_helpers.rs"]
 mod helpers;
@@ -94,7 +95,7 @@ impl Actor {
         };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
-        let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
+        let checkpoint_cwd = crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await;
         if let Ok(cwd) = &checkpoint_cwd {
             self.host
                 .inner
@@ -616,7 +617,10 @@ impl Actor {
                                     .is_some() =>
                         {
                             TurnStartResult::Declined {
-                                reason: crate::core::google_ai_transfer::REFUSED_AT_SEND.into(),
+                                reason: self
+                                    .host
+                                    .thread_transfer_refusal(&self.id, &settings.model_selection)
+                                    .map_or(reason, |refusal| refusal.message()),
                             }
                         }
                         // Only this turn's memory (recall, brief notes) was withdrawn: send the

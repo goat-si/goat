@@ -177,7 +177,7 @@ public struct ThreadFeedScrollView: View {
                 ThreadFeedTopFadeView(fade: topFade, canvas: ThreadRNFeedStyle.threadCanvas(for: palette).color)
             }
             .refreshable { await viewModel.refreshFromPull() }
-            .onScrollGeometryChange(for: ThreadFeedCoarseScrollState.self) { geometry in
+            .onScrollGeometryChange(for: ThreadFeedCoarseScrollState.self) { @Sendable geometry in
                 ThreadFeedCoarseScrollState.from(
                     ThreadFeedScrollMetrics.measure(
                         offsetY: geometry.contentOffset.y, containerHeight: geometry.containerSize.height,

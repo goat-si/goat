@@ -43,7 +43,7 @@ class Wave11FParity4N5207Test {
         val source = readFindBarSource()
         assertTrue("Expected FocusRequester in ConversationFindBar.kt", source.contains("FocusRequester"))
         assertTrue("Expected .focusRequester(...) modifier on query field", source.contains(".focusRequester("))
-        assertTrue("Expected requestFocus() call when bar opens", source.contains(".requestFocus()"))
+        assertTrue("Expected a focus request when the bar opens", source.contains(".requestFocusWhenShown()"))
     }
 
     @Test

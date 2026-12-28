@@ -22,6 +22,7 @@
   "thread.cancel": "Cancelar",
   "thread.cancelEditing": "Cancelar la edición",
   "thread.clearSessionFailed": "No se pudo limpiar la sesión.",
+  "thread.cloudComposerPlaceholder": "Describe una tarea para el agente en la nube",
   "thread.composerAria": "Mensaje",
   "thread.composerPlaceholder": "Pregunta lo que quieras. @ archivos, $ habilidades, / comandos",
   "thread.confirm.archive": "¿Archivar el hilo «{title}»?",

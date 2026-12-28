@@ -1,6 +1,7 @@
 // Code signing and Info.plist checks for the macOS release verification (verify-release-artifacts.ts).
 import { lstat, readdir } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
+import { MAC_PRIVACY_MISMATCH, macPrivacyRequirement } from "./mac-privacy-identity.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, ReleaseChannel } from "./release-types.ts";
 import { checkNestedEntitlementsProblems, isPlainObject } from "./verify-binary-format.ts";
@@ -74,6 +75,10 @@ export async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, dee
     if (found !== ctx.team) return `expected TeamIdentifier=${ctx.team}, got ${found ?? "none"}`;
     return ctx.requireSigning && !rt.hasDeveloperIdAuthority(out) ? "missing Authority=Developer ID Application:" : null;
   });
+  const requirement = macPrivacyRequirement(basename(targetPath), ctx.team);
+  if (requirement !== null) {
+    await runSignedCheck(ctx, "codesign", ["--verify", "--strict", `-R=${requirement}`, targetPath], `${label} identity (${MAC_PRIVACY_MISMATCH})`);
+  }
 }
 
 /**

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.sheets
 
 import androidx.compose.foundation.background
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.clickable
@@ -26,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -173,7 +173,7 @@ internal fun PullRequestLabelsBody(
                             )
                         }
                         state.actionError?.let { err ->
-                            SelectionContainer {
+                            GoatSelectionContainer {
                                 Text(
                                     text = tr.message(err),
                                     style = MaterialTheme.typography.bodyMedium,

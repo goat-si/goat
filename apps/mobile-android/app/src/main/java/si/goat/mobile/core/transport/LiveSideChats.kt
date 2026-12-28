@@ -77,7 +77,9 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         val found = HashMap<String, Held>()
         var before: String? = null
         do {
-            val answer = when (val page = runtime.askForSheetPage(host, JSONObject(DirectSideChatsUniFfi.pageJson(main.threadId, nodeId, before)))) {
+            val request = runCatching { JSONObject(DirectSideChatsUniFfi.pageJson(main.threadId, nodeId, before)) }.getOrNull()
+                ?: return CoreValueResult.Failure(LiveLaunchedThreads.NOT_READABLE)
+            val answer = when (val page = runtime.askForSheetPage(host, request)) {
                 is CoreValueResult.Failure -> return if (DirectSideChatsUniFfi.isEmptyPage(page.message)) CoreValueResult.Success(found) else page
                 is CoreValueResult.Success -> page.value
             }

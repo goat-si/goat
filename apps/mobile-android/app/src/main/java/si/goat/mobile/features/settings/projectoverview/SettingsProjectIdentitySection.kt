@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Build
@@ -50,6 +49,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatChip
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.GoatTextField
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -154,7 +154,7 @@ private fun ProjectIdentitySection(
                     viewModel.saveFolder(ref, path) { stopEditing() }
                 }
             } else {
-                SelectionContainer { Text(project.workspaceRoot, style = GoatType.Mono, color = colors.foregroundMuted) }
+                GoatSelectionContainer { Text(project.workspaceRoot, style = GoatType.Mono, color = colors.foregroundMuted) }
                 if (canMoveFolder) {
                     GoatSecondaryButton(
                         text = stringResource(R.string.settings_project_folder_change),

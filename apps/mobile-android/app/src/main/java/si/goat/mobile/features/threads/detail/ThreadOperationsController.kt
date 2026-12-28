@@ -125,8 +125,8 @@ internal class ThreadOperationsController(
         }
         launch {
             coreClient.observeThread(threadKey)
-                .map { snapshot -> snapshot?.items?.firstOrNull { it.toolCall?.itemType == "todo_list" } }
-                .map { item -> item?.let { listOf(it.id, it.runId, it.revision, it.createdAtEpochMs?.toString()) } }
+                .map { snapshot -> selectLatestTodoItem(snapshot?.items.orEmpty()) }
+                .map { item -> item?.let { listOf(it.id, it.runId, it.revision, it.seq?.toString(), it.createdAtEpochMs?.toString()) } }
                 .distinctUntilChanged()
                 .collectLatest { key -> loadTasks(itemId = key?.get(0), runId = key?.get(1)) }
         }
@@ -222,6 +222,11 @@ internal class ThreadOperationsController(
     private suspend fun loadTasks(itemId: String?, runId: String?) {
         if (itemId == null) {
             _tasks.value = null
+            return
+        }
+        // Hydrate immediately from persisted snapshot facts (`FeedRowFactsStore`) so reloads show steps without waiting on `get_turn_item`.
+        hydrateTasksFromFacts(itemId, runId)?.let { cached ->
+            _tasks.value = cached
             return
         }
         // Another list replaces this one, so its steps must not stay while the new ones load.
@@ -404,6 +409,30 @@ internal class ThreadOperationsController(
         private const val LOCAL_CARD_LIMIT = 60
         private const val LOG_PAGE_LIMIT = 200
     }
+}
+
+internal fun selectLatestTodoItem(items: List<si.goat.mobile.features.threads.ThreadFeedItem>): si.goat.mobile.features.threads.ThreadFeedItem? =
+    // `snapshot.items` is stored newest-first (`LiveGoatCoreClientFeedParser.kt:216-244`), so `firstOrNull` picks the latest `todo_list`.
+    items.firstOrNull { it.toolCall?.itemType == "todo_list" }
+
+internal fun hydrateTasksFromFacts(itemId: String, runId: String?): ThreadTaskList? {
+    val cachedSteps = si.goat.mobile.core.rpc.FeedRowFactsStore.of(itemId)?.planSteps.orEmpty()
+    if (cachedSteps.isEmpty()) return null
+    return ThreadTaskList(
+        itemId = itemId,
+        runId = runId,
+        steps = cachedSteps.mapIndexed { idx, step ->
+            ThreadTaskStep(
+                id = "${step.text}:$idx",
+                text = step.text,
+                status = when (step.status) {
+                    si.goat.mobile.core.rpc.FeedPlanStepStatus.COMPLETED -> ThreadTaskStatus.COMPLETED
+                    si.goat.mobile.core.rpc.FeedPlanStepStatus.RUNNING -> ThreadTaskStatus.RUNNING
+                    si.goat.mobile.core.rpc.FeedPlanStepStatus.PENDING -> ThreadTaskStatus.PENDING
+                },
+            )
+        },
+    )
 }
 
 /**

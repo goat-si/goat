@@ -1,6 +1,8 @@
 // Local UI state (docs/structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
 import { useSyncExternalStore } from "react";
+import { cloudThreadKey } from "@goat2/client";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { capReadPositions, MAX_READ_POSITIONS } from "../threads/readState.ts";
 import {
   moveGoat2RailDestination,
@@ -9,6 +11,9 @@ import {
   type Goat2RailDestinationId,
   type Goat2RailPrefs,
 } from "../railPrefsEntry.ts";
+
+/** A cloud session and the machine that holds it (null: this one). */
+export interface CloudSessionRef { readonly id: string; readonly machine: MachineRef | null }
 
 export interface UiState {
   mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals";
@@ -25,6 +30,8 @@ export interface UiState {
   threadId: string | null;
   /** External job open in thread mode (external-jobs/): no thread is open then, so threadId is null. */
   externalJobId?: string | null;
+  /** Cloud session open in thread mode (cloud-agents/): it is no thread of a host, so threadId is null then. */
+  cloudSessionRef?: CloudSessionRef | null;
   /** Native agent open in the main column, scoped to its parent thread. */
   nativeAgent?: { parentThreadId: string; key: string } | null;
   pinned: string[];
@@ -67,9 +74,14 @@ export interface UiState {
 
 /** ':' cannot be part of a local thread id (goat2-client threadIdentity), so a job's key never names a thread. */
 export const JOB_KEY_PREFIX = "external-job:";
-/** Whose right panel shows in thread mode: the open thread's, the open job's, or New chat's (null). */
-export const panelKeyOf = (ui: Pick<UiState, "threadId" | "externalJobId">): string | null =>
-  ui.externalJobId ? JOB_KEY_PREFIX + ui.externalJobId : ui.threadId;
+/** The key of a cloud session: its sidebar row, its right panel and its draft. */
+export const cloudSessionKey = (ref: CloudSessionRef): string => cloudThreadKey(ref.machine?.nodeId ?? null, ref.id);
+/** Whose right panel shows in thread mode: the open thread's, job's or cloud session's, or New chat's (null). */
+export const panelKeyOf = (ui: Pick<UiState, "threadId" | "externalJobId" | "cloudSessionRef">): string | null =>
+  ui.cloudSessionRef ? cloudSessionKey(ui.cloudSessionRef) : ui.externalJobId ? JOB_KEY_PREFIX + ui.externalJobId : ui.threadId;
+/** New chat shows only while nothing else is open in thread mode. */
+export const isNewChatOpen = (ui: Pick<UiState, "mode" | "threadId" | "externalJobId" | "cloudSessionRef">): boolean =>
+  ui.mode === "threads" && ui.threadId === null && !ui.externalJobId && !ui.cloudSessionRef;
 
 /** Where the return banner leads: the bot chat the person was in. */
 export interface BotReturnTarget {
@@ -82,6 +94,7 @@ export interface SettingsReturnContext {
   readonly botId?: string | null;
   readonly threadId?: string | null;
   readonly externalJobId?: string | null;
+  readonly cloudSessionRef?: CloudSessionRef | null;
   readonly fleetTab?: UiState["fleetTab"];
 }
 
@@ -91,7 +104,7 @@ export function buildReturnContext(state: UiState): SettingsReturnContext | null
   return {
     mode: state.mode,
     ...(state.mode === "bots" ? { botId: state.botId } : {}),
-    ...(state.mode === "threads" ? { threadId: state.threadId, ...(state.externalJobId ? { externalJobId: state.externalJobId } : {}) } : {}),
+    ...(state.mode === "threads" ? { threadId: state.threadId, ...(state.externalJobId ? { externalJobId: state.externalJobId } : {}), ...(state.cloudSessionRef ? { cloudSessionRef: state.cloudSessionRef } : {}) } : {}),
     ...(state.mode === "fleet" && state.fleetTab ? { fleetTab: state.fleetTab } : {}),
   };
 }
@@ -101,7 +114,7 @@ export function buildReturnPatch(ctx: SettingsReturnContext | null | undefined):
   const mode = ctx?.mode ?? "threads";
   return {
     mode,
-    ...(ctx && mode === "threads" ? { threadId: ctx.threadId ?? null, externalJobId: ctx.externalJobId ?? null } : {}),
+    ...(ctx && mode === "threads" ? { threadId: ctx.threadId ?? null, externalJobId: ctx.externalJobId ?? null, cloudSessionRef: ctx.cloudSessionRef ?? null } : {}),
     ...(mode === "bots" ? { ...(ctx?.botId ? { botId: ctx.botId } : {}), panelThreadId: null } : {}),
     ...(mode === "fleet" && ctx?.fleetTab ? { fleetTab: ctx.fleetTab } : {}),
     returnContext: null,
@@ -211,8 +224,8 @@ export class UiStore {
     const leavingRoutineDraft = p.mode !== undefined && p.mode !== "routines" && p.routineDraftBotId === undefined && this.state.routineDraftBotId != null;
     this.state = {
       ...this.state,
-      // Naming a thread, or none (New chat), leaves an open job.
-      ...(p.threadId !== undefined ? { externalJobId: null } : {}),
+      // Naming a thread, or none (New chat), leaves an open job or cloud session.
+      ...(p.threadId !== undefined ? { externalJobId: null, cloudSessionRef: null } : {}),
       ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}),
       ...(capturedReturnContext !== undefined ? { returnContext: capturedReturnContext } : {}),
       ...(leavingReturnFlow ? { returnTo: null } : {}),

@@ -181,9 +181,11 @@ impl DiscordChannelManager {
         external_user_id: &str,
     ) -> Result<DiscordUnlinkResult, DiscordManagerError> {
         self.require_connection(connection_id)?;
-        let (removed, purged_outbox_rows) = self
-            .store()
-            .unlink_user_and_purge_outbox(connection_id, external_user_id)?;
+        let (removed, purged_outbox_rows) = self.store().unlink_user_and_purge_outbox(
+            connection_id,
+            external_user_id,
+            crate::unified_manager::now_ms(),
+        )?;
         Ok(DiscordUnlinkResult {
             removed,
             purged_outbox_rows,

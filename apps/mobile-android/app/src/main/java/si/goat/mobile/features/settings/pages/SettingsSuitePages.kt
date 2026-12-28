@@ -292,6 +292,7 @@ object SettingsPages {
         SettingsRoute.GOAT_BOT -> goatBot(snapshot)
         SettingsRoute.CHANNELS -> channels(snapshot, ui)
         SettingsRoute.CONNECTORS -> connectors(snapshot)
+        SettingsRoute.AGENT_APPROVALS -> page(SettingsRoute.AGENT_APPROVALS, emptyList())
         SettingsRoute.DECISION_INBOX -> decisions(snapshot, ui)
         SettingsRoute.SCHEDULED_TASKS -> scheduled(snapshot, ui)
         SettingsRoute.PROJECT_OVERVIEW -> overview(snapshot, ui)

@@ -32,7 +32,7 @@ pub fn handles(path: &str) -> bool {
             | "secret.locate_peer_vault"
             | "channel.list"
             | "channel.status"
-    )
+    ) || super::control_plane::handles(path)
 }
 
 pub const MAX_SCHEMA_KEYS: usize = 64;
@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 77] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 78] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -954,6 +954,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 77] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses whether agents run behind the Vault fence."),
+    },
+    SettingSchemaSpec {
+        key: "enforceWorkspaceTransferInFullAccess",
+        value_type: "boolean",
+        description: "Whether Google Workspace data is also checked before it reaches an AI account in full access (default false).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person decides whether Google Workspace data is checked before it reaches an AI account in full access.",
+        ),
     },
     SettingSchemaSpec {
         key: "enableAgentBrowserAccess",

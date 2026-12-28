@@ -12,7 +12,7 @@ final class SettingsChannelAuthorization: NSObject, ASWebAuthenticationPresentat
         guard session == nil else { throw GoatCoreError.rpcFailure(message: "Authentication is already active") }
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] url, error in
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { @Sendable [weak self] url, error in
                 Task { @MainActor in
                     let resultError: (any Error)? = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
                         ? SettingsChannelAuthorizationError.cancelled : error

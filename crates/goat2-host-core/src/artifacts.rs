@@ -5,6 +5,7 @@
 //! On by default; `GOAT2_ARTIFACTS_STORE=0` (also `false` or `off`) disables the store.
 //! The `artifacts/1` capability and `artifact.*` tools follow the open store.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::HashSet;
 
 use goat2_contracts::{ModelSelection, ThreadId};
@@ -81,6 +82,17 @@ impl Host {
         let gone = self.inner.store.card(holder).is_none();
         (gone && self.left_workspace_data(holder).is_none())
             || self.may_send_thread_to(holder, model)
+    }
+
+    /// Marks an artifact that has no chat with what `writer` holds.
+    pub fn mark_artifact(&self, artifact: &goat2_contracts::ArtifactId, writer: &ThreadId) {
+        goat2_thread_store::off_async_workers(|| {
+            let held = Ok(self.data_of_source(writer));
+            let id = ThreadId::new(artifact.as_str());
+            if self.leave_workspace_data(&id, held).is_err() {
+                tracing::warn!(%artifact, "Google Workspace data in an artifact was not recorded");
+            }
+        });
     }
 
     /// `artifact_render_open` (GOAT Artifacts P1-C) from one UI connection: a frame URL for one

@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { ServerProviderEntry, ServerProviderModel } from "@goat2/contracts-rs";
 import {
   formatContextWindowTokens,
+  isCloudProviderEntry,
   isProviderReadyForSelection,
+  knownProviderDisplayLabel,
   resolveCatalogFreshness,
   resolveProviderLoginState,
   summarizeModelCapabilities,
+  supportsAdditionalWorkspaceFolders,
+  supportsAutoCompactWindow,
+  supportsProviderFork,
+  supportsProviderPlanMode,
 } from "./providerManifest.ts";
 import {
   sanitizeCatalogFreshness,
@@ -201,5 +207,223 @@ describe("providerManifest", () => {
     expect(manifest?.supportsPlanMode).toBe(true);
     expect(manifest?.maxContextWindowTokens).toBe(1_000_000);
     expect(dropped).toEqual([]);
+  });
+
+  it("matches Rust derive_login_state and resolveCatalogFreshness parity on legacy fallbacks", () => {
+    const baseProbe: ServerProviderEntry["probe"] = {
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", source: "cloud_iam", type: "bedrock" },
+      models: [],
+      checkedAt: "2026-12-29T00:00:00Z",
+    };
+    // Cloud IAM (Bedrock/Vertex/Foundry) is signed_in, not api_key (matches Rust derive_login_state).
+    expect(resolveProviderLoginState({ probe: baseProbe })).toBe("signed_in");
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, auth: { status: "authenticated", type: "vertex" } },
+      }),
+    ).toBe("signed_in");
+    // Full derive_auth_source parity with Rust capability_manifest.rs:16-65:
+    expect(
+      resolveProviderLoginState({
+        driver: "opencode",
+        probe: { ...baseProbe, auth: { status: "authenticated" } },
+      }),
+    ).toBe("api_key");
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, auth: { status: "authenticated", label: "Anthropic API key" } },
+      }),
+    ).toBe("api_key");
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, auth: { status: "authenticated", type: "env_var" } },
+      }),
+    ).toBe("api_key");
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, auth: { status: "authenticated", type: "apiKey", label: "Vertex AI" } },
+      }),
+    ).toBe("signed_in");
+    // Ready probe with unknown auth falls back to signed_in (not logged_out).
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, status: "ready", auth: { status: "unknown" } },
+      }),
+    ).toBe("signed_in");
+    // planRequired: true counts as signed_in even when auth.status is unknown.
+    expect(
+      resolveProviderLoginState({
+        probe: { ...baseProbe, status: "warning", auth: { status: "unknown", planRequired: true } },
+      }),
+    ).toBe("signed_in");
+    // Empty models with non-ready status still resolves to live (curated_fallback only when curated models are present).
+    expect(
+      resolveCatalogFreshness({
+        probe: { ...baseProbe, status: "warning", models: [] },
+      }),
+    ).toBe("live");
+    expect(
+      resolveCatalogFreshness({
+        probe: {
+          ...baseProbe,
+          status: "warning",
+          models: [{ slug: "m1", name: "M1", isCustom: false, capabilities: null }],
+        },
+      }),
+    ).toBe("curated_fallback");
+  });
+
+  it("preserves Gemini auth flags and open/defaulted runtime modes during sanitization", () => {
+    const dropped: string[] = [];
+    const auth = sanitizeProviderAuthFields(
+      {
+        usesGeminiApi: true,
+        usesStoredGeminiKey: false,
+      },
+      dropped,
+    );
+    expect(auth.usesGeminiApi).toBe(true);
+    expect(auth.usesStoredGeminiKey).toBe(false);
+
+    const manifest = sanitizeProviderCapabilityManifest(
+      {
+        loginState: "signed_in",
+        authSource: null,
+        planTier: null,
+        planRequired: false,
+        catalogFreshness: "live",
+        supportsPlanMode: true,
+        supportsNativeCodeMode: false,
+        supportsMcpTools: true,
+        supportsSubagents: true,
+        supportsModelSwitchInSession: true,
+        supportsRuntimeModeSwitchInSession: true,
+        supportsNativeResume: true,
+        supportsActiveSteering: true,
+        supportsFork: false,
+        supportsImageInput: true,
+        supportsAudioInput: false,
+        supportsVideoInput: false,
+        supportsPdfInput: true,
+        supportsImageGeneration: false,
+        supportsVideoGeneration: false,
+        supportsWebSearch: true,
+      },
+      dropped,
+    );
+    expect(manifest).toBeDefined();
+    expect(manifest?.supportedRuntimeModes).toEqual([]);
+
+    const futureManifest = sanitizeProviderCapabilityManifest(
+      {
+        ...manifest,
+        supportedRuntimeModes: ["full-access", "sandbox-strict-v2"],
+      },
+      dropped,
+    );
+    expect(futureManifest?.supportedRuntimeModes).toEqual(["full-access", "sandbox-strict-v2"]);
+    expect(dropped).toEqual([]);
+  });
+
+  it("projects capability-driven auto-compact, fork, plan mode, cloud, additional folders, and display labels", () => {
+    expect(supportsAutoCompactWindow({ driver: "claudeAgent" })).toBe(true);
+    expect(supportsAutoCompactWindow({ driver: "codex" })).toBe(false);
+    expect(supportsAutoCompactWindow({ driver: "antigravity", autoCompactWindow: 400_000 })).toBe(true);
+    expect(supportsAutoCompactWindow({ driver: "aside", config: ["autoCompactWindow"] })).toBe(true);
+
+    // Native fork
+    expect(
+      supportsProviderFork({
+        capabilities: {
+          threads: { canForkThread: true },
+          context: {
+            acceptsSyntheticUserContext: false,
+            canConsumeHandoffSummaries: false,
+            supportsFullThreadHandoff: false,
+          },
+        } as ServerProviderEntry["capabilities"],
+      }),
+    ).toBe(true);
+    // Portable fork (e.g. Aside / Grok / ACP where native supportsFork is false)
+    expect(
+      supportsProviderFork({
+        capabilityManifest: { supportsFork: false } as ServerProviderEntry["capabilityManifest"],
+        capabilities: {
+          threads: { canForkThread: false },
+          context: {
+            acceptsSyntheticUserContext: true,
+            canConsumeHandoffSummaries: true,
+            supportsFullThreadHandoff: true,
+          },
+        } as ServerProviderEntry["capabilities"],
+      }),
+    ).toBe(true);
+    // Neither native nor portable
+    expect(
+      supportsProviderFork({
+        capabilityManifest: { supportsFork: false } as ServerProviderEntry["capabilityManifest"],
+        capabilities: {
+          threads: { canForkThread: false },
+          context: {
+            acceptsSyntheticUserContext: true,
+            canConsumeHandoffSummaries: false,
+            supportsFullThreadHandoff: true,
+          },
+        } as ServerProviderEntry["capabilities"],
+      }),
+    ).toBe(false);
+
+    expect(
+      supportsProviderPlanMode({
+        capabilityManifest: { supportsPlanMode: true } as ServerProviderEntry["capabilityManifest"],
+      }),
+    ).toBe(true);
+    expect(
+      supportsProviderPlanMode({
+        planMode: { supported: false, reason: "unsupported" },
+        capabilityManifest: { supportsPlanMode: true } as ServerProviderEntry["capabilityManifest"],
+      }),
+    ).toBe(false);
+
+    expect(
+      isCloudProviderEntry({
+        driver: "grokCloud",
+        capabilities: { sessions: { executionLocation: "cloud" } } as ServerProviderEntry["capabilities"],
+      }),
+    ).toBe(true);
+    expect(
+      isCloudProviderEntry({
+        driver: "aside",
+        capabilities: { sessions: { executionLocation: "local" } } as ServerProviderEntry["capabilities"],
+      }),
+    ).toBe(false);
+
+    // Matches Rust thread_change.rs::takes_additional_workspace_roots (7 drivers).
+    for (const driver of ["codex", "claudeAgent", "antigravity", "acpRegistry", "muse", "opencode", "aside"]) {
+      expect(supportsAdditionalWorkspaceFolders(driver), driver).toBe(true);
+    }
+    for (const driver of ["grok", "fx", "cursor", "pi", "omo", "mhc", null, undefined]) {
+      expect(supportsAdditionalWorkspaceFolders(driver), String(driver)).toBe(false);
+    }
+
+    expect(knownProviderDisplayLabel("aside")).toBe("Aside");
+    expect(knownProviderDisplayLabel("grok")).toBe("Grok");
+    expect(knownProviderDisplayLabel("claudeCloud")).toBe("Claude Cloud");
+    expect(knownProviderDisplayLabel("devinCloud")).toBe("Devin Cloud");
+    expect(knownProviderDisplayLabel("devin")).toBe("Devin Cloud");
+    expect(knownProviderDisplayLabel("acpRegistry")).toBe("ACP Registry");
+    expect(knownProviderDisplayLabel("agy")).toBe("Antigravity");
+    expect(knownProviderDisplayLabel("omo")).toBe("OmO");
+    expect(knownProviderDisplayLabel("mhc")).toBe("mhc");
+    expect(knownProviderDisplayLabel("fx")).toBe("fx");
+    expect(knownProviderDisplayLabel("muse")).toBe("Muse Code");
+    expect(knownProviderDisplayLabel("unknown-custom")).toBeNull();
+    // Prototype keys must never resolve to Object.prototype properties.
+    expect(knownProviderDisplayLabel("constructor")).toBeNull();
+    expect(knownProviderDisplayLabel("toString")).toBeNull();
+    expect(knownProviderDisplayLabel("__proto__")).toBeNull();
   });
 });

@@ -76,9 +76,15 @@ pub fn is_syncable_card(card: &ThreadCard) -> bool {
 }
 
 /// Automatic discovery skips child work; an explicit per-thread read remains available.
-/// GOAT 1 `ThreadPullRequestService.ts:155-160` excludes subagent children from sweeps.
+/// GOAT 1 `ThreadPullRequestService.ts:155-160` excludes subagent children from sweeps. A thread on an external
+/// volume that macOS has not allowed is left out too: the sweep would make macOS ask a person.
 pub fn is_periodic_card(card: &ThreadCard) -> bool {
-    is_syncable_card(card) && card.kind != ThreadKind::Worker && card.parent.is_none()
+    is_syncable_card(card)
+        && card.kind != ThreadKind::Worker
+        && card.parent.is_none()
+        && crate::worktree::wiring::thread_cwd_candidate(card).is_none_or(|cwd| {
+            goat2_engine_api::external_volume::background_may_read(std::path::Path::new(&cwd))
+        })
 }
 
 pub fn is_settled_card(card: &ThreadCard) -> bool {
@@ -136,4 +142,43 @@ pub fn card_idle(card: &ThreadCard) -> Duration {
                 .ok()
         })
         .unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+
+    #[test]
+    fn a_sweep_leaves_out_threads_on_a_volume_that_is_not_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.kind = ThreadKind::User;
+        card.engine.cwd = dir.path().join("repo").to_string_lossy().into_owned();
+        assert!(is_periodic_card(&card));
+        for (access, swept) in [
+            (Access::Unknown, false),
+            (Access::Denied, false),
+            (Access::Allowed, true),
+        ] {
+            let _mounted = mount(dir.path(), access);
+            assert_eq!(is_periodic_card(&card), swept, "{access:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_key_there_is_a_failed_read_and_not_a_missing_folder() {
+        use crate::core::repository_keys::{FolderProbe, read_key};
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        {
+            let _mounted = mount(dir.path(), Access::Unknown);
+            assert!(read_key(gone.clone()).await.is_err());
+        }
+        let _mounted = mount(dir.path(), Access::Allowed);
+        assert!(matches!(read_key(gone).await, Ok(FolderProbe::Missing)));
+    }
 }

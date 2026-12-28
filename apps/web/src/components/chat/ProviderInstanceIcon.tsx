@@ -181,6 +181,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   indicatorBackground?: string;
   /** Where a cloud run's sign-in lives, named in the tooltip: "Claude Cloud · mini". */
   holder?: string | null | undefined;
+  /** false: the place already says in words that this runs in a cloud. */
+  cloudBadge?: boolean;
   /** A tab stop for the tooltip; only where the icon is not inside a button or link. */
   focusable?: boolean;
 }) {
@@ -272,7 +274,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             aria-hidden
           />
         ) : null}
-        {isCloud ? <CloudBadge surface={indicatorBackground} /> : null}
+        {isCloud && props.cloudBadge !== false ? <CloudBadge surface={indicatorBackground} /> : null}
       </TooltipTrigger>
       <TooltipPopup>{label}</TooltipPopup>
     </Tooltip>

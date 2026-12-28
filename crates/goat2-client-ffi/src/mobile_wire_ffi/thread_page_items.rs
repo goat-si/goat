@@ -272,6 +272,10 @@ pub(super) fn build_completed_item(
         ProjectedTurnItem::ApprovalRequest { exact, .. } => Some(*exact),
         _ => None,
     };
+    let auto_review = match &line.event {
+        ProjectedLogEvent::ItemCompleted { auto_review, .. } => *auto_review,
+        _ => None,
+    };
 
     Some(ProjectedThreadPageItem {
         id,
@@ -295,6 +299,7 @@ pub(super) fn build_completed_item(
         host_request_id,
         is_notice_only,
         approval_exact,
+        auto_review,
         resolution: None,
         projected_event: Some(line.event.clone()),
     })
@@ -476,6 +481,7 @@ pub(super) fn build_request_opened_item(
         host_request_id: Some(request.request_id.clone()),
         is_notice_only: Some(request.is_notice_only),
         approval_exact,
+        auto_review: None,
         resolved: Some(false),
         resolution: None,
         projected_event: Some(line.event.clone()),
@@ -702,6 +708,7 @@ pub(super) fn project_legacy_flat_line(
         host_request_id: None,
         is_notice_only: None,
         approval_exact: None,
+        auto_review: None,
         resolved: None,
         resolution: None,
         projected_event: None,
@@ -822,6 +829,7 @@ pub(super) fn apply_active_markdown_override(
             host_request_id: None,
             is_notice_only: None,
             approval_exact: None,
+            auto_review: None,
             resolved: None,
             resolution: None,
             projected_event: None,

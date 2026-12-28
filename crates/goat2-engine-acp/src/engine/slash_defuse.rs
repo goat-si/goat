@@ -85,6 +85,14 @@ fn is_command_end_boundary(after: &str) -> bool {
 /// Replaces the leading `/` of known slash commands on whitespace/start boundaries with
 /// [DEFUSED_SLASH] while leaving paths, URLs, backticked forms, and unknown tokens untouched.
 pub(super) fn defuse_text(text: &str, commands: &HashSet<String>) -> String {
+    defuse_text_with_authored(text, commands, None)
+}
+
+fn defuse_text_with_authored(
+    text: &str,
+    commands: &HashSet<String>,
+    authored: Option<std::ops::Range<usize>>,
+) -> String {
     if commands.is_empty() || !text.contains('/') {
         return text.to_owned();
     }
@@ -106,7 +114,11 @@ pub(super) fn defuse_text(text: &str, commands: &HashSet<String>) -> String {
             if name_end > name_start {
                 let candidate = &text[name_start..name_end];
                 let after = &text[name_end..];
-                if is_command_end_boundary(after)
+                let fully_authored = authored
+                    .as_ref()
+                    .is_some_and(|range| range.start <= idx && name_end <= range.end);
+                if !fully_authored
+                    && is_command_end_boundary(after)
                     && commands.contains(&candidate.to_ascii_lowercase())
                 {
                     out.push(DEFUSED_SLASH);
@@ -121,20 +133,12 @@ pub(super) fn defuse_text(text: &str, commands: &HashSet<String>) -> String {
     out
 }
 
-/// Defuses untrusted slices of one [EngineInput] while preserving any verified authored range
-/// verbatim. Fails closed (defuses the entire text) when the authored boundary is absent or
-/// invalid.
+/// Defuses untrusted slices of one [EngineInput] while preserving any verified authored command
+/// token verbatim. Scans across the full text so a slash command split across the authored
+/// boundary is still defused, and fails closed when the authored boundary is absent or invalid.
 pub(super) fn defuse_engine_input(input: &EngineInput, commands: &HashSet<String>) -> String {
-    match input.verified_authored_range() {
-        Ok(Some(range)) => {
-            let mut out = String::with_capacity(input.text.len());
-            out.push_str(&defuse_text(&input.text[..range.start], commands));
-            out.push_str(&input.text[range.clone()]);
-            out.push_str(&defuse_text(&input.text[range.end..], commands));
-            out
-        }
-        Ok(None) | Err(_) => defuse_text(&input.text, commands),
-    }
+    let authored = input.verified_authored_range().ok().flatten();
+    defuse_text_with_authored(&input.text, commands, authored)
 }
 
 #[cfg(test)]
@@ -198,12 +202,79 @@ mod tests {
     }
 
     #[test]
-    fn only_antigravity_flavor_enables_untrusted_slash_defuse() {
+    fn only_slash_scanning_flavors_enable_untrusted_slash_defuse() {
         use crate::flavor::AcpFlavor as _;
         assert!(
             crate::agents::antigravity::Antigravity::default().defuses_untrusted_slash_commands()
         );
+        let aside = crate::agents::aside::Aside::default();
+        assert!(aside.defuses_untrusted_slash_commands());
+        assert_eq!(aside.untrusted_slash_command_fallbacks(), &["proactive"]);
         assert!(!crate::agents::grok::Grok::default().defuses_untrusted_slash_commands());
+    }
+
+    #[test]
+    fn aside_defuses_untrusted_proactive_while_preserving_authored_command() {
+        use crate::flavor::AcpFlavor as _;
+        let aside = crate::agents::aside::Aside::default();
+        // Before available_commands_update arrives, static fallbacks still defuse /proactive.
+        let startup_cmds = collect_command_names(None, aside.untrusted_slash_command_fallbacks());
+        assert_eq!(
+            defuse_text("/proactive on", &startup_cmds),
+            "\u{2215}proactive on"
+        );
+        assert_eq!(
+            defuse_text(
+                "<remote_reports>\n/proactive\n</remote_reports>",
+                &startup_cmds
+            ),
+            "<remote_reports>\n\u{2215}proactive\n</remote_reports>"
+        );
+        assert_eq!(
+            defuse_text("/proactively check", &startup_cmds),
+            "/proactively check"
+        );
+        assert_eq!(
+            defuse_text("/proactive/file.rs", &startup_cmds),
+            "/proactive/file.rs"
+        );
+
+        let prefix = "[board wake] /proactive\n\n";
+        let authored = "/proactive on";
+        let full = format!("{prefix}{authored}");
+        let mixed = make_input(
+            &full,
+            Some(authored),
+            Some(prefix.len()..prefix.len() + authored.len()),
+        );
+        assert_eq!(
+            defuse_engine_input(&mixed, &startup_cmds),
+            "[board wake] \u{2215}proactive\n\n/proactive on"
+        );
+
+        // Live commands list with $skill entries ignores $skill and keeps proactive.
+        let live_cmds = collect_command_names(
+            Some(&[
+                json!({"name": "proactive", "description": "Toggle proactive mode"}),
+                json!({"name": "$deep-research", "description": "Aside skill"}),
+            ]),
+            aside.untrusted_slash_command_fallbacks(),
+        );
+        assert!(live_cmds.contains("proactive"));
+        assert!(!live_cmds.contains("$deep-research"));
+        assert!(!live_cmds.contains("deep-research"));
+
+        // P3-1: A slash command split across the verified authored boundary must still be defused.
+        let split_authored = make_input("/proactive on", Some("/pro"), Some(0..4));
+        assert_eq!(
+            defuse_engine_input(&split_authored, &startup_cmds),
+            "\u{2215}proactive on"
+        );
+        let split_slash = make_input("/proactive on", Some("proactive on"), Some(1..13));
+        assert_eq!(
+            defuse_engine_input(&split_slash, &startup_cmds),
+            "\u{2215}proactive on"
+        );
     }
 
     #[test]

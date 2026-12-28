@@ -178,6 +178,10 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
             })
         })
         .map(|input| input.input_id.clone());
+    // GOAT refused the work itself: another turn would be refused the same way.
+    if PolicyStop::of_run(host, thread, run).is_some() {
+        return;
+    }
     if crate::bot::output_allowed(host, thread).await.is_err()
         || crate::bot::output_still_valid(host, thread).is_err()
     {

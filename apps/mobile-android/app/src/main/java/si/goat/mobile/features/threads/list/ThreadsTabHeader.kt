@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
+import si.goat.mobile.designsystem.components.requestFocusSafely
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandEffect
 import androidx.compose.ui.Alignment
@@ -227,7 +228,7 @@ fun ThreadsInlineSearchRow(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val focus = remember { FocusRequester() }
     HardwareKeyboardCommandEffect(HardwareKeyboardCommand.FocusSearch) {
-        focus.requestFocus()
+        focus.requestFocusSafely()
         true
     }
     val focusManager = LocalFocusManager.current

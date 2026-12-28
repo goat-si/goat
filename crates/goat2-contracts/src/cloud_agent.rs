@@ -114,6 +114,18 @@ pub struct CloudAgentModel {
     pub efforts: Vec<String>,
 }
 
+crate::open_enum! {
+    /// How much of a session's conversation this machine gets.
+    pub enum CloudAgentTimelineMode {
+        /// Every message and step as the agent works.
+        Stream => "stream",
+        /// The agent's last message of a turn.
+        Summary => "summary",
+        /// Nothing. The conversation is on the provider's page.
+        ExternalOnly => "external_only",
+    }
+}
+
 /// A machine size the provider offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +170,14 @@ pub struct CloudAgentCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stop: Option<bool>,
+    /// How much of a session's conversation this machine gets. Absent: `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timeline: Option<CloudAgentTimelineMode>,
+    /// Whether the provider tells this machine where a session is. Absent: yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_status: Option<bool>,
 }
 
 crate::open_enum! {
@@ -596,6 +616,48 @@ pub struct CloudAgentResourceSample {
     pub disk_percent: Option<u32>,
 }
 
+/// What a session changed in its repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentDiffStats {
+    pub files_changed: u32,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+}
+
+crate::open_enum! {
+    pub enum CloudAgentTimelineKind {
+        /// What a person sent from GOAT.
+        UserMessage => "user_message",
+        AgentMessage => "agent_message",
+        /// Steps the agent took between two messages. `count` says how many.
+        ToolSummary => "tool_summary",
+        PullRequest => "pull_request",
+        Error => "error",
+    }
+}
+
+/// One entry of a session's conversation, as this machine saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentTimelineEntry {
+    /// Names the entry within its session, in the order the entries came.
+    pub id: u32,
+    pub kind: CloudAgentTimelineKind,
+    /// When this machine learned of it.
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    /// The page of a pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub count: Option<u32>,
+}
+
 /// One session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -645,6 +707,28 @@ pub struct CloudAgentSessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub message: Option<String>,
+    /// The message is GOAT's own note about the state. Absent: the agent said it, or the host is older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message_is_note: Option<bool>,
+    /// The model and effort the start named. Absent: the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+    /// When a person last sent the session something from this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_prompt_at: Option<String>,
+    /// When this machine saw the session's work end. Absent while it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub diff_stats: Option<CloudAgentDiffStats>,
     pub created_at: String,
     /// When this state was read from the provider.
     pub updated_at: String,
@@ -675,5 +759,9 @@ pub enum CloudAgentResult {
     /// `session`, `spawn` and `control`.
     Session {
         session: Box<CloudAgentSessionState>,
+        /// The session's conversation, oldest first. Only this answer has it. Absent: the host does not keep one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        timeline: Option<Vec<CloudAgentTimelineEntry>>,
     },
 }

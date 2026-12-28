@@ -2,6 +2,7 @@
 // with set_provider_instance and lists only the names of what is set, never the values.
 import "../i18n/groups/providers.ts";
 import { useId, useState } from "react";
+import { supportsAutoCompactWindow } from "@goat2/client";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields } from "./AntigravityAuthSection.tsx";
@@ -110,7 +111,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   const badVarName = varName.trim() !== "" && !ENV_VAR_NAME.test(varName.trim());
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
-  const isClaude = e.driver === "claudeAgent";
+  const canConfigureAutoCompact = supportsAutoCompactWindow(e);
   const autoCompactSaved = savedAutoCompactWindow(e);
   const isOpencode = e.driver === "opencode";
   const isAside = e.driver === "aside";
@@ -182,7 +183,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
             : <Button onClick={() => void patch("launch-args", { config: { launchArgs: launchArgs.trim() } }).then((ok) => { if (ok) setLaunchArgs(""); })} disabled={act.busy !== null || !launchArgs.trim()}>{tr("providers.action.set")}</Button>}>
             {config.includes("launchArgs") ? tr("providers.details.launchArgsSet") : field(tr("providers.details.launchArgs"), launchArgs, setLaunchArgs, tr("providers.details.launchArgsPlaceholder"))}
           </Row>
-          {isClaude ? (
+          {canConfigureAutoCompact ? (
             <Row label={tr("providers.details.autoCompact")} actions={config.includes("autoCompactWindow")
               ? <Button onClick={() => { setAutoCompactError(null); void patch("auto-compact-clear", { config: { autoCompactWindow: null } }); }} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
               : <Button onClick={() => {

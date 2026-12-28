@@ -38,7 +38,55 @@ extension SettingsPageDestinations {
             )) { SettingsBotHomePage(model: $0, preferences: context.preferences) }) },
             .settingsChannels: { _, _ in AnyView(SettingsStatefulPage(channelsModel(context)) { SettingsBotChannelsPage(model: $0, callbackScheme: context.identity.urlScheme) }) },
             .settingsConnectors: { _, open in AnyView(SettingsStatefulPage(connectorsModel(context, open: open)) { SettingsBotConnectorsPage(model: $0) }) },
+            .settingsAgentApprovals: { _, _ in AnyView(SettingsStatefulPage(agentApprovalsModel(context)) { SettingsAgentApprovalsPage(model: $0) }) },
         ]
+    }
+
+    @MainActor
+    private static func agentApprovalsModel(_ context: SettingsPageContext) -> AgentApprovalsModel {
+        let client = context.client
+        let computerService = client as? any SettingsConnectorComputersServing
+        let detailService = client as? any SettingsConnectorDetailsServing
+        final class PinnedComputerBox { var environmentID: String? }
+        let pinned = PinnedComputerBox()
+        return AgentApprovalsModel(
+            loadSnapshot: {
+                if let computerService, let computers = try await computerService.connectorComputers() {
+                    guard let chosen = computers.first(where: \.connected)?.id ?? computers.first?.id else {
+                        return .noComputer
+                    }
+                    let snapshot = try await computerService.loadConnectors(environmentID: chosen)
+                    if snapshot != .noComputer {
+                        pinned.environmentID = chosen
+                    }
+                    return snapshot
+                }
+                let snapshot = try await client.loadBotSettingsConnectors()
+                if snapshot != .noComputer {
+                    pinned.environmentID = nil
+                }
+                return snapshot
+            },
+            revokeStandingGrant: { grantID in
+                if let computerService, let envID = pinned.environmentID {
+                    _ = try await computerService.performConnectorAction(environmentID: envID, .revokeGrant(id: grantID))
+                } else {
+                    _ = try await client.performSettingsConnectorAction(.revokeGrant(id: grantID))
+                }
+            },
+            revokeBotAllow: { allow in
+                guard let detailService else {
+                    throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
+                }
+                if let envID = pinned.environmentID {
+                    try await detailService.performConnectorDetailAction(environmentID: envID, .revokeBotReadOnlyAllow(allow))
+                } else {
+                    try await detailService.performSettingsConnectorDetailAction(.revokeBotReadOnlyAllow(allow))
+                }
+            },
+            waitingCount: context.waitingCount,
+            openInbox: context.openInbox
+        )
     }
 }
 

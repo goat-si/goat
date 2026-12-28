@@ -51,7 +51,8 @@ final class TerminalReplayControl {
         armTimer()
     }
 
-    isolated deinit { timer?.cancel() }
+    /// Plain: an isolated deinit aborts on iOS 26.0 when the last owner lets go outside a task.
+    deinit { timer?.cancel() }
 
     func receivedOutput() { gate.output(now: Self.now) }
 

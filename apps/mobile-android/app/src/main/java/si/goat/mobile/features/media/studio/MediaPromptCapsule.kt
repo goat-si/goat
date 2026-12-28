@@ -236,9 +236,9 @@ fun MediaPromptCapsule(
                                     },
                                     onClick = {
                                         addMenuExpanded = false
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
+                                        runCatching {
+                                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }.onFailure { hint = MediaText.Res(R.string.a8_composer_err_could_not_open_photo_library) }
                                     },
                                 )
                             }

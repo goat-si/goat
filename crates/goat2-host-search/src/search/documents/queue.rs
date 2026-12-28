@@ -15,6 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{BlobRef, ThreadId};
+use goat2_engine_api::external_volume::background_may_read;
+use goat2_engine_api::fs_gate;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::helper::{DEADLINE, Input, Outcome, WorkerCommand, read_document};
@@ -126,8 +128,6 @@ const RETRY_DELAYS: [Duration; 3] = [
 ];
 /// After an index error.
 const ERROR_BACKOFF: Duration = Duration::from_secs(10);
-/// How long opening a file may take: a lost network folder can hold a call for minutes.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// `meta` key: the documents of threads an earlier build indexed are queued.
 const META_QUEUED: &str = "documents_queued";
 
@@ -827,7 +827,9 @@ struct Earlier {
     done: bool,
 }
 
-fn open_named(
+/// Opens a file a message names. This runs for nobody, so it leaves an external volume alone until macOS allows it, and the
+/// folder check bounds the open: a lost network folder can hold a call for minutes.
+pub(super) fn open_named(
     store: &dyn ThreadStore,
     thread: &ThreadId,
     path: &str,
@@ -840,24 +842,40 @@ fn open_named(
     let root = card.resolved_cwd().to_owned();
     let home = goat2_engine_api::home::home_dir();
     let path = path.to_owned();
+    let file = Path::new(&root).join(&path);
+    // The file is looked at only when it is named inside the folder. A link on the way can lead to another volume.
+    if !background_may_read(Path::new(&root))
+        || (file.starts_with(&root) && !background_may_read(&file))
+    {
+        let why = "macOS has not allowed GOAT to read this volume";
+        return Err(Outcome::Unavailable(why.into()));
+    }
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("document-open".into())
         .spawn(move || {
-            let _ = tx.send(open_inside(Path::new(&root), &path, home.as_deref()));
+            // The folder first, then what is in it under its own name: a link in the project can lead to a disk that
+            // hangs, and that says nothing about the folder the thread works in.
+            let folder = Path::new(&root).to_path_buf();
+            let entry = file.strip_prefix(&root).ok().and_then(|f| f.iter().next());
+            let entry = entry.map_or_else(|| folder.clone(), |name| folder.join(name));
+            let look = folder.clone();
+            let opened = fs_gate::probe_blocking(&folder, move || look.is_dir()).and_then(|_| {
+                fs_gate::probe_blocking(entry, move || {
+                    open_inside(Path::new(&root), &path, home.as_deref())
+                })
+            });
+            let _ = tx.send(opened);
         })
         .map_err(|why| Outcome::Unavailable(why.to_string()))?;
-    let until = Instant::now() + OPEN_TIMEOUT;
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(opened) => return opened.map(Input::File).map_err(|why| of_io(&why)),
+            Ok(Ok(opened)) => return opened.map(Input::File).map_err(|why| of_io(&why)),
+            Ok(Err(why)) => return Err(Outcome::Unavailable(why.to_string())),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(Outcome::Unavailable("the open was lost".into()));
             }
             Err(mpsc::RecvTimeoutError::Timeout) if stopped() => return Err(Outcome::Stopped),
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= until => {
-                return Err(Outcome::Unavailable("the folder does not answer".into()));
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }

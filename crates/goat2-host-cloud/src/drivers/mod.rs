@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    CloudAgentAccessBasis, CloudAgentCapabilities, CloudAgentControl, CloudAgentLifecycle,
-    CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentRepoAccess, CloudAgentRepoVisibility,
-    CloudAgentResourceSample, CloudAgentSpawnRequest,
+    CloudAgentAccessBasis, CloudAgentCapabilities, CloudAgentControl, CloudAgentDiffStats,
+    CloudAgentLifecycle, CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentRepoAccess,
+    CloudAgentRepoVisibility, CloudAgentResourceSample, CloudAgentSpawnRequest,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
@@ -188,6 +188,16 @@ pub struct ProbedRepo {
     pub action_url: Option<String>,
 }
 
+/// Something that happened in a session's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    /// A whole message in the agent's own words. What GOAT says about a session is a [SessionUpdate::message] only.
+    Agent(String),
+    /// Tools the agent used since the message before.
+    Steps(u32),
+}
+
 /// What a provider reports about a session. Absent fields keep what is known.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUpdate {
@@ -201,6 +211,13 @@ pub struct SessionUpdate {
     pub max_cost_cents: Option<u32>,
     pub resources: Option<CloudAgentResourceSample>,
     pub message: Option<String>,
+    /// The message is GOAT's own, so it is not shown as the agent's words.
+    #[serde(default)]
+    pub is_note: bool,
+    /// What was said since the last look, in order. A message that is read once more is kept once.
+    #[serde(default)]
+    pub said: Vec<Said>,
+    pub diff_stats: Option<CloudAgentDiffStats>,
     /// Where to go on reading the provider's stream. Opaque, stored with the session.
     pub stream_position: Option<String>,
 }

@@ -269,10 +269,13 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     fatalError("init(coder:) is unused")
   }
 
-  isolated deinit {
-    stopConvergenceDisplayLink()
-    lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
-    destroySurface()
+  /// Plain: an isolated deinit aborts on iOS 26.0 when the last owner lets go outside a task.
+  /// UIKit frees a view on the main thread, whichever thread lets go of it last.
+  deinit {
+    MainActor.assumeIsolated {
+      lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      destroySurface()
+    }
   }
 
   public override var isHidden: Bool {

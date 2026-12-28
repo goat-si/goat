@@ -1,6 +1,7 @@
 //! The v1 agent-surface result envelope (`packages/contracts/src/agentSurface/envelope.ts`),
 //! reduced to the three shapes: `ok` + value, `error` + code/reason/retryable, `needs_human`.
 
+use goat2_contracts::ControlPlanReview;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -78,7 +79,7 @@ pub fn extract_paging_metadata(value: &Value) -> Option<serde_json::Map<String, 
 #[serde(rename_all = "camelCase")]
 pub struct Handoff {
     pub handoff_id: String,
-    /// An optional message approval, flattened into the handoff on the wire.
+    /// What the person decides on, flattened into the handoff on the wire.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Box<HandoffApproval>>,
     pub kind: String,
@@ -88,12 +89,37 @@ pub struct Handoff {
     pub target_path: String,
 }
 
-/// The durable request and digest for a message waiting for a person's approval.
+/// What a person decides on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HandoffApproval {
-    pub request_id: String,
-    pub approval_digest: String,
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum HandoffApproval {
+    /// The durable request and digest of a message that waits for approval.
+    Message {
+        request_id: String,
+        approval_digest: String,
+    },
+    /// A `control.run` plan with steps a person has to make. No request is open for it.
+    ControlPlan { control_plan: ControlPlanReview },
+}
+
+impl HandoffApproval {
+    /// The approval field of a handoff for a message.
+    pub fn message(request_id: impl Into<String>, approval_digest: String) -> Option<Box<Self>> {
+        Some(Box::new(Self::Message {
+            request_id: request_id.into(),
+            approval_digest,
+        }))
+    }
+}
+
+impl Handoff {
+    /// True when no request is open for this handoff, so nothing will ever answer it.
+    pub fn has_no_request(&self) -> bool {
+        matches!(
+            self.approval.as_deref(),
+            Some(HandoffApproval::ControlPlan { .. })
+        )
+    }
 }
 
 /// v1 `AgentSurfaceNextCall`.
@@ -346,10 +372,7 @@ mod tests {
         assert_eq!(decoded, nh);
         let approval = Handoff {
             handoff_id: "escalation-id".into(),
-            approval: Some(Box::new(HandoffApproval {
-                request_id: "escalation-id".into(),
-                approval_digest: "digest".into(),
-            })),
+            approval: HandoffApproval::message("escalation-id", "digest".into()),
             kind: "approval".into(),
             title: "Approve message".into(),
             state: "pending".into(),
@@ -364,5 +387,33 @@ mod tests {
             approval
         );
         assert_eq!(nh_json["next"]["path"], "thread.launch");
+        assert!(!approval.has_no_request());
+
+        // A plan review travels in the same place and reads back as itself.
+        let plan: goat2_contracts::ActionPlan = serde_json::from_value(json!({
+            "schema": 1, "maxParallel": 1,
+            "steps": [{"id": "a", "action": {"type": "update_setting", "key": "finalConfirm", "value": false}}],
+        }))
+        .unwrap();
+        let review = ControlPlanReview {
+            plan_hash: plan.plan_hash_hex(),
+            highest_risk: plan.highest_risk(),
+            needs_human: true,
+            plan,
+            batches: vec![vec!["a".into()]],
+            steps: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let handoff = Handoff {
+            approval: Some(Box::new(HandoffApproval::ControlPlan {
+                control_plan: review,
+            })),
+            ..approval
+        };
+        assert!(handoff.has_no_request());
+        let wire = serde_json::to_value(&handoff).unwrap();
+        assert_eq!(wire["controlPlan"]["highestRisk"], "R2Sensitive");
+        assert!(wire.get("requestId").is_none());
+        assert_eq!(serde_json::from_value::<Handoff>(wire).unwrap(), handoff);
     }
 }

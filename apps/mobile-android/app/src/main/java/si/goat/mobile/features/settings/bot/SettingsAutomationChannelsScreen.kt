@@ -29,14 +29,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -503,7 +502,7 @@ private fun PlatformCard(
 @Composable
 private fun ConnectionCard(connection: BotChannelConnection, controller: BotChannelsController?, enabled: Boolean) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val statusLabel = rememberStatusLabels()
     var copied by remember(controller?.linkCodes?.get(connection.connectionId)) { mutableStateOf(false) }
     Outlined(colors.screen) {
@@ -540,8 +539,7 @@ private fun ConnectionCard(connection: BotChannelConnection, controller: BotChan
                 AutomationPillButton(
                     stringResource(R.string.b21_channels_copy), primary = true,
                     onClick = {
-                        clipboard.setText(AnnotatedString(command))
-                        copied = true
+                        copied = clipboard.copy(command)
                     },
                 )
                 code.deepLinkUrl?.let { url ->

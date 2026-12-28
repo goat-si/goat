@@ -383,6 +383,73 @@ async fn the_sync_fills_identities_from_real_repositories() {
         .expect("sync ends")
         .unwrap();
 }
+
+/// 2026-12-29: at start-up the sync read every project and the sweep pulled them, also on a disk macOS had not allowed.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_sync_and_the_sweep_leave_a_volume_alone_that_is_not_allowed() {
+    use crate::projects::auto_pull::{AutoPullOutcome, sweep_auto_pull_for_project};
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+    let tmp = tempfile::tempdir().unwrap();
+    let projects = Arc::new(
+        Projects::open(ProjectsOptions {
+            path: tmp.path().join("data").join(PROJECTS_FILE_NAME),
+            home: Some(tmp.path().to_path_buf()),
+            fsync: false,
+        })
+        .unwrap(),
+    );
+    let add = |id: &str| {
+        let root = tmp.path().join(id).join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        let url = "https://github.com/Owner/Repo.git";
+        git(&root, &["remote", "add", "origin", url]);
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new(id),
+                title: ProjectText::parse(id).unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+    };
+    add("disk");
+    add("own");
+    let _mounted = mount(&tmp.path().join("disk"), Access::Unknown);
+    let sync = tokio::spawn(sync_repository_identities(
+        Arc::downgrade(&projects),
+        projects.subscribe(),
+    ));
+    let project = |id: &str| projects.get(&ProjectId::new(id), false).unwrap();
+    let filled = async |id: &str| {
+        let mut rows = projects.subscribe();
+        let filled = rows.wait_for(|rows| {
+            let mut rows = rows.iter();
+            rows.any(|p| p.id.as_str() == id && p.repository_identity.is_some())
+        });
+        let in_time = tokio::time::timeout(Duration::from_secs(30), filled).await;
+        assert!(matches!(in_time, Ok(Ok(_))), "{id}");
+    };
+    filled("own").await;
+    // The sync looks for new projects only after every read of its last round was stored, the one of "disk" included.
+    add("later");
+    filled("later").await;
+    assert!(project("disk").repository_identity.is_none());
+    sync.abort();
+
+    let git = crate::worktree::git::Git::default();
+    let mut on_disk = project("disk");
+    on_disk.auto_pull = Some(true);
+    let swept = sweep_auto_pull_for_project(&git, &on_disk).await;
+    assert_eq!(swept, AutoPullOutcome::SkippedVolumeNotAllowed);
+    on_disk.auto_pull = None;
+    let swept = sweep_auto_pull_for_project(&git, &on_disk).await;
+    assert_eq!(swept, AutoPullOutcome::Disabled);
+}
+
 /// Review R1 P1: no syntax keeps userinfo, a query or a fragment (scp form included).
 #[test]
 fn every_remote_syntax_loses_userinfo_query_and_fragment() {

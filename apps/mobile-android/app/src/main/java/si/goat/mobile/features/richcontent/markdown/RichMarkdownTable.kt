@@ -32,9 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.code.CodeBlockFrame
 import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -61,8 +61,7 @@ private fun TableCopyButton(table: RichBlock.Table) {
     var open by remember { mutableStateOf(false) }
     fun copy(text: String, label: String) {
         open = false
-        RichContentSharing.copyText(context, text, label)
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (context.copyText(label, text)) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
     Box {
         CodeBlockHeaderButton(

@@ -272,6 +272,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun deleteAccount(email: String, phrase: String) = gatedM4c { it.settingsSuite.deleteAccount(email, phrase) }
         override suspend fun revokeWebSession(sessionId: String) = gatedM4c { it.settingsSuite.revokeWebSession(sessionId) }
         override suspend fun revokeAllWebSessions() = gatedM4c { it.settingsSuite.revokeAllWebSessions() }
+        override suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String) =
+            gatedM4c { it.settingsSuite.revokeConnectorGrant(environmentId, grantKey) }
         override suspend fun setChecklistDismissed(dismissed: Boolean) = gatedM4c { it.settingsSuite.setChecklistDismissed(dismissed) }
         override suspend fun resetChecklistProgress() = gatedM4c { it.settingsSuite.resetChecklistProgress() }
         override suspend fun reconnectMachine(machineId: String) = gatedM4c { it.settingsSuite.reconnectMachine(machineId) }

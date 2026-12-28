@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import si.goat.mobile.core.ffi.RustFillRead
 import si.goat.mobile.core.ffi.RustFilledGroup
 import si.goat.mobile.core.ffi.RustMainGroupKind
 import si.goat.mobile.core.ffi.ThreadListFfi
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -191,7 +193,22 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             _state.value = reports.copy(status = planner.status(), groups = groups.mapNotNull { group -> states[group.id]?.let { group.copy(state = it) } })
             reads
         }
-        for (read in reads) rt.scope.launch { read(read) }
+        reads.forEach(::start)
+    }
+
+    private fun start(read: RustFillRead) {
+        rt.scope.launch {
+            try {
+                read(read)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Nobody else catches what this throws. The group shows that it could not be read, and can be tried again.
+                GoatCoreLog.w("Reading a page of threads failed: ${error.javaClass.simpleName}")
+                synchronized(lock) { take(read.token) }
+                change { planner.failRead(read.token) }
+            }
+        }
     }
 
     private suspend fun read(read: RustFillRead) {

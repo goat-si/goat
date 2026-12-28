@@ -8,7 +8,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
-import { ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";
+import { PROVIDERS_CHOICE, ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";
 import { CaretGlyph, CheckGlyph, InfinityGlyph } from "./composerGlyphs.tsx";
 import "./composerControls.css";
 
@@ -128,6 +128,7 @@ export function shortEffortLabel(step: EffortStep | undefined, t: ReturnType<typ
     case "minimal": return t("modelChip.short.minimal");
     case "ultracode": return t("modelChip.short.ultracode");
     case "ultrabrowse": return t("modelChip.short.ultrabrowse");
+    case PROVIDERS_CHOICE: return t("modelChip.short.auto");
     default: return translateTrait(step.label, t);
   }
 }

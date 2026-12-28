@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">Approbations des agents</string>
+    <string name="agent_approvals_description">Les demandes qui attendent votre réponse et les actions d’apps connectées que vous autorisez toujours.</string>
+    <string name="agent_approvals_waiting">Demandes en attente de votre réponse : %1$d</string>
+    <string name="agent_approvals_open_inbox">Ouvrir la boîte de réception</string>
+    <string name="agent_approvals_leases_title">Approuvé pour une durée limitée</string>
+    <string name="agent_approvals_standing_title">Toujours autorisé</string>
+    <string name="agent_approvals_standing_description">Ces actions d’apps connectées s’exécutent sans vous demander. Elles restent autorisées jusqu’à ce que vous les révoquiez.</string>
+    <string name="agent_approvals_remote_note">Ces actions s’exécutent sur l’autre ordinateur sans demander. Pour les révoquer, ouvrez les réglages sur cet autre ordinateur.</string>
+    <string name="agent_approvals_receipts_title">Décisions récentes</string>
+    <string name="agent_approvals_loading">Lecture des approbations…</string>
+    <string name="agent_approvals_load_failed">Impossible de lire les approbations.</string>
+    <string name="agent_approvals_retry">Réessayer</string>
+    <string name="agent_approvals_empty_title">Aucune approbation active</string>
+    <string name="agent_approvals_empty_detail">Quand vous autorisez toujours une demande d’une app connectée, elle apparaît ici. Les règles par outil sont dans Connecteurs.</string>
+    <string name="agent_approvals_revoke">Révoquer</string>
+    <string name="agent_approvals_revoking">Révocation…</string>
+    <string name="agent_approvals_revoke_failed">La révocation a échoué et l’approbation est peut-être encore active. Réessayez.</string>
+    <string name="agent_approvals_revoke_for">Révoquer l’approbation : %1$s</string>
+    <string name="agent_approvals_undo">Annuler l’action</string>
+    <string name="agent_approvals_undoing">Annulation…</string>
+    <string name="agent_approvals_undo_for">Annuler l’action sur %1$s</string>
+    <string name="agent_approvals_undo_failed">L’annulation a échoué. Vérifiez %1$s avant de réessayer.</string>
+    <string name="agent_approvals_details">Détails</string>
+    <string name="agent_approvals_lease_id">ID d’approbation</string>
+    <string name="agent_approvals_plan_hash">Hachage du plan</string>
+    <string name="agent_approvals_unverified">Écrit par l’agent, non vérifié</string>
+    <string name="agent_approvals_risk_r1">Risque faible</string>
+    <string name="agent_approvals_risk_r2">Risque moyen</string>
+    <string name="agent_approvals_risk_r3">Risque élevé</string>
+    <string name="agent_approvals_risk_r4">Risque critique</string>
+    <string name="agent_approvals_time_left">Encore %1$s</string>
+    <string name="agent_approvals_only_bot">Uniquement pour %1$s</string>
+    <string name="agent_approvals_since">Autorisé depuis le %1$s</string>
+    <string name="agent_approvals_status_accepted">Accepté</string>
+    <string name="agent_approvals_status_rejected">Refusé</string>
+    <string name="agent_approvals_status_unknown">Résultat inconnu</string>
+    <string name="agent_approvals_status_undone">Annulé</string>
+    <string name="agent_approvals_unknown_hint">%1$s n’a pas confirmé le résultat. Vérifiez-le sur place avant de réessayer.</string>
+    <string name="agent_approvals_show_all">Afficher les %1$d</string>
+    <string name="agent_approvals_target_label">Cible</string>
+    <string name="agent_approvals_scope_label">Portée</string>
+    <string name="agent_approvals_origin_label">Origine</string>
+    <string name="agent_approvals_lease_duration_label">Durée de l’autorisation</string>
+</resources>

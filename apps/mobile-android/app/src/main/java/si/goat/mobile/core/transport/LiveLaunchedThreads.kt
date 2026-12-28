@@ -64,7 +64,8 @@ internal class LiveLaunchedThreads(
         if (source.isUnknown) return CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
         val page = if (source.groupKey != null) {
             if (!runtime.firstCards.sendsOnlyActive(source.environmentId)) return CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
-            JSONObject(DirectThreadGroupsUniFfi.groupPageJson(source.groupKey, source.nodeId, RustGroupPageFilter.ALL, before))
+            readJson { DirectThreadGroupsUniFfi.groupPageJson(source.groupKey, source.nodeId, RustGroupPageFilter.ALL, before) }
+                ?: return CoreValueResult.Failure(NOT_READABLE)
         } else {
             JSONObject().put("kind", "children").put("parentThreadId", source.parentThreadId).put("before", before ?: JSONObject.NULL)
                 .apply { source.nodeId?.let { put("nodeId", it) } }
@@ -84,13 +85,18 @@ internal class LiveLaunchedThreads(
         askForJobs(environmentId, "external_job_detail", paramsJson, "externalJobDetail")
 
     /** The part [key] of the answer. Empty when the answer cannot be read. */
-    private suspend fun askForJobs(environmentId: String, method: String, paramsJson: String, key: String): CoreValueResult<String> =
-        when (val answer = runtime.performCanonicalRpc(environmentId, method, JSONObject(paramsJson), null)) {
+    private suspend fun askForJobs(environmentId: String, method: String, paramsJson: String, key: String): CoreValueResult<String> {
+        val params = readJson { paramsJson } ?: return CoreValueResult.Failure(NOT_READABLE)
+        return when (val answer = runtime.performCanonicalRpc(environmentId, method, params, null)) {
             is CoreValueResult.Failure -> answer
             is CoreValueResult.Success -> CoreValueResult.Success(
                 runCatching { JSONObject(answer.value) }.getOrNull()?.let { (it.optJSONObject(key) ?: it).toString() }.orEmpty(),
             )
         }
+    }
+
+    /** Null when the shared core sends something that is no JSON object, or refuses. */
+    private inline fun readJson(json: () -> String): JSONObject? = runCatching { JSONObject(json()) }.getOrNull()
 
     override suspend fun loadPastJobs(environmentId: String, before: String?): CoreValueResult<PastJobsPage> {
         val answer = askForJobs(environmentId, "external_job_list", DirectThreadGroupsUniFfi.pastJobsParamsJson(before), "externalJobList")
@@ -129,8 +135,8 @@ internal class LiveLaunchedThreads(
             val threads = read.threads.filterKeys { runtime.resolveScopedThreadId(it).environmentId == shown.machineId }
             covered += threads.keys
             val name = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == shown.machineId }?.name
-            val params = JSONObject(DirectThreadGroupsUniFfi.markGroupReadParamsJson(shown.group, name))
-            requests += if (runtime.firstCards.sendsOnlyActive(shown.environmentId)) {
+            val params = readJson { DirectThreadGroupsUniFfi.markGroupReadParamsJson(shown.group, name) }
+            requests += if (params != null && runtime.firstCards.sendsOnlyActive(shown.environmentId)) {
                 request(threads, ownerId, shown.environmentId, METHOD_MARK_GROUP_READ, params)
             } else {
                 ThreadReadRequest(threads.keys.toList(), ownerId) { CoreActionResult.Unavailable(NOT_CONNECTED) }
@@ -155,6 +161,7 @@ internal class LiveLaunchedThreads(
         const val METHOD_MARK_GROUP_READ = "mark_group_read"
         const val METHOD_MARK_JOB_READ = "external_job_mark_read"
         const val NOT_LOADED = "This thread is still loading. Try again in a moment."
+        const val NOT_READABLE = "This list could not be read."
         const val NOT_CONNECTED = "Host is not connected."
         const val PAGE_TIMEOUT_MS = 20_000L
     }

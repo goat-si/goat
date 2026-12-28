@@ -30,6 +30,20 @@ a fast deny, not a hang. The hang was the prompt for the stable host path itself
 move to the stable folder; the owner's Allow at 13:37 granted `current/<label>/goat2-host`, and later requests show
 "Allowed (User Consent)".
 
+### Added 2026-12-29
+
+A Mac with its worktrees on a USB disk stopped again. Measured from its system log, and with `TCCAccessPreflight` (reads the
+saved answer and never asks) on macOS 26.6.2:
+
+| # | Case | Result |
+|---|---|---|
+| R8 | Which client a grant is saved for | A bare binary: its path. A bare binary with an embedded `Info.plist`: still its path. The main executable of an app bundle: the bundle id. |
+| R9 | One prompt left unanswered for 16 hours | Reads of the disk went on for about 6 hours. Then every further request waited in `sandboxd`, which stopped at 64 waiting threads and logged no request until the click. Inferred: 64 is its limit, and reads of the disk by any program hung behind it. |
+| R10 | What filled the queue | 41 of the 64 came in 6 minutes, in rounds one minute apart. The log names no process. By their times 42 of the 64 match the host's own folder checks and the git started after them. |
+
+The prompt opened about 15 hours before the update that was first blamed, and the restarts of the days before had no trouble.
+Not known: which program and which permission opened it, and why reads first stalled when they did. Those log lines were gone.
+
 ## Who carries which identity
 
 | Process | Started by | Responsible process | Path TCC judges | Survives an update? |
@@ -79,6 +93,34 @@ On the lane Mac the live core was still the one a nightly.20261205.6 host starte
 4. Two identities per machine (host and hc) cannot be one: the core must outlive the host to keep terminals across
    host restarts, and once the host is gone R5 makes the core its own responsible process anyway. Each needs one grant,
    once.
+
+5. **A blocked disk holds a few of GOAT's folder checks** (2026-12-29). `fs_gate` limited checks per folder, so a disk
+   with 30 worktrees could hold 60. Now one volume outside the startup disk holds at most 6 ordinary checks and 8 that a
+   person waits for (a message, the checkpoints of its turn, a new worktree, a terminal, a saved file, restoring files).
+   Two that hang speak for the whole volume: other folders there answer "not responding" at once. A person's successful
+   read opens the volume again for everyone. It gives out new places while the old reads may still hang, so each such
+   recovery can add to the number above. A disk mounted again starts fresh. Pull request discovery starts no git after a
+   check that hung.
+6. **The known background work never makes macOS ask** (2026-12-29). It reads an external volume only when macOS already
+   allows it (`external_volume::background_may_read`): the pull request sweeps, repository keys and identities, automatic
+   pull, the fork snapshot scan, the adoption of old worktrees, the text of documents for search, the expiry of old
+   snapshots, and the automatic worktree and build output cleanups. Only volumes macOS flags as removable
+   (`MNT_REMOVABLE`: USB disks, disk images) and network volumes count. The flag was not set on any internal volume of the
+   two Macs looked at. An external Thunderbolt disk was not measured. The two cleanups wait as a whole, because leaving
+   out one folder would make its worktrees look unused. So a Mac that never allowed a mounted disk with GOAT folders on it
+   gets no automatic cleanup until it does.
+7. **The service stays a bare binary at a fixed path** (2026-12-29). An app bundle would be kept by its bundle id (R8), but
+   changing to one changes the identity: every Mac would be asked once more, and hosts already released refuse a launchd
+   definition with a key they do not know. `AssociatedBundleIdentifiers` has the same second problem. A fixed path plus an
+   unchanged signature already keeps the grant (R1), so the release checks now refuse a `goat2-host` or `hc` that does not
+   meet the requirement macOS saved (`macPrivacyRequirement` in `scripts/release/mac-privacy-identity.ts`).
+
+Callers are covered one by one, and nothing stops new background code from reading a volume without the check. Two known
+reads have no check: the one-time scan of setup scripts at the first start (`setup_script/approval.rs`), and the fetch
+timer while a window shows a project's Git status (`vcs_broadcaster_loops.rs`).
+
+What this cannot cover: a command an agent runs (`find ~`) counts as `goat2-host` and can still make macOS ask. Full Disk Access for
+`goat2-host`, given once, covers that.
 
 ## Slices
 

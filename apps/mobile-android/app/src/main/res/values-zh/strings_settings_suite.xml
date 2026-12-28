@@ -46,6 +46,7 @@
     <string name="settings_suite_route_goat_bot">GOAT Bot</string>
     <string name="settings_suite_route_channels">频道</string>
     <string name="settings_suite_route_connectors">连接器</string>
+    <string name="settings_suite_route_agent_approvals">代理审批</string>
     <string name="settings_suite_route_decision_inbox">决策收件箱</string>
     <string name="settings_suite_route_scheduled_tasks">定时任务</string>
     <string name="settings_suite_route_project_overview">项目概览</string>

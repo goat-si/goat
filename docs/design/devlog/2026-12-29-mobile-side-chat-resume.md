@@ -35,7 +35,11 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 
 ## Proof
 
-On the branch with `goat2` merged in (`e552640a05`), except where a line says otherwise.
+On the branch with `goat2` at `9508affe2e` merged in (`e552640a05`), except where a line says otherwise. After the last merge
+(`goat2` at `e690fe0976`) the focused suites ran again: 164 Android tests, 197 iOS XCTests, 1,119 `goat2-client-core` tests, the 10
+host tests, parity, ratchets and discipline, all passing. Clippy passes without test targets and for `side_chats_golden`. With all
+targets it stops at two findings in `feed_projection/tests_track_c.rs`, which #7719 added.
+
 
 | Check | Result |
 |---|---|

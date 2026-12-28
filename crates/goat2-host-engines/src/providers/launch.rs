@@ -275,7 +275,7 @@ impl Providers {
                     .get(id.as_str())
                     .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING))
                     .map(|probe| {
-                        plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                        plan_mode_support(&instance.instance_id, factory.as_ref(), probe, enabled)
                     })
             });
         support.unwrap_or_else(|| goat2_contracts::ProviderPlanMode {
@@ -327,7 +327,12 @@ impl Providers {
                     return self
                         .factory_of(instance)
                         .map_or_else(unavailable, |factory| {
-                            plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                            plan_mode_support(
+                                &instance.instance_id,
+                                factory.as_ref(),
+                                probe,
+                                enabled,
+                            )
                         });
                 }
                 state.row_gens.get(id.as_str()).copied().unwrap_or(0)
@@ -482,7 +487,7 @@ pub(super) fn planned_target(
 }
 
 pub(super) fn plan_mode_support(
-    _driver: &str,
+    instance_id: &str,
     factory: &dyn goat2_engine_api::EngineFactory,
     probe: &goat2_contracts::ProviderProbeResult,
     enabled: bool,
@@ -492,7 +497,7 @@ pub(super) fn plan_mode_support(
         || is_timed_out_marker(probe)
         || probe.message.as_deref() == Some(CHECKING)
         || probe.message.as_deref() == Some("This driver cannot report its status yet.");
-    let supported = enabled && !probe_error && factory.supports_plan_mode(probe);
+    let supported = enabled && !probe_error && factory.supports_plan_mode(instance_id, probe);
     let reason = if supported {
         None
     } else if !enabled {

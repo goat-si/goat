@@ -123,6 +123,19 @@ it("keeps the Vault fence off until a person turns it on", () => {
   expect(SETTINGS_ACCESS.vaultFenceEnabled.access).toBe("person");
 });
 
+it("leaves Google Workspace data unchecked in full access until a person turns the check on", () => {
+  // crates/goat2-contracts/src/settings.rs: a missing key decodes as off.
+  const key = "enforceWorkspaceTransferInFullAccess";
+  expect(decodeServerSettings({})[key]).toBe(false);
+  expect(decodeServerSettings({ [key]: true })[key]).toBe(true);
+  expect(decodeServerSettingsPatch({ [key]: true })).toEqual({ [key]: true });
+  for (const invalid of [null, "true", 1]) {
+    expect(() => decodeServerSettingsPatch({ [key]: invalid })).toThrow();
+  }
+  // No agent path writes it, neither on nor off.
+  expect(SETTINGS_ACCESS[key].access).toBe("person");
+});
+
 describe("Connect hub standing consent", () => {
   it("defaults off and preserves an explicit Boolean policy", () => {
     expect(decodeServerSettings({}).hub.connectDevicesHubProxy).toBe(false);

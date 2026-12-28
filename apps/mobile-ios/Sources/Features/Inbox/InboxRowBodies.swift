@@ -154,7 +154,16 @@ struct InboxRequestCard: View {
                     .goatScaledFont(size: 20, weight: .bold)
                     .foregroundStyle(palette.foreground.color)
             }
-            if request.detail != nil || request.reason != nil {
+            if let humanApproval = request.humanApproval {
+                HumanApprovalCardSection(card: humanApproval)
+                if humanApproval.actionSummary.isEmpty,
+                   let fallbackDetail = request.detail.flatMap(AgentApprovalsCore.sanitizeUnverifiedReason) {
+                    UnverifiedAgentReasonBox(
+                        reason: fallbackDetail,
+                        label: AgentApprovalsText(locale: copyLocale).unverified
+                    )
+                }
+            } else if request.detail != nil || request.reason != nil {
                 if presentation != .row {
                     // RN PendingApprovalCard (PendingApprovalCard.tsx:332): plain sans-serif body text directly inside
                     // the white card, without an inner grey monospaced box.

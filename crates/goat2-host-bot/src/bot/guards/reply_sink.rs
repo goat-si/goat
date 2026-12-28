@@ -358,19 +358,32 @@ fn workers_at_work(host: &Host, thread: &ThreadId) -> BTreeSet<ThreadId> {
         .collect()
 }
 
-/// Write the host's fixed no-reply line on `thread` (for `run`, when one answers).
-fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: ReceiptLang) -> bool {
+/// Write a fixed line on `thread` (for `run`, when one answers): the host's no-reply line, or why
+/// GOAT's permissions stopped the run (`stop`, taken once its line is written).
+fn write_fixed(
+    host: &Host,
+    thread: &ThreadId,
+    run: Option<&RunId>,
+    lang: ReceiptLang,
+    stop: &mut Option<super::PolicyStop>,
+) -> bool {
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
         webhook: None,
         run_id: run.cloned(),
         kind: NotifyKind::Result,
-        text: lang.session_no_reply().to_owned(),
+        text: stop.as_ref().map_or_else(
+            || lang.session_no_reply().to_owned(),
+            |stop| stop.text(lang),
+        ),
         source: Some(NotificationSource::Fixed),
     });
     match host.append(thread, vec![event]) {
-        Ok(_) => true,
+        Ok(_) => {
+            *stop = None;
+            true
+        }
         Err(err) => {
             tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "owed bot reply line not written; it stays owed");
             false
@@ -432,7 +445,7 @@ pub(super) fn finish_internal(host: &Host, thread: &ThreadId, run: &RunId) -> bo
         // crash could lose.
         let inputs: Vec<InputId> = owed.iter().map(|(i, _)| i.clone()).collect();
         let lang = owed.first().map(|(_, l)| *l).unwrap_or_default();
-        if write_fixed(host, thread, None, lang) {
+        if write_fixed(host, thread, None, lang, &mut None) {
             with_obligations(host, |b| (b.settle_inputs(&inputs) > 0, ()));
         }
         return true;
@@ -457,6 +470,7 @@ pub(super) fn after_run(
     run: &RunId,
     outcome: &RunOutcome,
     reply: Reply,
+    stop: &mut Option<super::PolicyStop>,
 ) {
     let woken = {
         let mut g = guards(host);
@@ -481,7 +495,7 @@ pub(super) fn after_run(
             let lang = with_obligations(host, |b| (false, lang_of(b, thread))).0;
             if matches!(outcome, RunOutcome::Completed)
                 && waiting.is_empty()
-                && write_fixed(host, thread, Some(run), lang)
+                && write_fixed(host, thread, Some(run), lang, stop)
             {
                 with_obligations(host, |b| (!b.deliver_run(run).is_empty(), ()));
             } else {
@@ -616,7 +630,7 @@ pub(super) fn start(host: &Host) {
 fn try_wake(host: &Host, thread: &ThreadId) {
     let (exhausted, lang) =
         with_obligations(host, |b| (false, (b.exhausted(thread), lang_of(b, thread)))).0;
-    if exhausted && write_fixed(host, thread, None, lang) {
+    if exhausted && write_fixed(host, thread, None, lang, &mut None) {
         with_obligations(host, |b| (!b.settle_exhausted(thread).is_empty(), ()));
     }
     let (next, stored) = with_obligations(host, |b| {

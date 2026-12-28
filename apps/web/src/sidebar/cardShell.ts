@@ -89,6 +89,8 @@ export interface Goat2SidebarCard {
   } | null | undefined;
   readonly effectiveCwd?: string | undefined;
   readonly pullRequests?: ReadonlyArray<{ readonly state: string }> | null | undefined;
+  /** Pull requests known by their address alone, without a state (a cloud session names one so). */
+  readonly pullRequestLinks?: ReadonlyArray<{ readonly host: string; readonly repository: string; readonly number: number; readonly url: string }> | undefined;
   /** The repository grouping key of the card's folder, served by its owning host (ThreadCard.repositoryKey). */
   readonly repositoryKey?: string | undefined;
   /** Shallow-safe first-parent root commit SHA (40 lowercase hex) used as guarded 2nd-tier grouping key. */
@@ -482,6 +484,7 @@ function wireShellWith(
     ...(card.snoozedAt !== undefined ? { snoozedAt: card.snoozedAt } : {}),
     ...(card.autoSettleDisabledAt !== undefined ? { autoSettleDisabledAt: card.autoSettleDisabledAt } : {}),
     ...(parsedGoal ? { goal: parsedGoal } : {}),
+    ...(card.pullRequestLinks ? { pullRequests: card.pullRequestLinks.map((link) => ({ ...link, source: "agent", linkedAt: createdAt, snapshot: null, stack: null })) } : {}),
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).

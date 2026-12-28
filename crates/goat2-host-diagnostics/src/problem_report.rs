@@ -183,7 +183,7 @@ pub struct RedactionSummary {
 }
 
 impl RedactionSummary {
-    fn recompute_total(&mut self) {
+    pub(crate) fn recompute_total(&mut self) {
         self.total_redactions =
             self.secrets + self.paths + self.emails + self.urls + self.private_context;
     }

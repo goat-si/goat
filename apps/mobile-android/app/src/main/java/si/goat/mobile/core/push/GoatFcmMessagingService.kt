@@ -149,7 +149,8 @@ object GoatPushMessageHandler {
     private fun bundleToMap(extras: Bundle): Map<String, String> = LinkedHashMap<String, String>().apply {
         for (key in extras.keySet()) {
             @Suppress("DEPRECATION")
-            val value = extras.getString(key) ?: extras.get(key)?.toString() ?: continue
+            // Any app can start the activity with an extra of a class this app does not have. Android reads it only here, and throws.
+            val value = extras.getString(key) ?: runCatching { extras.get(key)?.toString() }.getOrNull() ?: continue
             put(key, value)
         }
     }

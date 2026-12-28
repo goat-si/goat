@@ -86,7 +86,7 @@ data class PullRequestCommit(
     val authors: List<PullRequestActor> = emptyList(),
 )
 
-/** PullRequestActivity (pullRequest.ts:779-791). Conversation threads are [reviewThreads] then [overviewThreads]. */
+/** PullRequestActivity (pullRequest.ts:779-791). Conversation threads are [reviewThreads] then [overviewThreads], each once. */
 data class PullRequestActivity(
     val comments: List<PullRequestComment>,
     val commentCount: Int,
@@ -99,7 +99,7 @@ data class PullRequestActivity(
     val author: PullRequestActor? = null,
     val reviewers: List<PullRequestActor>? = null,
 ) {
-    val conversationThreads: List<PullRequestReviewThread> get() = reviewThreads + overviewThreads
+    val conversationThreads: List<PullRequestReviewThread> get() = (reviewThreads + overviewThreads).distinctBy { it.id }
 }
 
 data class PullRequestThreadCommentsResult(

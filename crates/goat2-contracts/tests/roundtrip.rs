@@ -472,6 +472,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "google_ai_transfer_policy_state" => roundtrip::<GoogleAiTransferPolicyState>(value),
         "google_ai_transfer_consent_request" => roundtrip::<GoogleAiTransferConsentRequest>(value),
         "google_ai_transfer_paid_key_request" => roundtrip::<GoogleAiTransferPaidKeyRequest>(value),
+        "google_workspace_marks" => roundtrip::<GoogleWorkspaceMarks>(value),
+        "google_workspace_mark_review" => roundtrip::<GoogleWorkspaceMarkReview>(value),
+        "google_workspace_mark_review_request" => {
+            roundtrip::<GoogleWorkspaceMarkReviewRequest>(value)
+        }
         "bot_read_only_allow_record" => roundtrip::<BotReadOnlyAllowRecord>(value),
         "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         "board_event" => roundtrip::<BoardEvent>(value),
@@ -953,6 +958,9 @@ fn schema(root: &str) -> Value {
         "google_ai_transfer_policy_state" => s!(GoogleAiTransferPolicyState),
         "google_ai_transfer_consent_request" => s!(GoogleAiTransferConsentRequest),
         "google_ai_transfer_paid_key_request" => s!(GoogleAiTransferPaidKeyRequest),
+        "google_workspace_marks" => s!(GoogleWorkspaceMarks),
+        "google_workspace_mark_review" => s!(GoogleWorkspaceMarkReview),
+        "google_workspace_mark_review_request" => s!(GoogleWorkspaceMarkReviewRequest),
         "bot_read_only_allow_record" => s!(BotReadOnlyAllowRecord),
         "approval_origin" => s!(ApprovalOrigin),
         "board_event" => s!(BoardEvent),

@@ -548,6 +548,7 @@ fn row_to_conversation(row: &Row<'_>) -> rusqlite::Result<DiscordConversation> {
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    crate::link_revocation::init_schema(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS discord_connections (
             connection_id TEXT PRIMARY KEY,

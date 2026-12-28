@@ -451,7 +451,7 @@ pub(super) async fn connection(
                             continue;
                         }
                         // Before a settings frame goes to another machine or to the command path.
-                        if let Some(refused) = remote_settings::vault_fence_refusal(&frame, &*app.host, own_device) {
+                        if let Some(refused) = remote_settings::own_device_refusal(&frame, &*app.host, own_device) {
                             send(&tx, refused);
                             continue;
                         }

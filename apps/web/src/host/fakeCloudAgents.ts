@@ -1,6 +1,6 @@
 // Demo cloud agents (?fake=<scene>&demo=cloud and the tests): cloud_agent and the Git steps of a handoff, answered as goat2-host does.
 // seen keeps every frame it answered, so a test can prove what was asked and what never was. Nothing here talks to a provider.
-import type { CloudAgentCapabilities, CloudAgentModel, CloudAgentProviderOverview, CloudAgentRepoResult, CloudAgentRequest, CloudAgentSessionState, GitStatusFile, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
+import type { CloudAgentCapabilities, CloudAgentModel, CloudAgentProviderOverview, CloudAgentRepoResult, CloudAgentRequest, CloudAgentSessionState, CloudAgentTimelineEntry, GitStatusFile, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
 import type { FakeCommandFrame } from "./fake-host/types.ts";
 import type { CommandError, CommandResult, CommandValue } from "./wire.ts";
 
@@ -35,7 +35,7 @@ const providers = (): CloudAgentProviderOverview[] => [
   { providerId: "codexCloud", available: true, capabilities: CAN, accounts: [] },
   { providerId: "antigravityCloud", available: true, capabilities: { ...CAN, spendingLimit: true }, accounts: [{ providerInstanceId: "antigravity", displayName: "Gemini key", state: "ready", health: { status: "open" } },
     { providerInstanceId: "antigravity-2", displayName: "Google sign-in", state: "credential_missing" }] },
-  { providerId: "claudeCloud", available: false, accounts: [] },
+  { providerId: "claudeCloud", available: false, capabilities: { ...CAN, steer: false, stop: false, readStatus: false, timeline: "external_only" }, accounts: [] },
 ];
 
 function session(id: string, title: string, lifecycle: CloudAgentSessionState["lifecycle"], at: string, more: Partial<CloudAgentSessionState> = {}): CloudAgentSessionState {
@@ -55,10 +55,30 @@ const sessions = (): CloudAgentSessionState[] => [
   session("s-grok-build", "Document the import format", "sleeping", "2026-12-23T18:00:00Z", { providerId: "grokCloud", providerInstanceId: "grok-build", url: "https://cursor.com/agents/bc-2", message: "The import format is described in docs/import.md." }),
 ];
 
+const entry = (id: number, kind: CloudAgentTimelineEntry["kind"], at: string, more: Partial<CloudAgentTimelineEntry> = {}): CloudAgentTimelineEntry => ({ id, kind, at, ...more });
+/** What this host kept of each conversation. A provider can tell every step, only its last words, or nothing. */
+const timelines = (): Record<string, CloudAgentTimelineEntry[]> => ({
+  "s-run": [
+    entry(1, "user_message", "2026-12-24T02:10:00Z", { text: "Speed up the search index. Rebuilding it takes 40 seconds on the large workspace." }),
+    entry(2, "tool_summary", "2026-12-24T02:14:00Z", { count: 12 }),
+    entry(3, "agent_message", "2026-12-24T02:18:00Z", { text: "The rebuild reads every file twice. I changed it to read each file **once** and to keep the tokens:\n\n```ts\nconst tokens = cache.get(file.hash) ?? tokenize(file);\n```\n\nA full rebuild takes 11 seconds now." }),
+    entry(4, "user_message", "2026-12-24T02:36:00Z", { text: "Good. Add a benchmark so it stays fast." }),
+    entry(5, "tool_summary", "2026-12-24T02:39:00Z", { count: 4 }),
+  ],
+  "s-wait": [entry(1, "user_message", "2026-12-24T02:05:00Z", { text: "Move billing to the new API." })],
+  "s-pr": [
+    entry(1, "user_message", "2026-12-24T01:00:00Z", { text: "The date picker is cut off on Windows. Please fix it." }),
+    entry(2, "tool_summary", "2026-12-24T01:20:00Z", { count: 21 }),
+    entry(3, "agent_message", "2026-12-24T01:29:00Z", { text: "The popup used the height of the screen without the taskbar. It now uses the free height." }),
+    entry(4, "pull_request", "2026-12-24T01:30:00Z", { url: "https://github.com/goat-si/goat/pull/7300" }),
+  ],
+});
+
 export class FakeCloudAgents {
   readonly seen: FakeCommandFrame[] = [];
   providers = providers();
   sessions = sessions();
+  timelines = timelines();
   /** What an account answers for the repository. Unlisted: accessible. */
   access: Record<string, Partial<CloudAgentRepoResult>> = {};
   /** The models a provider names for an account when it is asked about it. The next overview shows them, as on the host. */
@@ -201,7 +221,7 @@ export class FakeCloudAgents {
       }
       case "session": {
         const known = this.sessions.find((entry) => entry.id === request.id);
-        return known ? ok({ cloudAgent: { kind: "session", session: known } }) : refuse("session_not_found", "There is no such cloud session here.", "not_found");
+        return known ? ok({ cloudAgent: this.sessionOf(known) }) : refuse("session_not_found", "There is no such cloud session here.", "not_found");
       }
       case "spawn": {
         const { input } = request;
@@ -211,7 +231,8 @@ export class FakeCloudAgents {
           ...(input.repos[0]?.branch ? { branch: input.repos[0].branch } : {}), ...(input.maxCostCents ? { maxCostCents: input.maxCostCents } : {}),
         });
         this.sessions = [next, ...this.sessions];
-        return ok({ cloudAgent: { kind: "session", session: next } });
+        this.say(next.id, input.prompt);
+        return ok({ cloudAgent: this.sessionOf(next) });
       }
       case "control": return this.control(request.id, request.control);
     }
@@ -227,7 +248,17 @@ export class FakeCloudAgents {
     const { activeRunId: _over, ...rest } = known;
     const next = { ...rest, ...patch };
     this.sessions = this.sessions.map((entry) => (entry.id === id ? next : entry));
-    return ok({ cloudAgent: { kind: "session", session: next } });
+    if (control.kind === "send") this.say(id, control.text);
+    return ok({ cloudAgent: this.sessionOf(next) });
+  }
+
+  private say(id: string, text: string): void {
+    const known = this.timelines[id] ?? [];
+    this.timelines[id] = [...known, entry(known.length + 1, "user_message", "2026-12-24T02:50:00Z", { text })];
+  }
+  private sessionOf(session: CloudAgentSessionState) {
+    const timeline = this.timelines[session.id];
+    return { kind: "session" as const, session, ...(timeline ? { timeline } : {}) };
   }
 }
 

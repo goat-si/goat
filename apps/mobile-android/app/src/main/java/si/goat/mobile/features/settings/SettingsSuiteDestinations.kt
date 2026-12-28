@@ -5,7 +5,9 @@ import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.ViewModel
@@ -20,6 +22,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.features.settings.diagnostics.CompositeSettingsCrashLogSource
 import si.goat.mobile.core.i18n.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.settings.about.AssetLicenseManifestSource
@@ -56,11 +59,13 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
     }
     SettingsRoute.entries.filter { it in REGISTERED_PAGES }.forEach { page ->
         register(SettingsSuiteRoutes.nameOf(page)) { goatRoute ->
+            val workspace by coreClient.workspace.collectAsStateWithLifecycle()
             SettingsSubScreen(
                 viewModel = rememberSettingsSuiteViewModel(coreClient),
                 route = page,
                 actions = rememberSettingsActions(),
                 environmentId = SettingsSuiteRoutes.environmentIdOf(goatRoute),
+                waitingCount = workspace.needsYouCount,
             )
         }
     }
@@ -173,12 +178,15 @@ fun rememberSettingsActions(): SettingsActions {
 /** [SettingsActions] for a navigator: a target opens only when the navigator can draw its route. */
 fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): SettingsActions = SettingsActions(
     canOpen = { target ->
-        if (target is SettingsTarget.Url) true
+        if (target is SettingsTarget.Url || target is SettingsTarget.Inbox) true
         else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::canDraw) == true
     },
     open = { target ->
-        if (target is SettingsTarget.Url) openUrl(target.url)
-        else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::navigate)
+        when (target) {
+            is SettingsTarget.Url -> openUrl(target.url)
+            SettingsTarget.Inbox -> navigator.selectTab(WorkspaceTab.INBOX)
+            else -> SettingsSuiteRoutes.goatRoute(target)?.let(navigator::navigate)
+        }
     },
     back = { navigator.goBack() },
     machineRemoved = navigator::leaveRemovedMachine,

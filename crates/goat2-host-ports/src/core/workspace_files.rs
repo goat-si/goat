@@ -52,7 +52,7 @@ pub async fn thread_files_cwd(card: Option<ThreadCard>) -> Result<String, FilesR
     }
     let unavailable =
         FilesRefusal::Passing(Reason::NotAvailable, "The thread workspace is unavailable.");
-    match goat2_host_worktree::thread_cwd::resolve_thread_cwd(&card).await {
+    match goat2_host_worktree::thread_cwd::resolve_cwd_for_person(&card).await {
         Ok(cwd) if !cwd.trim().is_empty() => Ok(cwd),
         _ => Err(unavailable),
     }

@@ -8,9 +8,10 @@
 use std::collections::{HashMap, HashSet};
 
 use goat2_client_core::feed_projection::{
-    PaginationNextAction, ProjectedLogEvent, ProjectedMessageRole, ProjectedRequestResolved,
+    PaginationNextAction, ProjectedAutoReviewDecision, ProjectedLogEvent, ProjectedLogLine,
+    ProjectedMessageRole, ProjectedRequestResolved, ProjectedTodoListSnapshot,
     ProjectedUsageLimitRecovery, classify_log_line, compute_history_pagination_state,
-    project_usage_limit_recovery,
+    project_latest_todo_list, project_usage_limit_recovery,
 };
 use goat2_client_core::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,7 @@ struct ThreadPageProjectOptions {
     order: Option<String>,
     inherited_input_roles: Option<Map<String, Value>>,
     suppress_placeholders: Option<bool>,
+    keeps_list_across_runs: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +142,9 @@ struct ProjectedPageMetadata {
     inherited_history: Option<ProjectedInheritedSummary>,
     /// The usage limit card of this page's own lines. Current only on the newest page.
     usage_limit_recovery: Option<ProjectedUsageLimitRecovery>,
+    /// Latest persisted `todo_list` checklist snapshot from this page's own lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    todo_list: Option<ProjectedTodoListSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,6 +177,8 @@ pub(super) struct ProjectedThreadPageItem {
     pub(super) is_notice_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) approval_exact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) auto_review: Option<ProjectedAutoReviewDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) resolved: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,6 +265,8 @@ pub fn wire_project_thread_page_json(
 
     let mut projected_items: Vec<ProjectedThreadPageItem> =
         Vec::with_capacity(combined_lines.len());
+    let mut own_todo_lines: Vec<ProjectedLogLine> = Vec::new();
+    let mut latest_started_run_id: Option<String> = None;
     let mut resolutions_by_request_id: HashMap<String, ProjectedRequestResolved> = HashMap::new();
     let mut seen_stall_keys: HashSet<String> = HashSet::new();
     let mut active_run_id: Option<String> = None;
@@ -303,6 +312,9 @@ pub fn wire_project_thread_page_json(
                 if event_type == "run.started" {
                     if let Some(rid) = non_empty_trimmed(run_id.as_deref()) {
                         active_run_id = Some(rid.to_owned());
+                        if !from_inherited {
+                            latest_started_run_id = Some(rid.to_owned());
+                        }
                     }
                 } else if event_type == "run.finished" {
                     let finished_id = non_empty_trimmed(run_id.as_deref());
@@ -365,6 +377,7 @@ pub fn wire_project_thread_page_json(
                     host_request_id: None,
                     is_notice_only: None,
                     approval_exact: None,
+                    auto_review: None,
                     resolved: None,
                     resolution: None,
                     projected_event: Some(projected_line.event),
@@ -426,6 +439,7 @@ pub fn wire_project_thread_page_json(
                     host_request_id: None,
                     is_notice_only: None,
                     approval_exact: None,
+                    auto_review: None,
                     resolved: None,
                     resolution: None,
                     projected_event: Some(projected_line.event),
@@ -437,6 +451,14 @@ pub fn wire_project_thread_page_json(
                 item,
                 ..
             } => {
+                if !from_inherited
+                    && matches!(
+                        item,
+                        goat2_client_core::feed_projection::ProjectedTurnItem::TodoList { .. }
+                    )
+                {
+                    own_todo_lines.push(projected_line.clone());
+                }
                 if !include_work_items && is_work_turn_item(item) {
                     continue;
                 }
@@ -563,6 +585,15 @@ pub fn wire_project_thread_page_json(
         "idle"
     };
 
+    let todo_list = project_latest_todo_list(
+        &own_todo_lines,
+        active_run_id
+            .as_deref()
+            .or(latest_started_run_id.as_deref()),
+        has_open_run,
+        options.keeps_list_across_runs.unwrap_or(false),
+    );
+
     let output = ProjectedThreadPageOutput {
         schema_version: THREAD_PAGE_PROJECTION_SCHEMA_VERSION,
         cursors: ProjectedPageCursors {
@@ -597,6 +628,7 @@ pub fn wire_project_thread_page_json(
             slash_commands: extract_slash_commands(page_obj, root, &own_lines),
             inherited_history: parse_inherited_summary(inherited_val),
             usage_limit_recovery: project_usage_limit_recovery(&own_lines),
+            todo_list,
         },
         items: projected_items,
     };

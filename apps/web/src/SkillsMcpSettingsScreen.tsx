@@ -56,6 +56,7 @@ import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { McpOAuthRow, useCopyStatus } from "./McpOAuthRow";
 import { ConnectorsHubSection } from "./settings/connectors/ConnectorsHubSection.tsx";
+import { WorkspaceTransferSection } from "./settings/connectors/WorkspaceTransferSection.tsx";
 import { StatusPill } from "./settings/projects/styles.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settings/settingsScope.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
@@ -144,6 +145,7 @@ export function SkillsMcpSettingsScreen({
           isLive={host.status === "live"}
           onOpenChannel={onOpenChannel}
         />
+        {host.remoteTarget ? null : <WorkspaceTransferSection />}
         <AgentToolsSection host={host} />
         <McpServersSection key={"mcp:" + machineKey} host={host} />
         <GlobalSkillsSection key={"skills:" + machineKey} host={host} />

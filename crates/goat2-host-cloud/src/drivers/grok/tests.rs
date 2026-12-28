@@ -305,7 +305,7 @@ impl Lab {
     }
     async fn session(&self, request: Value) -> Result<CloudAgentSessionState, CommandError> {
         match self.run(request).await? {
-            CloudAgentResult::Session { session } => Ok(*session),
+            CloudAgentResult::Session { session, .. } => Ok(*session),
             other => panic!("not a session: {other:?}"),
         }
     }

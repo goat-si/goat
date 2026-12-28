@@ -43,17 +43,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.notes.rememberNotesComputers
 import si.goat.mobile.core.models.GoatCoreClient
@@ -96,7 +96,7 @@ fun CommandPalette(
     onClose: () -> Unit,
 ) {
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val labels = paletteLabels()
     var projects by remember { mutableStateOf<List<PaletteProject>>(emptyList()) }
     LaunchedEffect(coreClient) {
@@ -120,7 +120,7 @@ fun CommandPalette(
         labels = labels,
         sources = PaletteSources(snapshot.threads, projects, activeThread, environmentLabels),
         onNewTask = onNewTask,
-        copyText = { clipboard.setText(AnnotatedString(it)) },
+        copyText = { clipboard.copy(it) },
         onCopyThreadReference = onCopyThreadReference,
         // RN memoryPaletteAvailable: the open thread's machine, or any machine when no thread is open.
         memoryAvailable = activeThread?.let { it.environmentId in memoryHosts } ?: memoryHosts.isNotEmpty(),
@@ -229,7 +229,7 @@ private fun PaletteCard(
     val colors = GoatTheme.colors
     val focus = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { focus.requestFocusWhenShown() }
     LaunchedEffect(selectedIndex, results.size) {
         if (results.isNotEmpty()) listState.scrollToItem(selectedIndex.coerceIn(0, results.lastIndex))
     }

@@ -52,6 +52,7 @@
   "dock.resend.header": "Nachricht nicht bestätigt",
   "dock.resend.resend": "Erneut senden",
   "dock.resend.resendDescription": "Die Nachricht erneut senden",
+  "dock.resend.workspaceHeader": "Nachricht nicht gesendet",
   "dock.secret.header": "Geheimnis",
   "dock.secret.placeholder": "Gib das Geheimnis oben ein oder lehne es ab, um fortzufahren",
   "dock.signin.acceptDescription": "Anmeldung bestätigen und fortfahren",

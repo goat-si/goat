@@ -275,6 +275,17 @@ pub fn adopt_once(
         };
         let path = PathBuf::from(path);
         let source = PathBuf::from(ws.root);
+        // The adoption runs at start-up, for nobody. Ending it here keeps it due: it is tried again at the next start.
+        // Only a card that would be read below counts.
+        let read = ws.managed && ws.mode == ThreadEnvMode::Worktree;
+        for folder in [&path, &source] {
+            if read && !goat2_engine_api::external_volume::background_may_read(folder) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "a worktree is on an external volume that macOS has not allowed",
+                ));
+            }
+        }
         // Do not resurrect an ownership record retired while this scan is running.
         if initial
             .records

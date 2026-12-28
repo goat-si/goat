@@ -165,6 +165,9 @@ impl From<ResolvedCardMetadata> for FfiResolvedCardMetadata {
 
 impl From<FfiResolvedCardMetadata> for ResolvedCardMetadata {
     fn from(v: FfiResolvedCardMetadata) -> Self {
+        // `FfiResolvedCardMetadata` carries `provider_instance_id` only, not the resolved engine
+        // driver; never infer auto-review by substring matching `provider_instance_id`.
+        let auto_review_active = false;
         Self {
             node_id: v.node_id,
             raw_thread_id: v.raw_thread_id,
@@ -180,6 +183,7 @@ impl From<FfiResolvedCardMetadata> for ResolvedCardMetadata {
             model_id: v.model_id,
             model_options: v.model_options.into_iter().map(Into::into).collect(),
             interaction_mode: v.interaction_mode,
+            auto_review_active,
             runtime_mode: v.runtime_mode,
             is_relayed: v.is_relayed,
             is_synthetic: v.is_synthetic,

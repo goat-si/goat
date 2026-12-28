@@ -19,6 +19,7 @@ import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.ThreadPageCursor
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.detail.CardAutoReviewFacts
 import si.goat.mobile.features.threads.LiveThreadCardParser
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -40,6 +41,7 @@ internal class LiveGoatCoreClientCardsStore(
     private val onCardsCaughtUpProvider: () -> ((String) -> Unit)?,
     private val onCardsCursorUpdatedProvider: () -> ((String, String?) -> Unit)?,
     private val localNodeIdMapProvider: () -> Map<String, String> = { emptyMap() },
+    private val providerDriversProvider: (String) -> Map<String, String> = { emptyMap() },
     private val clockMs: () -> Long,
     private val coalesceScope: CoroutineScope?,
     private val cardsPublishDebounceMs: Long,
@@ -84,6 +86,7 @@ internal class LiveGoatCoreClientCardsStore(
     private val projectRootsByEnv = LinkedHashMap<String, Map<String, String>>()
     private val projectsByEnv = LinkedHashMap<String, List<LiveProjectRecord>>()
     private val cardProjectIdByScopedId = LinkedHashMap<String, String>()
+    private val autoReviewFactsByEnv = LinkedHashMap<String, LinkedHashMap<String, CardAutoReviewFacts>>()
     private val remoteCardHubByNodeId = ConcurrentHashMap<String, Pair<String, String>>()
     private val remoteCardWireNodeIdByCanonicalId = ConcurrentHashMap<String, String>()
     private val cardsCursorByEnv = ConcurrentHashMap<String, String>()
@@ -313,7 +316,7 @@ internal class LiveGoatCoreClientCardsStore(
     private fun evictEnvCardStorageLocked(environmentId: String) {
         val removedKeys = cardsByEnv.remove(environmentId)?.keys.orEmpty()
         removedKeys.forEach { key -> if (cardsByEnv.values.none { it.containsKey(key) }) cardProjectIdByScopedId.remove(key) }
-        metadataByEnv.remove(environmentId)
+        metadataByEnv.remove(environmentId); autoReviewFactsByEnv.remove(environmentId)
         clearRawBaselineLocked(environmentId)
         cardPagesByEnv.remove(environmentId)
     }
@@ -442,6 +445,7 @@ internal class LiveGoatCoreClientCardsStore(
                 }
                 removedKeys.forEach { key ->
                     if (cardsByEnv.values.none { it.containsKey(key) }) cardProjectIdByScopedId.remove(key)
+                    autoReviewFactsByEnv[environmentId]?.remove(key)
                     rawCardsByEnv[environmentId]?.remove(key)?.let { prev ->
                         rawCardBytesByEnv[environmentId] = ((rawCardBytesByEnv[environmentId] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
                     }
@@ -478,14 +482,16 @@ internal class LiveGoatCoreClientCardsStore(
             authoritativeCardEnvs.add(environmentId)
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val envMeta = metadataByEnv.getOrPut(environmentId) { LinkedHashMap() }
+            val envFacts = autoReviewFactsByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
             val projectRoots = projectRootsByEnv[environmentId].orEmpty()
             val localNodeMap = localNodeIdMapProvider()
             for (serialized in cards) {
                 val card = serialized.json
                 val appliedSeq = card.optLong("appliedSeq", 0L)
-                val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap) ?: continue
+                val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap, providerDriversProvider) ?: continue
                 val summary = parsed.first
+                envFacts[summary.id] = CardAutoReviewFacts.from(card)
                 if (summary.environmentId.isNotBlank() && summary.environmentId != environmentId) {
                     remoteCardHubByNodeId[summary.environmentId] = environmentId to summary.environmentName
                     card.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
@@ -547,7 +553,7 @@ internal class LiveGoatCoreClientCardsStore(
             var r1 = false; var r2 = false // Its own computer knows best. One that is linked to it can still hold a copy.
             for (holder in if (cardEnvironmentId == transportEnvironmentId) cardsByEnv.keys.toSet() else setOf(transportEnvironmentId)) {
                 r1 = cardsByEnv[holder]?.remove(scopedId) != null || r1
-                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2
+                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2; autoReviewFactsByEnv[holder]?.remove(scopedId)
                 rawCardsByEnv[holder]?.remove(scopedId)?.let { prev ->
                     rawCardBytesByEnv[holder] = ((rawCardBytesByEnv[holder] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
                 }
@@ -561,6 +567,8 @@ internal class LiveGoatCoreClientCardsStore(
         }
         if (removed) schedulePublishCards()
     }
+
+    fun onProvidersUpdated(environmentId: String) { if (synchronized(cardsLock) { LiveThreadCardParser.refreshAutoReview(cardsByEnv, autoReviewFactsByEnv, environmentId, providerDriversProvider(environmentId)) { cardsDirty = true; catchupGuard.recordMutation(it) } }) schedulePublishCards() }
 
     private inline fun mutateScopedCards(scopedId: String, transform: (ThreadSummary) -> ThreadSummary) {
         var changed = false
@@ -768,25 +776,19 @@ internal class LiveGoatCoreClientCardsStore(
         if (readyEnvs.isNotEmpty()) onCardsCaughtUpProvider()?.let { cb -> readyEnvs.forEach(cb) }
     }
 
-    internal fun mergeCardsCursorDelta(existingJson: String?, deltaCursor: JSONObject): String =
-        LiveGoatCoreClientCardsPolicy.mergeCardsCursorDelta(existingJson, deltaCursor)
+    internal fun mergeCardsCursorDelta(existingJson: String?, deltaCursor: JSONObject): String = LiveGoatCoreClientCardsPolicy.mergeCardsCursorDelta(existingJson, deltaCursor)
 
     companion object {
         private const val RESET_BURST_PUBLISH_DEBOUNCE_MS: Long = 250L
         private const val NEVER: Long = Long.MIN_VALUE
-
         internal const val HIDDEN_LIST_INTERVAL_MS: Long = 1_000L
         private const val MAX_PERSISTED_BASELINE_CARDS: Int = 256
         private const val MAX_PERSISTED_BASELINE_BYTES_PER_ENV: Int = 256 * 1024
         private const val MAX_PERSISTED_BASELINE_BYTES_TOTAL: Int = 512 * 1024
         internal const val CAPABILITY_PUSH_V1: String = LiveGoatCoreClientCardsPolicy.CAPABILITY_PUSH_V1
         internal const val DEFAULT_PUSH_COALESCE_MS: Int = LiveGoatCoreClientCardsPolicy.DEFAULT_PUSH_COALESCE_MS
-
-        internal fun shouldIncludeRemoteCards(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean =
-            LiveGoatCoreClientCardsPolicy.shouldIncludeRemoteCards(environmentId, activeEnvironmentId, pairedHostIds)
-        internal fun shouldSubscribeFullFleet(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean =
-            LiveGoatCoreClientCardsPolicy.shouldSubscribeFullFleet(environmentId, activeEnvironmentId, pairedHostIds)
-        internal fun buildSetPushFrameIfSupported(hostCapabilities: Set<String>, coalesceMs: Int = DEFAULT_PUSH_COALESCE_MS): JSONObject? =
-            LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(hostCapabilities, coalesceMs)
+        internal fun shouldIncludeRemoteCards(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean = LiveGoatCoreClientCardsPolicy.shouldIncludeRemoteCards(environmentId, activeEnvironmentId, pairedHostIds)
+        internal fun shouldSubscribeFullFleet(environmentId: String, activeEnvironmentId: String?, pairedHostIds: Collection<String>): Boolean = LiveGoatCoreClientCardsPolicy.shouldSubscribeFullFleet(environmentId, activeEnvironmentId, pairedHostIds)
+        internal fun buildSetPushFrameIfSupported(hostCapabilities: Set<String>, coalesceMs: Int = DEFAULT_PUSH_COALESCE_MS): JSONObject? = LiveGoatCoreClientCardsPolicy.buildSetPushFrameIfSupported(hostCapabilities, coalesceMs)
     }
 }

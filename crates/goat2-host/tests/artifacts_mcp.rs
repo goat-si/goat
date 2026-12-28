@@ -7,6 +7,7 @@
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -1126,6 +1127,10 @@ async fn a_chat_with_google_workspace_data_writes_into_no_other_chats_artifact()
 
     let gmail = ["gmail".to_owned()].into();
     rig.host.note_workspace_data(&other, &gmail).unwrap();
+    // These chats run in full access, which is checked only on a person's word.
+    (rig.host.settings_store())
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .unwrap();
     let rename = json!({"artifactId":id,"title":"words of a mail","clientRequestId":"r"});
     for (path, args) in [
         ("artifact.update", update(2, "u2")),

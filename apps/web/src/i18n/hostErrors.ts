@@ -1,4 +1,5 @@
 // Localize only GOAT's known client-generated messages at presentation; unknown host text stays intact.
+import { workspaceAppNames, workspaceRefusalOfText } from "../workspace-transfer/workspaceRefusal.ts";
 import { webT, type WebLocale, type WebTranslationKey } from "./index";
 
 const EXACT: Readonly<Record<string, WebTranslationKey>> = {
@@ -41,6 +42,11 @@ export function localizeHostError(message: string, locale?: WebLocale, context?:
   const cleaned = stripElectronIpcPrefix(message);
   const unexpected = /^Host returned an unexpected (fleet_update_check|fleet_update_apply|opencodex_sync|ssh_host_prepare) response\.$/.exec(cleaned);
   if (unexpected?.[1]) return webT("hostError.unexpectedResponse", { operation: unexpected[1] }, locale);
+  const workspace = workspaceRefusalOfText(cleaned);
+  if (workspace !== null) {
+    const vars = { apps: workspaceAppNames(workspace.connectors), name: workspace.receiver };
+    return webT(workspace.kind === "blocked" ? "hostError.workspaceBlocked" : "hostError.workspaceConsent", vars, locale);
+  }
   const remoteMachineName = context?.remoteMachineName;
   const prefix = remoteMachineName ? `${remoteMachineName} did not answer in ` : null;
   if (remoteMachineName && prefix && cleaned.startsWith(prefix)) {

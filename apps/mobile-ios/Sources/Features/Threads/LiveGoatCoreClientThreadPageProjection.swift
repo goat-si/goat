@@ -222,6 +222,9 @@ extension LiveGoatCoreClientProjections {
         if let tail = deferredStreamingTail { messages.append(tail) }
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
+        if let projectedTodo = meta?["todoList"] as? [String: Any] {
+            ThreadProjectedTodoListCache.shared.record(projectedTodoJSON: projectedTodo)
+        }
         return (
             messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries).markingQuotes(from: rawEntries),
             uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,

@@ -649,6 +649,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             cua_strict_input_guards,
             final_confirm,
             vault_fence_enabled,
+            enforce_workspace_transfer_in_full_access,
             default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
@@ -731,6 +732,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && computer_use_enabled.is_none()
                 && enable_computer_screen_capture.is_none()
                 && cua_strict_input_guards.is_none()
+                && enforce_workspace_transfer_in_full_access.is_none()
                 && final_confirm.is_none()
                 && enable_agent_browser_access.is_none()
                 && blocked_browser_hosts.is_none()

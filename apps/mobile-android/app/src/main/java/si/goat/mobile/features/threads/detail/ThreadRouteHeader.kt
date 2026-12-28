@@ -731,5 +731,6 @@ internal fun ThreadRouteHeader(
         // [workspace] only holds this thread and its computer, and the parent can be on another one.
         menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+        autoReviewActive = summary?.autoReviewActive == true,
     )
 }

@@ -39,6 +39,8 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
     public let isLive: Bool
     public let appName: String?
     public let externalSendWarning: String?
+    /// Structured `human_approval/1` signed display fields when present on the request.
+    public let humanApproval: HumanApprovalCardView?
 
     public static let defaultOptions: [InboxApprovalOption] = [
         InboxApprovalOption(decision: .accept, label: "Allow once"),
@@ -52,7 +54,8 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
         options: [InboxApprovalOption] = InboxApprovalRequest.defaultOptions,
         isLive: Bool = true,
         appName: String? = nil,
-        externalSendWarning: String? = nil
+        externalSendWarning: String? = nil,
+        humanApproval: HumanApprovalCardView? = nil
     ) {
         self.detail = detail
         self.reason = reason
@@ -60,6 +63,7 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
         self.isLive = isLive
         self.appName = appName
         self.externalSendWarning = externalSendWarning
+        self.humanApproval = humanApproval
     }
 }
 

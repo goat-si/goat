@@ -5,6 +5,7 @@
 //! 3. Opted-in Passive Slack & Discord Context Sweep (strictly read-only, oldest-first pagination,
 //!    `neutralize_channel_text`, zero writes to `<dataDir>/memory/`, zero auto-replies).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use goat2_contracts::{
@@ -249,7 +250,7 @@ fn harvest_threads(
             continue;
         }
         // Before its title or question is read: neither an item nor project memory may name it.
-        if host.may_hold_workspace_data(&card.id) {
+        if host.keeps_workspace_data(&card.id) {
             last_processed_seq = Some(card.card_seq);
             continue;
         }
@@ -1501,9 +1502,7 @@ pub fn snapshot_recent_open_threads(
             .as_ref()
             .map(|p| p.as_str())
             .unwrap_or("workspace");
-        if settings.muted_projects.iter().any(|m| m == pid)
-            || host.may_hold_workspace_data(&card.id)
-        {
+        if settings.muted_projects.iter().any(|m| m == pid) || host.keeps_workspace_data(&card.id) {
             continue;
         }
         if let Some((item, _)) = classify_thread_card(&card, pid, &project_names) {
