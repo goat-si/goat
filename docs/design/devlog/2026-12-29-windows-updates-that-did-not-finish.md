@@ -20,6 +20,7 @@ A terminal open in the install folder gives installer exit 4, and the next try w
 - A task gets the account's environment. If a proxy, certificate, release source, engine path or server setting is set only for the session, the restart is refused and the variable is named. No value is printed or stored.
 - A stop that reports an error may still end the server. The updater waits up to 180 s for it and then starts the next one. A failed start through Task Scheduler is tried again.
 - Uninstall removes the one-shot tasks of its own data folder.
+- A server that already runs the target version is left alone, and the result says so. While it closes down its answer cannot be told from the next server's.
 - A server the GOAT app owns (`ownerId`), also one kept in the background, is never replaced by the server updater. The app replaces it.
 - Packaging stops when a shipped program is in none of the lists that say who ends it.
 - `scripts/release/windows-update-e2e.ts` writes only names of its own, so it can run on a PC with GOAT installed.

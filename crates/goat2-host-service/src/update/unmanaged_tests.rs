@@ -228,10 +228,8 @@ fn an_update_that_leaves_an_older_server_running_says_so() {
     let left = still_running(&server(true, "goat2-v0.4.0"), "goat2-v0.5.0");
     assert!(left.contains("still goat2-v0.4.0"), "{left}");
     assert!(left.contains("goat2 host restart"), "{left}");
-    assert_eq!(
-        still_running(&server(true, "goat2-v0.5.0"), "goat2-v0.5.0"),
-        ""
-    );
+    let current = still_running(&server(true, "goat2-v0.5.0"), "goat2-v0.5.0");
+    assert_eq!(current, " The running server is already goat2-v0.5.0.");
     assert_eq!(
         still_running(&server(false, "goat2-v0.4.0"), "goat2-v0.5.0"),
         ""
@@ -328,6 +326,19 @@ fn a_server_that_ends_after_its_stop_failed_is_replaced() {
     let failed = update(&fake).unwrap_err();
     assert!(failed.starts_with("Could not stop"), "{failed}");
     assert_eq!(*fake.events.borrow(), ["stop 7"]);
+}
+
+/// Its own answer while it closes down would read as the next server's, and nobody would start one.
+#[test]
+fn a_server_already_on_that_version_is_left_running() {
+    for stop_fails in [false, true] {
+        let mut fake = Fake::new(Vec::new());
+        fake.stop_fails = stop_fails;
+        let exe = Path::new("/v/0.4.0/goat2-host");
+        let done = restart_unmanaged(&fake, 7, exe, Some(exe), "goat2-v0.4.0", WAIT);
+        assert_eq!(done, Ok(()));
+        assert!(fake.events.borrow().is_empty(), "nothing stopped");
+    }
 }
 
 #[test]

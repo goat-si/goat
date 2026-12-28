@@ -215,7 +215,8 @@ fn activate(
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
         let server = &status["server"];
-        let restarts = restarts_unmanaged(options.restart_unmanaged, &status);
+        let current = server["version"].as_str().map(str::trim) == Some(version.trim());
+        let restarts = restarts_unmanaged(options.restart_unmanaged, &status) && !current;
         // Before the launchers switch (#4763): a server this updater would start must not die
         // with it, else nothing is changed.
         let exe = target.join(if cfg!(windows) {
@@ -415,6 +416,9 @@ fn activate(
 /// server were updated too.
 pub(super) fn still_running(server: &serde_json::Value, version: &str) -> String {
     match server["version"].as_str() {
+        Some(now) if server["running"] == true && now.trim() == version.trim() => {
+            format!(" The running server is already {version}.")
+        }
         Some(old)
             if server["running"] == true
                 && old.trim() != version.trim()
@@ -682,6 +686,10 @@ pub fn restart_unmanaged_with(
             waited += step;
         }
     };
+    // Already there. Stopping it could not be told from its replacement: both answer on this version.
+    if on(host, version) {
+        return Ok(());
+    }
     // A server started here must outlive this updater; refused before the old one stops (#4763).
     host.preflight()
         .map_err(|e| format!("Not restarting the running server: {e}."))?;
