@@ -22,10 +22,12 @@ bridge refused a second `session/prompt`, so GOAT stopped the turn and started i
 3. **No queue of its own in the bridge.** A steer that was never sent when the turn ends goes back to GOAT with an error.
 4. **CLI: the attached process has to print something after the confirmation.** Otherwise the run was over, and Aside may be working
    on the steer unattached. The session is stopped, and the message runs with `aside session resume` under the same prompt.
-   A steer command never outlives the run it was meant for: it is killed before `aside session stop`.
-5. **Remote Control: the end of the interrupted step is not the end of the turn.** After a steer was taken, the first `turnEnd` ends
-   the turn only when `sessions.get` reports neither `running` nor `suspended`. A steer without an acknowledgement 5 s after the
-   end is interrupted with `sessions.interrupt` and runs as the next prompt.
+   A steer command never outlives the run it was meant for: it is killed before `aside session stop`. A run that took a steer
+   ends with `aside session stop` too, also when the CLI failed, so nothing is left working.
+5. **Remote Control: only Aside's own word ends a steered turn.** A steer interrupts a step, and that step may have an end of its own.
+   After the first steer was taken, a `turnEnd` ends the turn once `sessions.get` reports neither `running` nor `suspended`. Three
+   questions without an answer fail the turn and interrupt the session. A steer without an acknowledgement 5 s after the end is
+   interrupted with `sessions.interrupt` and runs as the next prompt.
 6. **`$/cancel_request`** takes back a steer that was not sent yet (`-32800`), under the same lock that sends it.
 7. **`/proactive` during a turn** is a command. With a task, Remote Control applies the option and steers. The CLI refuses it,
    as options start with a new turn there.
@@ -45,4 +47,6 @@ bridge refused a second `session/prompt`, so GOAT stopped the turn and started i
   that it does not know. ACP has no answer for "already sent" that keeps the turn open.
 - The 50 ms distance in decision 2 is not a guarantee. A fix in the engine would be to end the turn as finished when the prompt
   before a refused steer already succeeded.
+- A CLI steer whose whole answer is printed before `aside session steer` returns, or whose command does not return within 10 s, can
+  reach Aside twice. In the probe the command returned after 0.3 s, long before the answer.
 - `cli::queue_session` has no caller in the bridge. The brief asks for it, and decision 3 keeps queueing in GOAT.

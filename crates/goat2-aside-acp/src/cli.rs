@@ -35,6 +35,9 @@ const SKILLS_TIMEOUT_SECS: u64 = 5;
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
 
+/// Longest wait for the last output of a CLI that exited.
+const LAST_OUTPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
 pub enum CliStreamEvent {
@@ -425,6 +428,7 @@ pub async fn run_streaming_turn(
     });
 
     let (over_tx, mut over) = watch::channel(false);
+    let cancelled = cancel_rx.clone();
     let running = async {
         let exited = tokio::select! {
             res = child.wait() => Some(res),
@@ -440,7 +444,10 @@ pub async fn run_streaming_turn(
         &mut steers,
         printed.subscribe(),
         &mut over,
+        cancelled,
     );
+    // The readers hold the others, so the end of the output shows.
+    drop(printed);
     let (exited, steering) = tokio::join!(running, steering);
     let cancelled = exited.is_none();
     let status = match exited {
@@ -479,6 +486,14 @@ pub async fn run_streaming_turn(
         });
     }
 
+    // A steer is confirmed on an idle session too. One that has to run again is stopped before that.
+    let left_nothing = match &session_id {
+        Some(id) if steering.reached && !(steering.unconfirmed && status.success()) => {
+            stop_session(cfg, id).await.is_ok()
+        }
+        _ => !steering.unconfirmed,
+    };
+
     if !status.success() {
         let errs = stderr_errors.lock().await;
         let message = if !errs.is_empty() {
@@ -493,14 +508,16 @@ pub async fn run_streaming_turn(
         aside_session_id: session_id,
         assistant_text,
         stop_reason: END_TURN.to_owned(),
-        stop_confirmed: !steering.unconfirmed,
+        stop_confirmed: left_nothing,
     })
 }
 
 struct Steering {
     /// The files lent to the steers stay until the turn is over.
     _lent: Vec<CliPrompt>,
-    /// The CLI exited while a steer was on its way, so Aside may run it with nobody following.
+    /// Aside may have taken a steer. One that came after the end of the run works with nobody following.
+    reached: bool,
+    /// The CLI exited before a steer showed any effect.
     unconfirmed: bool,
 }
 
@@ -512,9 +529,10 @@ async fn steer_while_running(
     steers: &mut SteerIntake,
     mut printed: watch::Receiver<()>,
     over: &mut watch::Receiver<bool>,
+    cancel: watch::Receiver<bool>,
 ) -> Steering {
     let mut lent = Vec::new();
-    let mut unconfirmed = false;
+    let (mut reached, mut unconfirmed) = (false, false);
     loop {
         let steer = tokio::select! {
             biased;
@@ -548,7 +566,7 @@ async fn steer_while_running(
                 continue;
             }
             None => {
-                unconfirmed = true;
+                (reached, unconfirmed) = (true, true);
                 break;
             }
         }
@@ -556,10 +574,17 @@ async fn steer_while_running(
         // prints from here shows that the turn went on.
         printed.mark_unchanged();
         steers.prompts.confirmed();
+        reached = true;
         let went_on = tokio::select! {
             biased;
             changed = printed.changed() => changed.is_ok(),
-            () = raised(over) => false,
+            // The CLI may have exited before its last output was read.
+            () = raised(over) => {
+                !*cancel.borrow()
+                    && tokio::time::timeout(LAST_OUTPUT_WAIT, printed.changed())
+                        .await
+                        .is_ok_and(|changed| changed.is_ok())
+            }
         };
         if !went_on {
             unconfirmed = true;
@@ -572,6 +597,7 @@ async fn steer_while_running(
     }
     Steering {
         _lent: lent,
+        reached,
         unconfirmed,
     }
 }

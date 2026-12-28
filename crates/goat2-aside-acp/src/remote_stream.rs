@@ -1,6 +1,7 @@
 //! Bidirectional `/bayside/sessions/:id` WebSocket streaming and non-blocking suspension handling.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,13 +36,33 @@ struct SentSteer {
     said: String,
 }
 
+/// Time for the last frames to arrive once Aside says that it is idle.
+const SETTLE_WAIT: Duration = Duration::from_millis(200);
+/// Questions in a row Aside may leave unanswered.
+const MAX_UNANSWERED: u32 = 3;
+
 /// An end that need not be the last one: Aside took a steer, and may work on it after the end of what it
 /// interrupted.
 struct EarlyEnd {
-    /// When to ask Aside whether it works on.
-    ask_at: Instant,
+    /// When to ask Aside whether it works on, or when to end once it is idle.
+    due: Instant,
     end: Result<String, AsideError>,
+    idle: bool,
+    unanswered: u32,
 }
+
+impl EarlyEnd {
+    fn new(end: Result<String, AsideError>, wait: Duration) -> Self {
+        Self {
+            due: Instant::now() + wait,
+            end,
+            idle: false,
+            unanswered: 0,
+        }
+    }
+}
+
+type Asking<'a> = Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>>;
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
@@ -118,7 +139,8 @@ impl RemoteControlClient {
         let mut sent: Option<SentSteer> = None;
         let mut ack_by: Option<Instant> = None;
         let mut early: Option<EarlyEnd> = None;
-        // Aside took a steer and no end came since. True once something of the answer arrived.
+        let mut asking: Option<Asking<'_>> = None;
+        // Set once Aside took a steer. True when something arrived since that or since the last end.
         let mut steered: Option<bool> = None;
 
         let mut assistant_text = String::new();
@@ -183,15 +205,28 @@ impl RemoteControlClient {
                         ended = early.take().map(|early| early.end);
                     }
                 }
-                () = at(early.as_ref().map(|early| early.ask_at)), if ended.is_none() && sent.is_none() => {
-                    let working = tokio::select! {
-                        () = raised(&mut cancel_rx) => continue,
-                        working = self.is_working(host_id, aside_session_id) => working,
-                    };
-                    if !working {
+                () = at(early.as_ref().map(|early| early.due)),
+                    if ended.is_none() && sent.is_none() && asking.is_none() =>
+                {
+                    if early.as_ref().is_some_and(|early| early.idle) {
                         ended = early.take().map(|early| early.end);
-                    } else if let Some(early) = early.as_mut() {
-                        early.ask_at = Instant::now() + START_WAIT;
+                    } else {
+                        asking = Some(Box::pin(self.is_working(host_id, aside_session_id)));
+                    }
+                }
+                working = answer(&mut asking) => {
+                    asking = None;
+                    if let Some(open) = early.as_mut() {
+                        open.unanswered = if working.is_none() { open.unanswered + 1 } else { 0 };
+                        open.idle = working == Some(false);
+                        open.due = Instant::now() + if open.idle { SETTLE_WAIT } else { START_WAIT };
+                        if open.unanswered >= MAX_UNANSWERED {
+                            // The caller interrupts the session after an error.
+                            early = None;
+                            ended = Some(Err(AsideError::offline(
+                                "Aside did not say whether it still works on the message.",
+                            )));
+                        }
                     }
                 }
                 () = raised(&mut cancel_rx) => {
@@ -242,11 +277,11 @@ impl RemoteControlClient {
                             }
                             steers.prompts.taken(said);
                             if let Some(end) = ended.take().or_else(|| early.take().map(|early| early.end)) {
-                                early = Some(EarlyEnd { ask_at: Instant::now() + START_WAIT, end });
+                                early = Some(EarlyEnd::new(end, START_WAIT));
+                                asking = None;
                                 drafted = false;
-                            } else {
-                                steered = Some(false);
                             }
+                            steered = Some(false);
                         }
                         // What follows the end belongs to another turn.
                         _ if ended.is_some() => {}
@@ -260,6 +295,7 @@ impl RemoteControlClient {
                         "draft" => {
                             // The work goes on, so an end of its own follows.
                             early = None;
+                            asking = None;
                             ack_by = None;
                             steered = steered.map(|_| true);
                             drafted |= handle_draft_frame(
@@ -276,6 +312,7 @@ impl RemoteControlClient {
                                     "message" => {
                                         if ev.pointer("/message/role").and_then(Value::as_str) != Some("user") {
                                             early = None;
+                                            asking = None;
                                             ack_by = None;
                                             steered = steered.map(|_| true);
                                         }
@@ -319,13 +356,14 @@ impl RemoteControlClient {
                                         } else {
                                             ended = Some(Ok(END_TURN.to_owned()));
                                         }
-                                        if let Some(answered) = steered.take()
+                                        if let Some(answered) = steered.as_mut()
                                             && let Some(end) = ended.take_if(|end| end.is_ok())
                                         {
-                                            // The steer interrupts a step, and this may be the end of that.
-                                            let whole = answered && status != "stopped";
+                                            // A steer interrupts a step, and this may be the end of that.
+                                            let whole = std::mem::take(answered) && status != "stopped";
                                             let wait = if whole { Duration::ZERO } else { START_WAIT };
-                                            early = Some(EarlyEnd { ask_at: Instant::now() + wait, end });
+                                            early = Some(EarlyEnd::new(end, wait));
+                                            asking = None;
                                             drafted = false;
                                         }
                                     }
@@ -353,16 +391,11 @@ impl RemoteControlClient {
         }
     }
 
-    /// Whether Aside works in the session. Not when it does not say so.
-    async fn is_working(&self, host_id: &str, session_id: &str) -> bool {
-        self.get_session(host_id, session_id)
-            .await
-            .is_ok_and(|session| {
-                session
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| matches!(status, "running" | "suspended"))
-            })
+    /// Whether Aside works in the session. None when it does not say.
+    async fn is_working(&self, host_id: &str, session_id: &str) -> Option<bool> {
+        let session = self.get_session(host_id, session_id).await.ok()?;
+        let status = session.get("status").and_then(Value::as_str)?;
+        Some(matches!(status, "running" | "suspended"))
     }
 
     fn spawn_suspension_handler(
@@ -717,6 +750,14 @@ fn extract_tool_content_text(value: &Value) -> String {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_default()
+}
+
+/// What Aside says. Never returns when it was not asked.
+async fn answer(asking: &mut Option<Asking<'_>>) -> Option<bool> {
+    match asking {
+        Some(asking) => asking.await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Waits until that time. Never returns without one.
