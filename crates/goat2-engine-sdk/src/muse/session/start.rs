@@ -26,6 +26,7 @@ use crate::muse::launch::{
 use crate::muse::probe::resolve_provider;
 use crate::muse::wire::{CommandOptions, MspInbound, mint_command_id};
 use crate::translator::Translator;
+use crate::workspace_trust::WorkspaceTrust;
 
 /// index.ts `start`: `session/start`, `session/resume` and `session/setApprovalMode` are bounded at 30 s.
 const START_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -117,7 +118,7 @@ fn secret_name(key: &str) -> bool {
 
 /// The engine helper's redactor also held every secret-named variable of its environment and of the
 /// instance's launch env (redact.ts `collectOrderedSecrets`); the native driver keeps that coverage.
-fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
+pub(in crate::muse) fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
     std::env::vars()
         .chain(launch.env.iter().cloned())
         .filter(|(key, value)| {
@@ -185,6 +186,7 @@ pub(crate) async fn start_session(
     spec: SessionSpec,
     gate: Option<Arc<dyn goat2_engine_api::SendGate>>,
     attachments: Option<AttachmentResolver>,
+    workspace_trust: Option<WorkspaceTrust>,
 ) -> Result<EngineHandle, EngineError> {
     let resume = spec
         .resume
@@ -278,6 +280,9 @@ pub(crate) async fn start_session(
             workspace_roots: workspace_roots(&spec.engine),
             provider_id,
             resumed: resume.is_some(),
+            provider_instance_id: instance_id,
+            provider_catalog_epoch: spec.provider_catalog_epoch,
+            workspace_trust,
         },
         state: Mutex::new(state),
         events: raw_tx,

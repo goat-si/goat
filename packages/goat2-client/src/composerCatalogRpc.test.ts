@@ -8,7 +8,7 @@ import {
 } from "./composerCatalogRpc.ts";
 
 describe("parseComposerSkillCatalog", () => {
-  it("keeps only user-invocable enabled skills, prefers the slug and normalizes built-in sources", () => {
+  it("keeps only user-invocable enabled skills, prefers the slug and normalizes sources", () => {
     const catalog = parseComposerSkillCatalog(
       {
         globalSkills: {
@@ -28,8 +28,76 @@ describe("parseComposerSkillCatalog", () => {
       skills: [
         { pickBehavior: "skill-chip", name: "goat:review-pr", source: "goat", path: "/g/SKILL.md" },
         { pickBehavior: "skill-chip", name: "docs", source: "builtIn", path: "goat:builtin/docs" },
+        { pickBehavior: "skill-chip", name: "nowhere", source: "agents", path: "/x" },
       ],
     });
+  });
+
+  it("still drops an entry that names no source at all", () => {
+    expect(parseComposerSkillCatalog({ skills: [{ name: "a", path: "/a" }, { name: "b", source: " ", path: "/b" }] })?.skills).toEqual([]);
+  });
+
+  it("reads harness metadata, without blanks, repeats or the skill's own harness", () => {
+    const [skill] = parseComposerSkillCatalog({
+      skills: [
+        { name: "lint", source: "agents", path: "/g/lint", harnessId: " grok ", alsoInHarnesses: ["pi", "PI", "", 7, "grok", "opencode"] },
+      ],
+    })?.skills ?? [];
+    expect(skill).toMatchObject({ source: "agents", harnessId: "grok", alsoInHarnesses: ["pi", "opencode"] });
+  });
+
+  it("bounds harness metadata from the wire", () => {
+    const [skill] = parseComposerSkillCatalog({
+      skills: [
+        {
+          name: "lint",
+          source: "agents",
+          path: "/g/lint",
+          harnessId: "x".repeat(65),
+          alsoInHarnesses: ["y".repeat(65), ...Array.from({ length: 100 }, (_, i) => `harness-${i}`)],
+        },
+      ],
+    })?.skills ?? [];
+    expect(skill).not.toHaveProperty("harnessId");
+    expect(skill?.alsoInHarnesses).toHaveLength(32);
+    expect(skill?.alsoInHarnesses?.[0]).toBe("harness-0");
+  });
+
+  it("keeps same-named skills of two harnesses that both travel as agents", () => {
+    const catalog = parseComposerSkillCatalog({
+      skills: [
+        { name: "lint", source: "agents", path: "/g/lint", realpath: "/g/lint", harnessId: "grok" },
+        { name: "lint", source: "agents", path: "/p/lint", realpath: "/p/lint", harnessId: "pi" },
+      ],
+    });
+    expect(catalog?.skills.map((s) => s.harnessId)).toEqual(["grok", "pi"]);
+  });
+
+  it("keeps skills apart when a colon falls in the harness id of one and the name of the other", () => {
+    const catalog = parseComposerSkillCatalog({
+      skills: [
+        { name: "b:lint", source: "agents", path: "/1", harnessId: "a" },
+        { name: "lint", source: "agents", path: "/2", harnessId: "a:b" },
+      ],
+    });
+    expect(catalog?.skills.map((s) => s.name)).toEqual(["b:lint", "lint"]);
+  });
+
+  it("records the other harness when one physical skill is listed twice", () => {
+    const catalog = parseComposerSkillCatalog({
+      skills: [
+        { name: "lint", source: "agents", path: "/g/lint", realpath: "/real/lint", harnessId: "grok" },
+        { name: "lint", source: "agents", path: "/p/lint", realpath: "/real/lint", harnessId: "pi", alsoInHarnesses: ["grok", "omp"] },
+      ],
+    });
+    expect(catalog?.skills).toHaveLength(1);
+    expect(catalog?.skills[0]).toMatchObject({ harnessId: "grok", alsoInHarnesses: ["omp", "pi"] });
+  });
+
+  it("writes harness metadata back to the wire", () => {
+    const wire = { name: "lint", slug: "lint", scope: "agents", enabled: true, source: "agents", path: "/g/lint", harnessId: "grok", alsoInHarnesses: ["pi"] };
+    const [skill] = parseComposerSkillCatalog({ skills: [wire] })?.skills ?? [];
+    expect(skill && composerSkillToWire(skill)).toEqual(wire);
   });
 
   it("keeps same-named skills from different harnesses and merges one physical skill seen twice", () => {

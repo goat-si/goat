@@ -432,6 +432,15 @@ impl Shared {
                 Some(answer) => answer,
                 None => response.await,
             };
+            let dropped = match &answer {
+                Ok(response) => {
+                    response.get("stopReason").and_then(Value::as_str) == Some("cancelled")
+                }
+                Err(error) => error.code == agent_client_protocol::ErrorCode::REQUEST_CANCELLED,
+            };
+            if shared.finish_withdrawal(&task_turn_id, prompt_seq, dropped) {
+                return;
+            }
             match answer {
                 Ok(response) => {
                     let failure = match watch {

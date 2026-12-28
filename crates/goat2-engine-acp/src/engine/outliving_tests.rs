@@ -444,7 +444,7 @@ async fn has_pending_background_work_covers_starting_pending_requests_and_mcp_in
     shared.state.lock().unwrap().pending.insert(
         "req-1".into(),
         Pending::Elicitation {
-            responder,
+            responder: responder.into(),
             form: None,
             url_attempt: None,
             nested: false,
@@ -836,4 +836,80 @@ async fn next_subagent_item(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Tu
     })
     .await
     .expect("expected a completed subagent item")
+}
+
+/// One native subagent whose own session is known holds its finished run as a batch does: the run
+/// ends with the child's answer, and never says the child is done while it still works.
+#[tokio::test]
+async fn a_single_bound_subagent_keeps_its_finished_run_until_it_answers() {
+    use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+    use crate::agents::antigravity_auth::AntigravityProfile;
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let (mut shared, mut rx) = test_shared_with(None, Some(InitializeInfo::default()));
+    let fields = Arc::get_mut(&mut shared).unwrap();
+    fields.flavor = Arc::new(Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation {
+                executable_path: "agy".into(),
+                harness_path: None,
+                version: Some("1.5.28".into()),
+                managed: false,
+            },
+            profile: AntigravityProfile::new(dir.path(), "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(HashMap::new()),
+        }),
+        ..Default::default()
+    });
+    fields.session_id = OnceLock::from(PARENT.to_owned());
+    fields.subagent_idle_watch = Some(SubagentIdleWatch {
+        poll_interval: Duration::from_millis(10),
+        quiet: Duration::ZERO,
+    });
+    fields.deferred_finalize = Duration::ZERO;
+    let state = fields.state.get_mut().unwrap();
+    state
+        .subagents
+        .configure("thread-1".into(), "antigravity", "antigravity");
+    state.subagents.set_session(PARENT);
+    state.turn = Some(active_turn(1, "audit"));
+    let logs = dir.path().join(format!(
+        "antigravity-acp/brain/{CHILD_A}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    for update in [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "solo", "title": "Run invoke_subagent",
+            "kind": "other", "status": "in_progress", "rawInput": {"Role": "solo", "Prompt": "audit"}}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "solo", "status": "completed",
+            "rawOutput": {"conversationId": CHILD_A}}),
+    ] {
+        shared.on_notification(
+            "session/update",
+            json!({"sessionId": PARENT, "update": update}),
+        );
+    }
+    assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))));
+    assert!(
+        shared.state.lock().unwrap().turn.is_some(),
+        "the child still works"
+    );
+    let answer = json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+        "content": "audit is clean", "tool_calls": []});
+    std::fs::write(logs.join("transcript.jsonl"), format!("{answer}\n")).unwrap();
+    let item = next_subagent_item(&mut rx).await;
+    assert!(
+        matches!(&item.body, TurnItemBody::Subagent { result: Some(result), .. } if result == "audit is clean"),
+        "{item:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } = rx.recv().await.unwrap() {
+                assert_eq!(outcome, TurnOutcome::Done);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the child's answer releases the run");
 }

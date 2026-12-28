@@ -2768,6 +2768,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "subtle",
  "tempfile",
@@ -3357,6 +3358,7 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-kit",
  "libc",
  "notify",
  "rand 0.9.5",

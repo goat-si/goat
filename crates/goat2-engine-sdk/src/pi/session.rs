@@ -197,7 +197,6 @@ impl PiFactory {
     ) -> Result<(ProviderProbeResult, crate::catalog::ProbeCatalogUpdate), EngineError> {
         let (binary, env) = self.probe_launch(target);
         let (probe, machine, binary) = super::probe::probe(&binary, self.profile, &env).await?;
-        let probe = self.with_probe_commands(probe, &machine);
         let Some(cwd) = cwd else {
             return Ok((probe, machine));
         };
@@ -216,18 +215,6 @@ impl PiFactory {
             ))
         };
         Ok((probe, folder))
-    }
-    fn with_probe_commands(
-        &self,
-        mut probe: ProviderProbeResult,
-        catalog: &crate::catalog::ProbeCatalogUpdate,
-    ) -> ProviderProbeResult {
-        if matches!(self.profile, PiProfile::Pi | PiProfile::Omo)
-            && let crate::catalog::ProbeCatalogUpdate::Listed(catalog) = catalog
-        {
-            probe.slash_commands = Some(catalog.slash_commands.clone());
-        }
-        probe
     }
     /// The instance's own binary and environment (the host probes every instance this way).
     fn probe_launch(

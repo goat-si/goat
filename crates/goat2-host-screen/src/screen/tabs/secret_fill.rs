@@ -1,10 +1,44 @@
 //! Secret fills on a tab (login, card, one-time code): vault errors, delivery receipts and the fill call.
 
+use super::auth_diagnostics::{
+    AuthRetryPolicy, LocatorError, SubmissionDiagnostics, SubmissionDiagnosticsBuilder,
+    SubmissionMode, SubmissionPhase, SubmissionRejectionReason, classify_request_origin_rejection,
+};
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "secret_fill_frame.rs"]
 mod frame;
 use frame::{FieldFrame, address_refusal, field_frame, frame_origin_mismatch};
+#[path = "secret_fill_otp.rs"]
+mod otp;
+pub(super) use otp::HostTabSnapshot;
+use otp::{
+    attach_error_diagnostics, delivery_receipt_with_diagnostics, handle_otp_handle_fill,
+    re_resolve_approved_ref_target, resolve_fill_locator_error,
+};
+
+static NEXT_FILL_DIAG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn fill_request_id(args: &Value) -> String {
+    args.get("requestId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            format!(
+                "fill-req-{}",
+                NEXT_FILL_DIAG_SEQ.fetch_add(1, Ordering::Relaxed)
+            )
+        })
+}
+
+fn fill_submission_mode(args: &Value) -> SubmissionMode {
+    match args.get("submissionMode").and_then(Value::as_str) {
+        Some("private") => SubmissionMode::Private,
+        _ => SubmissionMode::Ordinary,
+    }
+}
 
 pub(super) fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Value {
     use goat2_contracts::SecretRequestFailureReason as R;
@@ -64,6 +98,8 @@ const REFUSED_BEFORE_TYPING: &[&str] = &[
     "unsupported_op",
     "version_unsupported",
     "not_authorized",
+    "stale_reference",
+    "origin_grant_revoked",
 ];
 
 /// The delivery a refused fill counts as: [crate::secrets::LoginDelivery::None] (the ref goes back)
@@ -198,26 +234,39 @@ pub(super) async fn handle_secret_fill(
     method: TabMethod,
     args: &Value,
     tab_ref: ScreenTabRef,
-    frames: Option<Value>,
+    host_snapshot: Option<&HostTabSnapshot>,
 ) -> (Value, bool) {
+    let frames = host_snapshot.and_then(|s| s.frames.clone());
+    let mut diag =
+        SubmissionDiagnosticsBuilder::new(fill_request_id(args), fill_submission_mode(args));
+    diag.record_ok(SubmissionPhase::Prompt);
+
     let Some(secret_ref_raw) = args
         .get("secretRef")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
         return (
-            invalid_arg(
-                "secretRef must be a non-empty string; nothing was sent.",
-                "Pass the secretRef returned by a secret request.",
+            attach_error_diagnostics(
+                invalid_arg(
+                    "secretRef must be a non-empty string; nothing was sent.",
+                    "Pass the secretRef returned by a secret request.",
+                ),
+                None,
+                &diag.build(),
             ),
             false,
         );
     };
     let Ok(mut target) = parse_target(args) else {
         return (
-            invalid_arg(
-                "Invalid target for secret fill; nothing was sent.",
-                "Pass a valid element ref, selector, or omit target.",
+            attach_error_diagnostics(
+                invalid_arg(
+                    "Invalid target for secret fill; nothing was sent.",
+                    "Pass a valid element ref, selector, or omit target.",
+                ),
+                None,
+                &diag.build(),
             ),
             false,
         );
@@ -227,10 +276,14 @@ pub(super) async fn handle_secret_fill(
     let clicked = args.get("clickedRef").and_then(parse_element_ref);
     let Some(secrets) = ctx.secret_requests else {
         return (
-            refused(
-                "credential_unavailable",
-                "No credential store is available on this host; nothing was sent.",
-                "Ask the person for the credential with goat_handoff_create.",
+            attach_error_diagnostics(
+                refused(
+                    "credential_unavailable",
+                    "No credential store is available on this host; nothing was sent.",
+                    "Ask the person for the credential with goat_handoff_create.",
+                ),
+                None,
+                &diag.build(),
             ),
             false,
         );
@@ -248,7 +301,12 @@ pub(super) async fn handle_secret_fill(
     .await
     {
         Ok(reply) => reply,
-        Err(err) => return err,
+        Err((err_body, started)) => {
+            return (
+                attach_error_diagnostics(err_body, None, &diag.build()),
+                started,
+            );
+        }
     };
     let live_url = status_reply
         .value
@@ -256,30 +314,48 @@ pub(super) async fn handle_secret_fill(
         .and_then(Value::as_str)
         .unwrap_or("");
     let Some(page_origin) = crate::secrets::normalize_secret_origin(live_url) else {
+        let rejection =
+            classify_request_origin_rejection(live_url, None, false, false, false, None)
+                .unwrap_or(SubmissionRejectionReason::RequestScheme);
+        diag.record_rejection(SubmissionPhase::Settled, rejection, None);
         return (
-            refused(
-                "origin_required",
-                "This tab is not on an http(s) origin; nothing was sent.",
-                "Navigate to an http(s) sign-in page before filling credentials.",
+            attach_error_diagnostics(
+                refused(
+                    "origin_required",
+                    "This tab is not on an http(s) origin; nothing was sent.",
+                    "Navigate to an http(s) sign-in page before filling credentials.",
+                ),
+                None,
+                &diag.build(),
             ),
             false,
         );
     };
     let hosts = ctx.browser_policy.browser_policy().blocked_hosts;
     if let Some(refusal) = address_refusal(live_url, &hosts) {
-        return (refusal, false);
+        return (
+            attach_error_diagnostics(refusal, None, &diag.build()),
+            false,
+        );
     }
-    let named = match &target {
-        Some(ScreenTabTarget::Ref { element_ref }) => Some(element_ref),
+    let frame_id: Option<String> = match &target {
+        Some(ScreenTabTarget::Ref { element_ref }) => {
+            element_ref.frame_id.as_ref().map(|f| f.as_str().to_owned())
+        }
         Some(_) => None,
-        None => clicked.as_ref(),
+        None => clicked
+            .as_ref()
+            .and_then(|r| r.frame_id.as_ref())
+            .map(|f| f.as_str().to_owned()),
     };
-    let frame_id = named.and_then(|r| r.frame_id.as_ref()).map(|f| f.as_str());
-    let origin = match field_frame(frames.as_ref(), frame_id) {
+    let origin = match field_frame(frames.as_ref(), frame_id.as_deref()) {
         FieldFrame::Page => page_origin.clone(),
         FieldFrame::Child { url } => {
             if let Some(refusal) = address_refusal(&url, &hosts) {
-                return (refusal, false);
+                return (
+                    attach_error_diagnostics(refusal, None, &diag.build()),
+                    false,
+                );
             }
             if target.is_none() {
                 target = clicked
@@ -288,95 +364,270 @@ pub(super) async fn handle_secret_fill(
             }
             crate::secrets::normalize_secret_origin(&url).unwrap_or_default()
         }
-        FieldFrame::Closed => String::new(),
+        FieldFrame::Closed => {
+            let le = LocatorError::UnsupportedFrame;
+            diag.record_rejection(
+                SubmissionPhase::Settled,
+                SubmissionRejectionReason::PausedIframe,
+                Some(le.clone()),
+            );
+            return (
+                attach_error_diagnostics(
+                    refused(
+                        "origin_required",
+                        "This field is in a frame whose site GOAT cannot confirm or keeps closed to agents, so nothing was filled.",
+                        "Ask the person to complete this step directly with goat_handoff_create.",
+                    ),
+                    Some(&le),
+                    &diag.build(),
+                ),
+                false,
+            );
+        }
     };
     if origin.is_empty() {
+        let le = LocatorError::UnsupportedFrame;
+        diag.record_rejection(
+            SubmissionPhase::Settled,
+            SubmissionRejectionReason::ChildFrameOrigin,
+            Some(le.clone()),
+        );
         return (
-            refused(
-                "origin_required",
-                "This field is in a frame whose site GOAT cannot confirm or keeps closed to agents, so nothing was filled.",
-                "Ask the person to complete this step directly with goat_handoff_create.",
+            attach_error_diagnostics(
+                refused(
+                    "origin_required",
+                    "This field is in a frame whose site GOAT cannot confirm or keeps closed to agents, so nothing was filled.",
+                    "Ask the person to complete this step directly with goat_handoff_create.",
+                ),
+                Some(&le),
+                &diag.build(),
             ),
             false,
         );
     }
     let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
+        diag.record_rejection(
+            SubmissionPhase::Settled,
+            SubmissionRejectionReason::RequestUrlInvalid,
+            None,
+        );
         return (
-            refused(
-                "origin_required",
-                "This tab's origin is not a valid http(s) URL; nothing was sent.",
-                "Navigate to an http(s) sign-in page before filling credentials.",
+            attach_error_diagnostics(
+                refused(
+                    "origin_required",
+                    "This tab's origin is not a valid http(s) URL; nothing was sent.",
+                    "Navigate to an http(s) sign-in page before filling credentials.",
+                ),
+                None,
+                &diag.build(),
             ),
             false,
         );
     };
+    diag.record_ok(SubmissionPhase::Settled);
+
+    if crate::secrets::OtpHandle::has_handle_prefix(secret_ref_raw) {
+        return handle_otp_handle_fill(
+            port,
+            ctx,
+            secrets,
+            thread,
+            method,
+            args,
+            secret_ref_raw,
+            tab_ref,
+            target,
+            origin,
+            origin_url,
+            page_origin,
+            frame_id,
+            &status_reply,
+            host_snapshot,
+            diag,
+        )
+        .await;
+    }
+
     let secret_ref = crate::secrets::SecretRef::new(secret_ref_raw);
-    let map_secret_error = |err: &crate::secrets::SecretRequestError| {
-        if origin != page_origin
-            && err.reason == goat2_contracts::SecretRequestFailureReason::OriginMismatch
-        {
-            return frame_origin_mismatch(&origin, &page_origin);
-        }
-        map_secret_error(err)
-    };
+    let map_secret_error =
+        |err: &crate::secrets::SecretRequestError,
+         diag_builder: &mut SubmissionDiagnosticsBuilder| {
+            if err.reason == goat2_contracts::SecretRequestFailureReason::OriginMismatch {
+                let rej = if origin != page_origin {
+                    SubmissionRejectionReason::ChildFrameOrigin
+                } else {
+                    SubmissionRejectionReason::RequestOrigin
+                };
+                diag_builder.record_rejection(SubmissionPhase::BeforeSubmit, rej, None);
+            }
+            let body = if origin != page_origin
+                && err.reason == goat2_contracts::SecretRequestFailureReason::OriginMismatch
+            {
+                frame_origin_mismatch(&origin, &page_origin)
+            } else {
+                map_secret_error(err)
+            };
+            attach_error_diagnostics(body, None, &diag_builder.clone().build())
+        };
     let fill_target = crate::secrets::FillTarget {
         secret_ref: &secret_ref,
         thread_id: thread,
         origin: &origin,
     };
 
+    // Bounded max-1 pre-release retry policy: only retries on a pre-release locator_error
+    // when neither credential release, submit_started, nor origin_changed has occurred.
+    let tab_id_for_diag = tab_ref.tab_id.as_str().to_owned();
+    let mut retry_policy = AuthRetryPolicy::new();
+
     match method {
         TabMethod::FillSecret => {
-            // Reserved like a login: a value that cannot be sent, or a desktop refusal before
-            // anything was typed, puts the one-use ref back; a fill that may have typed spends it.
-            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
-            let outcome = secrets
-                .use_secret(fill_target, |secret| {
-                    let refused_slot = &refused_before_send;
-                    async move {
-                        let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
-                            *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
-                                invalid_arg(
-                                    "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
-                                    "Use a valid credential value or enter it manually.",
-                                ),
-                                false,
-                            ));
-                            return Ok(crate::secrets::LoginDelivery::None);
-                        };
-                        let req = ScreenTabRequest::FillSecret {
-                            tab_ref,
-                            target,
-                            origin: origin_url,
-                            kind: ScreenTabSecretFillKind::Secret,
-                            value,
-                        };
-                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
-                            Ok(ok) => Ok(parse_delivery(&ok.value)),
-                            Err((err_body, false)) => {
-                                let delivery = delivery_after_refusal(&err_body);
-                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    Some((err_body, false));
-                                Ok(delivery)
+            loop {
+                diag.record_ok(SubmissionPhase::Filling);
+                diag.record_ok(SubmissionPhase::BeforeSubmit);
+                let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+                let tab_ref_attempt = tab_ref.clone();
+                let target_attempt = target.clone();
+                let origin_url_attempt = origin_url.clone();
+                let outcome = secrets
+                    .use_secret(fill_target, |secret| {
+                        let refused_slot = &refused_before_send;
+                        async move {
+                            let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
+                                *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                                    invalid_arg(
+                                        "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
+                                        "Use a valid credential value or enter it manually.",
+                                    ),
+                                    false,
+                                ));
+                                return Ok(crate::secrets::LoginDelivery::None);
+                            };
+                            let req = ScreenTabRequest::FillSecret {
+                                tab_ref: tab_ref_attempt,
+                                target: target_attempt,
+                                origin: origin_url_attempt,
+                                kind: ScreenTabSecretFillKind::Secret,
+                                value,
+                            };
+                            match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                                Ok(ok) => Ok(parse_delivery(&ok.value)),
+                                Err((err_body, false)) => {
+                                    let delivery = delivery_after_refusal(&err_body);
+                                    *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some((err_body, false));
+                                    Ok(delivery)
+                                }
+                                Err(err) => Err(err),
                             }
-                            Err(err) => Err(err),
                         }
+                    })
+                    .await;
+                if let Some((err_body, started)) = refused_before_send
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                {
+                    let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
+                    let pre_release = !started
+                        && delivery_after_refusal(&err_body) == crate::secrets::LoginDelivery::None;
+                    if !pre_release {
+                        retry_policy.mark_credential_released();
+                        retry_policy.mark_submit_started();
                     }
-                })
-                .await;
-            if let Some(err) = refused_before_send
-                .into_inner()
-                .unwrap_or_else(|e| e.into_inner())
-            {
-                return err;
-            }
-            match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
-                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
-                Err(crate::secrets::UseError::Fill(err)) => err,
+                    if let Some(ref locator_err) = le
+                        && pre_release
+                    {
+                        // Fail closed if live origin cannot be freshly proven before retry.
+                        let origin_verified = match send_and_unwrap(
+                            port,
+                            thread,
+                            ScreenTabRequest::Status {
+                                tab_ref: tab_ref.clone(),
+                            },
+                            ctx.deadline,
+                            false,
+                        )
+                        .await
+                        {
+                            Ok(recheck) => {
+                                let now_url = recheck
+                                    .value
+                                    .get("url")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                crate::secrets::normalize_secret_origin(now_url).as_deref()
+                                    == Some(page_origin.as_str())
+                            }
+                            Err(_) => false,
+                        };
+                        if !origin_verified {
+                            retry_policy.mark_origin_changed();
+                            diag.record_rejection(
+                                SubmissionPhase::Filling,
+                                SubmissionRejectionReason::RequestOrigin,
+                                Some(locator_err.clone()),
+                            );
+                        }
+                        if retry_policy.allow_retry_for_locator_error(locator_err) {
+                            // Never convert an explicit `Ref` target into `None` (focused-field fill).
+                            // Re-resolve explicit `Ref` targets via fresh observation of the exact
+                            // approved element; fail closed if it cannot be re-identified unambiguously.
+                            let next_target = match &target {
+                                Some(ScreenTabTarget::Ref { element_ref }) => {
+                                    re_resolve_approved_ref_target(
+                                        port,
+                                        thread,
+                                        &tab_ref,
+                                        &page_origin,
+                                        element_ref,
+                                        host_snapshot,
+                                        ctx.deadline,
+                                    )
+                                    .await
+                                    .map(Some)
+                                }
+                                Some(ScreenTabTarget::Selector { .. }) => Some(target.clone()),
+                                None => Some(None),
+                                Some(ScreenTabTarget::Point { .. }) => None,
+                            };
+                            if let Some(resolved_next) = next_target {
+                                diag.record_retry(SubmissionPhase::Filling, locator_err.clone());
+                                retry_policy.record_retry();
+                                target = resolved_next;
+                                continue;
+                            }
+                        }
+                        diag.record_locator_failure(
+                            SubmissionPhase::Submitting,
+                            locator_err.clone(),
+                        );
+                    }
+                    return (
+                        attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
+                        started,
+                    );
+                }
+                return match outcome {
+                    Ok(delivery) => {
+                        diag.record_ok(SubmissionPhase::Submitting);
+                        (
+                            json!({"result": {"v": delivery_receipt_with_diagnostics(delivery, &diag.build())}}),
+                            true,
+                        )
+                    }
+                    Err(crate::secrets::UseError::Secret(err)) => {
+                        (map_secret_error(&err, &mut diag), false)
+                    }
+                    Err(crate::secrets::UseError::Fill((err_body, started))) => (
+                        attach_error_diagnostics(err_body, None, &diag.build()),
+                        started,
+                    ),
+                };
             }
         }
         TabMethod::FillLogin => {
+            diag.record_ok(SubmissionPhase::Filling);
+            diag.record_ok(SubmissionPhase::BeforeSubmit);
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let thread_id = thread.as_str().to_owned();
@@ -469,11 +720,15 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send
+            if let Some((err_body, started)) = refused_before_send
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                return err;
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
+                return (
+                    attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
+                    started,
+                );
             }
             match outcome {
                 Ok(delivery) => {
@@ -481,13 +736,24 @@ pub(super) async fn handle_secret_fill(
                         .into_inner()
                         .unwrap_or_else(|e| e.into_inner())
                         .unwrap_or(delivery);
-                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                    diag.record_ok(SubmissionPhase::Submitting);
+                    (
+                        json!({"result": {"v": delivery_receipt_with_diagnostics(delivery, &diag.build())}}),
+                        true,
+                    )
                 }
-                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
-                Err(crate::secrets::UseError::Fill(err)) => err,
+                Err(crate::secrets::UseError::Secret(err)) => {
+                    (map_secret_error(&err, &mut diag), false)
+                }
+                Err(crate::secrets::UseError::Fill((err_body, started))) => (
+                    attach_error_diagnostics(err_body, None, &diag.build()),
+                    started,
+                ),
             }
         }
         TabMethod::FillCard => {
+            diag.record_ok(SubmissionPhase::Filling);
+            diag.record_ok(SubmissionPhase::BeforeSubmit);
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let outcome = secrets
@@ -547,11 +813,15 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send
+            if let Some((err_body, started)) = refused_before_send
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                return err;
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
+                return (
+                    attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
+                    started,
+                );
             }
             match outcome {
                 Ok(delivery) => {
@@ -559,13 +829,24 @@ pub(super) async fn handle_secret_fill(
                         .into_inner()
                         .unwrap_or_else(|e| e.into_inner())
                         .unwrap_or(delivery);
-                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                    diag.record_ok(SubmissionPhase::Submitting);
+                    (
+                        json!({"result": {"v": delivery_receipt_with_diagnostics(delivery, &diag.build())}}),
+                        true,
+                    )
                 }
-                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
-                Err(crate::secrets::UseError::Fill(err)) => err,
+                Err(crate::secrets::UseError::Secret(err)) => {
+                    (map_secret_error(&err, &mut diag), false)
+                }
+                Err(crate::secrets::UseError::Fill((err_body, started))) => (
+                    attach_error_diagnostics(err_body, None, &diag.build()),
+                    started,
+                ),
             }
         }
         TabMethod::FillOneTimeCode => {
+            diag.record_ok(SubmissionPhase::Filling);
+            diag.record_ok(SubmissionPhase::BeforeSubmit);
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let outcome = secrets
                 .use_one_time_code(fill_target, |setup| {
@@ -606,16 +887,31 @@ pub(super) async fn handle_secret_fill(
                     }
                 })
                 .await;
-            if let Some(err) = refused_before_send
+            if let Some((err_body, started)) = refused_before_send
                 .into_inner()
                 .unwrap_or_else(|e| e.into_inner())
             {
-                return err;
+                let le = resolve_fill_locator_error(port, thread, &tab_id_for_diag, &err_body);
+                return (
+                    attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),
+                    started,
+                );
             }
             match outcome {
-                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
-                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
-                Err(crate::secrets::UseError::Fill(err)) => err,
+                Ok(delivery) => {
+                    diag.record_ok(SubmissionPhase::Submitting);
+                    (
+                        json!({"result": {"v": delivery_receipt_with_diagnostics(delivery, &diag.build())}}),
+                        true,
+                    )
+                }
+                Err(crate::secrets::UseError::Secret(err)) => {
+                    (map_secret_error(&err, &mut diag), false)
+                }
+                Err(crate::secrets::UseError::Fill((err_body, started))) => (
+                    attach_error_diagnostics(err_body, None, &diag.build()),
+                    started,
+                ),
             }
         }
         _ => unreachable!("handle_secret_fill only handles fill methods"),

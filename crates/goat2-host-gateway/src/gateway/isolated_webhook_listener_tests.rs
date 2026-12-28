@@ -42,13 +42,7 @@ async fn start(cap: usize) -> Running {
     let router = isolated_webhook_router(Arc::clone(&gateway), cap);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await;
-    });
+    let handle = tokio::spawn(super::serve_tcp(listener, router));
     Running {
         addr,
         handle,
@@ -531,5 +525,218 @@ async fn malformed_percent_encoding_in_webhook_path_or_query_returns_400() {
             .await
             .unwrap(),
         200
+    );
+}
+
+/// What a sender signed is what is checked and stored, byte for byte, for JSON and for form bodies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_signature_is_checked_over_the_bytes_on_the_wire() {
+    use crate::gateway::webhooks::{
+        WebhookSender, compute_slack_signature, compute_webhook_signature,
+    };
+    use base64::Engine as _;
+    use goat2_contracts::WebhookSignatureEncoding::{Base64, Hex};
+
+    let running = start(MAX_PAYLOAD_BYTES_CAP as usize).await;
+    let secret = WebhookSecret::new(b"test-webhook-secret").unwrap();
+    let ts = (FIXED_MS / 1000).to_string();
+    for endpoint in [
+        WebhookEndpoint::slack("slack", secret.clone()),
+        WebhookEndpoint::github("github", secret.clone()),
+        WebhookEndpoint::for_sender("stripe", WebhookSender::Stripe, secret.clone()),
+        WebhookEndpoint::for_sender("linear", WebhookSender::Linear, secret.clone()),
+        WebhookEndpoint::standard_webhooks("standard", secret.clone()),
+    ] {
+        running.gateway.register_endpoint(endpoint).unwrap();
+    }
+    // Key order, spacing, escapes and percent signs that no re-encoding would give back.
+    let json: &[u8] =
+        b"{ \"b\" : 1.0,\n\t\"a\":\"\\u00e9\\/\",\"webhookTimestamp\":1700000000000 }\r\n";
+    let form: &[u8] = b"payload=%7B%22a%22%3a+1%7D&text=a%20b+c&empty=&x";
+    let mut expected = Vec::new();
+    for id in ["slack", "github", "stripe", "linear", "standard"] {
+        for (content_type, body) in [
+            ("application/json", json),
+            ("application/x-www-form-urlencoded", form),
+        ] {
+            if id == "linear" && body == form {
+                continue;
+            }
+            let message = format!("msg-{}", body.len());
+            let signed: Vec<(&str, String)> = match id {
+                "slack" => vec![
+                    ("X-Slack-Request-Timestamp", ts.clone()),
+                    (
+                        "X-Slack-Signature",
+                        compute_slack_signature(&secret, &ts, body),
+                    ),
+                ],
+                "github" => vec![(
+                    "X-Hub-Signature-256",
+                    compute_github_signature(&secret, body),
+                )],
+                "stripe" => {
+                    let v1 = compute_webhook_signature(&secret, Some(&ts), body, Hex, None);
+                    vec![("Stripe-Signature", format!("t={ts},v1={v1}"))]
+                }
+                "linear" => vec![(
+                    "Linear-Signature",
+                    compute_webhook_signature(&secret, None, body, Hex, None),
+                )],
+                _ => {
+                    let stamp = format!("{message}.{ts}");
+                    let v1 = compute_webhook_signature(&secret, Some(&stamp), body, Base64, None);
+                    let tag = base64::engine::general_purpose::STANDARD
+                        .decode(&v1)
+                        .unwrap();
+                    assert_eq!(tag.len(), 32);
+                    vec![
+                        ("webhook-id", message.clone()),
+                        ("webhook-timestamp", ts.clone()),
+                        ("webhook-signature", format!("v1,{v1}")),
+                    ]
+                }
+            };
+            let length = body.len().to_string();
+            let mut headers = vec![
+                ("Host", "127.0.0.1"),
+                ("Content-Type", content_type),
+                ("Content-Length", &length),
+            ];
+            headers.extend(signed.iter().map(|(name, value)| (*name, value.as_str())));
+            let request = http_request(&format!("POST /v1/hooks/{id} HTTP/1.1"), &headers, body);
+            let answer = exchange(running.addr, &request);
+            // Linear counts nothing but a 200 as delivered.
+            assert_eq!(status_of(&answer), 200, "{id} {content_type}: {answer}");
+            expected.push((id.to_owned(), body.to_vec()));
+        }
+    }
+    let mut stored: Vec<_> = (running.store.pending_webhooks(50).unwrap().into_iter())
+        .map(|row| (row.webhook_id, row.body))
+        .collect();
+    stored.sort();
+    expected.sort();
+    assert_eq!(stored, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn address_checks_get_their_answer_and_store_nothing() {
+    use crate::gateway::webhooks::compute_slack_signature;
+    let running = start(MAX_PAYLOAD_BYTES_CAP as usize).await;
+    let secret = WebhookSecret::new(b"test-webhook-secret").unwrap();
+    running
+        .gateway
+        .register_endpoint(WebhookEndpoint::slack("wh", secret.clone()))
+        .unwrap();
+    let body = br#"{"challenge":"abc","type":"url_verification"}"#;
+    let ts = (FIXED_MS / 1000).to_string();
+    let good = compute_slack_signature(&secret, &ts, body);
+    let forged = format!("v0={}", "0".repeat(64));
+    for (signature, status) in [(good, 200), (forged, 401)] {
+        let headers = [
+            ("Host", "127.0.0.1"),
+            ("Content-Type", "application/json"),
+            ("X-Slack-Request-Timestamp", ts.as_str()),
+            ("X-Slack-Signature", signature.as_str()),
+            ("Content-Length", "45"),
+        ];
+        assert_eq!(body.len(), 45);
+        let answer = exchange(
+            running.addr,
+            &http_request("POST /v1/hooks/wh HTTP/1.1", &headers, body),
+        );
+        assert_eq!(status_of(&answer), status, "{answer}");
+        assert_eq!(body_of(&answer) == r#"{"challenge":"abc"}"#, status == 200);
+    }
+
+    let get = "GET /v1/hooks/wh?hub.mode=subscribe&hub.verify_token=verify-token-0001&hub.challenge=42 HTTP/1.1";
+    let request = http_request(get, &[("Host", "127.0.0.1")], b"");
+    assert_eq!(status_of(&exchange(running.addr, &request)), 404);
+    let token = WebhookSecret::new(b"verify-token-0001").unwrap();
+    running
+        .store
+        .set_get_challenge_token("wh", Some(&token))
+        .unwrap();
+    let answer = exchange(running.addr, &request);
+    assert_eq!((status_of(&answer), body_of(&answer)), (200, "42"));
+    assert_eq!(
+        header_of(&answer, "content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert!(running.store.pending_webhooks(8).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_past_the_cap_is_told_to_come_back_and_the_place_is_freed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+    let gateway = Arc::new(WebhookIngressGateway::with_store(fixed_clock(), store).unwrap());
+    let router = super::router_of(super::ListenerState {
+        gateway,
+        max_body_bytes: 1024,
+        in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(super::serve_tcp(listener, router));
+
+    let post = |expect: &'static str| {
+        http_request(
+            "POST /v1/hooks/wh HTTP/1.1",
+            &[
+                ("Host", "x"),
+                ("Content-Length", "2"),
+                ("X-Test", "1"),
+                ("Expect", expect),
+            ],
+            b"",
+        )
+    };
+    let mut slow = std::net::TcpStream::connect(addr).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    slow.write_all(&post("100-continue")).unwrap();
+    // The server asks for the body once it reads it, and by then the request has its place.
+    let mut go_on = [0u8; 25];
+    slow.read_exact(&mut go_on).unwrap();
+    assert!(go_on.starts_with(b"HTTP/1.1 100"));
+
+    let refused = exchange(addr, &post("100-continue"));
+    assert_eq!(status_of(&refused), 503, "{refused}");
+    assert_eq!(header_of(&refused, "retry-after"), Some("5"));
+    slow.write_all(b"{}").unwrap();
+    let answer = read_response(&mut slow);
+    assert_eq!(status_of(&answer), 404, "{answer}");
+    assert_eq!(header_of(&answer, "connection"), Some("close"));
+    let next = http_request("POST /v1/hooks/wh HTTP/1.1", &[("Host", "x")], b"");
+    assert_eq!(status_of(&exchange(addr, &next)), 404);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_refused_before_it_is_read_is_kept_for_its_owner() {
+    let running = start(4).await;
+    let secret = WebhookSecret::new(b"test-webhook-secret").unwrap();
+    running
+        .gateway
+        .register_endpoint(WebhookEndpoint::github("wh", secret))
+        .unwrap();
+    for (id, headers) in [
+        ("wh", [("Host", "x"), ("Content-Length", "5000")]),
+        ("made-up", [("Host", "x"), ("Content-Length", "5000")]),
+        ("wh", [("Host", "x"), ("X-Goat-Internal-Path", "CANARY")]),
+    ] {
+        let start_line = format!("POST /v1/hooks/{id} HTTP/1.1");
+        exchange(running.addr, &http_request(&start_line, &headers, b""));
+    }
+    let rows = running.store.list_ingress_rejections("wh", 50).unwrap();
+    let seen: Vec<_> = rows.iter().map(|r| (r.http_status, r.body_bytes)).collect();
+    assert_eq!(seen, [(400, 0), (413, 5000)]);
+    assert!(!format!("{rows:?}").contains("CANARY"));
+    assert!(
+        running
+            .store
+            .list_ingress_rejections("made-up", 50)
+            .unwrap()
+            .is_empty()
     );
 }

@@ -91,7 +91,9 @@ fn a_tunnel_and_a_plain_request_reach_a_listed_host() {
     let auth = credential(&proxy);
     let answer = talk(
         &proxy,
-        &format!("CONNECT ok.test:{port} HTTP/1.1\r\n{auth}\r\nPING\r\n\r\nabc"),
+        &format!(
+            "CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{auth}\r\nPOST / HTTP/1.1\r\nHost: ok.test:{port}\r\nContent-Length: 3\r\n\r\nabc"
+        ),
     );
     assert!(
         answer.starts_with("HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 200 OK"),
@@ -100,12 +102,15 @@ fn a_tunnel_and_a_plain_request_reach_a_listed_host() {
     let answer = talk(
         &proxy,
         &format!(
-            "POST http://ok.test:{port}/x HTTP/1.1\r\n{auth}Content-Length: 3\r\n\r\nabcGET http://evil.test/ HTTP/1.1\r\n\r\n"
+            "POST http://ok.test:{port}/x HTTP/1.1\r\nHost: ok.test:{port}\r\n{auth}Content-Length: 3\r\n\r\nabcGET http://evil.test/ HTTP/1.1\r\n\r\n"
         ),
     );
     assert!(answer.ends_with("hi"), "{answer}");
     let seen = seen.lock().unwrap();
-    assert_eq!(seen[0], "PING\r\n\r\nabc");
+    assert_eq!(
+        seen[0],
+        format!("POST / HTTP/1.1\r\nHost: ok.test:{port}\r\nContent-Length: 3\r\n\r\nabc")
+    );
     assert_eq!(
         seen[1],
         format!(
@@ -138,21 +143,29 @@ fn refusals_come_before_any_lookup() {
             "407",
         ),
         (
-            format!("CONNECT evil.test:443 HTTP/1.1\r\n{auth}\r\n"),
-            "403",
-        ),
-        (format!("CONNECT ok.test:22 HTTP/1.1\r\n{auth}\r\n"), "403"),
-        (format!("GET http://ok.test/ HTTP/1.1\r\n{auth}\r\n"), "403"),
-        (
-            format!("GET http://ok.test:22/ HTTP/1.1\r\n{auth}\r\n"),
+            format!("CONNECT evil.test:443 HTTP/1.1\r\nHost: evil.test:443\r\n{auth}\r\n"),
             "403",
         ),
         (
-            format!("CONNECT 127.0.0.1:443 HTTP/1.1\r\n{auth}\r\n"),
+            format!("CONNECT ok.test:22 HTTP/1.1\r\nHost: ok.test:22\r\n{auth}\r\n"),
             "403",
         ),
         (
-            format!("GET http://ok.test:443/ HTTP/1.1\r\n{auth}Transfer-Encoding: chunked\r\n\r\n"),
+            format!("GET http://ok.test/ HTTP/1.1\r\nHost: ok.test\r\n{auth}\r\n"),
+            "403",
+        ),
+        (
+            format!("GET http://ok.test:22/ HTTP/1.1\r\nHost: ok.test:22\r\n{auth}\r\n"),
+            "403",
+        ),
+        (
+            format!("CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n{auth}\r\n"),
+            "403",
+        ),
+        (
+            format!(
+                "GET http://ok.test:443/ HTTP/1.1\r\nHost: ok.test:443\r\n{auth}Transfer-Encoding: chunked\r\n\r\n"
+            ),
             "400",
         ),
         (
@@ -174,7 +187,7 @@ fn refusals_come_before_any_lookup() {
     assert_eq!(
         status(
             &proxy,
-            &format!("CONNECT ok.test:443 HTTP/1.1\r\n{auth}\r\n")
+            &format!("CONNECT ok.test:443 HTTP/1.1\r\nHost: ok.test:443\r\n{auth}\r\n")
         ),
         "502"
     );
@@ -209,7 +222,7 @@ fn rebinding_answers_are_refused() {
         assert_eq!(
             status(
                 &proxy,
-                &format!("CONNECT ok.test:{port} HTTP/1.1\r\n{auth}\r\n")
+                &format!("CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{auth}\r\n")
             ),
             "403"
         );
@@ -239,7 +252,7 @@ fn a_name_is_looked_up_once_and_the_checked_address_is_used() {
     let answer = talk(
         &proxy,
         &format!(
-            "GET http://ok.test:{}/ HTTP/1.1\r\n{auth}\r\n",
+            "GET http://ok.test:{0}/ HTTP/1.1\r\nHost: ok.test:{0}\r\n{auth}\r\n",
             address.port()
         ),
     );
@@ -254,7 +267,7 @@ fn this_machines_own_addresses_are_refused() {
     assert_eq!(
         status(
             &proxy,
-            &format!("CONNECT localhost:443 HTTP/1.1\r\n{auth}\r\n")
+            &format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n{auth}\r\n")
         ),
         "403"
     );
@@ -275,7 +288,7 @@ fn one_client_too_many_waits_for_its_turn() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let auth = credential(&proxy);
-    let ask = format!("CONNECT ok.test:443 HTTP/1.1\r\n{auth}\r\n");
+    let ask = format!("CONNECT ok.test:443 HTTP/1.1\r\nHost: ok.test:443\r\n{auth}\r\n");
     std::thread::scope(|scope| {
         let late = scope.spawn(|| status(&proxy, &ask));
         // discipline-allow: test-fixed-sleep a window in which the late client must not be served
@@ -316,4 +329,139 @@ fn base64_matches_the_standard_vectors() {
     ] {
         assert_eq!(base64(plain.as_bytes()), coded);
     }
+}
+
+#[test]
+fn tunnel_checks_every_head_including_early_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(move |_, _| Ok(vec![address]), |_| true),
+    );
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+    let valid = format!(
+        "POST / HTTP/1.1\r\nHost: ok.test:{port}\r\nContent-Length: 3\r\n\r\nabcGET /two HTTP/1.1\r\nHost: ok.test:{port}\r\n\r\n"
+    );
+    write!(client,"CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{}\r\n{valid}GET /three HTTP/1.1\r\nHost: other.test\r\n\r\n",credential(&proxy)).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = [0; 12];
+    client.read_exact(&mut response).unwrap();
+    assert_eq!(&response, b"HTTP/1.1 200");
+    listener.set_nonblocking(true).unwrap();
+    let (mut upstream, _) = listener.accept().unwrap();
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut got = String::new();
+    upstream.read_to_string(&mut got).unwrap();
+    assert_eq!(got, valid);
+}
+
+#[test]
+fn ending_the_launch_revokes_established_plaintext_tunnel() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(move |_, _| Ok(vec![address]), |_| true),
+    );
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+    let get = format!("GET / HTTP/1.1\r\nHost: ok.test:{port}\r\n\r\n");
+    write!(
+        client,
+        "CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{}\r\n{get}",
+        credential(&proxy)
+    )
+    .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = [0; 12];
+    client.read_exact(&mut response).unwrap();
+    assert_eq!(&response, b"HTTP/1.1 200");
+    listener.set_nonblocking(true).unwrap();
+    let (mut upstream, _) = listener.accept().unwrap();
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut got = vec![0; get.len()];
+    upstream.read_exact(&mut got).unwrap();
+    assert_eq!(got, get.as_bytes());
+    drop(proxy);
+    client.write_all(get.as_bytes()).unwrap();
+    assert_eq!(upstream.read(&mut got).unwrap(), 0);
+}
+
+fn tunnel_upload(payload: &[u8]) -> Vec<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let port = address.port();
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(move |_, _| Ok(vec![address]), |_| true),
+    );
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+    write!(
+        client,
+        "CONNECT ok.test:{port} HTTP/1.1\r\nHost: ok.test:{port}\r\n{}\r\n",
+        credential(&proxy)
+    )
+    .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = [0; 12];
+    client.read_exact(&mut response).unwrap();
+    assert_eq!(&response, b"HTTP/1.1 200");
+    listener.set_nonblocking(true).unwrap();
+    let (mut upstream, _) = listener.accept().unwrap();
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    client.write_all(payload).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let mut got = Vec::new();
+    upstream.read_to_end(&mut got).unwrap();
+    got
+}
+
+#[test]
+fn a_short_record_prefix_never_enables_opaque_copy() {
+    assert!(
+        tunnel_upload(b"\x16\x03\x01\x00\x01\x01GET / HTTP/1.1\r\nHost: other.test\r\n\r\n")
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_client_hello_is_followed_only_by_framed_records() {
+    let mut records = vec![22, 3, 1, 0, 45, 1, 0, 0, 41, 3, 3];
+    records.extend([0; 32]);
+    records.extend([0, 0, 2, 0, 47, 1, 0]);
+    records.extend([23, 3, 3, 0, 3, 1, 2, 3]);
+    assert_eq!(tunnel_upload(&records), records);
+    let mut invalid = records.clone();
+    invalid.extend(b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
+    assert_eq!(tunnel_upload(&invalid), records);
+}
+
+#[test]
+fn failed_launch_revokes_and_joins_the_listener_threads() {
+    let server = ProxyServer::new(rules(&["ok.test"], &[443]), ProxyToken::random().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let failed_launch = || -> Result<(), SandboxError> {
+        let _guard = EgressProxy::with_listeners(Arc::clone(&server), vec![listener])?;
+        Err(SandboxError::InvalidNetworkPolicy("launch refused".into()))
+    };
+    assert!(failed_launch().is_err());
+    assert!(server.stopped.load(Ordering::SeqCst));
+    assert_eq!(Arc::strong_count(&server), 1);
+    assert!(TcpListener::bind(address).is_ok());
 }

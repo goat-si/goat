@@ -5,6 +5,7 @@ mod commands;
 mod goals;
 mod lifecycle;
 mod modes;
+mod skills;
 
 use std::path::PathBuf;
 use std::time::Duration;

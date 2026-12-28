@@ -9,8 +9,11 @@ import {
   resolveScriptFallbackFace,
   type BundledFontFace,
 } from "@betteroffice/fonts";
+import { prepareOfficePackFont } from "../office-pack/officePackFiles";
 
-// Every face loads from the app's own bundled assets, so no font request ever leaves the machine.
+// No font request ever leaves the machine. The small Latin set ships with the app. The CJK faces come from the Office viewer
+// pack, which downloads whole and before any document is read (src/office-pack), so nothing about a document, its fonts
+// included, can be learned from a request.
 configureFontCdn({ baseUrl: false });
 
 /** The faces Word substitutes for a document's fonts: metric-compatible first, then Word's fallbacks. */
@@ -46,7 +49,8 @@ export function sheetFace(family: string, bold: boolean, italic: boolean) {
   );
 }
 
-/** A bundled face's bytes, served strictly from local packaged assets. */
-export function loadFace(face: BundledFontFace) {
+/** A face's bytes, from the app or from the installed pack, checked against the signed lock. */
+export async function loadFace(face: BundledFontFace) {
+  await prepareOfficePackFont(face.file);
   return loadBundledFontBytes(face);
 }

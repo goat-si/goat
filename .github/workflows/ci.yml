@@ -851,7 +851,8 @@ jobs:
         shell: bash
         run: node --test scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts
 
-      # The release input preflight and the host size ratchet (scripts/release, bash, git and Node built-ins only). The
+      # The release input preflight, the memory gate of the macOS host build (with fake tools, so it builds nothing) and the
+      # host size ratchet (scripts/release, bash, git and Node built-ins only). The
       # ceilings in host-size-budget.json only go down without a 'Host-Size-Raise: <target>/<binary>: <reason>' line. Bases
       # as in "Budget ratchet" of wire-budget.yml. The sizes themselves are checked where a release builds them.
       - name: Test the release input preflight and the host size ratchet
@@ -863,7 +864,8 @@ jobs:
           PR_COMMITS: ${{ github.event.pull_request.commits }}
         run: |
           set -euo pipefail
-          node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts
+          node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts \
+            scripts/release/build-mac-host.test.ts
           base='HEAD^1'
           if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
             && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; }; then

@@ -28,6 +28,7 @@ pub mod plan;
 mod recovery;
 mod renew;
 mod slots;
+mod standby;
 mod wake;
 mod webhook;
 
@@ -45,6 +46,7 @@ use crate::runtime::{Install, Lane};
 pub use self::ops::RELAYS_OP;
 pub use self::plan::{RelayPlan, clean_relays, download_origin, download_relay_of, valid_relays};
 pub use self::slots::Links;
+pub use self::standby::{STANDBY_CLOSE_AFTER, STANDBY_OPEN_AFTER, STANDBY_OPEN_JITTER};
 pub use self::wake::{WAKE_JUMP, WAKE_POLL, slept};
 
 /// `defaultRelayFallbackAfter`.

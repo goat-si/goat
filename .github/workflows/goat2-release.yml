@@ -795,7 +795,8 @@ jobs:
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
-    timeout-minutes: 120
+    # JOB_LIMIT_MINUTES in scripts/release/build-mac-host.sh is the same number.
+    timeout-minutes: 200
     permissions:
       contents: read
     concurrency:

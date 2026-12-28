@@ -32,6 +32,7 @@ pub mod shot_options;
 pub mod site_notes;
 pub mod supervisor;
 mod tabs;
+pub use self::tabs::auth_diagnostics;
 pub(crate) use self::tabs::{is_blocked_cookie_evaluate_expression, route_host_blocked};
 pub(crate) use tabs::jpeg_dimensions;
 #[doc(hidden)]

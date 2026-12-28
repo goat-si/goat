@@ -20,7 +20,10 @@ use goat2_contracts::{
 use goat2_secret_redaction::redact_diagnostic;
 use serde_json::Value;
 
-use super::models::{models_from_discovery, normalize_live_configuration, parse_probe_modes};
+use super::models::{
+    ACP_SESSION_MODE_OPTION_ID, LEGACY_ACP_SESSION_MODE_OPTION_ID, descriptor_id,
+    models_from_discovery, normalize_live_configuration, parse_probe_modes,
+};
 use super::registry::normalize_registry_commands;
 use super::support::{
     auth_status, command_environments, resolve_executable, resolve_provider_probe_timeout,
@@ -192,12 +195,19 @@ pub async fn check_aside_provider_status(
     probe.close().await;
 
     let modes = parse_probe_modes(&setup.raw);
-    let live = normalize_live_configuration(
+    let mut live = normalize_live_configuration(
         &setup.config_options,
         modes.as_ref(),
         setup.raw.get("models"),
         true,
     );
+    // GOAT's permission control sets Aside's session mode (agents/aside.rs mode_write).
+    live.config_options.retain(|option| {
+        !matches!(
+            descriptor_id(option),
+            "mode" | ACP_SESSION_MODE_OPTION_ID | LEGACY_ACP_SESSION_MODE_OPTION_ID
+        )
+    });
     let models = models_from_discovery(Some(&live), &config.custom_models, &[]);
     let (slash_commands, skills) = normalize_registry_commands(&available_commands).to_wire();
 
@@ -226,10 +236,12 @@ pub async fn check_aside_provider_status(
         .map(str::to_owned);
     let has_available_source = live.provider_sources.iter().any(|source| source.available);
     let has_live_models = !live.models.is_empty();
+    // The label names the Aside account, whichever connected provider is listed first.
     let primary_source = live
         .provider_sources
         .iter()
-        .find(|source| source.available)
+        .find(|source| source.available && source.id == "aside")
+        .or_else(|| live.provider_sources.iter().find(|source| source.available))
         .or_else(|| live.provider_sources.first());
 
     // Fail closed on unverified/missing catalog verification, empty sources/models, or rejected tokens.
@@ -309,6 +321,10 @@ pub async fn check_aside_provider_status(
 mod tests {
     use super::*;
     use crate::agents::aside::Aside;
+    #[cfg(unix)]
+    use crate::wire::ModeState;
+    #[cfg(unix)]
+    use goat2_contracts::RuntimeMode;
     #[cfg(unix)]
     use goat2_engine_api::LaunchSpec;
     #[cfg(unix)]
@@ -536,5 +552,161 @@ done
         assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);
         assert_eq!(res_ok.catalog_freshness, Some(CatalogFreshness::Live));
         assert_eq!(res_ok.provider_sources.as_ref().map(Vec::len), Some(1));
+    }
+
+    /// The permission control of the composer sets Aside's mode, so the model picker must not offer it again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
+        use crate::flavor::{AcpFlavor, ModeContext, ModeWrite};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_option = serde_json::json!({
+            "id": "mode", "name": "Permissions", "category": "mode", "type": "select",
+            "currentValue": "full-access",
+            "options": [{"value": "guard", "name": "Guard"}, {"value": "full-access", "name": "Full Access"}]
+        });
+        let real_options = serde_json::json!([
+            {
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": "aside/normal",
+                "options": [
+                    {"value": "aside/normal", "name": "Normal"},
+                    {"value": "aside/instant", "name": "Instant"}
+                ],
+                "_meta": {
+                    "providerSources": [
+                        {"id": "opencodex", "label": "Opencodex", "available": true},
+                        {"id": "aside", "label": "Aside Pro", "available": true}
+                    ],
+                    "transport": "cli_fallback", "catalogVerified": true,
+                    "usage": {"addOnCredits": 5}
+                }
+            },
+            {
+                "id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select",
+                "currentValue": "high",
+                "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]
+            },
+            {
+                "id": "serviceTier", "name": "Speed", "category": "speed", "type": "select",
+                "currentValue": "standard",
+                "options": [{"value": "standard", "name": "Standard"}, {"value": "fast", "name": "Fast"}]
+            }
+        ]);
+        // With the option (id "mode") and without it (the probe then builds one from "modes").
+        for with_mode_option in [true, false] {
+            let mut options = real_options.as_array().unwrap().clone();
+            if with_mode_option {
+                options.push(mode_option.clone());
+            }
+            let session = serde_json::json!({
+                "sessionId": "acp_probe_1",
+                "modes": {
+                    "currentModeId": "full-access",
+                    "availableModes": [
+                        {"id": "guard", "name": "Guard"}, {"id": "full-access", "name": "Full Access"}
+                    ]
+                },
+                "configOptions": options
+            });
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("session.json"), session.to_string()).unwrap();
+            for (name, body) in [
+                ("aside", "exit 0".to_owned()),
+                (
+                    "aside-acp",
+                    format!(
+                        r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | awk -F'"id":' '{{split($2,a,/[,}}]/); print a[1]}}')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) result='{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}' ;;
+    *'"session/new"'*) result=$(cat "{}/session.json") ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+done"#,
+                        dir.path().display()
+                    ),
+                ),
+            ] {
+                let path = dir.path().join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let factory = AcpEngineFactory::new(Arc::new(Aside {
+                binary_path: Some(dir.path().join("aside-acp")),
+                ..Aside::default()
+            }))
+            .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+            let config = ProbeConfig {
+                launch: Some(LaunchSpec {
+                    binary: None,
+                    args: Vec::new(),
+                    env: BTreeMap::from([
+                        (
+                            "PATH".into(),
+                            format!("{}:/usr/bin:/bin", dir.path().display()),
+                        ),
+                        ("ASIDE_API_TOKEN".into(), String::new()),
+                    ]),
+                }),
+                ..ProbeConfig::default()
+            };
+            let result = check_aside_provider_status(&factory, &config).await;
+            assert_eq!(
+                result.status,
+                ServerProviderState::Ready,
+                "{:?}",
+                result.message
+            );
+            assert_eq!(result.models.len(), 2);
+            for model in &result.models {
+                let descriptors = model
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.option_descriptors.as_ref())
+                    .unwrap();
+                let mut ids: Vec<&str> = descriptors.iter().map(descriptor_id).collect();
+                ids.retain(|id| *id != "thought_level");
+                assert_eq!(
+                    ids,
+                    ["serviceTier"],
+                    "{}: with option {with_mode_option}",
+                    model.slug
+                );
+            }
+            // Credits belong to the Aside account, whichever source is listed first.
+            assert_eq!(
+                result.auth.label.as_deref(),
+                Some("Aside Pro · 5 add-on credits")
+            );
+        }
+
+        let flavor = Aside::default();
+        let options = [mode_option];
+        for (runtime, wire, current) in [
+            (RuntimeMode::FullAccess, "full-access", "guard"),
+            (RuntimeMode::ApprovalRequired, "guard", "full-access"),
+        ] {
+            let modes = ModeState {
+                current_mode_id: current.into(),
+                ..ModeState::default()
+            };
+            let context = ModeContext {
+                modes: Some(&modes),
+                config_options: &options,
+                first_write: true,
+                before_full_access: None,
+            };
+            let ModeWrite::Config(write) = flavor.mode_write(runtime, &context) else {
+                panic!("expected a mode write");
+            };
+            assert_eq!(
+                (write.config_id.as_str(), &write.value),
+                ("mode", &serde_json::json!(wire))
+            );
+        }
     }
 }

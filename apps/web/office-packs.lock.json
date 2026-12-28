@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "packs": {
+    "office": {
+      "files": [
+        "docx_edit_bg.wasm",
+        "docx_parse_bg.wasm",
+        "ooxml_opc_bg.wasm",
+        "xlsx_wasm_bg.wasm",
+        "pptx_wasm_bg.wasm",
+        "NotoSansJP-Regular.otf.zst",
+        "NotoSansKR-Regular.otf.zst",
+        "NotoSansSC-Regular.otf.zst",
+        "NotoSansTC-Regular.otf.zst",
+        "NotoSerifSC-Regular.otf.zst"
+      ]
+    }
+  },
+  "files": {
+    "docx_edit_bg.wasm": {
+      "package": "@betteroffice/docx",
+      "path": "dist/generated/edit/docx_edit_bg.wasm",
+      "sha256": "6fb600ee2bc2e4c3155b81ffec04a5dcf4a40055bcbeea0076d5ddefbfd199cf",
+      "bytes": 26086230,
+      "downloadBytes": 9555702,
+      "encoding": "gzip"
+    },
+    "docx_parse_bg.wasm": {
+      "package": "@betteroffice/docx",
+      "path": "dist/generated/parse/docx_parse_bg.wasm",
+      "sha256": "2c43427ef84b89d85c04d7a864bacba6ba931a239dffa9a606ba44fd98046548",
+      "bytes": 10371832,
+      "downloadBytes": 3961461,
+      "encoding": "gzip"
+    },
+    "ooxml_opc_bg.wasm": {
+      "package": "@betteroffice/docx",
+      "path": "dist/generated/opc/ooxml_opc_bg.wasm",
+      "sha256": "5d38cf58f16088b047bbcc0d6398d9140797d7a51b55c0caa8dbd7fea718cc7d",
+      "bytes": 441660,
+      "downloadBytes": 199367,
+      "encoding": "gzip"
+    },
+    "xlsx_wasm_bg.wasm": {
+      "package": "@betteroffice/xlsx",
+      "path": "dist/generated/xlsx_wasm_bg.wasm",
+      "sha256": "9a988a154c0083cf2d56dc4ddbf7c2553ba7801d646111a0e39dbef02265e53b",
+      "bytes": 7334411,
+      "downloadBytes": 2843845,
+      "encoding": "gzip"
+    },
+    "pptx_wasm_bg.wasm": {
+      "package": "@betteroffice/pptx",
+      "path": "dist/generated/pptx_wasm_bg.wasm",
+      "sha256": "34250e97ee2254cf547a1ad3bc2841ba12051e9f858334b1ef67db45ff7e4137",
+      "bytes": 7416735,
+      "downloadBytes": 2877475,
+      "encoding": "gzip"
+    },
+    "NotoSansJP-Regular.otf.zst": {
+      "package": "@betteroffice/fonts-cjk",
+      "path": "assets/NotoSansJP-Regular.otf.zst",
+      "sha256": "d57a65d832e8d4a2b3e77109e99ce29c5f6a51c00b201c848bf5c30c9a999253",
+      "bytes": 3595531,
+      "downloadBytes": 3595531,
+      "encoding": "identity"
+    },
+    "NotoSansKR-Regular.otf.zst": {
+      "package": "@betteroffice/fonts-cjk",
+      "path": "assets/NotoSansKR-Regular.otf.zst",
+      "sha256": "d402cd7d2b59d8059308c6b62ebbfcc88205f629c6ee471f05a33d9ef316bffb",
+      "bytes": 3420953,
+      "downloadBytes": 3420953,
+      "encoding": "identity"
+    },
+    "NotoSansSC-Regular.otf.zst": {
+      "package": "@betteroffice/fonts-cjk",
+      "path": "assets/NotoSansSC-Regular.otf.zst",
+      "sha256": "77d3e2ce92f605b1f2bce135f069ab841a2e534718ddf02f0831f3f2c685be73",
+      "bytes": 6444964,
+      "downloadBytes": 6444964,
+      "encoding": "identity"
+    },
+    "NotoSansTC-Regular.otf.zst": {
+      "package": "@betteroffice/fonts-cjk",
+      "path": "assets/NotoSansTC-Regular.otf.zst",
+      "sha256": "ca029b7401b9f2c377d1f085f79ec5f3364cfc56e26691cc874f10bb5eb17bb6",
+      "bytes": 4456580,
+      "downloadBytes": 4456580,
+      "encoding": "identity"
+    },
+    "NotoSerifSC-Regular.otf.zst": {
+      "package": "@betteroffice/fonts-cjk",
+      "path": "assets/NotoSerifSC-Regular.otf.zst",
+      "sha256": "423fcbae39396201b9f1df57e77bc10756ce7764750327ec05f2e47bd02b9d8b",
+      "bytes": 8743526,
+      "downloadBytes": 8743526,
+      "encoding": "identity"
+    }
+  }
+}

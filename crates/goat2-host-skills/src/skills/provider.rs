@@ -94,6 +94,7 @@ fn provider_skill(name: String, entry: GlobalSkillEntry) -> ServerProviderSkill 
         short_description: None,
         user_invocation_only: entry.user_invocation_only,
         user_invocable: entry.user_invocable,
+        ..Default::default()
     }
 }
 
@@ -122,6 +123,7 @@ mod tests {
             short_description: None,
             user_invocation_only: None,
             user_invocable: None,
+            ..Default::default()
         }
     }
 
@@ -205,6 +207,7 @@ mod tests {
             aliases: None,
             plugin_name: plugin.map(str::to_owned),
             also_in: None,
+            ..Default::default()
         }
     }
 

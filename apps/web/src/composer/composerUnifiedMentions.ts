@@ -17,7 +17,6 @@ import type {
   ComputerUseTargets,
   CuApp,
   MentionUsageMetadata,
-  SkillSourceKind,
 } from "@goat2/client";
 import {
   SECONDARY_WEIGHT_DESCRIPTION,
@@ -32,6 +31,7 @@ import {
   type WindowCandidatePayload,
 } from "./mentionSections.ts";
 import {
+  activeHarnessOf,
   mergeCatalogAndProviderSkills,
   prepareSkillsForActiveHarness,
   rankSkillsTwoZone,
@@ -43,9 +43,10 @@ import type { Goat2BrowserTab } from "../previewStateStore.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildSkillTriggerItems,
-  skillItemIdForCatalogEntry,
+  catalogEntryToTriggerItem,
   type ComposerSkillTriggerItem,
 } from "./composerSkillSlashSources.ts";
+import { skillItemIdForCatalogEntry } from "./skillHarness.ts";
 
 export interface UnifiedCapabilityItem {
   readonly id: "capability_browser" | "capability_computer-use" | "capability_phone";
@@ -170,9 +171,7 @@ export interface UnifiedCuaNoticeItem {
   readonly description: string;
 }
 
-export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
-  readonly category: ComposerSkillTriggerItem["category"] | "Recent";
-};
+export type UnifiedAtSkillItem = ComposerSkillTriggerItem;
 
 export type UnifiedMentionItem =
   | UnifiedBotItem
@@ -255,27 +254,12 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly disabledGlobalSkills: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly providerDriver?: string | null | undefined;
+  readonly activeHarness?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   readonly computerUseTargets: ComputerUseTargets | null | undefined;
   readonly getUsage?: ((id: string) => MentionUsageMetadata | null | undefined) | undefined;
   readonly now?: number | undefined;
-}
-
-function catalogSourceToProviderKind(source: SkillSourceKind): ComposerSkillTriggerItem["sourceKind"] {
-  switch (source) {
-    case "workspace":
-      return "repo";
-    case "goat":
-      return "goat";
-    case "builtIn":
-      return "builtin";
-    case "antigravity":
-    case "codex":
-    case "claude":
-    case "agents":
-      return "personal";
-  }
 }
 
 function isCuAppPayload(value: unknown): value is CuApp {
@@ -344,25 +328,7 @@ function skillMentionCandidate(
   const base = skillEntryToCandidate(skill, id, { includePath, activeHarnessSkill: zone === "available" });
   let candidate = skillMentions.get(base);
   if (!candidate) {
-    const displayName = skill.displayName?.trim() || skill.name;
-    const shadowed = Array.from(
-      new Set([...(skill.shadowed ?? []), ...(skill.alsoIn ?? [])].filter((s) => s !== skill.source)),
-    );
-    const item: UnifiedAtSkillItem = {
-      id,
-      kind: "skill",
-      pickBehavior: skill.pickBehavior ?? "skill-chip",
-      category: "Skills",
-      name: skill.name,
-      displayName,
-      sourceKind: catalogSourceToProviderKind(skill.source),
-      catalogSource: skill.source,
-      zone,
-      ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
-      ...(shadowed.length > 0 ? { shadowed } : {}),
-      label: displayName,
-      description: skill.description?.trim() ?? "",
-    };
+    const item = catalogEntryToTriggerItem(skill, "Skills", zone, false);
     candidate = { ...base, data: { itemType: "skill", item } };
     skillMentions.set(base, candidate);
   }
@@ -465,12 +431,13 @@ export function buildUnifiedAtMentionItems(
   const trimmedMentionQuery = parsed.query.trim();
   const includeSkillPath = trimmedMentionQuery.startsWith("/");
   if (input.catalogSkills && input.catalogSkills.length > 0) {
+    const activeHarness = activeHarnessOf(input);
     const mergedSkills = mergeCatalogAndProviderSkills({
       catalogSkills: input.catalogSkills,
       providerSkills: input.providerSkills,
       disabledGlobalSkills: input.disabledGlobalSkills,
       disabledBuiltInSkills: input.disabledBuiltInSkills,
-      providerDriver: input.providerDriver,
+      activeHarness,
     });
     const skillEntries: ReadonlyArray<{
       readonly skill: ComposerSkillEntry;
@@ -481,9 +448,8 @@ export function buildUnifiedAtMentionItems(
             const twoZone = rankSkillsTwoZone({
               skills: mergedSkills,
               query: trimmedMentionQuery,
-              providerDriver: input.providerDriver,
+              activeHarness,
               getUsage: input.getUsage,
-              getItemId: skillItemIdForCatalogEntry,
               now: input.now,
             });
             return [
@@ -492,7 +458,7 @@ export function buildUnifiedAtMentionItems(
             ];
           })()
         : (() => {
-            const prepared = prepareSkillsForActiveHarness(mergedSkills, input.providerDriver);
+            const prepared = prepareSkillsForActiveHarness(mergedSkills, activeHarness);
             return [
               ...prepared.zone1.map((skill) => ({ skill, zone: "available" as const })),
               ...prepared.zone2.map((skill) => ({ skill, zone: "other" as const })),

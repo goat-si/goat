@@ -171,11 +171,14 @@ async function nestedRouteAsset(root: string, assetPath: string): Promise<string
   return null;
 }
 
+/** An answer without a body. */
+const empty = (status: number): Response => new Response(null, { status });
+
 export async function serveDesktopAsset(request: Request, assetDirectory: string): Promise<Response> {
   const url = new URL(request.url);
-  if (url.host !== DESKTOP_HOST) return new Response(null, { status: 404 });
+  if (url.host !== DESKTOP_HOST) return empty(404);
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return new Response(null, { status: 405 });
+    return empty(405);
   }
   let pathname: string | null;
   try {
@@ -183,11 +186,11 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
   } catch {
     pathname = null;
   }
-  if (pathname === null || pathname.includes("\0") || pathname.includes("\\")) return new Response(null, { status: 400 });
+  if (pathname === null || pathname.includes("\0") || pathname.includes("\\")) return empty(400);
   const root = resolve(assetDirectory);
   const assetPath = resolve(root, `.${pathname}`);
   if (assetPath !== root && !assetPath.startsWith(root + sep)) {
-    return new Response(null, { status: 404 });
+    return empty(404);
   }
   const info = await stat(assetPath).catch(() => null);
   let filePath = assetPath;
@@ -197,13 +200,13 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
     if (nested !== null) {
       filePath = nested;
     } else if (extname(assetPath) !== "" && !wantsHtml) {
-      return new Response(null, { status: 404 });
+      return empty(404);
     } else {
       filePath = join(root, "index.html");
     }
   }
   const contents = await readFile(filePath).catch(() => null);
-  if (contents === null) return new Response(null, { status: 404 });
+  if (contents === null) return empty(404);
   return new Response(request.method === "HEAD" ? null : new Uint8Array(contents), {
     headers: {
       "content-type": CONTENT_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream",
@@ -212,9 +215,11 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 }
 
 /** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
-export function registerDesktopProtocol(scheme: string, assetDirectory: string): void {
+export function registerDesktopProtocol(scheme: string, assetDirectory: string, isDevChannel: boolean): void {
   Electron.protocol.handle(scheme, async (request) => {
-    const pathname = new URL(request.url).pathname;
-    return withSecurityHeaders(await serveDesktopAsset(request, assetDirectory), securityHeadersForDesktopPath(scheme, pathname));
+    const { pathname } = new URL(request.url);
+    // Loaded on first use: only an Office or Hangul document needs it.
+    const serve = pathname.startsWith("/office-packs/") ? (await import("./officePackProtocol.ts")).relayOfficePack : serveDesktopAsset;
+    return withSecurityHeaders(await serve(request, assetDirectory, isDevChannel), securityHeadersForDesktopPath(scheme, pathname));
   });
 }

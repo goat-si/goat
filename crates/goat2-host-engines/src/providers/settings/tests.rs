@@ -171,6 +171,35 @@ fn acp_registry_settings_accept_local_presets_and_validate_fields() {
 }
 
 #[test]
+fn acp_registry_settings_carry_fallback_models_and_the_desktop_choice() {
+    let apply = |key: &str, value: &str| {
+        let patch = BTreeMap::from([(key.to_owned(), Some(value.to_owned()))]);
+        apply_config(
+            "acpRegistry",
+            false,
+            &BTreeMap::new(),
+            &ProviderConfigPatch(patch),
+        )
+    };
+    let mut config = apply(REFUSAL_FALLBACK_MODELS, " model-a , vendor/model-b,").unwrap();
+    assert_eq!(config[REFUSAL_FALLBACK_MODELS], "model-a,vendor/model-b");
+    assert!(apply(REFUSAL_FALLBACK_MODELS, "a,b,c,d,e,f").is_err());
+    assert!(apply(REFUSAL_FALLBACK_MODELS, "model a").is_err());
+    assert!(apply(COMPUTER_USE_ARBITRATION, "sometimes").is_err());
+    config.extend(apply(COMPUTER_USE_ARBITRATION, "deny").unwrap());
+
+    let settings = crate::engine::acp::registry_agent_settings_from_config(Some("devin"), &config);
+    assert_eq!(
+        settings.refusal_fallback_models,
+        ["model-a", "vendor/model-b"]
+    );
+    assert_eq!(
+        settings.computer_use_arbitration,
+        goat2_engine_acp::computer_use::ComputerUseArbitration::Deny
+    );
+}
+
+#[test]
 fn claude_auto_compact_window_validates_range_and_format() {
     let patch = |value: Option<&str>| {
         ProviderConfigPatch(BTreeMap::from([(

@@ -2,25 +2,29 @@
 //! GOAT 2 (Dev) must bundle this binary next to goat2-host.
 //! v1: packages/provider-acp/src/server/AcpSessionRuntime.ts:1475-1494 and mcpContext.ts.
 
+/// The one reading of an MCP server's address.
+pub mod endpoint_url;
 /// Bounded NDJSON event spool writer for out-of-process `lazy-stdio` bridges; Unix only.
 #[cfg(unix)]
 pub mod event_spool;
+/// Whether an MCP endpoint answers, in at most two seconds.
+pub mod health;
 /// Lazy start and idle reclaim for user-configured stdio MCP servers (PERF-P0-09); Unix only.
 #[cfg(unix)]
 pub mod lazy_stdio;
 /// Tells GOAT when an agent holds GOAT's tools.
 pub mod ready;
+mod relay;
+/// A session a Streamable-HTTP server ended.
+pub mod session_recovery;
 pub mod tool_catalog;
+/// Arguments of a call against the schema the server listed.
+pub mod tool_preflight;
+
+pub use relay::HttpRelay;
 
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    fmt,
-    future::{Future, Ready, ready},
-    io,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, fmt, io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, watch},
@@ -68,6 +72,8 @@ pub enum ErrorKind {
     Http,
     Protocol,
     Rpc,
+    /// A tool call left and its answer never came: it may have run, and it is not sent again.
+    UnknownOutcome,
 }
 
 /// v1 AcpMcpStdioBridge.ts:25-65, 259-285.
@@ -139,13 +145,28 @@ fn parse_env_ms(var: &str) -> Option<u64> {
         .filter(|&ms| ms > 0)
 }
 
-fn transport_error(e: reqwest::Error) -> BridgeError {
+/// changes: the request was a tool call that may change something.
+fn transport_error(e: reqwest::Error, changes: bool) -> BridgeError {
+    let may_have_arrived = !e.is_connect() && !e.is_builder();
+    let e = e.without_url();
     let message = if e.is_timeout() {
         format!("request timed out: {e}")
     } else {
         e.to_string()
     };
-    BridgeError::new(ErrorKind::Transport, message)
+    if !(changes && may_have_arrived) {
+        return BridgeError::new(ErrorKind::Transport, message);
+    }
+    unknown_outcome(&message)
+}
+
+/// The error of a tool call that left and got no answer.
+fn unknown_outcome(why: &str) -> BridgeError {
+    let message =
+        format!("{why}. The call may have run and was not sent again. Check its effect first.");
+    let mut out = BridgeError::new(ErrorKind::UnknownOutcome, message);
+    out.rpc_may_have_started = true;
+    out
 }
 
 fn handoff_wait_timeout(line: &str) -> Option<Duration> {
@@ -217,282 +238,6 @@ fn is_subscriptions_listen(line: &str) -> bool {
         .is_some_and(|v| v.get("method").and_then(Value::as_str) == Some("subscriptions/listen"))
 }
 
-#[derive(Default)]
-struct State {
-    session: Option<String>,
-    version: Option<String>,
-}
-/// Authenticated session relay. v1 AcpMcpStdioBridge.ts:126-207.
-#[derive(Clone)]
-pub struct HttpRelay {
-    client: reqwest::Client,
-    endpoint: String,
-    authorization: String,
-    request_timeout: Duration,
-    explicit_request_timeout: bool,
-    state: Arc<Mutex<State>>,
-}
-impl HttpRelay {
-    pub fn new(endpoint: impl Into<String>, authorization: impl Into<String>) -> Self {
-        let timeouts = HttpTimeouts::from_env();
-        let explicit = parse_env_ms(REQUEST_TIMEOUT_ENV).is_some();
-        Self::build(endpoint, authorization, timeouts, explicit)
-    }
-    pub fn with_timeouts(
-        endpoint: impl Into<String>,
-        authorization: impl Into<String>,
-        timeouts: HttpTimeouts,
-    ) -> Self {
-        Self::build(endpoint, authorization, timeouts, true)
-    }
-    fn build(
-        endpoint: impl Into<String>,
-        authorization: impl Into<String>,
-        timeouts: HttpTimeouts,
-        explicit_request_timeout: bool,
-    ) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(timeouts.connect)
-            // The bearer, session id and body go to this endpoint only: a 3xx is an HTTP error.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("build reqwest client");
-        Self {
-            client,
-            endpoint: endpoint.into(),
-            authorization: authorization.into(),
-            request_timeout: timeouts.request,
-            explicit_request_timeout,
-            state: Arc::new(Mutex::new(State::default())),
-        }
-    }
-    fn effective_request_timeout(&self, line: &str) -> Duration {
-        if self.explicit_request_timeout {
-            return self.request_timeout;
-        }
-        if is_subscriptions_listen(line) {
-            return LISTEN_REQUEST_TIMEOUT;
-        }
-        match handoff_wait_timeout(line) {
-            Some(extended) => extended.max(self.request_timeout),
-            None => self.request_timeout,
-        }
-    }
-    fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let state = self.state.lock().unwrap();
-        request = request
-            .header("accept", "application/json, text/event-stream")
-            .header("authorization", &self.authorization);
-        if let Some(id) = &state.session {
-            request = request.header("mcp-session-id", id);
-        }
-        if let Some(version) = &state.version {
-            request = request.header("mcp-protocol-version", version);
-        }
-        request
-    }
-    /// Send a raw JSON line, delivering SSE events as they arrive.
-    pub async fn send_raw<F: FnMut(Value)>(
-        &self,
-        line: &str,
-        mut emit: F,
-    ) -> Result<(), BridgeError> {
-        self.send_raw_with(line, |value| -> Ready<Result<(), BridgeError>> {
-            emit(value);
-            ready(Ok(()))
-        })
-        .await
-    }
-
-    /// Send a JSON-RPC message and collect the response payloads, failing once they pass
-    /// `max_bytes` in total (serialized), so a stream of many small SSE events cannot grow
-    /// memory without bound. v1 `mcpOverAcpBridge.ts:150` collected the whole stream; GOAT 2 bounds
-    /// it (final review 5 finding 1).
-    pub async fn send_collect(
-        &self,
-        line: &str,
-        max_bytes: usize,
-    ) -> Result<Vec<Value>, BridgeError> {
-        let mut payloads = Vec::new();
-        let mut total = 0usize;
-        self.send_raw_with(line, |payload| {
-            total += payload.to_string().len();
-            let over = total > max_bytes;
-            if !over {
-                match payload {
-                    Value::Array(entries) => payloads.extend(entries),
-                    other => payloads.push(other),
-                }
-            }
-            ready(if over {
-                Err(BridgeError::new(
-                    ErrorKind::Protocol,
-                    format!("GOAT MCP endpoint response exceeds {max_bytes} bytes."),
-                ))
-            } else {
-                Ok(())
-            })
-        })
-        .await?;
-        Ok(payloads)
-    }
-    /// [Self::send_raw] waiting on `emit` for each payload, so a slow consumer slows the read.
-    pub async fn send_raw_with<F, Fut>(&self, line: &str, mut emit: F) -> Result<(), BridgeError>
-    where
-        F: FnMut(Value) -> Fut,
-        Fut: Future<Output = Result<(), BridgeError>>,
-    {
-        let req = self
-            .headers(self.client.post(&self.endpoint))
-            .timeout(self.effective_request_timeout(line))
-            .header("content-type", "application/json")
-            .body(line.to_owned());
-        let mut response = req.send().await.map_err(transport_error)?;
-        if let Some(id) = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-        {
-            self.state.lock().unwrap().session = Some(id.to_owned());
-        }
-        let status = response.status();
-        if !status.is_success() {
-            let mut e = BridgeError::new(
-                ErrorKind::Http,
-                format!("GOAT MCP endpoint responded with HTTP {}.", status.as_u16()),
-            );
-            e.status = Some(status.as_u16());
-            return Err(e);
-        }
-        if status.as_u16() == 202 || status.as_u16() == 204 {
-            return Ok(());
-        }
-        let sse = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .eq_ignore_ascii_case("text/event-stream");
-        let mut bytes = Vec::new();
-        let mut data = Vec::<String>::new();
-        let mut event_size = 0usize;
-        let mut skip_lf = false;
-        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-            if !sse {
-                if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(BridgeError::new(
-                        ErrorKind::Transport,
-                        "GOAT MCP endpoint response exceeds the maximum size",
-                    ));
-                }
-                bytes.extend_from_slice(&chunk);
-                continue;
-            }
-            for &byte in &chunk {
-                if skip_lf {
-                    skip_lf = false;
-                    if byte == b'\n' {
-                        continue;
-                    }
-                }
-                if byte == b'\r' || byte == b'\n' {
-                    if byte == b'\r' {
-                        skip_lf = true;
-                    }
-                    let line = String::from_utf8_lossy(&bytes).into_owned();
-                    bytes.clear();
-                    if line.is_empty() {
-                        let joined = data.join("\n");
-                        data.clear();
-                        event_size = 0;
-                        if !joined.is_empty() {
-                            let value = serde_json::from_str(&joined).map_err(|e| {
-                                BridgeError::new(ErrorKind::Transport, e.to_string())
-                            })?;
-                            self.observe(&value);
-                            emit(value).await?;
-                        }
-                    } else if let Some(value) = line.strip_prefix("data:") {
-                        data.push(value.trim_start().to_owned());
-                    }
-                } else {
-                    bytes.push(byte);
-                    event_size += 1;
-                    if event_size > MAX_SSE_EVENT_SIZE {
-                        return Err(BridgeError::new(
-                            ErrorKind::Transport,
-                            "SSE event exceeds the maximum size",
-                        ));
-                    }
-                }
-            }
-        }
-        if !sse && !String::from_utf8_lossy(&bytes).trim().is_empty() {
-            let value = serde_json::from_slice(&bytes)
-                .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?;
-            self.observe(&value);
-            emit(value).await?;
-        }
-        Ok(())
-    }
-    fn observe(&self, value: &Value) {
-        for entry in value
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(std::slice::from_ref(value))
-        {
-            if let Some(version) = entry
-                .pointer("/result/protocolVersion")
-                .and_then(Value::as_str)
-                .filter(|v| !v.is_empty())
-            {
-                self.state.lock().unwrap().version = Some(version.to_owned());
-            }
-        }
-    }
-    /// Best-effort DELETE of the session. v1 AcpMcpStdioBridge.ts:195-205.
-    pub async fn terminate(&self) {
-        if self.state.lock().unwrap().session.is_none() {
-            return;
-        }
-        let _ = self
-            .headers(self.client.delete(&self.endpoint))
-            .timeout(self.request_timeout)
-            .send()
-            .await;
-    }
-    /// DELETE the session and report the outcome (v1 mcpOverAcpBridge.ts:189-221): a transport
-    /// failure or a status other than 2xx/404 is an error, so the caller can keep the session and
-    /// retry. Without a session there is nothing to end.
-    pub async fn terminate_checked(&self) -> Result<(), BridgeError> {
-        if self.state.lock().unwrap().session.is_none() {
-            return Ok(());
-        }
-        let response = self
-            .headers(self.client.delete(&self.endpoint))
-            .timeout(self.request_timeout)
-            .send()
-            .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        if status.is_success() || status.as_u16() == 404 {
-            return Ok(());
-        }
-        let mut error = BridgeError::new(
-            ErrorKind::Http,
-            format!(
-                "GOAT MCP endpoint rejected disconnect with HTTP {}.",
-                status.as_u16()
-            ),
-        );
-        error.status = Some(status.as_u16());
-        Err(error)
-    }
-}
 /// Extract the matching result. v1 AcpMcpStdioBridge.ts:259-285.
 pub fn request_result(
     responses: &[Value],
@@ -531,6 +276,20 @@ pub fn request_result(
 
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+/// The answer to a request that failed with e.
+fn failed_answer(id: Value, e: &BridgeError) -> Value {
+    let message = if e.kind == ErrorKind::Http {
+        e.message.clone()
+    } else {
+        format!("GOAT MCP bridge request failed: {e}")
+    };
+    let mut answer = error(id, -32603, &message);
+    if e.kind == ErrorKind::UnknownOutcome {
+        answer["error"]["data"] = json!({"reason": "unknown_outcome", "mayHaveStarted": true});
+    }
+    answer
 }
 
 /// The bridge's work in flight: forwarded requests and notifications, and forwarded replies.
@@ -781,12 +540,7 @@ async fn dispatch(
             })
             .await;
         if let (Err(e), Some(id)) = (result, id) {
-            let message = if e.kind == ErrorKind::Http {
-                e.message
-            } else {
-                format!("GOAT MCP bridge request failed: {e}")
-            };
-            let _ = output.send(error(id, -32603, &message)).await;
+            let _ = output.send(failed_answer(id, &e)).await;
         }
         if let Some(tx) = finish {
             let _ = tx.send(true);

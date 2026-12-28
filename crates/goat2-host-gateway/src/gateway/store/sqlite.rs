@@ -252,7 +252,27 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         END;
         CREATE TABLE IF NOT EXISTS webhook_signature_proofs (
             delivery_id TEXT PRIMARY KEY NOT NULL, verified INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS webhook_get_challenges (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            token_ref TEXT NOT NULL,
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS webhook_ingress_rejections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            webhook_id TEXT NOT NULL,
+            received_at_ms INTEGER NOT NULL,
+            http_status INTEGER NOT NULL,
+            verdict TEXT NOT NULL,
+            method TEXT NOT NULL,
+            content_type TEXT,
+            body_bytes INTEGER NOT NULL,
+            redacted_headers TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_webhook_ingress_rejections
+            ON webhook_ingress_rejections(webhook_id, id);",
     )
 }
 
@@ -348,6 +368,29 @@ pub(super) fn migrate_webhook_auth_mode(conn: &Connection) -> Result<(), Gateway
             [],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
+    }
+    Ok(())
+}
+
+/// The previous secret of an endpoint and the last millisecond it is valid (see rotation.rs).
+pub(super) fn migrate_secret_rotation(conn: &Connection) -> Result<(), GatewayStoreError> {
+    for (name, kind) in [
+        ("previous_secret_ref", "TEXT"),
+        ("grace_until_ms", "INTEGER"),
+    ] {
+        let known: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_endpoints') WHERE name = ?1)",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        if !known {
+            conn.execute_batch(&format!(
+                "ALTER TABLE webhook_endpoints ADD COLUMN {name} {kind}"
+            ))
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        }
     }
     Ok(())
 }

@@ -45,23 +45,50 @@ export function isProviderSkillUserInvocable(
   return skill.enabled && skill.userInvocable !== false;
 }
 
+interface NamedSkill {
+  readonly name: string;
+  readonly pluginName?: string | undefined;
+}
+
+/** A command name without what harnesses put before a skill's name: "/ship" and "skill:ship" both run "ship". */
+const commandKey = (name: string): string => name.trim().toLowerCase().replace(/^\//, "").replace(/^skill:/, "");
+
+/** The names a harness may list a skill under as a command; a plugin's skill also goes by "plugin:name". */
+function skillCommandKeys(skill: NamedSkill): string[] {
+  const key = commandKey(skill.name);
+  return skill.pluginName ? [key, `${skill.pluginName.trim().toLowerCase()}:${key}`] : [key];
+}
+
+/** The commands no visible skill already stands for. */
 export function getProviderSlashCommandsForSlashMenu(
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
-  visibleSkills: ReadonlyArray<ServerProviderSkill>,
+  visibleSkills: ReadonlyArray<NamedSkill>,
 ): ServerProviderSlashCommand[] {
-  const skillNames = new Set(visibleSkills.map((skill) => skill.name.trim().toLowerCase()));
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+  const skillKeys = new Set(visibleSkills.flatMap(skillCommandKeys));
+  return slashCommands.filter((command) => !skillKeys.has(commandKey(command.name)));
+}
+
+/** The skills no command already stands for. */
+export function skillsWithoutCommand<Skill extends NamedSkill>(
+  skills: ReadonlyArray<Skill>,
+  slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
+): Skill[] {
+  const commandKeys = new Set(slashCommands.map((command) => commandKey(command.name)));
+  return skills.filter((skill) => !skillCommandKeys(skill).some((key) => commandKeys.has(key)));
+}
+
+/** Whether a path lies in a harness's plugin folder ("~/.<harness>/plugins/..."). */
+function isHarnessPluginPath(path: string): boolean {
+  const parts = normalizePathSeparators(path).split("/");
+  return parts.some((part, at) => part === "plugins" && /^\.\w/.test(parts[at - 1] ?? ""));
 }
 
 export function resolveProviderSkillSourceKind(
-  skill: Pick<ServerProviderSkill, "path" | "scope">,
+  skill: Pick<ServerProviderSkill, "path" | "scope" | "pluginName">,
 ): ProviderSkillSourceKind {
   // GOAT's own skills live under the GOAT home, which a plugin path heuristic must not claim.
   if (skill.scope?.trim().toLowerCase() === GOAT_SKILL_SCOPE) return "goat";
-  const normalizedPath = normalizePathSeparators(skill.path);
-  if (normalizedPath.includes("/.codex/plugins/") || normalizedPath.includes("/.agents/plugins/")) {
-    return "app";
-  }
+  if (skill.pluginName?.trim() || isHarnessPluginPath(skill.path)) return "app";
 
   const normalizedScope = skill.scope?.trim().toLowerCase();
   switch (normalizedScope) {

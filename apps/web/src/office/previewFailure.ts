@@ -55,6 +55,7 @@ export type PreviewFailureCode =
   | "presentation-slide-count"
   | "presentation-no-canvas"
   | "office-image-too-large"
+  | "office-pack-damaged"
   | "office-viewer-load-failed"
   | "office-viewer-unreadable";
 

@@ -299,8 +299,8 @@ export function workerAssetProblems(files) {
   const problems = [];
   const count = (pattern) => files.filter((name) => pattern.test(name)).length;
   if (count(/\/typescript-[\w-]+\.js$/) !== 1) problems.push("expected one shared TypeScript grammar");
-  if (count(/\/xlsx_wasm_bg-[\w-]+\.wasm$/) !== 1) problems.push("expected the full spreadsheet engine");
-  if (count(/\/xlsx_wasm_lean_bg-[\w-]+\.wasm$/)) problems.push("unexpected lean spreadsheet engine");
+  // The document engines come from the packs in apps/web/office-packs.lock.json, never with the app.
+  if (count(/\/(?:docx|xlsx|pptx|ooxml|rhwp)_[\w-]+\.wasm$/)) problems.push("unexpected document engine: it belongs to a viewer pack");
   return problems;
 }
 

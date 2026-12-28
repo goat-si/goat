@@ -12,14 +12,19 @@ public struct GoatBotWorkResult: Sendable, Equatable, Hashable {
     public let report: String
     public let threadID: String?
     public let machineID: String?
+    /// The report asks the person something, so it stands alone and starts open.
+    public let needsAnswer: Bool
 
-    public init(source: Source, title: String, outcome: Outcome, report: String, threadID: String? = nil, machineID: String? = nil) {
+    public init(
+        source: Source, title: String, outcome: Outcome, report: String, threadID: String? = nil, machineID: String? = nil, needsAnswer: Bool = false
+    ) {
         self.source = source
         self.title = title
         self.outcome = outcome
         self.report = report
         self.threadID = threadID
         self.machineID = machineID
+        self.needsAnswer = needsAnswer
     }
 
     /// What Copy, Quote and Find read.
@@ -90,10 +95,10 @@ struct GoatBotWorkResultFold {
     private mutating func named(_ work: [String: Any], text: String) -> GoatBotWorkResult? {
         let kind = Self.words(work["kind"])?.lowercased()
         guard kind == "child" || kind == "schedule", let title = Self.words(work["title"]),
-              let state = Self.words(work["state"])?.lowercased(), !Self.asksThePerson(state),
-              GoatBotResultFooter.of(text) != .asks else { return nil }
+              let state = Self.words(work["state"])?.lowercased(), !Self.asksThePerson(state) else { return nil }
         let threadID = Self.words(work["threadId"])
         if kind == "schedule" {
+            guard GoatBotResultFooter.of(text) != .asks else { return nil }
             let hostLine = Self.routine(text)
             return GoatBotWorkResult(
                 source: .routine, title: title, outcome: Self.outcome(state), report: hostLine?.report ?? text,
@@ -106,12 +111,15 @@ struct GoatBotWorkResultFold {
         }
         if let report {
             reports[report].isUsed = true
-            guard GoatBotResultFooter.of(reports[report].summary) != .asks else { return nil }
+        } else if GoatBotResultFooter.of(text) == .asks {
+            // An older host quotes the question in the line itself.
+            return nil
         }
         return GoatBotWorkResult(
             source: .worker, title: title, outcome: Self.outcome(state),
             report: report.map { Self.said(reports[$0].summary) } ?? Self.afterHead(of: text, title: title),
-            threadID: threadID, machineID: botMachineID
+            threadID: threadID, machineID: botMachineID,
+            needsAnswer: report.map { GoatBotResultFooter.of(reports[$0].summary) == .asks } ?? false
         )
     }
 

@@ -747,6 +747,9 @@ impl AcpEngineFactory {
             .apply_settings(&settings)
             .await
             .map_err(|reason| HandshakeFailure::permanent(EngineError::StartFailed(reason)))?;
+        if resume_id.as_deref() == Some(session_id.as_str()) && self.sign_in.is_none() {
+            shared.restore_held_requests().await;
+        }
         Ok(EngineRef {
             driver: flavor.engine_driver(),
             id: session_id,

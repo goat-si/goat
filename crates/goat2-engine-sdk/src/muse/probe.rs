@@ -8,12 +8,13 @@ use goat2_contracts::{
 };
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
 
 use super::launch::{MuseLaunch, ServeMode, spawn_and_initialize};
+use super::run::{RunError, run};
+use super::skills;
 use super::usage::parse_subscription_usage;
 use super::wire::MspClient;
-use crate::process::{ChildProcess, Launch};
+use crate::process::Launch;
 
 const VERSION_LIMIT: usize = 65536;
 
@@ -103,7 +104,7 @@ async fn probe_host(
     goat2_engine_api::cli::scrub_probe_credentials(&mut command.env_set, &mut command.env_remove);
     let mut candidates = command.cli_candidates().peekable();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(16);
-    let host = loop {
+    let (host, pinned) = loop {
         let Some(program) = candidates.next() else {
             result.message = Some("Muse CLI was not found".into());
             return result;
@@ -134,6 +135,7 @@ async fn probe_host(
             }
         };
         result.installed = true;
+        result.slash_commands = Some(skills::slash_commands());
         let mut pinned = launch.clone();
         pinned.binary = Some(program);
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -147,7 +149,7 @@ async fn probe_host(
         )
         .await
         {
-            Ok(host) => break host,
+            Ok(host) => break (host, pinned),
             Err(error) if error.can_try_next() && candidates.peek().is_some() => continue,
             Err(error) => {
                 result.message = Some(match error.startup_cause() {
@@ -158,16 +160,21 @@ async fn probe_host(
             }
         }
     };
-    let catalog = host
-        .client
-        .request("model/list", Some(json!({})), CATALOG_TIMEOUT)
-        .await;
-    if let Some(instance_id) = instance_id
-        && catalog.is_ok()
-    {
-        *usage = read_usage(&host.client, instance_id).await;
-    }
-    host.close().await;
+    let read = async {
+        let catalog = host
+            .client
+            .request("model/list", Some(json!({})), CATALOG_TIMEOUT)
+            .await;
+        if let Some(instance_id) = instance_id
+            && catalog.is_ok()
+        {
+            *usage = read_usage(&host.client, instance_id).await;
+        }
+        host.close().await;
+        catalog
+    };
+    let (catalog, skills) = tokio::join!(read, skills::discover(&pinned, None));
+    result.skills = skills;
     match catalog.ok().and_then(|value| models(&value, launch)) {
         Some(models) => {
             let live = !models.is_empty();
@@ -206,56 +213,25 @@ async fn check_version(
     command: &Launch,
     timeout: Duration,
 ) -> Result<Option<String>, VersionError> {
-    if timeout.is_zero() {
-        return Err(VersionError::Timeout);
+    let done = run(command, timeout, VERSION_LIMIT)
+        .await
+        .map_err(|error| match error {
+            RunError::NotFound => VersionError::NotFound,
+            RunError::Spawn => VersionError::Failed(None),
+            RunError::TimedOut => VersionError::Timeout,
+        })?;
+    if done.succeeded {
+        let stdout = String::from_utf8_lossy(&done.stdout);
+        return Ok(version(&stdout).or_else(|| version(&done.stderr)));
     }
-    let mut child = ChildProcess::spawn(command).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            VersionError::NotFound
-        } else {
-            VersionError::Failed(None)
-        }
-    })?;
-    drop(child.take_stdin());
-    let stdout = child.take_stdout();
-    let run = async {
-        let read = async {
-            let mut output = Vec::new();
-            if let Some(mut stdout) = stdout {
-                let mut buf = [0u8; 4096];
-                loop {
-                    let n = stdout.read(&mut buf).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    if output.len() + n > VERSION_LIMIT {
-                        return Err(std::io::Error::other("version output too large"));
-                    }
-                    output.extend_from_slice(&buf[..n]);
-                }
-            }
-            Ok::<_, std::io::Error>(output)
-        };
-        let (out, status) = tokio::join!(read, child.wait());
-        Ok::<_, std::io::Error>((out?, status?))
-    };
-    let completed = tokio::time::timeout(timeout, run).await;
-    child.shutdown().await;
-    match completed {
-        Ok(Ok((stdout, status))) if status.success() => Ok(version(&String::from_utf8_lossy(
-            &stdout,
-        ))
-        .or_else(|| version(&child.stderr_tail()))),
-        Err(_) => Err(VersionError::Timeout),
-        _ if super::failure::failure_category(None, None, &child.stderr_tail())
-            == Some(super::failure::FailureCategory::Auth) =>
-        {
-            Err(VersionError::Authentication)
-        }
-        _ => Err(VersionError::Failed(
-            goat2_engine_api::cli::node_startup_cause(&child.stderr_tail()),
-        )),
+    if super::failure::failure_category(None, None, &done.stderr)
+        == Some(super::failure::FailureCategory::Auth)
+    {
+        return Err(VersionError::Authentication);
     }
+    Err(VersionError::Failed(
+        goat2_engine_api::cli::node_startup_cause(&done.stderr),
+    ))
 }
 
 fn version(text: &str) -> Option<String> {

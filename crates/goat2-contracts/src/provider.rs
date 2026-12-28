@@ -608,7 +608,7 @@ pub enum ProviderCodeMode {
 }
 
 /// v1 provider skill metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderSkill {
     pub name: String,
@@ -632,6 +632,30 @@ pub struct ServerProviderSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_invocable: Option<bool>,
+    /// Origin root category, as in `GlobalSkillEntry.source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<crate::SkillSource>,
+    /// Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness_id: Option<String>,
+    /// Other sources that provided the same skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub also_in: Option<Vec<crate::SkillSource>>,
+    /// Other harness identifiers that provided the same skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub also_in_harnesses: Option<Vec<String>>,
+    /// Name of the plugin that ships the skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plugin_name: Option<String>,
+    /// Additional searchable identifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aliases: Option<Vec<String>>,
 }
 
 /// Inventories observed for a provider instance in a working directory.

@@ -8,11 +8,13 @@ mod agents;
 mod compact;
 mod detail;
 mod goal;
+mod goal_command;
 mod mode;
 mod notify;
 mod relay;
 mod requests;
 mod scrub;
+mod skills;
 mod start;
 mod state;
 mod stream;
@@ -25,7 +27,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    EngineDriver, EngineItemLocator, EngineTurnRef, GoalControlAction, RunId, ThreadId, TurnItem,
+    EngineDriver, EngineItemLocator, EngineTurnRef, GoalControlAction, ProviderInstanceId, RunId,
+    ThreadId, TurnItem,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineGoalControlResult, EngineInput, EngineSession, Instructions,
@@ -41,12 +44,14 @@ use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
 use crate::attachments::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
+use crate::workspace_trust::WorkspaceTrust;
 use mode::ModeError;
 use relay::Relay;
 use scrub::Scrubber;
 use state::State;
 use stream::DeltaStage;
 
+pub(in crate::muse) use start::environment_secrets;
 pub(crate) use start::start_session;
 
 /// index.ts `command`: every session command is bounded at 30 s.
@@ -72,6 +77,10 @@ struct Config {
     /// Where `session/setModel` routes.
     provider_id: String,
     resumed: bool,
+    provider_instance_id: ProviderInstanceId,
+    /// The host's own generation of the catalog, handed back with every report.
+    provider_catalog_epoch: u64,
+    workspace_trust: Option<WorkspaceTrust>,
 }
 
 struct Inner {
@@ -389,7 +398,7 @@ impl EngineSession for MuseSession {
         action: GoalControlAction,
         _run_id: Option<RunId>,
     ) -> Result<EngineGoalControlResult, EngineError> {
-        self.inner.goal_control(action).await
+        self.inner.goal_control(action, None).await
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

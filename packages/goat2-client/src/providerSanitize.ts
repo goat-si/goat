@@ -24,7 +24,9 @@ import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
   ServerProviderWorkspaceSnapshot,
+  SkillSource,
 } from "@goat2/contracts-rs";
+import { mergeHarnessIds, parseHarnessId, parseWireSkillSource } from "./composerCatalogRpc.ts";
 import { safeHttpUrl } from "./safeHttpUrl.ts";
 
 export type DroppedProviderFields = string[];
@@ -743,6 +745,29 @@ export function sanitizeProviderSlashCommand(
   };
 }
 
+/** The skill's harness metadata. A source kind from a newer host reads as `agents` without a warning. */
+function sanitizeSkillHarnessFields(
+  raw: Record<string, unknown>,
+  dropped: DroppedProviderFields,
+): Pick<ServerProviderSkill, "source" | "harnessId" | "alsoIn" | "alsoInHarnesses"> {
+  const source = parseWireSkillSource(raw.source) ?? undefined;
+  if (source === undefined && raw.source !== undefined) dropped.push("skills.source");
+  const harnessId = parseHarnessId(raw.harnessId);
+  if (harnessId === undefined && raw.harnessId !== undefined) dropped.push("skills.harnessId");
+  if (raw.alsoIn !== undefined && !Array.isArray(raw.alsoIn)) dropped.push("skills.alsoIn");
+  const alsoIn = [...new Set((Array.isArray(raw.alsoIn) ? raw.alsoIn : []).map(parseWireSkillSource))].filter(
+    (item): item is SkillSource => item !== null && item !== source,
+  );
+  if (raw.alsoInHarnesses !== undefined && !Array.isArray(raw.alsoInHarnesses)) dropped.push("skills.alsoInHarnesses");
+  const alsoInHarnesses = mergeHarnessIds(harnessId, raw.alsoInHarnesses);
+  return {
+    ...(source !== undefined ? { source } : {}),
+    ...(harnessId !== undefined ? { harnessId } : {}),
+    ...(alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(alsoInHarnesses.length > 0 ? { alsoInHarnesses } : {}),
+  };
+}
+
 export function sanitizeProviderSkill(raw: unknown, dropped: DroppedProviderFields): ServerProviderSkill | null {
   if (!isProviderRecord(raw)) {
     dropped.push("skills");
@@ -762,6 +787,8 @@ export function sanitizeProviderSkill(raw: unknown, dropped: DroppedProviderFiel
   const scope = sanitizeOptionalString(raw.scope, "skills.scope", dropped);
   const displayName = sanitizeOptionalString(raw.displayName, "skills.displayName", dropped);
   const shortDescription = sanitizeOptionalString(raw.shortDescription, "skills.shortDescription", dropped);
+  const pluginName = sanitizeOptionalString(raw.pluginName, "skills.pluginName", dropped);
+  const aliases = sanitizeOptionalStringList(raw.aliases, "skills.aliases", dropped);
   return {
     name,
     path,
@@ -772,6 +799,9 @@ export function sanitizeProviderSkill(raw: unknown, dropped: DroppedProviderFiel
     ...(shortDescription !== undefined ? { shortDescription } : {}),
     ...(typeof raw.userInvocationOnly === "boolean" ? { userInvocationOnly: raw.userInvocationOnly } : {}),
     ...(typeof raw.userInvocable === "boolean" ? { userInvocable: raw.userInvocable } : {}),
+    ...sanitizeSkillHarnessFields(raw, dropped),
+    ...(pluginName !== undefined ? { pluginName } : {}),
+    ...(aliases !== undefined ? { aliases } : {}),
   };
 }
 

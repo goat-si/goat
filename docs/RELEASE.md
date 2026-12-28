@@ -266,13 +266,21 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
   (+15 MB of exception tables on Linux, `bin/goat2.rs` calls `goat2-host-cli`).
 - Each release leg compares its binaries with the ceilings. A nightly over one fails. A stable build only warns, because
   it rebuilds a commit that a nightly already passed.
-- The macOS release keeps the debug symbols of `goat2-host` as a workflow artifact, about 256 MB zipped. The build fails when
-  they cannot name a source line (`scripts/release/check-host-dsym.sh`, devlog `2026-12-27-macos-dsym-line-numbers`).
+- The macOS release keeps the debug symbols of `goat2-host` as a workflow artifact, about 180 MB zipped with fat LTO. The
+  build fails when they cannot name a source line (`scripts/release/check-host-dsym.sh`, devlog `2026-12-27-macos-dsym-line-numbers`).
 - Ceilings only go down. After a nightly with smaller binaries, lower them from its server archive:
   `node scripts/release/host-size.ts check --target linux-x64 --bin-dir <folder> --tighten` sets each to the size plus 3%.
 - To raise or remove one, add `Host-Size-Raise: <target>/<binary>: <reason>` to a commit message or the pull request
   text, for example `Host-Size-Raise: linux-x64/goat2-host: speech engine linked in`. Repo Hygiene refuses it otherwise.
   Keep the line in the squash commit message: the run after the merge reads only commits.
+- macOS arm64 Nightly and Stable link `goat2-host` with fat LTO in a second step, `scripts/release/build-mac-host.sh`. The other
+  binaries, Dev builds, Linux and Windows keep their LTO mode. One rustc needs about 32 GB, so the step waits up to 10 minutes
+  for normal memory pressure and stops when pressure stays critical or swap grows fast. Nightly then builds the host with thin
+  LTO and prints a warning, if at least 46 of the job's 200 minutes are left. Stable fails. `FAT_LTO_HOST` in
+  `scripts/build-dev-app.sh` turns fat LTO off. `GOAT2_FAT_LTO_HOST` does it for one Nightly, and Stable refuses that variable
+  (devlog `2026-12-27-host-fat-lto-macos`).
+- That host has two ceilings: `goat2-host-fat` for the fat build and `goat2-host` for a thin one. The build records its form in
+  `target/release/goat2-host.form`. To lower them from a server archive, add `--form fat` or `--form thin` to `--tighten`.
 
 ## Repository Variables, Secrets, and Hardening (`goat-si/goat`)
 

@@ -102,6 +102,23 @@ pub enum SteerResult {
     },
 }
 
+/// What became of a message [crate::EngineSession::interject_withdraw] was asked to take back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterjectWithdrawal {
+    /// The model never saw it. No [EngineEvent::SteerUpdated] follows.
+    Withdrawn,
+    /// A model step took it first: it stays part of the turn.
+    AlreadyConsumed,
+    /// This engine cannot take a message back.
+    Unsupported,
+}
+
+/// The id of a message sent into a running turn, for as long as the message exists: the first of the
+/// inputs one [crate::EngineSession::steer] carried names all of them.
+pub fn interject_id(first_input: &goat2_contracts::InputId) -> String {
+    format!("interject:{first_input}")
+}
+
 /// How an accepted steer settled (v1 `steer.updated` status `completed | cancelled`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SteerStatus {

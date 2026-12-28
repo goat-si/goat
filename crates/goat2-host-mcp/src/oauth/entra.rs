@@ -104,6 +104,7 @@ impl McpOAuthBroker {
                     resource_metadata_hint,
                     &self.discovery_cooldown,
                     bypass_cooldown,
+                    &self.server_headers(server),
                 )
                 .await
             }

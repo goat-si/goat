@@ -36,6 +36,7 @@ pub mod membership;
 pub mod runtime;
 pub mod services;
 pub mod sessions;
+pub mod standby;
 pub mod wiring;
 
 pub use runtime::{

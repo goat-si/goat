@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -16,20 +16,31 @@ use goat2_contracts::{
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use tokio::sync::Notify;
 
-use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
+use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookRateLimits, WebhookSecret};
 use crate::secrets::store::{FileSecretStore, SecretStore};
 
+mod endpoint_rows;
+mod get_challenges;
 mod public_routes;
+mod rejections;
+mod rotation;
 mod sqlite;
 mod url_secrets;
 
+pub(super) use endpoint_rows::{
+    decode_webhook_auth, encode_signature_encoding, encode_webhook_auth_mode, encode_webhook_scheme,
+};
+pub(super) use get_challenges::side_secret_refs;
 pub use public_routes::{PublicRouteTask, PublicWebhookRoute, RelayOffers};
 pub(super) use public_routes::{drop_route, put_route, valid_route};
+pub use rejections::{MAX_REJECTIONS_PER_WEBHOOK, WebhookIngressRejection};
+pub use rotation::MAX_SECRET_GRACE_MS;
 pub(super) use sqlite::tighten_sqlite_files_best_effort;
 use sqlite::{
-    harden_sqlite_files, init_schema, maintain_sqlite_locked, migrate_webhook_auth_mode,
-    migrate_webhook_secrets, open_hardened_sqlite, sidecar_path,
+    harden_sqlite_files, init_schema, maintain_sqlite_locked, migrate_secret_rotation,
+    migrate_webhook_auth_mode, migrate_webhook_secrets, open_hardened_sqlite, sidecar_path,
 };
 pub(in crate::gateway) use sqlite::{
     harden_sqlite_files as harden_gateway_sqlite_files,
@@ -85,6 +96,13 @@ pub struct GatewayStore {
     pub(super) secrets: FileSecretStore,
     writes_since_maintenance: AtomicU64,
     relay_offers: RelayOffers,
+    /// One for every gateway over this store, so a webhook has one budget whatever route a delivery takes.
+    rate_limits: Arc<WebhookRateLimits>,
+    webhook_enqueued: Arc<Notify>,
+    /// Read while a request is proven and carried out, written while a credential is replaced or removed: once that
+    /// returns, nothing let in with an ended credential goes on, whichever gateway took the request. Taken after a
+    /// gateway's endpoint guard and before every other lock.
+    secrets_in_use: RwLock<()>,
 }
 
 pub use super::outbox::{MAX_PENDING_WEBHOOK_BYTES, MAX_PENDING_WEBHOOKS, PendingWebhook};
@@ -115,6 +133,7 @@ impl GatewayStore {
         init_schema(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
         migrate_webhook_secrets(&conn, &secrets)?;
         migrate_webhook_auth_mode(&conn)?;
+        migrate_secret_rotation(&conn)?;
         for (name, default) in [
             ("headers_json", "'{}'"),
             ("request_path", "''"),
@@ -165,6 +184,9 @@ impl GatewayStore {
             secrets,
             writes_since_maintenance: AtomicU64::new(0),
             relay_offers: RelayOffers::default(),
+            rate_limits: Arc::default(),
+            webhook_enqueued: Arc::default(),
+            secrets_in_use: RwLock::default(),
         })
     }
 
@@ -244,6 +266,7 @@ impl GatewayStore {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        self.webhook_enqueued.notify_one();
         self.maybe_maintain_locked(&conn);
         drop(conn);
         tighten_sqlite_files_best_effort(&self.path);
@@ -269,6 +292,29 @@ impl GatewayStore {
             maintain_sqlite_locked(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Wakes the outbox consumer: notified after a commit that may give it a row to run. One consumer waits on it; a
+    /// notification without a waiter is kept for the next wait.
+    pub fn webhook_enqueued(&self) -> &Arc<Notify> {
+        &self.webhook_enqueued
+    }
+
+    /// Hold from loading an endpoint's secrets until its request is answered. Not reentrant.
+    pub(super) fn use_secrets(&self) -> RwLockReadGuard<'_, ()> {
+        self.secrets_in_use
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn replace_secrets(&self) -> RwLockWriteGuard<'_, ()> {
+        self.secrets_in_use
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn rate_limits(&self) -> &Arc<WebhookRateLimits> {
+        &self.rate_limits
     }
 
     /// Borrow the underlying database path.
@@ -437,129 +483,13 @@ impl GatewayStore {
         Ok(())
     }
 
-    /// Load all persisted webhook endpoints.
-    pub fn load_webhook_endpoints(&self) -> Result<Vec<WebhookEndpoint>, GatewayStoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let mut stmt = conn
-            .prepare(
-                "SELECT webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
-                 encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                 timestamp_in_signed_payload, secret_ref, auth_mode, \
-                 (SELECT u.secret_ref FROM webhook_url_secrets u \
-                  WHERE u.webhook_id = webhook_endpoints.webhook_id) \
-                 FROM webhook_endpoints",
-            )
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, i64>(9)?,
-                    row.get::<_, i64>(10)?,
-                    row.get::<_, String>(11)?,
-                    row.get::<_, Option<String>>(12)?,
-                    row.get::<_, Option<String>>(13)?,
-                ))
-            })
-            .map_err(|_| GatewayStoreError::Sqlite)?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            let (
-                webhook_id,
-                scheme_raw,
-                signature_header,
-                timestamp_header,
-                signature_prefix,
-                encoding_raw,
-                replay_window_raw,
-                max_payload_raw,
-                rate_limit_raw,
-                held_raw,
-                ts_signed_raw,
-                secret_ref,
-                auth_mode,
-                url_secret,
-            ) = row.map_err(|_| GatewayStoreError::Sqlite)?;
-
-            let persisted_scheme = match decode_webhook_scheme(&scheme_raw) {
-                Ok(scheme) => scheme,
-                Err(_) => {
-                    tracing::warn!(
-                        webhook_id = %webhook_id,
-                        "skipping webhook endpoint with unknown scheme"
-                    );
-                    continue;
-                }
-            };
-            let scheme = match auth_mode.as_deref() {
-                None => persisted_scheme,
-                Some("body_hmac") => WebhookAuthScheme::BodyHmac,
-                Some("standard_webhooks") => WebhookAuthScheme::StandardWebhooks,
-                Some("bearer_or_path_secret") => WebhookAuthScheme::BearerOrPathSecret,
-                Some(_) => {
-                    tracing::warn!(
-                        webhook_id = %webhook_id,
-                        "skipping webhook endpoint with unknown auth mode"
-                    );
-                    continue;
-                }
-            };
-            let encoding = decode_signature_encoding(&encoding_raw)?;
-            let replay_window_secs = u32::try_from(replay_window_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid replay_window_secs"))?;
-            let max_payload_bytes = u32::try_from(max_payload_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid max_payload_bytes"))?;
-            let rate_limit_per_minute = u32::try_from(rate_limit_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid rate_limit_per_minute"))?;
-            let secret_bytes = self
-                .secrets
-                .get(&secret_ref)
-                .map_err(|_| GatewayStoreError::Io)?
-                .ok_or(GatewayStoreError::CorruptData("missing webhook secret"))?;
-            let secret = WebhookSecret::new(secret_bytes)
-                .map_err(|_| GatewayStoreError::CorruptData("empty webhook secret"))?;
-
-            let config = WebhookIngressConfig {
-                webhook_id,
-                signature_header,
-                timestamp_header,
-                signature_prefix,
-                encoding,
-                replay_window_secs,
-                max_payload_bytes,
-                rate_limit_per_minute,
-                held: held_raw != 0,
-                url_secret_required: false,
-            };
-            out.push(
-                WebhookEndpoint {
-                    config,
-                    secret,
-                    timestamp_in_signed_payload: ts_signed_raw != 0,
-                    scheme,
-                    url_secret: None,
-                }
-                .with_url_secret(self.read_url_secret(url_secret)?),
-            );
-        }
-        Ok(out)
-    }
-
-    /// Persist a webhook endpoint (inserting or updating configuration, scheme, and secret).
+    /// Persist a webhook endpoint (inserting or updating configuration, scheme, and secret). A previous secret in its
+    /// grace is kept while the secret and the scheme stay as they are.
     pub fn upsert_webhook_endpoint(
         &self,
         endpoint: &WebhookEndpoint,
     ) -> Result<(), GatewayStoreError> {
+        let _replacing = self.replace_secrets();
         let cfg = &endpoint.config;
         let secret_ref = format!("webhook-{}", uuid::Uuid::new_v4());
         self.secrets
@@ -589,6 +519,7 @@ impl GatewayStore {
                 )
                 .optional()
                 .map_err(|_| GatewayStoreError::Sqlite)?;
+            let ended_grace = rotation::end_grace_unless_kept(&tx, &self.secrets, endpoint)?;
             tx.execute(
                 "INSERT INTO webhook_endpoints ( \
                 webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
@@ -621,13 +552,13 @@ impl GatewayStore {
                     i64::from(cfg.held),
                     i64::from(endpoint.timestamp_in_signed_payload),
                     secret_ref,
-                    encode_webhook_auth_mode(endpoint.scheme),
+                    encode_webhook_auth_mode(endpoint.scheme, endpoint.sender),
                 ],
             )
             .map_err(|_| GatewayStoreError::Sqlite)?;
             let old_url_ref = set_url_secret_ref(&tx, &cfg.webhook_id, url_ref.as_deref())?;
             tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
-            Ok([old_ref, old_url_ref])
+            Ok([old_ref, old_url_ref, ended_grace])
         })();
         drop(conn);
         match result {
@@ -661,8 +592,9 @@ impl GatewayStore {
         Ok(())
     }
 
-    /// Delete a webhook endpoint and its cascaded replay nonces.
+    /// Delete a webhook endpoint with everything that hangs on it. The relay is told to drop its public address at once.
     pub fn delete_webhook_endpoint(&self, webhook_id: &str) -> Result<(), GatewayStoreError> {
+        let _replacing = self.replace_secrets();
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         if fenced(&conn, webhook_id)? {
             return Err(GatewayStoreError::TransferFenced);
@@ -676,13 +608,20 @@ impl GatewayStore {
             .optional()
             .map_err(|_| GatewayStoreError::Sqlite)?;
         let old_url_ref = url_secret_ref(&conn, webhook_id)?;
+        let side_refs = side_secret_refs(&conn, webhook_id)?;
         conn.execute(
             "DELETE FROM webhook_endpoints WHERE webhook_id = ?1",
             params![webhook_id],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
         drop(conn);
-        self.remove_secret_refs([old_ref, old_url_ref].into_iter().flatten());
+        self.remove_secret_refs(
+            [old_ref, old_url_ref]
+                .into_iter()
+                .flatten()
+                .chain(side_refs),
+        );
+        self.relay_offers.notify();
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }
@@ -874,67 +813,5 @@ fn decode_share_status(raw: &str) -> Result<GuestShareStatus, GatewayStoreError>
         "revoked" => Ok(GuestShareStatus::Revoked),
         "expired" => Ok(GuestShareStatus::Expired),
         _ => Err(GatewayStoreError::CorruptData("unknown guest share status")),
-    }
-}
-
-pub(super) fn encode_webhook_scheme(scheme: WebhookAuthScheme) -> &'static str {
-    match scheme {
-        WebhookAuthScheme::Standard => "standard",
-        WebhookAuthScheme::GitHub => "github",
-        WebhookAuthScheme::Slack => "slack",
-        WebhookAuthScheme::BodyHmac
-        | WebhookAuthScheme::StandardWebhooks
-        | WebhookAuthScheme::BearerOrPathSecret => "standard",
-    }
-}
-
-pub(super) fn encode_webhook_auth_mode(scheme: WebhookAuthScheme) -> Option<&'static str> {
-    match scheme {
-        WebhookAuthScheme::Standard | WebhookAuthScheme::GitHub | WebhookAuthScheme::Slack => None,
-        WebhookAuthScheme::BodyHmac => Some("body_hmac"),
-        WebhookAuthScheme::StandardWebhooks => Some("standard_webhooks"),
-        WebhookAuthScheme::BearerOrPathSecret => Some("bearer_or_path_secret"),
-    }
-}
-
-pub(super) fn decode_webhook_scheme(raw: &str) -> Result<WebhookAuthScheme, GatewayStoreError> {
-    match raw {
-        "standard" => Ok(WebhookAuthScheme::Standard),
-        "github" => Ok(WebhookAuthScheme::GitHub),
-        "slack" => Ok(WebhookAuthScheme::Slack),
-        _ => Err(GatewayStoreError::CorruptData("unknown webhook scheme")),
-    }
-}
-
-/// The full scheme from the `scheme` and `auth_mode` columns (the newer schemes are stored as `standard` plus
-/// an auth mode; see [`encode_webhook_auth_mode`]).
-pub(super) fn decode_webhook_scheme_with_auth_mode(
-    scheme_raw: &str,
-    auth_mode: Option<&str>,
-) -> Result<WebhookAuthScheme, GatewayStoreError> {
-    let persisted = decode_webhook_scheme(scheme_raw)?;
-    match auth_mode {
-        None => Ok(persisted),
-        Some("body_hmac") => Ok(WebhookAuthScheme::BodyHmac),
-        Some("standard_webhooks") => Ok(WebhookAuthScheme::StandardWebhooks),
-        Some("bearer_or_path_secret") => Ok(WebhookAuthScheme::BearerOrPathSecret),
-        Some(_) => Err(GatewayStoreError::CorruptData("unknown webhook auth mode")),
-    }
-}
-
-pub(super) fn encode_signature_encoding(encoding: WebhookSignatureEncoding) -> &'static str {
-    match encoding {
-        WebhookSignatureEncoding::Hex => "hex",
-        WebhookSignatureEncoding::Base64 => "base64",
-    }
-}
-
-pub(super) fn decode_signature_encoding(
-    raw: &str,
-) -> Result<WebhookSignatureEncoding, GatewayStoreError> {
-    match raw {
-        "hex" => Ok(WebhookSignatureEncoding::Hex),
-        "base64" => Ok(WebhookSignatureEncoding::Base64),
-        _ => Err(GatewayStoreError::CorruptData("unknown signature encoding")),
     }
 }

@@ -72,6 +72,79 @@ fn name_of(tool: &Value) -> Option<&str> {
     tool.get("name").and_then(Value::as_str)
 }
 
+/// A tool [quarantine_malformed] left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quarantined {
+    pub name: String,
+    /// The required arguments its schema does not define.
+    pub undefined: Vec<String>,
+}
+
+impl Quarantined {
+    /// Names fit for a log line.
+    pub fn details(&self) -> Value {
+        let shown = crate::tool_preflight::shown;
+        let undefined: Vec<String> = self.undefined.iter().take(8).map(|n| shown(n)).collect();
+        json!({"state": "tool_quarantined", "tool": shown(&self.name), "undefinedRequired": undefined})
+    }
+}
+
+/// Takes the tools out of one tools/list result whose input schema requires an argument it does not define. Model
+/// APIs refuse a whole request for one such schema, so it would cost the session every other tool.
+pub fn quarantine_malformed(result: &mut Value) -> Vec<Quarantined> {
+    let mut out = Vec::new();
+    if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.retain(|tool| {
+            let undefined = undefined_required(tool.get("inputSchema"));
+            let Some(name) = name_of(tool).filter(|_| !undefined.is_empty()) else {
+                return true;
+            };
+            out.push(Quarantined {
+                name: name.to_owned(),
+                undefined,
+            });
+            false
+        });
+    }
+    out
+}
+
+/// Whether other schemas take part in this one, so that its own properties do not tell the whole.
+pub(crate) fn composes(schema: &Map<String, Value>) -> bool {
+    ["$ref", "allOf", "anyOf", "oneOf"]
+        .iter()
+        .any(|key| schema.contains_key(*key))
+}
+
+/// What a plain object schema requires and does not define at its top level.
+fn undefined_required(schema: Option<&Value>) -> Vec<String> {
+    let Some(schema) = schema.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if schema.get("type") != Some(&json!("object"))
+        || composes(schema)
+        || schema.get("additionalProperties") == Some(&json!(true))
+    {
+        return Vec::new();
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let defined = |name: &str| {
+        properties
+            .and_then(|all| all.get(name))
+            .is_some_and(|property| !property.is_null())
+    };
+    let required = schema.get("required").and_then(Value::as_array);
+    required
+        .into_iter()
+        .flatten()
+        .filter(|name| !name.as_str().is_some_and(defined))
+        .map(|name| {
+            name.as_str()
+                .map_or_else(|| name.to_string(), str::to_owned)
+        })
+        .collect()
+}
+
 fn describe_tool() -> Value {
     json!({
         "name": DESCRIBE_TOOL,
@@ -345,6 +418,72 @@ mod tests {
 
     fn text(answer: &Value) -> Value {
         serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_a_plain_object_schema_that_requires_what_it_does_not_define_is_left_out() {
+        for (schema, undefined) in [
+            (
+                json!({"type": "object", "properties": {"a": {}}, "required": ["a", "b"]}),
+                vec!["b"],
+            ),
+            (
+                json!({"type": "object", "properties": {"a": null}, "required": ["a"]}),
+                vec!["a"],
+            ),
+            (
+                json!({"type": "object", "properties": null, "required": ["a"]}),
+                vec!["a"],
+            ),
+            (json!({"type": "object", "required": ["a"]}), vec!["a"]),
+            (
+                json!({"type": "object", "properties": {"a": {}}, "required": ["a", null]}),
+                vec!["null"],
+            ),
+            (
+                json!({"type": "object", "additionalProperties": false, "required": ["a"]}),
+                vec!["a"],
+            ),
+            (
+                json!({"type": "object", "properties": {"a": {}}, "required": ["a"]}),
+                vec![],
+            ),
+            (json!({"type": "object", "properties": {"a": {}}}), vec![]),
+            (
+                json!({"type": "object", "additionalProperties": true, "required": ["a"]}),
+                vec![],
+            ),
+            (
+                json!({"type": "object", "$ref": "#/$defs/x", "required": ["a"]}),
+                vec![],
+            ),
+            (
+                json!({"type": "object", "allOf": [{}], "required": ["a"]}),
+                vec![],
+            ),
+            (
+                json!({"type": "object", "anyOf": [{}], "required": ["a"]}),
+                vec![],
+            ),
+            (
+                json!({"type": "object", "oneOf": [{}], "required": ["a"]}),
+                vec![],
+            ),
+            (json!({"required": ["a"]}), vec![]),
+            (Value::Null, vec![]),
+        ] {
+            let good = json!({"name": "good", "inputSchema": {"type": "object"}});
+            let tool = json!({"name": "odd", "inputSchema": schema});
+            let mut page = json!({"tools": [tool, good], "nextCursor": "n"});
+            let before = page.clone();
+            let out = quarantine_malformed(&mut page);
+            if undefined.is_empty() {
+                assert_eq!((out.len(), &page), (0, &before), "{schema}");
+            } else {
+                assert_eq!(out[0].undefined, undefined, "{schema}");
+                assert_eq!(page, json!({"tools": [good], "nextCursor": "n"}));
+            }
+        }
     }
 
     #[test]

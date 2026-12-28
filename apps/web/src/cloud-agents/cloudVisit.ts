@@ -2,7 +2,7 @@
 import type { HostClient } from "../host/client.ts";
 import { readNewThreadDraft } from "../newThreadDraft.ts";
 import { forgetCloudRefusals } from "./cloudAgentClient.ts";
-import { runCloudCheck } from "./cloudCheck.ts";
+import { checkCloudTarget } from "./cloudCheck.ts";
 import { readCloudDraft } from "./cloudDraftStore.ts";
 import type { CloudTarget } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
@@ -17,7 +17,7 @@ export function askAfterVisit(client: HostClient, target: CloudTarget): void {
     void forgetCloudRefusals(client, { providerId, providerInstanceId }, machine).then(() => {
       // The draft may be on another account or folder by now. That one was asked about when it was picked.
       const checkout = draftCheckout(readNewThreadDraft());
-      if (checkout && readCloudDraft().target === target) void runCloudCheck(client, target, checkout);
+      if (checkout && readCloudDraft().target === target) void checkCloudTarget(client, target, checkout);
     });
   };
   waiting = back;

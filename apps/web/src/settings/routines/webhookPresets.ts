@@ -582,6 +582,8 @@ const OUTCOME_TO_STATUS: Readonly<Record<string, WebhookDeliveryStatus>> = {
   accepted: "verified",
   duplicate: "verified",
   coalesced: "verified",
+  dispatched: "verified",
+  posted: "verified",
   pending: "verified",
   failed: "failed",
   failure: "failed",
@@ -632,6 +634,10 @@ function isOwnerFiringRefused(record: Record<string, unknown>): boolean {
   return outcome === "accepted" && firingAccepted === false;
 }
 
+// A URL-token routine has no signature to verify, so an unsigned delivery the host took is no failure.
+const takenByHost = (record: Record<string, unknown>): boolean =>
+  (statusFromLabel(readNonEmptyString(record, ["outcome"]) ?? "") ?? "failed") !== "failed";
+
 function readDeliveryStatus(
   record: Record<string, unknown>,
   source: WebhookDeliverySource,
@@ -639,7 +645,7 @@ function readDeliveryStatus(
   const isOwner = source !== "external";
   const signatureVerified = readStrictBoolean(record, ["signatureVerified", "signature_verified"]);
   const verifiedFlag = readStrictBoolean(record, ["verified"]);
-  if (!isOwner && (signatureVerified === false || verifiedFlag === false)) return "failed";
+  if (!isOwner && (verifiedFlag === false || (signatureVerified === false && !takenByHost(record)))) return "failed";
   if (isOwner && verifiedFlag === false) return "failed";
   if (isOwner && isOwnerFiringRefused(record)) return "failed";
 
@@ -673,7 +679,7 @@ function readDeliveryOk(
   const signatureVerified = readStrictBoolean(record, ["signatureVerified", "signature_verified"]);
   const verifiedFlag = readStrictBoolean(record, ["verified"]);
   if (status === "failed" || status === "filtered") return false;
-  if (!isOwner && (signatureVerified === false || verifiedFlag === false)) return false;
+  if (!isOwner && (verifiedFlag === false || (signatureVerified === false && !takenByHost(record)))) return false;
   if (isOwner && (verifiedFlag === false || isOwnerFiringRefused(record))) return false;
   const explicit = readStrictBoolean(record, ["ok", "success", "accepted", "queued", "replayed"]);
   if (explicit !== null) return explicit;

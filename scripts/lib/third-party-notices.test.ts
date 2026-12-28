@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import { renderThirdPartyNotices, type ThirdPartyLicenseEntry } from "./third-party-licenses.ts";
+import { generateThirdPartyLicenseManifest, renderThirdPartyNotices, type ThirdPartyLicenseEntry } from "./third-party-licenses.ts";
 import { chooseSpdxLicenses, collectCargoNotices } from "./third-party-notices.ts";
 
 const configFile = join(import.meta.dirname, "../../third-party-licenses.config.json");
@@ -32,6 +32,33 @@ describe("THIRD-PARTY-NOTICES.txt", () => {
 
   it("refuses to print an empty list", () => {
     assert.throws(() => renderThirdPartyNotices([]), /no third-party/iu);
+  });
+});
+
+describe("Office viewer notices", () => {
+  // The engines and fonts of the Office viewer pack, and the small font set that stays in the app.
+  it("carries every licence text the packages ship", async () => {
+    const web = join(import.meta.dirname, "../../apps/web");
+    const { entries } = await generateThirdPartyLicenseManifest({
+      configFile, bundleName: "web", packageManifests: [{ bundle: "web", path: join(web, "package.json") }],
+    });
+    const fonts = await realpath(join(web, "node_modules/@betteroffice/fonts"));
+    const folders = {
+      "@betteroffice/docx": join(web, "node_modules/@betteroffice/docx"),
+      "@betteroffice/xlsx": join(web, "node_modules/@betteroffice/xlsx"),
+      "@betteroffice/pptx": join(web, "node_modules/@betteroffice/pptx"),
+      "@betteroffice/fonts": fonts,
+      "@betteroffice/fonts-latin": join(dirname(fonts), "fonts-latin"),
+      "@betteroffice/fonts-cjk": join(web, "node_modules/@betteroffice/fonts-cjk"),
+    };
+    for (const [name, folder] of Object.entries(folders)) {
+      const notice = entries.find((entry) => entry.name === name)?.noticeText ?? "";
+      const files = await readdir(join(folder, "LICENSES"));
+      assert.ok(files.length > 0, name);
+      for (const file of [...files.map((entry) => join("LICENSES", entry)), "LICENSE"]) {
+        assert.ok(notice.includes((await readFile(join(folder, file), "utf8")).trim()), `${name} is missing ${file}`);
+      }
+    }
   });
 });
 

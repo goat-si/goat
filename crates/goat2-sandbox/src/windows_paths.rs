@@ -285,3 +285,92 @@ pub fn validate_windows_file_link_target(
 pub fn is_dangerous_windows_link_target(raw: &str) -> bool {
     validate_windows_file_link_target("link_target", raw).is_err()
 }
+
+/// Only a failed probe of a drive root may discard a grant. A denied file is
+/// never evidence that an entire volume is locked.
+#[cfg(any(windows, test))]
+pub(crate) fn unavailable_volume(code: u32) -> bool {
+    matches!(code, 5 | 0x80310000) // ERROR_ACCESS_DENIED, FVE_E_LOCKED_VOLUME
+}
+
+#[cfg(windows)]
+pub(crate) fn skip_locked_grants(policy: &mut crate::policy::SandboxPolicy) {
+    use std::path::PathBuf;
+    let mut skip = std::collections::BTreeMap::new();
+    let mut available = |path: &PathBuf| {
+        let Some(root) = path.ancestors().last().filter(|p| p.is_absolute()) else {
+            return true;
+        };
+        !*skip.entry(root.to_owned()).or_insert_with(|| {
+            std::fs::metadata(root).is_err_and(|e| {
+                e.raw_os_error()
+                    .is_some_and(|code| unavailable_volume(code as u32))
+            })
+        })
+    };
+    policy.read_paths.retain(&mut available);
+    policy.write_paths.retain(&mut available);
+    policy.scratch_paths.retain(&mut available);
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn retry_acl(mut write: impl FnMut() -> u32) -> u32 {
+    for delay in [5, 15, 45] {
+        let status = write();
+        if status != 32 {
+            return status;
+        } // ERROR_SHARING_VIOLATION
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+    write()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_path(station: Option<&str>, name: &str) -> Option<String> {
+    station
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}\\{name}"))
+}
+
+#[test]
+fn volume_and_acl_errors_are_scoped_and_bounded() {
+    assert!(unavailable_volume(0x80310000));
+    assert!(unavailable_volume(5));
+    assert!(!unavailable_volume(32));
+    let mut calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            if calls < 3 { 32 } else { 0 }
+        }),
+        0
+    );
+    assert_eq!(calls, 3);
+    calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            32
+        }),
+        32
+    );
+    assert_eq!(calls, 4);
+    calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            5
+        }),
+        5
+    );
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn desktop_uses_current_station_or_inheritance() {
+    assert_eq!(
+        desktop_path(Some("Service-1"), "app"),
+        Some("Service-1\\app".to_string())
+    );
+    assert_eq!(desktop_path(None, "app"), None);
+}

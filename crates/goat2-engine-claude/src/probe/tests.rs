@@ -141,6 +141,10 @@ async fn machine_and_workspace_probes_return_selected_instance_skills() {
             .collect::<Vec<_>>(),
         ["user", "worktree"]
     );
+    assert!(machine.iter().chain(&workspace).all(|skill| {
+        skill.source == Some(goat2_contracts::SkillSource::Claude)
+            && skill.harness_id.as_deref() == Some("claude")
+    }));
     assert!(
         !serde_json::to_string(&workspace)
             .unwrap()

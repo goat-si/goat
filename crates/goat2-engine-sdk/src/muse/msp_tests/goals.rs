@@ -2,7 +2,7 @@
 
 use goat2_contracts::GoalControlAction::{self, Clear, Pause, Resume};
 use goat2_contracts::ProviderGoalStatus;
-use goat2_engine_api::EngineError;
+use goat2_engine_api::{EngineError, TurnOutcome};
 
 use super::*;
 
@@ -222,4 +222,195 @@ async fn one_agent_is_stopped_by_its_own_command_during_and_after_its_turn() {
         (&json!("sub"), &json!("run"))
     );
     handle.session.shutdown().await;
+}
+fn goal_frame(method: &str, extra: Value) -> Value {
+    let mut params = json!({ "sessionId": "$sessionId", "turnId": "goal-turn" });
+    let fields = extra.as_object().unwrap().clone();
+    params.as_object_mut().unwrap().extend(fields);
+    json!({ "method": method, "params": params })
+}
+
+#[tokio::test]
+async fn a_typed_goal_is_set_in_muse_and_its_first_turn_is_the_run() {
+    for (text, method) in [
+        ("/goal ship it ", "goal/set"),
+        (" /goal resume", "goal/resume"),
+    ] {
+        let fixture = Fixture::new(json!({
+            "results": { method: { "status": "accepted", "turnId": "goal-turn" } },
+            "after": { method: [[
+                changed(goal("active")), goal_frame("turn/started", json!({})),
+                goal_frame("item/completed", json!({ "item": {
+                    "itemId": "answer", "turnId": "goal-turn", "kind": "agentMessage", "status": "completed",
+                    "revision": 1, "text": "working on it" } })),
+                goal_frame("turn/completed", json!({ "terminal": "completed" })),
+            ]] },
+        }));
+        let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+        let turn = start_turn(&handle, text, RuntimeMode::FullAccess).await;
+        let events = until(&mut handle, finished).await;
+        assert!(events.iter().any(
+            |event| matches!(event, EngineEvent::TurnStarted { turn: t, .. } if t.id == turn)
+        ));
+        assert!(events.iter().any(|event| completed_item(event).is_some()));
+        let done = TurnOutcome::Done;
+        assert_eq!(
+            events.last(),
+            Some(&EngineEvent::TurnFinished {
+                turn_id: turn,
+                outcome: done
+            })
+        );
+        let sent = fixture.frames(method);
+        assert_eq!(sent.len(), 1);
+        let objective = (method == "goal/set").then_some("ship it");
+        assert_eq!(sent[0]["objective"].as_str(), objective);
+        assert!(fixture.frames("turn/start").is_empty());
+        assert!(!handle.session.has_pending_background_work());
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_goal_command_that_starts_no_work_ends_its_run() {
+    let snapshot = json!({ "history": { "mode": "snapshot", "snapshot": { "state": { "goal": goal("active") } } } });
+    for (text, method, scenario) in [
+        (
+            "/goal",
+            "session/read",
+            json!({ "results": { "session/read": snapshot } }),
+        ),
+        (
+            "/goal pause",
+            "goal/pause",
+            json!({ "after": { "goal/pause": [[changed(goal("paused"))]] } }),
+        ),
+        (
+            "/goal clear",
+            "goal/clear",
+            json!({ "after": { "goal/clear": [[changed(Value::Null)]] } }),
+        ),
+        // Set, and Muse names no turn that works on it.
+        (
+            "/goal ship it",
+            "goal/set",
+            json!({ "results": { "goal/set": { "status": "accepted" } } }),
+        ),
+    ] {
+        let fixture = Fixture::new(scenario);
+        let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+        let turn = start_turn(&handle, text, RuntimeMode::FullAccess).await;
+        let events = until(&mut handle, finished).await;
+        let outcome = TurnOutcome::Done;
+        let expected = EngineEvent::TurnFinished {
+            turn_id: turn,
+            outcome,
+        };
+        assert_eq!(events.last(), Some(&expected), "{text}");
+        assert_eq!(fixture.frames(method).len(), 1, "{text}");
+        assert!(fixture.frames("turn/start").is_empty(), "{text}");
+        assert!(!handle.session.has_pending_background_work(), "{text}");
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_goal_is_declined_and_the_next_prompt_runs() {
+    for (kind, reason) in [
+        ("methodNotFound", "goals need a newer Muse"),
+        ("commandRejected", "Muse did not take the goal"),
+    ] {
+        let fixture = Fixture::new(json!({
+            "errors": { "goal/set": kind }, "after": { "turn/start": [[completed()]] },
+        }));
+        let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+        let settings = settings(RuntimeMode::FullAccess);
+        let refused = handle.session.start_turn(input("/goal ship it"), &settings);
+        assert_eq!(
+            refused.await,
+            TurnStartResult::Declined {
+                reason: reason.into()
+            }
+        );
+        // Only the command itself is one.
+        start_turn(&handle, "/goals are good", RuntimeMode::FullAccess).await;
+        until(&mut handle, finished).await;
+        assert_eq!(fixture.frames("turn/start").len(), 1);
+        handle.session.shutdown().await;
+    }
+}
+async fn sent(fixture: &Fixture, method: &str) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while fixture.frames(method).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{method} was not sent"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_goal_taken_over_by_running_work_is_stopped_once() {
+    let wake = frame("turn/started", json!({ "turnId": "wake" }));
+    let fixture = Fixture::new(json!({
+        "results": { "goal/set": { "status": "accepted", "turnId": "wake" } },
+        "after": { "turn/start": [[completed(), wake]] },
+    }));
+    let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+    start_turn(&handle, "hello", RuntimeMode::FullAccess).await;
+    until(&mut handle, |event| {
+        matches!(event, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let turn = start_turn(&handle, "/goal ship it", RuntimeMode::FullAccess).await;
+    handle.session.interrupt(&turn).await.unwrap();
+    let events = until(&mut handle, finished).await;
+    let outcome = TurnOutcome::Interrupted;
+    let expected = EngineEvent::TurnFinished {
+        turn_id: turn,
+        outcome,
+    };
+    assert_eq!(events.last(), Some(&expected));
+    let stops = fixture.frames("turn/interrupt");
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert_eq!(stops[0]["turnId"], "wake");
+    handle.session.shutdown().await;
+}
+
+/// Muse has the change by then. A run reported as stopped before it lands would let the next command overtake it.
+#[tokio::test]
+async fn a_stop_while_muse_answers_a_goal_command_waits_for_the_answer() {
+    let settings = settings(RuntimeMode::FullAccess);
+    for (text, method) in [
+        ("/goal pause", "goal/pause"),
+        ("/goal clear", "goal/clear"),
+        ("/goal ship it", "goal/set"),
+    ] {
+        let fixture = Fixture::new(json!({
+            "delayMs": { method: 1500 },
+            "after": {
+                "goal/pause": [[changed(goal("paused"))]], "goal/clear": [[changed(Value::Null)]],
+                "goal/set": [[changed(goal("active"))]],
+            },
+            "results": { "goal/set": { "status": "accepted" } },
+        }));
+        let mut handle = fixture.start(RuntimeMode::FullAccess).await;
+        let stop = async {
+            sent(&fixture, method).await;
+            handle.session.interrupt("").await.unwrap();
+            // The change is still Muse's to answer, so nothing else may start.
+            assert!(handle.session.has_pending_background_work(), "{text}");
+        };
+        let (started, ()) = tokio::join!(handle.session.start_turn(input(text), &settings), stop);
+        let TurnStartResult::Accepted { turn_id } = started else {
+            panic!("{text}: {started:?}")
+        };
+        let events = until(&mut handle, finished).await;
+        let outcome = TurnOutcome::Interrupted;
+        let expected = EngineEvent::TurnFinished { turn_id, outcome };
+        assert_eq!(events.last(), Some(&expected), "{text}");
+        assert!(!handle.session.has_pending_background_work(), "{text}");
+        handle.session.shutdown().await;
+    }
 }

@@ -17,6 +17,16 @@
           },
           "type": "array"
         },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers whose skill collapsed onto the same `realpath` or identical\n`(slug, content_hash)`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "contentHash": {
           "description": "Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes\n(bounded to `MAX_FILE`).",
           "type": "string"
@@ -36,6 +46,13 @@
         "enabled": {
           "description": "`true` unless disabled in `HostSettings.disabled_global_skills` (or\n`disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.",
           "type": "boolean"
+        },
+        "harnessId": {
+          "description": "Canonical harness identifier (e.g. `\"codex\"`, `\"grok\"`). A harness without its own\n`SkillSource` sends `source: \"agents\"` plus this, so older readers still decode the entry.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for\nworkspace / user-global / built-in skills).",

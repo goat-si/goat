@@ -166,6 +166,8 @@ pub struct LaunchOptions {
     pub processes: Option<crate::process::orphans::ProcessRegistry>,
     /// The id of the provider instance, once [crate::engine::instance_launch] knows it.
     pub account: Option<String>,
+    /// The host's workspace policy. Without it, project skills are read from the session folder only.
+    pub workspace_trust: Option<crate::WorkspaceTrust>,
 }
 
 /// Explicit empty MCP server config passed alongside `--strict-mcp-config` on confined and
@@ -216,6 +218,7 @@ impl Default for LaunchOptions {
             read_only_dirs: Vec::new(),
             processes: None,
             account: None,
+            workspace_trust: None,
         }
     }
 }

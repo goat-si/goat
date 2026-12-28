@@ -18,6 +18,8 @@ use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_secrets::redact::redact_text_with_sorted;
 use goat2_host_store::ThreadStore;
 
+use super::stale_reasoning::without_reasoning;
+
 const MAX_SCAN_PAGES: usize = 16;
 const SCAN_PAGE_SIZE: usize = 128;
 const MAX_BLOB_READ_BYTES: usize = 32_768;
@@ -382,7 +384,7 @@ pub fn build_structured_checkpoint_summary(
                     ..
                 } => {
                     let body = read_item_text(store, &source_id, completed.blob.as_ref(), text);
-                    let cleaned = scrub(&body, approval_values, &sorted);
+                    let cleaned = scrub(&without_reasoning(&body), approval_values, &sorted);
                     if !cleaned.is_empty() {
                         if matches!(phase, Some(AssistantMessagePhase::FinalAnswer) | None) {
                             latest_work = clamp_chars(&cleaned, MAX_ENTRY_CHARS);
@@ -396,7 +398,7 @@ pub fn build_structured_checkpoint_summary(
                     ..
                 } => {
                     let body = read_item_text(store, &source_id, completed.blob.as_ref(), markdown);
-                    let cleaned = scrub(&body, approval_values, &sorted);
+                    let cleaned = scrub(&without_reasoning(&body), approval_values, &sorted);
                     if !cleaned.is_empty() {
                         push_unique(
                             &mut concepts,

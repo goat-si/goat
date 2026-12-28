@@ -11,7 +11,7 @@ use goat2_host_secrets::file_lock::FileLock;
 use super::*;
 
 /// A scope that allows every server and answers with these bindings.
-struct Bound(Mutex<Option<BotConnectorBindings>>);
+pub(super) struct Bound(pub(super) Mutex<Option<BotConnectorBindings>>);
 
 impl McpOAuthScope for Bound {
     fn allows(&self, _thread_id: &str, _server: &str) -> bool {
@@ -22,7 +22,7 @@ impl McpOAuthScope for Bound {
     }
 }
 
-fn bindings(
+pub(super) fn bindings(
     default_access: ConnectorAccessLevel,
     server: &str,
     access: ConnectorAccessLevel,

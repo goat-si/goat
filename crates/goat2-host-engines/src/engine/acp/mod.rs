@@ -111,6 +111,7 @@ fn host_factory(
     AcpEngineFactory::new(flavor)
         .with_attachment_resolver(attachment_resolver(data_dir))
         .with_threads_dir(data_dir.join("threads"))
+        .with_request_journals(data_dir.join("caches").join("acp-requests"))
         .with_probe_config(probe)
 }
 

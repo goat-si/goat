@@ -90,6 +90,7 @@ pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
 pub mod side_chat;
 pub mod slack_origin;
+mod stale_reasoning;
 /// Stop causes, interrupt fence and TurnStarted gate of a starting run (moved from goat2-host-core, host free).
 pub mod start_stop;
 /// Live text of an unfinished item (moved from goat2-host-core, host free).

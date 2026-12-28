@@ -16,6 +16,7 @@ pub mod antigravity_sign_in;
 pub mod antigravity_subagent;
 pub mod antigravity_transcript;
 pub mod antigravity_user_files;
+mod antigravity_workflow;
 pub mod aside;
 pub mod fx;
 pub mod fx_skills;
@@ -69,7 +70,11 @@ mod tests {
                 && a.tools.supports_mcp_tools
                 && a.subagents.supports_subagents
                 && !a.threads.can_read_thread_snapshot
-                && !a.subagents.emits_subagent_lifecycle
+                && a.approvals.approvals_can_originate_from_subagents
+                && a.subagents.exposes_subagent_thread_ids
+                && a.subagents.emits_subagent_lifecycle
+                && a.subagents.can_close_subagents
+                && a.turns.supports_native_resume == Some(true)
         );
     }
     /// Only Grok has `search_tool`, so only Grok is told to use it; only Antigravity wraps a

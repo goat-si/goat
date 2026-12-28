@@ -87,6 +87,7 @@ mod tests {
             short_description: None,
             user_invocation_only: None,
             user_invocable: None,
+            ..Default::default()
         }
     }
     fn result(

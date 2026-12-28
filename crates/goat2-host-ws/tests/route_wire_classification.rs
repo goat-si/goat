@@ -115,6 +115,9 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/s/{token}", Wire::NoStore),
     // B-08 external bot API: replies and refusals per caller, never cached.
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
+    // Isolated webhook listener GET address-verification challenges: no-store layer on every response.
+    ("/v1/hooks/{webhook_id}", Wire::NoStore),
+    ("/v1/hooks/{webhook_id}/{secret}", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
     (
         "/api/threads/{thread_id}/computer-use/final-frame",

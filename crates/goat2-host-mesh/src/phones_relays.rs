@@ -1,0 +1,97 @@
+//! Which of this machine's relays a pairing QR names.
+
+use super::{NodeInfo, PenChannel};
+use goat2_pen_proto::relay_roles::RelayRoles;
+use goat2_pen_proto::wire::{ChannelTag, compiled_relay_roles, compiled_relays};
+
+/// The most relays a pairing QR carries.
+const QR_RELAYS: usize = 2;
+
+fn tag(channel: PenChannel) -> ChannelTag {
+    match channel {
+        PenChannel::Release => ChannelTag::Release,
+        PenChannel::Dev => ChannelTag::Dev,
+    }
+}
+
+/// The relays a phone of this channel may dial (R-A): the one list the Pen node and the phone's own transport use too.
+pub fn allowed_relays(channel: PenChannel) -> Vec<String> {
+    compiled_relays(tag(channel))
+}
+
+/// A relay's host as both lists compare it: lowercase, without the scheme and :443.
+fn relay_host(url: &str) -> Option<String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("wss://"))?;
+    let host = rest.strip_suffix(":443").unwrap_or(rest);
+    (!host.is_empty() && !host.contains(['/', '@', ':', '?'])).then(|| host.to_owned())
+}
+
+/// The relays an invite of `node` names.
+pub(super) fn for_invite(node: &NodeInfo) -> Vec<&str> {
+    select(
+        &node.relays,
+        &allowed_relays(node.channel),
+        &compiled_relay_roles(tag(node.channel)),
+    )
+}
+
+/// The first [`QR_RELAYS`] of the machine's relays a phone may dial, each host once. The primary ones come first in the
+/// machine's order, so a standby relay never takes a primary one's place. A phone reads roles from its own build.
+fn select<'a>(configured: &'a [String], allowed: &[String], roles: &RelayRoles) -> Vec<&'a str> {
+    let allowed: Vec<String> = allowed.iter().filter_map(|r| relay_host(r)).collect();
+    let mut seen: Vec<String> = Vec::new();
+    let mut relays: Vec<&str> = Vec::new();
+    for r in configured {
+        if let Some(host) = relay_host(r)
+            && allowed.contains(&host)
+            && !seen.contains(&host)
+        {
+            seen.push(host);
+            relays.push(r);
+        }
+    }
+    relays.sort_by_key(|r| roles.is_standby(r));
+    relays.truncate(QR_RELAYS);
+    relays
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_pen_proto::relay_roles::RelayRole;
+
+    const A: &str = "https://a.example";
+    const B: &str = "https://b.example";
+    const S: &str = "https://s.example";
+
+    fn list(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_qr_names_primary_relays_first_and_a_standby_one_only_in_a_free_place() {
+        let allowed = list(&[S, A, B]);
+        let mut roles = RelayRoles::new();
+        roles.set(S, RelayRole::Standby);
+        for (configured, want) in [
+            (&[S, B, A][..], &[B, A][..]),
+            (&[S, A], &[A, S]),
+            (&[S], &[S]),
+            (
+                &["wss://S.example:443", "https://other.example", A],
+                &[A, "wss://S.example:443"],
+            ),
+            (&[A, "wss://A.example", B], &[A, B]),
+        ] {
+            assert_eq!(select(&list(configured), &allowed, &roles), want);
+        }
+        // without roles the machine's order stands
+        assert_eq!(
+            select(&list(&[S, B, A]), &allowed, &RelayRoles::new()),
+            [S, B]
+        );
+    }
+}

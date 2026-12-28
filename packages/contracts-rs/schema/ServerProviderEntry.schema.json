@@ -2124,6 +2124,36 @@
     "ServerProviderSkill": {
       "description": "v1 provider skill metadata.",
       "properties": {
+        "aliases": {
+          "description": "Additional searchable identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoIn": {
+          "description": "Other sources that provided the same skill.",
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers that provided the same skill.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "description": {
           "type": [
             "string",
@@ -2139,11 +2169,25 @@
         "enabled": {
           "type": "boolean"
         },
+        "harnessId": {
+          "description": "Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
         "path": {
           "type": "string"
+        },
+        "pluginName": {
+          "description": "Name of the plugin that ships the skill.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "type": [
@@ -2156,6 +2200,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin root category, as in `GlobalSkillEntry.source`."
         },
         "userInvocable": {
           "type": [
@@ -2310,6 +2365,19 @@
         "pendingRequestsSurviveRestart"
       ],
       "type": "object"
+    },
+    "SkillSource": {
+      "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
+      "enum": [
+        "workspace",
+        "goat",
+        "antigravity",
+        "codex",
+        "claude",
+        "agents",
+        "builtin"
+      ],
+      "type": "string"
     },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",

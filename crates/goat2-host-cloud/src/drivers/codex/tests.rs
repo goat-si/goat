@@ -1,6 +1,9 @@
-use goat2_contracts::{CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider};
+use goat2_contracts::{
+    CloudAgentLifecycle as L, CloudAgentModel, CloudAgentProviderIdKnown as Provider,
+};
 use serde_json::{Value, json};
 
+use super::super::KnownModels;
 use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row};
 use super::*;
 
@@ -168,6 +171,94 @@ says 'All done'; echo '{"type":"turn.completed"}'"#,
     assert_eq!(ended.message.as_deref(), Some("All done"));
     // Reading asked the followed program and started none.
     assert_eq!(lab.runs(), 1);
+}
+
+#[test]
+fn models_and_their_effort_levels_are_offered_before_and_after_the_account_is_known() {
+    let models = CodexCloud.capabilities().unwrap().models;
+    let efforts = |id: &str| {
+        let found = models.iter().find(|model| model.id == id);
+        found
+            .unwrap_or_else(|| panic!("{id} is missing"))
+            .efforts
+            .clone()
+    };
+    assert_eq!(
+        efforts("gpt-6.3-astra"),
+        ["low", "medium", "high", "xhigh", "max", "ultra"]
+    );
+    assert_eq!(
+        efforts("gpt-6-luna"),
+        ["low", "medium", "high", "xhigh", "max"]
+    );
+
+    let model = |efforts: &[&str]| CloudAgentModel {
+        id: "gpt-next".into(),
+        label: None,
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    };
+    let known = KnownModels {
+        cloud: Vec::new(),
+        program: vec![model(&["minimal", "high", "persistent", "someday"])],
+    };
+    // The account's own list wins, with the levels the program takes for its cloud.
+    assert_eq!(
+        CodexCloud.models_of(None, known),
+        [model(&["minimal", "high"])]
+    );
+    assert_eq!(CodexCloud.models_of(None, KnownModels::default()), []);
+}
+
+#[tokio::test]
+async fn a_model_and_an_effort_are_passed_on_as_one_argument_each() {
+    let does = "started; works; echo '{\"type\":\"turn.completed\"}'";
+    for (extra, expected) in [
+        (
+            json!({ "model": "gpt-6-luna", "effort": "xhigh", "vmPreset": "env_1" }),
+            vec!["--model=gpt-6-luna", "--effort=xhigh", "--env=env_1", "-"],
+        ),
+        (json!({ "effort": "none" }), vec!["--effort=none", "-"]),
+    ] {
+        let lab = lab(does);
+        lab.spawn(extra).await.unwrap();
+        let args = lab.kit.log("args");
+        assert_eq!(args.lines().skip(4).collect::<Vec<_>>(), expected);
+    }
+}
+
+/// The contract turns blank text and control characters down already. The driver does not rely on it.
+#[test]
+fn only_a_whole_level_counts_as_an_effort() {
+    let mut start = input("codexCloud", &json!({}));
+    let mut read = |effort: Option<&str>| {
+        start.effort = effort.map(str::to_owned);
+        effort_of(&start, &EFFORTS)
+    };
+    assert_eq!(read(None), Ok(None));
+    assert_eq!(read(Some(" high ")), Ok(Some("high".to_owned())));
+    for effort in [
+        "",
+        " ",
+        "high\n--full-auto",
+        "high low",
+        "high\0",
+        "\"high\"",
+    ] {
+        let refused = read(Some(effort));
+        assert!(
+            matches!(refused, Err(DriverError::Refused(_))),
+            "{effort:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_effort_the_program_turns_down_started_nothing() {
+    let lab = lab(
+        "echo 'Error: Unsupported --effort level for --cloud. Try low, medium, or high.' >&2; exit 1",
+    );
+    let why = refused(lab.spawn(json!({ "effort": "ultra" })).await);
+    assert!(why.contains("effort"), "{why}");
 }
 
 #[tokio::test]
@@ -489,7 +580,11 @@ async fn nothing_starts_without_a_person_who_asks_for_it() {
 async fn what_codex_cloud_does_not_take_is_refused_before_a_start() {
     let lab = lab("started; works; forever");
     for extra in [
-        json!({ "effort": "low" }),
+        json!({ "effort": "a b" }),
+        json!({ "effort": "high\"" }),
+        json!({ "effort": "--full-auto" }),
+        json!({ "effort": "HIGH" }),
+        json!({ "effort": "persistent" }),
         json!({ "operatingSystem": "windows" }),
         json!({ "model": "a b" }),
         json!({ "vmPreset": "env 1; rm" }),

@@ -1,0 +1,7 @@
+.wrangler/
+# The operator's own copy of wrangler.jsonc, with the real names and ids. Never commit it.
+wrangler.deploy.jsonc
+# Built by pen/scripts/build.sh and uploaded at deploy.
+public/dl/
+public/install.sh
+public/install.ps1

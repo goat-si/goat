@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type ComposerSkillEntry, parseComposerSkillCatalog } from "@goat2/client";
-import {
-  mergeCatalogAndProviderSkills,
-  rankSkillsTwoZone,
-  resolveActiveSkillSource,
-} from "./skillRanking.ts";
+import { resolveActiveHarness, skillAlternates, skillItemIdForCatalogEntry, skillPlace } from "./skillHarness.ts";
+import { mergeCatalogAndProviderSkills, prepareSkillsForActiveHarness, rankSkillsTwoZone } from "./skillRanking.ts";
 
 const FIXED_NOW = Date.parse("2026-12-01T12:00:00Z");
 
@@ -160,15 +157,15 @@ const REALISTIC_CATALOG: ReadonlyArray<ComposerSkillEntry> = [
 
 describe("skillRanking — multi-harness two-zone ranking, noise pruning, and codec", () => {
   it("resolves provider drivers onto canonical harness skill sources", () => {
-    expect(resolveActiveSkillSource("antigravity")).toBe("antigravity");
-    expect(resolveActiveSkillSource("gemini")).toBe("antigravity");
-    expect(resolveActiveSkillSource("codex")).toBe("codex");
-    expect(resolveActiveSkillSource("claude")).toBe("claude");
-    expect(resolveActiveSkillSource("claudeAgent")).toBe("claude");
-    expect(resolveActiveSkillSource("claude-code")).toBe("claude");
-    expect(resolveActiveSkillSource("claude_code")).toBe("claude");
-    expect(resolveActiveSkillSource("muse")).toBeNull();
-    expect(resolveActiveSkillSource(null)).toBeNull();
+    expect(resolveActiveHarness("antigravity")).toBe("antigravity");
+    expect(resolveActiveHarness("gemini")).toBe("antigravity");
+    expect(resolveActiveHarness("codex")).toBe("codex");
+    expect(resolveActiveHarness("claude")).toBe("claude");
+    expect(resolveActiveHarness("claudeAgent")).toBe("claude");
+    expect(resolveActiveHarness("claude-code")).toBe("claude");
+    expect(resolveActiveHarness("claude_code")).toBe("claude");
+    expect(resolveActiveHarness("muse")).toBe("muse");
+    expect(resolveActiveHarness(null)).toBeNull();
   });
 
   it("Golden #1: $lop on Antigravity ranks cxc-loop (Antigravity) #1 above Development discipline, keeps Codex cxc-loop in Other harnesses, and eliminates noise", () => {
@@ -218,7 +215,7 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
     ]);
   });
 
-  it("Golden #3: $aside on Antigravity ranks aside-browser + aside-jun (Antigravity) at top, keeps Codex aside-jun in Other harnesses, and excludes all noise", () => {
+  it("Golden #3: $aside on Antigravity ranks aside-jun (Antigravity) then the shared aside-browser, keeps Codex aside-jun in Other harnesses, and excludes all noise", () => {
     const result = rankSkillsTwoZone({
       skills: REALISTIC_CATALOG,
       query: "aside",
@@ -226,9 +223,10 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
       now: FIXED_NOW,
     });
 
+    // The thread's harness ranks above the shared folder when both match equally well.
     expect(result.available.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
-      "agents:aside-browser",
       "antigravity:aside-jun",
+      "agents:aside-browser",
     ]);
     expect(result.other.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
       "codex:aside-jun",
@@ -259,15 +257,15 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
     });
 
     expect(result.available.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
-      "agents:aside-browser",
       "codex:aside-jun",
+      "agents:aside-browser",
     ]);
     expect(result.other.map((e) => `${e.skill.source}:${e.skill.name}`)).toEqual([
       "antigravity:aside-jun",
     ]);
   });
 
-  it("Golden #5: Empty $ on Antigravity orders Global & Workspace -> Antigravity -> Built-in, with Codex & Claude grouped separately in otherHarnessGroups", () => {
+  it("Golden #5: Empty $ on Antigravity orders Global & Workspace -> Antigravity -> Agents -> Built-in, with Claude & Codex grouped separately in otherHarnessGroups", () => {
     const result = rankSkillsTwoZone({
       skills: REALISTIC_CATALOG,
       query: "",
@@ -280,22 +278,22 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
     for (const entry of result.available) {
       if (sections.at(-1) !== entry.sectionTitle) sections.push(entry.sectionTitle);
     }
-    expect(sections).toEqual(["Global & Workspace", "Antigravity", "Built-in"]);
+    expect(sections).toEqual(["Global & Workspace", "Antigravity", "Agents", "Built-in"]);
 
-    // Global & Workspace respects workspace > goat > agents order when frecency ties
+    // Global & Workspace respects workspace > goat order when frecency ties
     expect(
       result.available
         .filter((e) => e.sectionTitle === "Global & Workspace")
         .map((e) => e.skill.name),
-    ).toEqual(["workspace-lint", "goat:review-pr", "aside-browser"]);
+    ).toEqual(["workspace-lint", "goat:review-pr"]);
 
-    // Other harnesses are grouped cleanly by harness (Codex, Claude) for collapsed headers
+    // Other harnesses are grouped cleanly by harness (by name) for collapsed headers
     expect(result.other).toEqual([]);
     expect(
       result.otherHarnessGroups.map((g) => [g.harness, g.label, g.skills.length]),
     ).toEqual([
-      ["codex", "Codex", 4],
       ["claude", "Claude", 1],
+      ["codex", "Codex", 4],
     ]);
   });
 
@@ -486,5 +484,160 @@ describe("skillRanking — multi-harness two-zone ranking, noise pruning, and co
       pluginName: "codexclaw",
       alsoIn: ["builtIn"],
     });
+  });
+});
+
+/** A skill of a harness without its own source kind travels as "agents" plus its harness id. */
+const harnessSkill = (harnessId: string, name: string, extra: Partial<ComposerSkillEntry> = {}): ComposerSkillEntry => ({
+  name,
+  source: "agents",
+  harnessId,
+  path: `/home/user/.${harnessId}/skills/${name}/SKILL.md`,
+  ...extra,
+});
+const available = (skills: ReadonlyArray<ComposerSkillEntry>, providerDriver: string, query = "") =>
+  rankSkillsTwoZone({ skills, query, providerDriver, now: FIXED_NOW }).available.map((e) => e.skill.name);
+
+describe("skillRanking — every harness, by harnessId", () => {
+  const HARNESSES = ["antigravity", "codex", "claude", "aside", "grok", "opencode", "opencode2", "pi", "omo", "mhc", "muse", "fx", "devin", "copilot", "omp", "kimi"];
+  const catalog = HARNESSES.map((id) => harnessSkill(id, `${id}-only`));
+
+  it.each(HARNESSES)("offers a %s thread its own skills first and groups every other harness", (id) => {
+    const result = rankSkillsTwoZone({ skills: catalog, query: "", providerDriver: id, now: FIXED_NOW });
+    expect(result.activeHarness).toBe(id);
+    expect(result.available.map((e) => [e.skill.name, e.tierRank])).toEqual([[`${id}-only`, 1]]);
+    expect(result.otherHarnessGroups.map((g) => g.harness).sort()).toEqual(HARNESSES.filter((h) => h !== id).sort());
+  });
+
+  it("orders Zone 1 as workspace, GOAT, the thread's harness with its plugins, shared, built-in", () => {
+    const skills: ComposerSkillEntry[] = [
+      { name: "b-builtin", source: "builtIn", path: "goat:builtin/b" },
+      { name: "a-shared", source: "agents", path: "/home/user/.agents/skills/a-shared/SKILL.md" },
+      harnessSkill("grok", "z-plugin", { pluginName: "release-kit" }),
+      harnessSkill("grok", "y-own"),
+      { name: "goat:g", source: "goat", path: "/home/user/.goat2/skills/g/SKILL.md" },
+      { name: "w", source: "workspace", path: "/repo/.agents/skills/w/SKILL.md" },
+    ];
+    const result = rankSkillsTwoZone({ skills, query: "", providerDriver: "grok", now: FIXED_NOW });
+    expect(result.available.map((e) => [e.sectionTitle, e.skill.name])).toEqual([
+      ["Global & Workspace", "w"],
+      ["Global & Workspace", "goat:g"],
+      ["Grok", "y-own"],
+      ["Grok", "z-plugin"],
+      ["Agents", "a-shared"],
+      ["Built-in", "b-builtin"],
+    ]);
+  });
+
+  it("keeps same-named skills of two harnesses apart, with their own item ids", () => {
+    const skills = [harnessSkill("grok", "review"), harnessSkill("aside", "review"), harnessSkill("aside", "REVIEW")];
+    const result = rankSkillsTwoZone({ skills, query: "review", providerDriver: "aside", now: FIXED_NOW });
+    expect(result.available.map((e) => e.skill.harnessId)).toEqual(["aside"]);
+    expect(result.other.map((e) => e.skill.harnessId)).toEqual(["grok"]);
+    expect(new Set(skills.slice(0, 2).map(skillItemIdForCatalogEntry)).size).toBe(2);
+    // A colon in a name or a harness id must not make two ids equal.
+    expect(skillItemIdForCatalogEntry(harnessSkill("a:b", "c"))).not.toBe(skillItemIdForCatalogEntry(harnessSkill("a", "b:c")));
+    expect(skillItemIdForCatalogEntry(harnessSkill("grok", "x"))).not.toBe(skillItemIdForCatalogEntry({ name: "grok:x", source: "agents" }));
+  });
+
+  it("keeps the ids stored pins and picks use for the sources that had them", () => {
+    expect(skillItemIdForCatalogEntry({ name: "x", source: "codex", harnessId: "codex" })).toBe("skill:catalog:codex:x");
+    expect(skillItemIdForCatalogEntry({ name: "x", source: "agents" })).toBe("skill:catalog:agents:x");
+    expect(skillItemIdForCatalogEntry({ name: "x", source: "workspace" })).toBe("skill:catalog:workspace:x");
+  });
+
+  it("shows one row for identical copies, as the thread's harness, with that harness's own file and plugin", () => {
+    const copies = [
+      { name: "ship", source: "codex" as const, path: "/codex/ship", contentHash: "h", pluginName: "codex-kit" },
+      harnessSkill("grok", "ship", { contentHash: "h" }),
+      harnessSkill("pi", "ship", { contentHash: "h", pluginName: "pi-kit" }),
+    ];
+    const on = (providerDriver: string) => rankSkillsTwoZone({ skills: copies, query: "ship", providerDriver, now: FIXED_NOW });
+    const grok = on("grok");
+    expect(grok.other).toEqual([]);
+    expect(grok.available).toHaveLength(1);
+    expect(grok.available[0]?.skill).toMatchObject({ harnessId: "grok", path: "/home/user/.grok/skills/ship/SKILL.md" });
+    expect(grok.available[0]?.skill.pluginName).toBeUndefined();
+    expect(skillAlternates(grok.available[0]!.skill)).toEqual(["codex", "pi"]);
+    expect(on("pi").available[0]?.skill.pluginName).toBe("pi-kit");
+  });
+
+  it("promotes a row the host collapsed when the thread's harness is among its other harnesses", () => {
+    const skill: ComposerSkillEntry = { name: "ship", source: "codex", harnessId: "codex", path: "/codex/ship", pluginName: "codex-kit", alsoIn: ["agents"], alsoInHarnesses: ["grok", "kimi"] };
+    const [entry] = rankSkillsTwoZone({ skills: [skill], query: "", providerDriver: "grok", now: FIXED_NOW }).available;
+    expect(entry).toMatchObject({ tierRank: 1, sectionTitle: "Grok", skill: { harnessId: "grok" } });
+    expect(entry?.skill.pluginName).toBeUndefined();
+    expect(skillAlternates(entry!.skill)).toEqual(["kimi", "codex"]);
+    // "agents" only carries the harness ids here, so the skill is not shared with an unrelated thread.
+    expect(available([skill], "antigravity")).toEqual([]);
+    // A host that means the shared folder as well names it.
+    expect(available([{ ...skill, alsoInHarnesses: ["grok", "agents"] }], "antigravity")).toEqual(["ship"]);
+  });
+
+  it("reads one harness under its driver, registry and cloud spellings", () => {
+    const spellings = { claudeAgent: "claude", "kimi-code": "kimi", "github-copilot-cli": "copilot", "codex-acp": "codex", devinCloud: "devin", GROK: "grok" };
+    for (const [spelling, id] of Object.entries(spellings)) expect(resolveActiveHarness(spelling)).toBe(id);
+    expect(available([harnessSkill("kimi-code", "k")], "kimi")).toEqual(["k"]);
+    expect(resolveActiveHarness("acpRegistry")).toBeNull();
+    expect(resolveActiveHarness("acpRegistry", { agentId: "kimi-code" })).toBe("kimi");
+    expect(resolveActiveHarness("acpRegistry", { providerSkills: [{ harnessId: "omp" }, { harnessId: "omp" }] })).toBe("omp");
+    expect(resolveActiveHarness("acpRegistry", { providerSkills: [{ harnessId: "omp" }, { harnessId: "kimi" }] })).toBeNull();
+    expect(resolveActiveHarness("opencode", { providerSkills: [{ harnessId: "opencode2" }] })).toBe("opencode2");
+  });
+
+  it("groups a harness nobody has heard of under its own readable name", () => {
+    const { otherHarnessGroups } = rankSkillsTwoZone({ skills: [harnessSkill("new-agent", "n"), harnessSkill("mhc", "m")], query: "", providerDriver: "codex", now: FIXED_NOW });
+    expect(otherHarnessGroups.map((g) => [g.harness, g.label])).toEqual([["mhc", "mhc"], ["new-agent", "New Agent"]]);
+  });
+
+  it("merges provider skills by the harness they name, else the thread's, and keeps what the catalog knew", () => {
+    const merged = mergeCatalogAndProviderSkills({
+      catalogSkills: [harnessSkill("grok", "ship", { pluginName: "kit", aliases: ["deploy"], alsoInHarnesses: ["pi"] })],
+      providerSkills: [
+        { name: "ship", path: "/grok/ship", enabled: true },
+        { name: "plain", path: "/grok/plain", enabled: true },
+        { name: "borrowed", path: "/x/borrowed", enabled: true, source: "agents", harnessId: "aside", pluginName: "aside-kit" },
+        { name: "shared", path: "/x/shared", enabled: true, source: "agents" },
+        { name: "forged", path: "/x/forged", enabled: true, source: "goat" },
+      ],
+      providerDriver: "grok",
+    });
+    const { zone1, zone2 } = prepareSkillsForActiveHarness(merged, "grok");
+    expect(zone1.map((s) => [s.name, skillPlace(s)])).toEqual([["ship", "grok"], ["plain", "grok"], ["shared", "agents"], ["forged", "grok"]]);
+    expect(zone1[0]).toMatchObject({ path: "/grok/ship", pluginName: "kit", aliases: ["deploy"], alsoInHarnesses: ["pi"] });
+    expect(zone2).toMatchObject([{ name: "borrowed", harnessId: "aside", pluginName: "aside-kit" }]);
+  });
+
+  it("keeps same-named workspace skills of two harnesses apart when the provider lists them", () => {
+    const review = (harnessId: string) => ({ name: "review", path: "/repo/." + harnessId + "/skills/review", enabled: true, scope: "repo", harnessId });
+    const merged = mergeCatalogAndProviderSkills({ catalogSkills: [], providerSkills: [review("grok"), review("claude")], providerDriver: "grok" });
+    const { zone1 } = prepareSkillsForActiveHarness(merged, "grok");
+    expect(zone1.map((skill) => [skill.source, skill.harnessId])).toEqual([["workspace", "grok"], ["workspace", "claude"]]);
+    expect(new Set(zone1.map(skillItemIdForCatalogEntry)).size).toBe(2);
+  });
+
+  it("folds the rows a provider entry joins, and still finds them under every path they had", () => {
+    const merged = mergeCatalogAndProviderSkills({
+      catalogSkills: [
+        { name: "ship", source: "codex", path: "/codex/ship" },
+        { name: "ship", source: "agents", path: "/agents/ship", realpath: "/real/ship" },
+      ],
+      providerSkills: [
+        { name: "ship", path: "/agents/ship", enabled: true },
+        { name: "Ship it", path: "/real/ship", enabled: true },
+      ],
+      providerDriver: "codex",
+    });
+    expect(merged.map((skill) => [skill.name, skillPlace(skill), skillAlternates(skill)])).toEqual([["Ship it", "codex", ["agents"]]]);
+  });
+
+  it("places a provider skill by its folder when nothing names the harness", () => {
+    const placeOf = (path: string) => skillPlace(mergeCatalogAndProviderSkills({ catalogSkills: [], providerSkills: [{ name: "x", path, enabled: true }] })[0]!);
+    expect(placeOf("/home/u/.grok/skills/x/SKILL.md")).toBe("grok");
+    expect(placeOf("/home/u/.config/opencode/skills/x/SKILL.md")).toBe("opencode");
+    expect(placeOf("/home/u/.pi/agent/skills/x/SKILL.md")).toBe("pi");
+    expect(placeOf("C:\\Users\\u\\.codex\\plugins\\kit\\skills\\x\\SKILL.md")).toBe("codex");
+    expect(placeOf("/home/u/.agents/skills/x/SKILL.md")).toBe("agents");
+    expect(placeOf("/home/u/.cache/thing/skills/x/SKILL.md")).toBe("agents");
   });
 });

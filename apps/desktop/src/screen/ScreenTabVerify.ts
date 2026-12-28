@@ -11,6 +11,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { Observation, ObservedElement, ScrollOffset } from "../preview/automation/Observation.ts";
 import { witnessMutationEvidence, type PageActionWitness } from "@goat2/secret-redaction";
+import type { LocatorError, SubmissionDiagnostics } from "@goat2/browser-core";
 
 export type ScreenTabOutcome =
   | {
@@ -18,9 +19,17 @@ export type ScreenTabOutcome =
       readonly tabRef?: AgentTabRef;
       readonly value?: unknown;
       readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string };
+      readonly locator_error?: LocatorError;
+      readonly submission_diagnostics?: SubmissionDiagnostics;
     }
-  | { readonly kind: "refused"; readonly reason: string; readonly diagnostic?: AutomationRefusal["diagnostic"] }
-  | { readonly kind: "unknown"; readonly reason: string };
+  | {
+      readonly kind: "refused";
+      readonly reason: string;
+      readonly diagnostic?: AutomationRefusal["diagnostic"];
+      readonly locator_error?: LocatorError;
+      readonly submission_diagnostics?: SubmissionDiagnostics;
+    }
+  | { readonly kind: "unknown"; readonly reason: string; readonly submission_diagnostics?: SubmissionDiagnostics };
 
 export type ScreenTabTarget =
   | { readonly kind: "ref"; readonly elementRef: { readonly frameId?: string; readonly backendNodeId: number } }

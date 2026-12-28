@@ -464,6 +464,16 @@ impl Actor {
         }
     }
 
+    /// Cancels this bot thread's queued wakes for results the person has heard about meanwhile.
+    pub(super) fn withdraw_held_wakes(&self) {
+        if !self.bot_conversation || self.is_fenced() {
+            return;
+        }
+        let bots = self.host.bot_runtime();
+        let stale = bots.withdrawn_held_wakes(&self.host, &self.id, &self.pending());
+        self.cancel_queued(&stale);
+    }
+
     /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and
     /// the named scheduled task firings (`schedule.delete` purges a deleted task's wakes).
     pub(super) fn cancel_watch_wakes(&self, wake_ids: Option<&[String]>) -> Result<(), Refusal> {

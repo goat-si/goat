@@ -398,6 +398,9 @@ impl AcpEngineFactory {
             strict_mcp_only_tools: self.strict_mcp_only_tools.clone(),
             fork_points: Arc::clone(&self.fork_points),
             idle_reclaimed: Arc::clone(&self.idle_reclaimed),
+            held_requests: Arc::clone(&self.held_requests),
+            read_interjects: Mutex::default(),
+            desktop_control: self.desktop_control.clone(),
         });
 
         // Even a malformed response, client request or auth URL makes this an

@@ -17,7 +17,6 @@ import {
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CodeIcon,
   CpuIcon,
   FileIcon,
   FolderIcon,
@@ -42,8 +41,13 @@ import { StillBotFace } from "../face/BotFaceV1.tsx";
 import { Badge } from "../components/ui/badge";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
-import { SKILL_SOURCE_LABELS } from "./skillRanking.ts";
+import { ProviderGlyph } from "@goat2/provider-icons";
+import { ProviderDriverKind } from "@goat2/contracts";
 import type { SkillSourceKind } from "@goat2/client";
+import { renderProviderGlyph } from "../components/chat/ProviderInstanceIcon.tsx";
+import { CursorIcon } from "../components/Icons.tsx";
+import { PRESETS } from "../providers/catalogMeta.ts";
+import { skillPlace, skillPlaceLabel, type SkillPlace } from "./skillHarness.ts";
 import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
@@ -82,21 +86,64 @@ const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> 
   other: PackageIcon,
 };
 
-const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
-  workspace: FolderIcon,
-  goat: StarIcon,
-  antigravity: LayersIcon,
-  codex: CodeIcon,
-  claude: TerminalIcon,
-  agents: LayersIcon,
-  builtIn: SlidersHorizontalIcon,
-};
+const SHARED_ICONS: Readonly<Record<string, IconComponent>> = { workspace: FolderIcon, goat: StarIcon, agents: LayersIcon, builtIn: SlidersHorizontalIcon };
+/** Marks drawn in brand colors, which only ProviderGlyph fills. */
+const BRAND_MARKS: ReadonlySet<string> = new Set(["antigravity", "claude", "codex"]);
+/** Harnesses that share the mark of another driver kind. */
+const MARK_DRIVER: ReadonlyMap<string, string> = new Map([["opencode2", "opencode"], ["devin", "devinCloud"]]);
 
-function skillSourceLabel(source: SkillSourceKind, t: ReturnType<typeof useWebT>): string {
-  if (source === "workspace") return t("details.workspace");
-  if (source === "agents") return t("settings.group.agents");
-  if (source === "builtIn") return t("composer.sourceBuiltIn");
-  return SKILL_SOURCE_LABELS[source];
+/** The mark of one place, 14 px. A harness without a mark gets the neutral provider glyph, never initials. */
+function SkillPlaceMark({ place }: { readonly place: SkillPlace }) {
+  const Shared = Object.hasOwn(SHARED_ICONS, place) ? SHARED_ICONS[place] : undefined;
+  if (Shared) return <Shared className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  if (place === "cursor") return <CursorIcon className="size-3.5 shrink-0" aria-hidden="true" />;
+  const preset = PRESETS.find((entry) => entry.id === place);
+  if (preset) return <img src={preset.iconUrl} alt="" className="size-3.5 shrink-0" />;
+  return (
+    <span data-skill-harness-mark={place} className="inline-flex size-3.5 shrink-0 items-center justify-center" aria-hidden="true">
+      {BRAND_MARKS.has(place) ? <ProviderGlyph driver={place} size={14} /> : renderProviderGlyph({ driverKind: ProviderDriverKind.make(MARK_DRIVER.get(place) ?? place), x: 0, y: 0, size: 14 })}
+    </span>
+  );
+}
+
+function placeName(place: SkillPlace, t: ReturnType<typeof useWebT>): string {
+  if (place === "workspace") return t("details.workspace");
+  if (place === "agents") return t("settings.group.agents");
+  if (place === "builtIn") return t("composer.sourceBuiltIn");
+  return skillPlaceLabel(place);
+}
+
+interface SkillOriginProps {
+  readonly source: SkillSourceKind;
+  readonly harnessId?: string | undefined;
+  readonly pluginName?: string | undefined;
+  readonly alsoIn?: ReadonlyArray<SkillPlace> | undefined;
+}
+
+/** The end of a skill row. Plugin and "+N" show only when there is something to say; the highlighted row names the places. */
+function SkillOrigin({ source, harnessId, pluginName, alsoIn }: SkillOriginProps) {
+  const t = useWebT();
+  const place = skillPlace({ source, harnessId });
+  const others = alsoIn && alsoIn.length > 0 ? t("composer.alsoIn", { sources: alsoIn.map((other) => placeName(other, t)).join(", ") }) : null;
+  return (
+    <span className="ms-auto flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+      {pluginName ? (
+        <span data-skill-plugin="" className="flex max-w-32 min-w-0 items-center gap-1 group-data-highlighted/row:max-w-56 max-sm:hidden">
+          <BlocksIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{pluginName}</span>
+        </span>
+      ) : null}
+      <Badge size="sm" variant="secondary" data-skill-source-badge={place}>
+        {placeName(place, t)}
+      </Badge>
+      {others && alsoIn ? (
+        <span data-skill-also-in="" className="tabular-nums">
+          <span aria-hidden="true" className="group-data-highlighted/row:hidden">+{alsoIn.length}</span>
+          <span className="sr-only group-data-highlighted/row:not-sr-only group-data-highlighted/row:block group-data-highlighted/row:max-w-56 group-data-highlighted/row:truncate max-sm:group-data-highlighted/row:max-w-24">{others}</span>
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 function menuAriaLabel(
@@ -121,7 +168,7 @@ function menuAriaLabel(
 function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
   const keys = {
     "Pinned": "composer.groupPinned", "Issues": "pullRequestPanel.issues", "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
-    "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
+    "Global & Workspace": "composer.groupGlobalWorkspace", "Agents": "settings.group.agents", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
     "Bots": "nav.bots", "Recent": "composer.groupRecent", "Files & folders": "composer.groupFiles", "Open tabs": "composer.groupTabs",
@@ -209,15 +256,12 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
     case "model":
       return <CpuIcon className={iconClass} aria-hidden="true" />;
     case "skill": {
-      const SkillIcon = item.catalogSource
-        ? CATALOG_SKILL_ICON_BY_SOURCE[item.catalogSource]
-        : SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
+      if (item.catalogSource) return <SkillPlaceMark place={skillPlace({ source: item.catalogSource, harnessId: item.harnessId })} />;
+      const SkillIcon = SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
       return <SkillIcon className={iconClass} aria-hidden="true" />;
     }
-    case "skill-harness-group": {
-      const HarnessIcon = CATALOG_SKILL_ICON_BY_SOURCE[item.harness];
-      return <HarnessIcon className={iconClass} aria-hidden="true" />;
-    }
+    case "skill-harness-group":
+      return <SkillPlaceMark place={item.harness} />;
     case "slash-command":
       if (item.command === "side") {
         return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
@@ -244,26 +288,12 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   }
 }
 
+/** The scope badge of a host without a skill catalog. */
 function SkillSourceBadge(props: {
   readonly kind: ProviderSkillSourceKind;
-  readonly catalogSource?: SkillSourceKind | undefined;
   readonly showSkillSuffix: boolean;
 }) {
   const t = useWebT();
-  if (props.catalogSource) {
-    const Icon = CATALOG_SKILL_ICON_BY_SOURCE[props.catalogSource];
-    return (
-      <Badge
-        className="ms-auto shrink-0"
-        size="sm"
-        variant="secondary"
-        data-skill-source-badge={props.catalogSource}
-      >
-        <Icon aria-hidden="true" className="text-current" />
-        {skillSourceLabel(props.catalogSource, t)}
-      </Badge>
-    );
-  }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
   const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "common.secretsScopesProvider" } as const;
   const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
@@ -387,10 +417,6 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
   const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
   const isNestedWindow = item.kind === "window" && item.nested;
   const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
-  const shadowedHint =
-    item.kind === "skill" && item.shadowed && item.shadowed.length > 0
-      ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
-      : "";
   const categoryKeys = {
     "@skill:": ["composer.groupSkills", "composer.categorySkillsDescription"],
     "@app:": ["composer.groupApps", "composer.categoryAppsDescription"],
@@ -408,11 +434,7 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
           ? "composer.phoneDescription"
           : "composer.computerDescription",
     ) :
-    item.kind === "skill" && shadowedHint
-      ? item.description
-        ? `${item.description} · ${shadowedHint}`
-        : shadowedHint
-      : item.description;
+    item.description;
   const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
   return (
     <button
@@ -490,13 +512,11 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
           {secondaryText}
         </span>
       ) : null}
-      {item.kind === "skill" ? (
-        <SkillSourceBadge
-          kind={item.sourceKind}
-          catalogSource={item.catalogSource}
-          showSkillSuffix={triggerKind === "skill"}
-        />
-      ) : null}
+      {item.kind !== "skill" ? null : item.catalogSource ? (
+        <SkillOrigin source={item.catalogSource} harnessId={item.harnessId} pluginName={item.pluginName} alsoIn={item.alsoIn} />
+      ) : (
+        <SkillSourceBadge kind={item.sourceKind} showSkillSuffix={triggerKind === "skill"} />
+      )}
       {item.kind === "skill" && pin !== null ? (
         // For the pointer only: a listbox holds options and nothing else, so the keyboard and screen readers have Alt+P.
         <span
