@@ -14,6 +14,11 @@ use crate::secret_route;
 const VALUE: &[u8] = b"canary-7f3a-value";
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
+/// Does something to the ledger at this path.
+type Break = fn(&Path);
+/// How a commit ends.
+type End = fn() -> Commit;
+
 fn binding(offer_id: &str) -> Binding {
     Binding {
         offer_id: offer_id.into(),
@@ -459,7 +464,7 @@ fn a_commit_that_was_cut_off_is_unknown_and_never_repeated() {
 #[test]
 fn a_cut_off_commit_stays_unknown_without_its_record() {
     let ledger_of = crate::secret_intake::BurnLedger::path;
-    let ways: [(&str, fn(&Path)); 3] = [
+    let ways: [(&str, Break); 3] = [
         ("damaged", |path| {
             std::fs::write(path, b"no database").unwrap()
         }),
@@ -524,7 +529,7 @@ fn a_commit_that_fails_says_only_what_is_certain() {
         ingress: phone("phone_3"),
         route: &route,
     };
-    let cases: [(&str, fn() -> Commit, SecretEnvelopeReceipt); 3] = [
+    let cases: [(&str, End, SecretEnvelopeReceipt); 3] = [
         (
             "refused",
             || Commit::Refused,
@@ -870,7 +875,7 @@ fn a_machine_that_had_version_2_is_never_sent_version_1() {
 #[test]
 fn a_lost_record_does_not_make_a_machine_look_new() {
     let ledger_of = crate::secret_intake::BurnLedger::path;
-    let ways: [fn(&Path); 2] = [
+    let ways: [Break; 2] = [
         |path| std::fs::write(path, b"not a database").unwrap(),
         |_| {},
     ];
@@ -1104,7 +1109,7 @@ fn the_value_appears_in_no_receipt_error_debug_text_log_or_file() {
             ingress: phone("phone_3"),
             route: &route,
         };
-        let ends: [fn() -> Commit; 4] = [
+        let ends: [End; 4] = [
             || Commit::Stored,
             || Commit::Refused,
             || Commit::Unknown,

@@ -7,6 +7,7 @@ const CANARY: &[u8] = b"canary-7f3a-value";
 const BOOT: [u8; 16] = [9; 16];
 
 type Change = (&'static str, fn(&mut Meta));
+type EnvelopeChange = fn(&mut Envelope);
 
 fn host() -> PenIdentity {
     PenIdentity::from_seeds([1; 32], [2; 32]).unwrap()
@@ -278,7 +279,7 @@ fn an_offer_must_come_from_the_pinned_host() {
 
 #[test]
 fn device_and_ciphertext_are_covered() {
-    let changes: [(&str, fn(&mut Envelope)); 5] = [
+    let changes: [(&str, EnvelopeChange); 5] = [
         ("device_id", |e| e.device_id = "dev_2".into()),
         ("ephemeral_pub", |e| e.ephemeral_pub = *device().noise_pub()),
         ("nonce", |e| e.nonce[0] ^= 1),
