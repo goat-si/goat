@@ -29,7 +29,9 @@ impl TurnProjector {
     /// Apply one normalized `update` object.
     pub fn apply(&mut self, update: &Value, out: &mut Vec<EngineEvent>) {
         self.apply_update(update, out);
-        self.show_plan(str_field(update, "sessionUpdate") == Some("plan"), out);
+        if self.plan_changed {
+            self.show_plan(str_field(update, "sessionUpdate") == Some("plan"), out);
+        }
     }
 
     fn apply_update(&mut self, update: &Value, out: &mut Vec<EngineEvent>) {
@@ -53,10 +55,12 @@ impl TurnProjector {
                         text: delta,
                     });
                 }
+                // Before the reply's end: the host may hold a finished reply for its files, and takes work
+                // after it as a sign that it was not the answer.
+                self.show_reply_images(images, out);
                 if release {
                     self.close_assistant(out);
                 }
-                self.show_reply_images(images, out);
             }
             "agent_thought_chunk" | "agent_thought" => {
                 let Some(text) = content_text(update.get("content")) else {
@@ -136,7 +140,13 @@ impl TurnProjector {
                     self.injected_user_text(text);
                 }
             }
-            "plan" => self.set_todo_plan(self.plain_plan_id(), plan_steps(update), out),
+            "plan" => {
+                let id = PlanId::new(format!("{}:plan", self.turn_id));
+                let displaced = self.plan.as_ref().is_some_and(|(open, _)| *open != id);
+                self.set_todo_plan(id, plan_steps(update), out);
+                // After another list, the same steps are written again: the last list is the current one.
+                self.plan_changed = displaced || !self.plan_is_written();
+            }
             "plan_update" => {
                 let Some(plan) = update.get("plan") else {
                     return;
@@ -363,33 +373,35 @@ impl TurnProjector {
         out.push(self.completed(item));
     }
 
+    /// The open list is written as it is now.
+    fn plan_is_written(&self) -> bool {
+        self.plan.as_ref().is_some_and(|(id, steps)| {
+            (self.written_plans.get(id)).is_some_and(|(_, written)| written == steps)
+        })
+    }
+
     /// While the turn runs, write a plain `plan` whenever it changes: a finished row again under the same
     /// id, as Codex does. A running row would count as work the turn waits on, and the host would not say
     /// that the provider went silent. The first list waits for the next update when it arrives
     /// (`arrived`) beside a tool shown running, so that a turn ending there closes the tool first.
     /// A plan with an id is written when the turn ends: the agent can still remove it.
     fn show_plan(&mut self, arrived: bool, out: &mut Vec<EngineEvent>) {
-        let Some((plan_id, steps)) = &self.plan else {
-            return;
-        };
-        if *plan_id != self.plain_plan_id() {
+        let first =
+            (self.plan.as_ref()).is_some_and(|(id, _)| !self.written_plans.contains_key(id));
+        if first && arrived && !self.tool_ordinals.is_empty() {
             return;
         }
-        match self.written_plans.get(plan_id) {
-            Some((_, written)) if written == steps => {}
-            None if arrived && !self.tool_ordinals.is_empty() => {}
-            _ => self.write_plan(out),
-        }
-    }
-
-    fn plain_plan_id(&self) -> PlanId {
-        PlanId::new(format!("{}:plan", self.turn_id))
+        self.plan_changed = false;
+        self.write_plan(out);
     }
 
     /// One todo list is open at a time: another plan's is written before this one.
     fn set_todo_plan(&mut self, id: PlanId, steps: Vec<PlanStep>, out: &mut Vec<EngineEvent>) {
         if self.plan.as_ref().is_some_and(|(open, _)| *open != id) {
-            self.write_plan(out);
+            if !self.plan_is_written() {
+                self.write_plan(out);
+            }
+            self.plan_changed = false;
         }
         self.plan = Some((id, steps));
     }

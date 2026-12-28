@@ -1469,17 +1469,17 @@ fn plan_mode_of_one_account_is_not_shown_on_another() {
     };
     check("with-plan", true);
     check("without-plan", false);
-    let supports = |id: &str| engine.supports_plan_mode_for(id, &probe);
+    let supports = |id: &str| engine.supports_plan_mode(id, &probe);
     assert!(supports("with-plan"));
     assert!(!supports("without-plan"));
     assert!(!supports("never-checked"));
     let mut failed = probe.clone();
     failed.status = ServerProviderState::Error;
-    assert!(!engine.supports_plan_mode_for("with-plan", &failed));
+    assert!(!engine.supports_plan_mode("with-plan", &failed));
     // The agent of the other account changed, and the first account was removed.
     check("without-plan", true);
     engine.clear_deleted_instance("with-plan");
-    let supports = |id: &str| engine.supports_plan_mode_for(id, &probe);
+    let supports = |id: &str| engine.supports_plan_mode(id, &probe);
     assert!(!supports("with-plan"));
     assert!(supports("without-plan"));
 }

@@ -839,6 +839,8 @@ async fn a_prompt_refused_for_the_sign_in_asks_for_it() {
         (-32000, "Authentication required: invalid_grant"),
         (401, "The request was refused"),
         (-32603, "Not logged in. Run the login command."),
+        (-32603, "Not logged in. Verify your account."),
+        (401, "Unauthorized: check your plan limit"),
         (-32603, "Could not refresh the session: invalid_grant"),
     ] {
         let error = json!({"code": code, "message": message});
@@ -893,7 +895,16 @@ async fn a_prompt_refused_for_the_quota_reports_the_usage_limit() {
     }
 }
 
-/// Another failure, or one that repeats what a tool or an MCP server met, asks for nothing.
+/// A hint in the error's data does not hide what its message says.
+#[tokio::test]
+async fn a_hint_beside_a_refused_sign_in_does_not_hide_it() {
+    let error = json!({"code": -32603, "message": "Not logged in.", "data": {"hint": "Sign in with the CLI tool"}});
+    let (events, _) = prompt_error(TestFlavor::default(), error).await;
+    assert_eq!(sign_ins(&events).len(), 1, "{events:?}");
+}
+
+/// Another failure, or one that repeats what a tool or an MCP server met, asks for nothing and says
+/// nothing about the account, which the host would otherwise stop using.
 #[tokio::test]
 async fn other_prompt_errors_say_nothing_about_the_account() {
     for error in [
@@ -901,15 +912,28 @@ async fn other_prompt_errors_say_nothing_about_the_account() {
         json!({"code": -32603, "message": "tool web_fetch failed: HTTP 429 Too Many Requests"}),
         json!({"code": -32603, "message": "MCP server github: invalid_grant"}),
         json!({"code": -32603, "message": "Internal error", "data": {"details": "the search tool answered: quota exceeded"}}),
-        json!({"code": -32603, "message": "Internal error", "data": {"response": {"status": 401}}}),
         json!({"code": -32603, "message": "Internal error",
             "data": {"error": {"cause": "the search tool answered: HTTP 429 Too Many Requests"}}}),
     ] {
         let (events, outcome) = prompt_error(TestFlavor::default(), error.clone()).await;
         assert!(sign_ins(&events).is_empty(), "{error}: {events:?}");
         assert!(usage_limits(&events).is_empty(), "{error}: {events:?}");
+        assert!(account_codes(&events).is_empty(), "{error}: {events:?}");
         assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
     }
+    // A bare status in the data can be that of any request: it asks for no sign-in.
+    let error =
+        json!({"code": -32603, "message": "Internal error", "data": {"response": {"status": 401}}});
+    let (events, _) = prompt_error(TestFlavor::default(), error).await;
+    assert!(sign_ins(&events).is_empty(), "{events:?}");
+    // Nor does a failure the stop reason hid.
+    let (events, _) = hidden_failure(TestFlavor {
+        hidden_failure: Some("MCP server github: invalid_grant".into()),
+        ..Default::default()
+    })
+    .await;
+    assert!(sign_ins(&events).is_empty(), "{events:?}");
+    assert!(account_codes(&events).is_empty(), "{events:?}");
 }
 
 /// A flavor that knows its agent's errors is not second-guessed, for an error or a hidden failure.

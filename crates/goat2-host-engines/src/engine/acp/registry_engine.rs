@@ -347,9 +347,8 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 
 #[async_trait]
 impl EngineFactory for RegistryAgentEngine {
-    /// The accounts of one agent share this engine, so only the answer for an instance says anything
-    /// ([EngineFactory::supports_plan_mode] stays false).
-    fn supports_plan_mode_for(&self, instance_id: &str, probe: &ProviderProbeResult) -> bool {
+    /// The accounts of one agent share this engine, but each has its own launch settings.
+    fn supports_plan_mode(&self, instance_id: &str, probe: &ProviderProbeResult) -> bool {
         probe.installed
             && probe.status == ServerProviderState::Ready
             && lock(&self.plan_mode_supported)

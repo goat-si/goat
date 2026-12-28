@@ -207,15 +207,11 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;
-    /// Whether this probed provider supports the interaction-mode control.
-    fn supports_plan_mode(&self, _probe: &ProviderProbeResult) -> bool {
-        false
-    }
-    /// [Self::supports_plan_mode] for the instance the probe belongs to. A factory that serves
-    /// several instances whose agents can differ answers here; one that wraps another has to
+    /// Whether the provider instance the probe belongs to supports the interaction-mode control. One
+    /// factory can serve several instances whose agents differ. A factory that wraps another one has to
     /// forward it.
-    fn supports_plan_mode_for(&self, _instance_id: &str, probe: &ProviderProbeResult) -> bool {
-        self.supports_plan_mode(probe)
+    fn supports_plan_mode(&self, _instance_id: &str, _probe: &ProviderProbeResult) -> bool {
+        false
     }
     /// Every approval this driver raises for a GOAT tool names its target tool (server, tool, call
     /// id) from sources the driver checked against each other, or is refused; an approval no source

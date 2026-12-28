@@ -2701,8 +2701,10 @@ fn plain_plan(steps: &[(&str, &str)]) -> Value {
     json!({"sessionUpdate": "plan", "entries": entries})
 }
 
-/// The step texts and states of every todo list written, with its id and ordinal.
-fn todo_lists(out: &[EngineEvent]) -> Vec<(String, u32, Vec<(String, PlanStepStatus)>)> {
+/// A todo list row: its id, its ordinal and each step's text and state.
+type TodoRow = (String, u32, Vec<(String, PlanStepStatus)>);
+
+fn todo_lists(out: &[EngineEvent]) -> Vec<TodoRow> {
     finished(out)
         .iter()
         .filter_map(|item| match &item.body {
@@ -2780,24 +2782,34 @@ fn a_first_plan_beside_a_running_tool_is_written_with_the_next_update() {
     assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
 }
 
-/// A plan with an id takes over at the turn's end, and a plain plan after it is the current one again.
+/// The last list written is the current one, also while the turn runs: a plan with an id is written when
+/// a plain plan displaces it, and the plain plan after it.
 #[test]
 fn the_last_written_list_is_the_current_one() {
     let named = json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Named", "status": "pending"}]}});
+    let plain = plain_plan(&[("Plain", "pending")]);
+    let texts = |out: &[EngineEvent]| -> Vec<String> {
+        todo_lists(out)
+            .iter()
+            .map(|list| list.2[0].0.clone())
+            .collect()
+    };
     let mut p = projector();
     let mut out = Vec::new();
-    let plain = plain_plan(&[("Plain", "pending")]);
     p.apply(&plain, &mut out);
     p.apply(&named, &mut out);
+    assert_eq!(texts(&out), ["Plain"], "a written list is not repeated");
     p.apply(&plain, &mut out);
+    assert_eq!(texts(&out), ["Plain", "Named", "Plain"]);
+    p.apply(&named, &mut out);
     p.finish(TurnItemStatus::Completed, &mut out);
-    let lists = todo_lists(&out);
-    assert_eq!(lists.last().unwrap().2[0].0, "Plain", "{lists:?}");
-    assert!(lists.iter().any(|list| list.2[0].0 == "Named"), "{lists:?}");
+    assert_eq!(texts(&out).last().unwrap(), "Named");
 }
 
-/// The images of every image row written: name, title, ordinal and output.
-fn image_rows(out: &[EngineEvent]) -> Vec<(Option<String>, Option<String>, u32, Value)> {
+/// An image row: its tool name, title, ordinal and output.
+type ImageRow = (Option<String>, Option<String>, u32, Value);
+
+fn image_rows(out: &[EngineEvent]) -> Vec<ImageRow> {
     finished(out)
         .iter()
         .filter_map(|item| match &item.body {
@@ -2899,4 +2911,26 @@ fn an_unusable_image_changes_nothing() {
         assert!(out.is_empty(), "{content}: {out:?}");
         assert_eq!(p.assistant_text_seq(), 0);
     }
+}
+
+/// An image in the chunk that ends a held reply comes before the reply's end, so nothing follows the
+/// answer the host may be holding for its files.
+#[test]
+fn an_image_does_not_follow_the_reply_its_message_ends() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "See [the"}}), &mut out);
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "completed"}), &mut out);
+    p.apply(
+        &json!({"sessionUpdate": "agent_message", "content": [
+            {"type": "text", "text": " chart](https://example.test)"},
+            {"type": "image", "mimeType": "image/png", "data": "AAAA"}]}),
+        &mut out,
+    );
+    let last = finished(&out).last().unwrap().body.clone();
+    assert!(
+        matches!(&last, TurnItemBody::AssistantMessage { text, .. } if text.ends_with("(https://example.test)")),
+        "{last:?}"
+    );
+    assert_eq!(image_rows(&out).len(), 1);
 }

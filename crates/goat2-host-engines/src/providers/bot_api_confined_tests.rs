@@ -224,6 +224,6 @@ fn the_launch_check_forwards_plan_mode_of_an_account() {
         card: stamped_card(dir.path(), true),
     };
     let probe = super::super::model_elsewhere_tests::entry("with-plan", "codex", None, &[]).probe;
-    assert!(gate.supports_plan_mode_for("with-plan", &probe));
-    assert!(!gate.supports_plan_mode_for("without-plan", &probe));
+    assert!(gate.supports_plan_mode("with-plan", &probe));
+    assert!(!gate.supports_plan_mode("without-plan", &probe));
 }

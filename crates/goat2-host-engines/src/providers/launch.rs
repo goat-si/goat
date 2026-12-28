@@ -497,7 +497,7 @@ pub(super) fn plan_mode_support(
         || is_timed_out_marker(probe)
         || probe.message.as_deref() == Some(CHECKING)
         || probe.message.as_deref() == Some("This driver cannot report its status yet.");
-    let supported = enabled && !probe_error && factory.supports_plan_mode_for(instance_id, probe);
+    let supported = enabled && !probe_error && factory.supports_plan_mode(instance_id, probe);
     let reason = if supported {
         None
     } else if !enabled {

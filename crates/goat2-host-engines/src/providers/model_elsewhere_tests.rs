@@ -187,8 +187,48 @@ impl EngineFactory for PlanInOneAccount {
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
         self.0.capabilities()
     }
-    fn supports_plan_mode_for(&self, instance_id: &str, _: &ProviderProbeResult) -> bool {
+    fn supports_plan_mode(&self, instance_id: &str, _: &ProviderProbeResult) -> bool {
         instance_id == "with-plan"
+    }
+}
+
+/// A host with nothing but accounts, that offers Plan mode.
+#[derive(Clone)]
+struct PlanHost {
+    providers: Arc<Providers>,
+    store: Arc<dyn goat2_host_store::ThreadStore>,
+}
+
+#[async_trait::async_trait]
+impl crate::ProvidersHost for PlanHost {
+    fn track(&self, _: &tokio::task::JoinHandle<()>) {}
+    fn publish_refreshed(&self, _: &goat2_contracts::ThreadId) -> bool {
+        false
+    }
+    fn signin_links(&self) -> Vec<crate::SigninLink> {
+        Vec::new()
+    }
+    fn store(&self) -> &Arc<dyn goat2_host_store::ThreadStore> {
+        &self.store
+    }
+    fn providers(&self) -> &Providers {
+        &self.providers
+    }
+    fn sandbox_gate_reason(&self) -> Option<String> {
+        None
+    }
+    fn plan_mode_enabled(&self) -> bool {
+        true
+    }
+    async fn host_skills(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Vec<goat2_contracts::ServerProviderSkill> {
+        Vec::new()
+    }
+    fn clone_host(&self) -> Arc<dyn crate::ProvidersHost> {
+        Arc::new(self.clone())
     }
 }
 
@@ -198,11 +238,14 @@ async fn plan_mode_is_asked_for_the_account() {
     let dir = tempfile::tempdir().unwrap();
     let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
     let factory: Arc<dyn EngineFactory> = Arc::new(PlanInOneAccount(engine));
-    let mut host = super::fence_support_tests::Host::open(dir.path());
-    host.providers = Arc::new(Providers::open(
-        dir.path(),
-        [("codex".to_owned(), factory)].into(),
-    ));
+    let (store, _) = goat2_host_store::LaneAStore::open(&dir.path().join("store")).unwrap();
+    let host = PlanHost {
+        providers: Arc::new(Providers::open(
+            dir.path(),
+            [("codex".to_owned(), factory)].into(),
+        )),
+        store: Arc::new(store),
+    };
     {
         let mut state = host.providers.state.lock().unwrap();
         for id in ["with-plan", "without-plan"] {
@@ -213,6 +256,10 @@ async fn plan_mode_is_asked_for_the_account() {
             state.probes.insert(id.to_owned(), probe);
         }
     }
+    let listed = {
+        let state = host.providers.state.lock().unwrap();
+        host.providers.entries(&host, &state, &[])
+    };
     for (id, supported) in [("with-plan", true), ("without-plan", false)] {
         let instance = ProviderInstanceId::new(id);
         let now = host.providers.instance_plan_mode_now(&instance, true);
@@ -222,5 +269,10 @@ async fn plan_mode_is_asked_for_the_account() {
             .instance_plan_mode_within(&host, &instance, true, Duration::from_secs(5))
             .await;
         assert_eq!(waited.supported, supported, "{id}: {waited:?}");
+        let row = listed
+            .iter()
+            .find(|row| row.instance_id == instance)
+            .unwrap();
+        assert_eq!(row.plan_mode.supported, supported, "{id}");
     }
 }
