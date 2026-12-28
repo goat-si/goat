@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,22 +27,33 @@ use crate::scheduled_tasks::{
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+/// Longer than any window these tests open.
+const TWO_HOURS_MS: i64 = 2 * 60 * 60 * 1000;
+
 struct Rig {
     host: Host,
     gateway: Arc<GatewayStore>,
+    /// How far the scheduler's clock is ahead of the real one.
+    ahead_ms: Arc<AtomicI64>,
 }
 
 impl Rig {
     async fn open(dir: &Path) -> Self {
         let (store, _) = LaneAStore::open(dir).unwrap();
+        let ahead_ms = Arc::new(AtomicI64::new(0));
+        let ahead = Arc::clone(&ahead_ms);
+        let mut options = HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "tok".into(),
+            dir.display().to_string(),
+        )
+        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch));
+        options.schedule_clock = Some(Arc::new(move || {
+            crate::app_events::now_ms() + ahead.load(Ordering::SeqCst)
+        }));
         let host = Host::open(
-            HostOptions::new(
-                dir.to_path_buf(),
-                1,
-                "tok".into(),
-                dir.display().to_string(),
-            )
-            .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
+            options,
             Arc::new(store),
             Arc::new(FakeEngine::new(FakeScript {
                 auto_finish: true,
@@ -53,13 +65,22 @@ impl Rig {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let gateway = Arc::new(GatewayStore::open(dir.join("gateway.sqlite")).unwrap());
-        Self { host, gateway }
+        Self {
+            host,
+            gateway,
+            ahead_ms,
+        }
     }
 
     fn consume(&self) {
         self.host
             .scheduled_tasks()
             .start_webhook_consumer(&self.host, Arc::clone(&self.gateway));
+    }
+
+    /// Moves the scheduler's clock past every open window.
+    fn close_windows(&self) {
+        self.ahead_ms.store(TWO_HOURS_MS, Ordering::SeqCst);
     }
 
     async fn close(self) {
@@ -174,7 +195,7 @@ fn coalesce(key: &str) -> Option<StoredWebhookDedupe> {
     Some(StoredWebhookDedupe {
         replay_key: None,
         coalesce_key: Some(key.into()),
-        coalesce_window_seconds: Some(10),
+        coalesce_window_seconds: Some(3600),
     })
 }
 
@@ -471,8 +492,7 @@ async fn a_burst_with_one_coalesce_key_is_one_run_with_the_latest_event_and_a_su
         schedule(None, coalesce("{{body.pr}}"), None),
         false,
     );
-    // Received 8.5 s ago with a 10 s window: held first, due about 1.5 s after the test starts.
-    let at = now_ms() - 8_500;
+    let at = now_ms();
     rig.enqueue(&delivery(&task, "b1", r#"{"pr":7,"sha":"aaa"}"#, at));
     rig.enqueue(&delivery(&task, "b2", r#"{"pr":7,"sha":"bbb"}"#, at + 100));
     rig.enqueue(&delivery(&task, "b3", r#"{"pr":7,"sha":"ccc"}"#, at + 200));
@@ -489,6 +509,7 @@ async fn a_burst_with_one_coalesce_key_is_one_run_with_the_latest_event_and_a_su
     .await;
     assert_eq!(rig.outcome(&task, "b1").as_deref(), Some("pending"));
     assert_eq!(rig.prompt("b1"), None, "nothing runs inside the window");
+    rig.close_windows();
     eventually("the window to fire", || rig.outbox().is_empty()).await;
 
     assert_eq!(rig.outcome(&task, "b1").as_deref(), Some("accepted"));
@@ -519,7 +540,7 @@ async fn an_open_window_survives_a_restart_and_still_fires_once() {
         schedule(None, coalesce("{{body.pr}}"), None),
         false,
     );
-    let at = now_ms() - 7_000;
+    let at = now_ms();
     for (n, sha) in [(0, "aaa"), (1, "bbb"), (2, "ccc")] {
         rig.enqueue(&delivery(
             &task,
@@ -537,6 +558,7 @@ async fn an_open_window_survives_a_restart_and_still_fires_once() {
 
     let rig = Rig::open(dir.path()).await;
     assert_eq!(rig.prompt("r0"), None);
+    rig.close_windows();
     rig.consume();
     eventually("the window to fire", || rig.outbox().is_empty()).await;
     let prompt = rig.prompt("r0").unwrap();
@@ -698,7 +720,7 @@ async fn a_burst_whose_state_file_is_lost_still_runs_once_with_the_latest_event(
         schedule(None, coalesce("{{body.pr}}"), None),
         false,
     );
-    let at = now_ms() - 7_000;
+    let at = now_ms();
     for (n, sha) in [(0, "aaa"), (1, "bbb"), (2, "ccc")] {
         let body = format!(r#"{{"pr":7,"sha":"{sha}"}}"#);
         rig.enqueue(&delivery(&task, &format!("l{n}"), &body, at + n));
@@ -712,6 +734,7 @@ async fn a_burst_whose_state_file_is_lost_still_runs_once_with_the_latest_event(
     std::fs::remove_dir_all(dir.path().join("webhook-intake")).unwrap();
 
     let rig = Rig::open(dir.path()).await;
+    rig.close_windows();
     rig.consume();
     eventually("the window to fire", || rig.outbox().is_empty()).await;
     let prompt = rig.prompt("l0").unwrap();
@@ -775,25 +798,9 @@ async fn a_window_that_closed_long_before_the_host_came_back_expires() {
     })
     .await;
     rig.close().await;
-    // As if the host had been down for two hours: the window closed back then.
-    let state = std::fs::read_dir(dir.path().join("webhook-intake"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-    let window = json["windows"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .next()
-        .unwrap();
-    window["dueAtMs"] = serde_json::json!(at - 2 * 60 * 60_000);
-    std::fs::write(&state, serde_json::to_vec(&json).unwrap()).unwrap();
-
+    // Back two hours later: the window closed an hour ago.
     let rig = Rig::open(dir.path()).await;
+    rig.close_windows();
     rig.consume();
     eventually("the window to settle", || rig.outbox().is_empty()).await;
     let row = rig.row(&task, "w");
@@ -835,9 +842,14 @@ async fn a_burst_posted_to_a_thread_says_how_many_events_it_combines() {
         })
         .unwrap()
         .scheduled_task_id;
-    let at = now_ms() - 9_000;
+    let at = now_ms();
     rig.enqueue(&delivery(&task, "p1", r#"{"pr":7,"sha":"aaa"}"#, at));
     rig.enqueue(&delivery(&task, "p2", r#"{"pr":7,"sha":"bbb"}"#, at + 1));
+    eventually("the burst to be held", || {
+        rig.outcome(&task, "p2").as_deref() == Some("coalesced")
+    })
+    .await;
+    rig.close_windows();
     eventually("the post", || rig.outbox().is_empty()).await;
     let posts: Vec<String> = rig
         .host
