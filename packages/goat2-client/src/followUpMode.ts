@@ -32,7 +32,9 @@ export function followUpModeOf(
   if (mode === "collect") return "collect";
 
   if (options?.running) {
-    if (card?.canPromoteToSteer === false || options.canPromoteToSteer === false) {
+    // Host's live card.canPromoteToSteer wins over static provider capability fallback
+    // (e.g. Antigravity 1.5+ enables steering in live sessions while factory capabilities report false).
+    if ((card?.canPromoteToSteer ?? options.canPromoteToSteer) === false) {
       return "followup";
     }
     const baseAction: FollowUpBehaviorSetting =

@@ -34,7 +34,7 @@ export function followUpSendButtonLabels(input: {
   if (input.editing) return { ariaLabel: t("composer.send.saveQueued", undefined, locale) };
   if (!input.running) return { ariaLabel: t("composer.send.label", undefined, locale) };
   if (input.card?.followUpMode === "collect") return { ariaLabel: t("composer.send.label", undefined, locale) };
-  if (input.card?.canPromoteToSteer === false || input.canPromoteToSteer === false) {
+  if ((input.card?.canPromoteToSteer ?? input.canPromoteToSteer) === false) {
     return { ariaLabel: t("composer.send.queue", undefined, locale) };
   }
   const modifier = input.macPlatform ? "⌘" : "Ctrl";

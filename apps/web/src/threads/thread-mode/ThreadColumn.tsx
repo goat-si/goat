@@ -358,6 +358,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
+  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || !card || fenced) return false;
@@ -678,8 +680,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
-  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
-  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);

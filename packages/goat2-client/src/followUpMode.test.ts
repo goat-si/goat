@@ -44,11 +44,11 @@ describe("followUpModeOf", () => {
     ).toBe("collect");
   });
 
-  it("falls back to followup while running when canPromoteToSteer is false on the card or options", () => {
+  it("honors card.canPromoteToSteer over static option fallback while running", () => {
     expect(
       followUpModeOf(
         { followUpMode: "steer", canPromoteToSteer: false },
-        { running: true, followUpBehavior: "steer" },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: true },
       ),
     ).toBe("followup");
     expect(
@@ -57,12 +57,20 @@ describe("followUpModeOf", () => {
         { running: true, followUpBehavior: "queue", alternateModifier: true },
       ),
     ).toBe("followup");
+    // When host omits canPromoteToSteer, fall back to static provider capability option.
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup" },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: false },
+      ),
+    ).toBe("followup");
+    // Host's live canPromoteToSteer: true (e.g. Antigravity 1.5+) wins over static fallback false.
     expect(
       followUpModeOf(
         { followUpMode: "followup", canPromoteToSteer: true },
-        { running: true, followUpBehavior: "steer", canPromoteToSteer: false } as never,
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: false },
       ),
-    ).toBe("followup");
+    ).toBe("steer");
     // Collect mode is always preserved even when steering is unavailable.
     expect(
       followUpModeOf(

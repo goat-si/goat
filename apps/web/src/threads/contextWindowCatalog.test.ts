@@ -11,6 +11,7 @@ describe("context window catalog", () => {
       probe: {
         models: [
           { slug: "gpt-6-astra", aliases: ["default"], capabilities: { contextWindowTokens: 272_000 } },
+          { slug: "gpt-6-pro", capabilities: { contextWindowTokens: 400_000 } },
           { slug: "gpt-6-mini", capabilities: null },
         ],
       },
@@ -18,13 +19,19 @@ describe("context window catalog", () => {
     const antigravity = {
       instanceId: "ag-1",
       driver: "antigravity",
-      capabilityManifest: { maxContextWindowTokens: 1_000_000 },
+      capabilityManifest: { maxContextWindowTokens: 950_000 },
       probe: {
         models: [
           { slug: "gemini-4-neon", aliases: ["default"], capabilities: { contextWindowTokens: 950_000 } },
           { slug: "other", capabilities: null },
         ],
       },
+    } as unknown as ServerProviderEntry;
+    const unlistedManifestProvider = {
+      instanceId: "aside-1",
+      driver: "aside",
+      capabilityManifest: { maxContextWindowTokens: 200_000 },
+      probe: { models: [] },
     } as unknown as ServerProviderEntry;
     const bareAntigravity = {
       instanceId: "ag-bare",
@@ -37,12 +44,17 @@ describe("context window catalog", () => {
     // Exact model-level capability lookup across providers (and via alias)
     expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "default" }, [codex])).toBe(272_000);
     expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "gpt-6-astra" }, [codex])).toBe(272_000);
+    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "gpt-6-pro" }, [codex])).toBe(400_000);
     expect(resolveContextWindowFallbackMaxTokens({ instanceId: "ag-1", model: "default" }, [antigravity])).toBe(950_000);
     expect(resolveContextWindowFallbackMaxTokens({ instanceId: "ag-1", model: "gemini-4-neon" }, [antigravity])).toBe(950_000);
 
-    // Fallback to capabilityManifest.maxContextWindowTokens when model metadata is absent
-    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "gpt-6-mini" }, [codex])).toBe(400_000);
-    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "ag-1", model: "other" }, [antigravity])).toBe(1_000_000);
+    // Known model in a multi-model catalog omitting contextWindowTokens must not borrow another model's larger max
+    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "gpt-6-mini" }, [codex])).toBeNull();
+    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "ag-1", model: "other" }, [antigravity])).toBeNull();
+
+    // Unlisted/custom model (model descriptor absent) falls back cleanly to capabilityManifest.maxContextWindowTokens
+    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "aside-1", model: "custom-model" }, [unlistedManifestProvider])).toBe(200_000);
+    expect(resolveContextWindowFallbackMaxTokens({ instanceId: "codex-1", model: "unlisted-custom" }, [codex])).toBe(400_000);
 
     // No hardcoded gemini-4-neon fallback when both model metadata and capabilityManifest are absent
     expect(resolveContextWindowFallbackMaxTokens({ instanceId: "ag-bare", model: "gemini-4-neon" }, [bareAntigravity])).toBeNull();

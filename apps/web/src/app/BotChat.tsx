@@ -369,15 +369,11 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const effectiveBotCards = bot.card && botAgentThreadKey && !cards[botAgentThreadKey]
     ? { ...cards, [botAgentThreadKey]: bot.card }
     : cards;
-  const botCanSteer = providerSupportsActiveSteering(engineProvider);
+  const botCanSteer = providerSupportsActiveSteering(contextProvider);
+  const botProviderDriver = contextProvider?.driver ?? bot.card?.engineRef?.driver ?? null;
   const stopState = usePersistentComposerStop({
-    threadKey: botAgentThreadKey,
-    rawThreadId: bot.card?.id ?? bot.threadId,
-    activeRunId,
-    running,
-    fenced,
-    providerDriver: engineProvider?.driver ?? bot.card?.engineRef?.driver ?? null,
-    providerEntry: engineProvider,
+    threadKey: botAgentThreadKey, rawThreadId: bot.card?.id ?? bot.threadId, activeRunId, running, fenced,
+    providerDriver: botProviderDriver, providerEntry: contextProvider,
     onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const handleStopBackgroundWork = async () => {
@@ -797,11 +793,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     })().finally(() => setStoppingHeldTurn(false));
   };
   const [forceStopping, setForceStopping] = useState(false);
-  const hostRunStop = deriveHostRunStop({
-    card: bot.card, activeRunId, running, fenced,
-    providerDriver: engineProvider?.driver ?? bot.card?.engineRef?.driver ?? null,
-    providerEntry: engineProvider,
-  });
+  const hostRunStop = deriveHostRunStop({ card: bot.card, activeRunId, running, fenced, providerDriver: botProviderDriver, providerEntry: contextProvider });
+  // Local-only: host orchestration_change force_stop operates on local threads; remote bots relay stop_thread.
   const canForceStopBotRun = !fenced && Boolean(bot.threadId && bot.card && !bot.card.machine && hostRunStop?.state === "unresponsive" && hostRunStop.forceStopSupported);
   const handleForceStop = async () => {
     if (!canForceStopBotRun || !bot.threadId || !hostRunStop || forceStopping) return;

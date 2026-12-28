@@ -34,6 +34,13 @@ export function resolveContextWindowFallbackMaxTokens(
   if (!provider) return null;
   const modelTokens = positiveFiniteTokens(model?.capabilities?.contextWindowTokens);
   if (modelTokens !== null) return modelTokens;
+  // Only fall back to provider-wide capabilityManifest.maxContextWindowTokens when the model
+  // descriptor is absent (unlisted/custom model or single-model catalog), never attributing
+  // another model's larger window to a listed model whose own metadata omits a window.
+  const listedModels = provider.probe?.models;
+  if (model !== undefined && listedModels && listedModels.length > 1) {
+    return null;
+  }
   return positiveFiniteTokens(provider.capabilityManifest?.maxContextWindowTokens);
 }
 

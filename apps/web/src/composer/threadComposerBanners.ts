@@ -80,7 +80,7 @@ export interface DeriveComposerTasksOptions {
 function normalizeDriverKey(driver: BannerProviderDriver | null | undefined): string | null {
   if (typeof driver === "string") return driver;
   if (driver && typeof driver === "object" && "acpRegistry" in driver) {
-    return driver.acpRegistry.agentId;
+    return "acpRegistry";
   }
   return null;
 }

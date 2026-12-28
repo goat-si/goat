@@ -109,6 +109,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
         ? { ...hostRunStop, state: "unresponsive" as const }
         : hostRunStop
       : stopState.runStop;
+  // Host `orchestration_change` force_stop kills local engine processes; remote machines relay `stop_thread` (matching LiveRescueMenu & iOS).
   const canForceStopHostRun =
     !fenced &&
     card !== null &&

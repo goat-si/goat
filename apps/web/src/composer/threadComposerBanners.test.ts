@@ -85,11 +85,18 @@ describe("threadComposerBanners pure derivations", () => {
       { instanceId: "codex", driver: "codex" },
       { instanceId: "antigravity", driver: "antigravity" },
       { instanceId: "aside", driver: "aside" },
-      { instanceId: "acp:goose", driver: { acpRegistry: { agentId: "goose" } } },
+      { instanceId: "acp:goose", driver: "acpRegistry" },
+      { instanceId: "acp:kimi", driver: "acpRegistry" },
     ] as const;
 
-    for (const provider of providers) {
-      const driverKey = typeof provider.driver === "string" ? provider.driver : provider.driver.acpRegistry.agentId;
+    const cases = [
+      { instanceId: "codex", providerDriver: "codex", engineDriver: "codex", sessionId: "sess-codex" },
+      { instanceId: "antigravity", providerDriver: "antigravity", engineDriver: "antigravity", sessionId: "sess-ag" },
+      { instanceId: "aside", providerDriver: "aside", engineDriver: "aside", sessionId: "sess-aside" },
+      { instanceId: "acp:goose", providerDriver: "acpRegistry", engineDriver: { acpRegistry: { agentId: "goose" } }, sessionId: "sess-goose" },
+    ] as const;
+
+    for (const c of cases) {
       const lines: LogLine[] = [
         {
           type: "run.started",
@@ -98,7 +105,7 @@ describe("threadComposerBanners pure derivations", () => {
           runId: "r1",
           inputIds: [],
           generation: 1,
-          engineRef: { driver: driverKey, id: `sess-${driverKey}` },
+          engineRef: { driver: c.engineDriver, id: c.sessionId },
         } as unknown as LogLine,
         { type: "item.completed", seq: 2, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
         { type: "run.finished", seq: 3, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
@@ -106,9 +113,9 @@ describe("threadComposerBanners pure derivations", () => {
 
       expect(
         deriveComposerTasksPresentation(lines, {}, false, {
-          providerDriver: provider.driver,
-          currentProviderInstanceId: provider.instanceId,
-          currentProviderThreadId: `sess-${driverKey}`,
+          providerDriver: c.providerDriver,
+          currentProviderInstanceId: c.instanceId,
+          currentProviderThreadId: c.sessionId,
           providers,
         }),
       ).toEqual({
@@ -119,6 +126,30 @@ describe("threadComposerBanners pure derivations", () => {
         ],
       });
     }
+
+    // Switching from one ACP registry agent to another invalidates the previous agent's settled todo_list.
+    const acpSwitchLines: LogLine[] = [
+      { type: "thread.created", seq: 1, at: T, engine: { providerInstanceId: "acp:goose" } } as unknown as LogLine,
+      {
+        type: "run.started",
+        seq: 2,
+        at: T,
+        runId: "r1",
+        inputIds: [],
+        generation: 1,
+        engineRef: { driver: { acpRegistry: { agentId: "goose" } }, id: "sess-goose" },
+      } as unknown as LogLine,
+      { type: "item.completed", seq: 3, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
+      { type: "run.finished", seq: 4, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
+    ];
+    expect(
+      deriveComposerTasksPresentation(acpSwitchLines, {}, false, {
+        providerDriver: "acpRegistry",
+        currentProviderInstanceId: "acp:kimi",
+        currentProviderThreadId: "sess-kimi",
+        providers,
+      }),
+    ).toBeNull();
   });
 
   it("derives pending background work only when parent is idle and unfenced, and builds stop_agents targets", () => {
