@@ -452,3 +452,100 @@ fn a_webhook_that_moves_takes_along_what_relays_delivered() {
     }
     assert_eq!(to.pending(), 0);
 }
+
+/// Rows from after everything so far and before everything that follows.
+fn fill(hub: &Hub, webhook: &str, prefix: &str, rows: u32) {
+    let db = rusqlite::Connection::open(hub.store.path()).unwrap();
+    hub.pass(MINUTE_MS);
+    let expires_ms = hub.now.load(Ordering::SeqCst) + 74 * HOUR_MS;
+    hub.pass(MINUTE_MS);
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+         INSERT INTO webhook_relay_seen SELECT ?2, ?3 || i, ?4, ?5, ?5 FROM n",
+        rusqlite::params![
+            rows,
+            webhook,
+            prefix,
+            (START_MS + HOUR_MS) as i64,
+            expires_ms as i64
+        ],
+    )
+    .unwrap();
+}
+
+/// The id is all that tells a repeat from a new delivery here, so it is the last thing to be dropped.
+#[test]
+fn a_relay_id_outlives_everything_else_and_is_never_dropped_silently() {
+    let hub = Hub::new();
+    let sent = hub.delivery("url-token");
+    hub.pass(2 * HOUR_MS);
+    let later = hub.delivery("url-token");
+    assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Stored);
+    fill(&hub, "url-token", "filler:", 50_000);
+    assert_eq!(hub.live(&later), WebhookEdgeAck::Stored);
+    assert_eq!(hub.store(&later, "whbuf-2"), WebhookEdgeAck::Stored);
+    assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);
+    // Even with nothing but ids.
+    fill(&hub, "url-token", "relay:filler", 50_000);
+    let latest = hub.delivery("url-token");
+    assert_eq!(hub.store(&latest, "whbuf-3"), WebhookEdgeAck::Stored);
+    assert_eq!(hub.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);
+    assert_eq!(hub.store(&latest, "whbuf-4"), WebhookEdgeAck::Stored);
+}
+
+#[test]
+fn a_relay_id_moves_first_when_not_everything_fits() {
+    let (from, to) = (Hub::new(), Hub::empty());
+    let sent = from.delivery("url-token");
+    from.pass(HOUR_MS);
+    assert_eq!(from.store(&sent, "whbuf-1"), WebhookEdgeAck::Stored);
+    run_everything(&from);
+    fill(&from, "url-token", "filler:", 9_000);
+    from.move_to(&to, "url-token");
+    to.pass(HOUR_MS);
+    assert_eq!(to.store(&sent, "whbuf-1"), WebhookEdgeAck::Duplicate);
+}
+
+/// A sender that signs the same request with its new secret has not made a new one.
+#[test]
+fn a_request_signed_again_after_a_new_secret_is_the_same_request() {
+    for webhook in ["slack", "standard"] {
+        let mut hub = Hub::new();
+        assert_eq!(hub.live(&hub.delivery(webhook)), WebhookEdgeAck::Stored);
+        hub.secret = WebhookSecret::new(b"another-secret-0123456789".to_vec()).unwrap();
+        let again = hub.delivery(webhook);
+        let next = hub.event(webhook, 2);
+        let endpoint = match webhook {
+            "slack" => WebhookEndpoint::slack(webhook, hub.secret.clone()),
+            _ => WebhookEndpoint::standard_webhooks(webhook, hub.secret.clone()),
+        };
+        hub.ingress.register_endpoint(endpoint).unwrap();
+        hub.pass(48 * HOUR_MS);
+        let ack = hub.store(&again, "whbuf-1");
+        assert_eq!(ack, WebhookEdgeAck::Duplicate, "{webhook}");
+        if webhook == "standard" {
+            // Same second, same body, another message.
+            assert_eq!(hub.store(&next, "whbuf-2"), WebhookEdgeAck::Stored);
+        }
+    }
+}
+
+#[test]
+fn deliveries_of_the_same_millisecond_run_in_the_order_they_came() {
+    let hub = Hub::new();
+    let sent: Vec<_> = (0..12).map(|n| hub.event("linear", n)).collect();
+    hub.pass(HOUR_MS);
+    for (n, delivery) in sent.iter().enumerate() {
+        let id = format!("whbuf-{n}");
+        assert_eq!(hub.store(delivery, &id), WebhookEdgeAck::Stored);
+    }
+    let bodies = |hub: &Hub| -> Vec<String> {
+        let pending = hub.store.pending_webhooks(100).unwrap();
+        let bodies = pending
+            .into_iter()
+            .map(|row| URL_SAFE_NO_PAD.encode(row.body));
+        bodies.collect()
+    };
+    let expected: Vec<_> = sent.iter().map(|d| d.body_b64.clone()).collect();
+    assert_eq!(bodies(&hub), expected);
+}

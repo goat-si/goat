@@ -135,7 +135,7 @@ impl GatewayStore {
         let outbox = {
             let mut stmt = sql(tx.prepare(
                 "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query \
-                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, delivery_id",
+                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, rowid",
             ))?;
             let rows = sql(stmt.query_map(params![webhook_id], |r| {
                 Ok((
@@ -314,7 +314,7 @@ impl GatewayStore {
             };
             let outbox = {
                 let mut stmt = sql(conn.prepare(
-                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, delivery_id",
+                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, rowid",
                 ))?;
                 let rows = sql(stmt.query_map(params![transfer_id, webhook_id], |r| {
                     Ok((
@@ -516,7 +516,7 @@ impl GatewayStore {
         let moved = sql(tx.execute(
             "INSERT OR IGNORE INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query) \
              SELECT delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query \
-             FROM webhook_outbox_staging WHERE transfer_id = ?1",
+             FROM webhook_outbox_staging WHERE transfer_id = ?1 ORDER BY received_at_ms, rowid",
             params![transfer_id],
         ))?;
         clear_staged(&tx, transfer_id, None)?;

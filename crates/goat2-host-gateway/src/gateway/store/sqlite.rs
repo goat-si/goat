@@ -200,7 +200,8 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             ON webhook_relay_seen(webhook_id, expires_at_ms);
         CREATE TABLE IF NOT EXISTS webhook_relay_forgotten (
             webhook_id TEXT PRIMARY KEY NOT NULL,
-            at_ms INTEGER NOT NULL,
+            at_ms INTEGER,
+            ids_at_ms INTEGER,
             FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS webhook_outbox (
@@ -263,6 +264,13 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             portable INTEGER NOT NULL,
             forward_bearer INTEGER NOT NULL,
             removed INTEGER NOT NULL DEFAULT 0
+        );
+        -- Addresses that were replaced by one on another relay, until their own relay confirmed that it dropped them.
+        CREATE TABLE IF NOT EXISTS webhook_public_routes_left (
+            webhook_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            hub_epoch INTEGER NOT NULL,
+            PRIMARY KEY (webhook_id, host)
         );
         CREATE TRIGGER IF NOT EXISTS webhook_public_route_removed AFTER DELETE ON webhook_endpoints BEGIN
             UPDATE webhook_public_routes SET removed = 1 WHERE webhook_id = OLD.webhook_id;

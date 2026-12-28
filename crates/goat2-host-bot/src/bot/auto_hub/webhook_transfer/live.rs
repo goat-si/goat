@@ -63,7 +63,9 @@ enum Told {
 #[derive(Default)]
 struct Pass {
     done: HashSet<String>,
-    later: HashSet<String>,
+    /// Refused, or not answered.
+    open: HashSet<String>,
+    retry: bool,
 }
 
 #[derive(Default)]
@@ -99,6 +101,9 @@ struct Inner {
     welcomed: Notify,
     /// A relay did not take a change of a route: ask it again after a while.
     unsettled: Notify,
+    /// For every connection together: what one left behind still takes its place.
+    storing: Arc<Semaphore>,
+    queued: Arc<Semaphore>,
 }
 
 /// The live relay side of public webhooks. Every operation answers RelayUnavailable while no relay is connected.
@@ -119,6 +124,8 @@ impl LivePenWebhookRelayControl {
             routes: Mutex::default(),
             welcomed: Notify::new(),
             unsettled: Notify::new(),
+            storing: Arc::new(Semaphore::new(MAX_STORING)),
+            queued: Arc::new(Semaphore::new(MAX_QUEUED)),
         }))
     }
 
@@ -219,8 +226,6 @@ impl LivePenWebhookRelayControl {
             }
             Ok(())
         };
-        let storing = Arc::new(Semaphore::new(MAX_STORING));
-        let queued = Arc::new(Semaphore::new(MAX_QUEUED));
         let read = async {
             loop {
                 let mut header = [0; 4];
@@ -270,8 +275,9 @@ impl LivePenWebhookRelayControl {
                         } => {
                             let (ingress, store) =
                                 (Arc::clone(ingress), Arc::clone(&self.0.gateway));
-                            let (commands, storing) = (commands.clone(), Arc::clone(&storing));
-                            let Ok(place) = Arc::clone(&queued).try_acquire_owned() else {
+                            let (commands, storing) =
+                                (commands.clone(), Arc::clone(&self.0.storing));
+                            let Ok(place) = Arc::clone(&self.0.queued).try_acquire_owned() else {
                                 let message = ToRelay::Ack {
                                     ack: EdgeAck::Rejected(503),
                                     reason: None,
@@ -476,7 +482,7 @@ impl LivePenWebhookRelayControl {
     }
 
     fn retry_later(&self, pass: &Pass) {
-        if !pass.later.is_empty() {
+        if pass.retry {
             self.0.unsettled.notify_one();
         }
     }
@@ -508,9 +514,14 @@ impl LivePenWebhookRelayControl {
         };
         let pass = self.register_routes();
         self.retry_later(&pass);
+        // The old address and the new one may be on two relays.
+        let pending = gateway.public_route_removal_pending(webhook_id);
+        let confirmed = pass.done.contains(webhook_id)
+            && !pass.open.contains(webhook_id)
+            && pending.is_ok_and(|pending| !pending);
         Ok(Rotated {
             route: route.map_err(|_| TransferError::RelayUnavailable)?,
-            relay: told(pass.done.contains(webhook_id)),
+            relay: told(confirmed),
         })
     }
 
@@ -544,7 +555,7 @@ impl LivePenWebhookRelayControl {
                 me.register_routes()
             })
             .await;
-            if pass.is_ok_and(|pass| pass.later.is_empty()) {
+            if pass.is_ok_and(|pass| !pass.retry) {
                 (pause, retry_at) = (MIN_RETRY, None);
             } else {
                 retry_at = Some(tokio::time::Instant::now() + pause);
@@ -583,10 +594,10 @@ impl LivePenWebhookRelayControl {
                     silent = told.is_err();
                     told.unwrap_or(Told::Later)
                 };
+                pass.retry |= matches!(told, Told::Later);
                 match told {
                     Told::Done => pass.done.insert(webhook_id),
-                    Told::Later => pass.later.insert(webhook_id),
-                    Told::Refused => false,
+                    Told::Later | Told::Refused => pass.open.insert(webhook_id),
                 };
             }
         }

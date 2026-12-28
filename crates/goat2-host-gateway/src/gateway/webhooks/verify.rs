@@ -331,18 +331,15 @@ impl WebhookIngressGateway {
             let signed_time =
                 !proof.replay_keys.is_empty() && signed_secs < GITHUB_REPLAY_RETENTION_SECS;
             let id_until_ms = arrived_at_ms.saturating_add(delivery_secs.saturating_mul(1000));
+            // The same signed content is the same delivery. An id may come back for another one.
+            let signed = proof
+                .content
+                .iter()
+                .map(|key| (key.clone(), i64::MAX as u64));
+            let named = delivery_id.map(|id| (format!("id:{id}"), id_until_ms));
             RelaySeen {
                 passage,
-                keys: (keys.iter().enumerate())
-                    .map(|(n, (key, _))| {
-                        // The same signed content is the same delivery. An id may come back for another one.
-                        let signed = n < proof.replay_keys.len();
-                        (
-                            key.clone(),
-                            if signed { i64::MAX as u64 } else { id_until_ms },
-                        )
-                    })
-                    .collect(),
+                keys: signed.chain(named).collect(),
                 signed_window_ms: signed_time.then(|| signed_secs.saturating_mul(1000)),
             }
         });

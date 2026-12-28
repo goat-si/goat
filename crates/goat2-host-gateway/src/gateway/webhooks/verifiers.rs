@@ -30,6 +30,8 @@ pub(super) struct Proof {
     pub(super) matched: MatchedSecret,
     /// Keys over the signed content. Any of them seen before makes the delivery a replay.
     pub(super) replay_keys: Vec<String>,
+    /// What was signed, whatever secret signed it. None for a delivery that is not signed.
+    pub(super) content: Option<String>,
     /// A delivery id from inside the signed body.
     pub(super) delivery_id: Option<String>,
 }
@@ -166,7 +168,7 @@ impl Attempt<'_> {
             Some(ts) => self.match_tags(&[ts.as_bytes(), b".", body], &[sent])?,
             None => self.match_tags(&[body], &[sent])?,
         };
-        Ok(self.proof_of_tags(matched, signed_timestamp, &tags))
+        Ok(self.proof_of_tags(matched, signed_timestamp, &tags, None))
     }
 
     fn standard_webhooks(&self) -> Result<Proof, Refusal> {
@@ -215,7 +217,7 @@ impl Attempt<'_> {
             &self.req.body,
         ];
         let (matched, tags) = self.match_tags(&signed, &sent)?;
-        Ok(self.proof_of_tags(matched, Some(timestamp), &tags))
+        Ok(self.proof_of_tags(matched, Some(timestamp), &tags, Some(id)))
     }
 
     /// Stripe-Signature is t=<unix>,v1=<hex>[,v1=<hex>]: one v1 per secret while one is being rolled. v0 is a test
@@ -246,9 +248,11 @@ impl Attempt<'_> {
         }
         // Every retry has a new timestamp, so only the event id shows that it is the same event.
         let event = serde_json::from_slice::<Event>(&self.req.body).ok();
+        let content = self.content_key(Some(timestamp));
         Ok(Proof {
             matched,
-            replay_keys: vec![self.content_key(Some(timestamp))],
+            replay_keys: vec![content.clone()],
+            content: Some(content),
             delivery_id: event.map(|e| e.id).filter(|id| {
                 id.len() <= MAX_DELIVERY_ID_LEN && id.starts_with("evt_") && id.is_ascii()
             }),
@@ -305,6 +309,7 @@ impl Attempt<'_> {
         Ok(Proof {
             matched: matched.ok_or(Refusal::Answered(Invalid, "gitlab token does not match"))?,
             replay_keys: Vec::new(),
+            content: None,
             delivery_id: None,
         })
     }
@@ -335,6 +340,7 @@ impl Attempt<'_> {
         Ok(Proof {
             matched: matched.ok_or(Refusal::Unknown)?,
             replay_keys: Vec::new(),
+            content: None,
             delivery_id: None,
         })
     }
@@ -346,8 +352,14 @@ impl Attempt<'_> {
         matched: MatchedSecret,
         timestamp: Option<&str>,
         tags: &[Tag],
+        message_id: Option<&str>,
     ) -> Proof {
+        // The timestamp has no dot, so the last one is where the id ends.
+        let named = message_id.map(|id| format!("{id}.{}", timestamp.unwrap_or_default()));
+        let domain = 32 + self.endpoint.scheme.domain_byte();
+        let content = replay_key(domain, named.as_deref().or(timestamp), None, &self.req.body);
         Proof {
+            content: Some(content),
             matched,
             replay_keys: tags
                 .iter()
@@ -361,9 +373,11 @@ impl Attempt<'_> {
     }
 
     fn proof_of_content(&self, matched: MatchedSecret) -> Proof {
+        let content = self.content_key(None);
         Proof {
             matched,
-            replay_keys: vec![self.content_key(None)],
+            replay_keys: vec![content.clone()],
+            content: Some(content),
             delivery_id: None,
         }
     }

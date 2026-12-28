@@ -403,17 +403,26 @@ impl Hub {
         .unwrap();
         let control = LivePenWebhookRelayControl::new(dir, Arc::clone(store));
         let ingress = control.ingress(Arc::default()).unwrap();
+        let attached = Self::attach(&control, ingress, id, relay);
+        Hub { control, attached }
+    }
+
+    fn attach(
+        control: &LivePenWebhookRelayControl,
+        ingress: Arc<WebhookIngressGateway>,
+        id: &PenIdentity,
+        relay: &TestRelay,
+    ) -> JoinHandle<()> {
         let (host, daemon) = tokio::io::duplex(1 << 20);
         let served = relay.clone().serve((*id.sign_pub(), id.node_id()), daemon);
         tokio::spawn(served);
         let me = control.clone();
-        let attached = tokio::spawn(async move {
+        tokio::spawn(async move {
             tokio::select! {
                 _ = me.serve(host, &ingress) => {}
                 () = me.keep_in_step() => {}
             }
-        });
-        Hub { control, attached }
+        })
     }
 }
 
@@ -860,8 +869,9 @@ async fn a_revocation_the_relay_could_not_save_is_asked_for_again() {
 async fn deliveries_past_the_queue_are_refused_at_once() {
     let world = World::new();
     let relay = TestRelay::default();
-    let hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
+    let mut hub = Hub::start(&world.source_dir, &world.source_gateway, &world.old, &relay).await;
     let route = registered(&hub, &world).await;
+    let ingress = hub.control.ingress(Arc::default()).unwrap();
     let mut db = rusqlite::Connection::open(world.source_gateway.path()).unwrap();
     let stuck = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -877,5 +887,12 @@ async fn deliveries_past_the_queue_are_refused_at_once() {
         }
         _ = waiting.remove(0) => panic!("the store hangs"),
     }
+    // A new connection does not get a queue of its own while the old one is still full.
+    hub.attached.abort();
+    eventually("the old connection's end", || relay.state().hubs.is_empty()).await;
+    hub.attached = Hub::attach(&hub.control, ingress, &world.old, &relay);
+    eventually("the relay's welcome", || hub.control.welcomed_relays() == 1).await;
+    let refused = relay.post(&route.token, &request).await.unwrap();
+    assert_eq!(refused, Sent::Hub(EdgeAck::Rejected(503), None));
     drop(stuck);
 }

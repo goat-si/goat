@@ -16,7 +16,8 @@ pub(in crate::gateway) const MAX_KEPT_MS: u64 = 72 * HOUR_MS;
 pub(in crate::gateway) const CLOCK_SKEW_MS: u64 = HOUR_MS / 12;
 /// The longest replay window (one hour) and the skews come on top of the 72 hours.
 const REMEMBER_MS: u64 = MAX_KEPT_MS + 2 * HOUR_MS;
-/// Rows of one webhook. Past it the oldest go, and [horizon] refuses what they would have stopped.
+/// Rows of one webhook. Past it the oldest go, the relays' ids last, and [Forgotten] refuses what they would have
+/// stopped.
 const MAX_ROWS: i64 = 50_000;
 
 /// How a relay brought a delivery.
@@ -66,11 +67,12 @@ impl RelaySeen<'_> {
                 return Ok(true);
             }
         }
-        let forgotten = horizon(tx, webhook)?;
-        Ok(match (forgotten, self.signed_window_ms) {
+        let forgotten = Forgotten::load(tx, webhook)?;
+        let signed = match (forgotten.at, self.signed_window_ms) {
             (Some(at), Some(window)) => arrived <= at.saturating_add(ms(window)?),
             _ => false,
-        })
+        };
+        Ok(signed || forgotten.ids_at.is_some_and(|at| arrived <= at))
     }
 
     pub(super) fn record(
@@ -115,24 +117,50 @@ fn put(
     Ok(())
 }
 
-/// The latest arrival among the rows that were dropped for space.
-fn horizon(tx: &Connection, webhook: &str) -> Result<Option<i64>, GatewayStoreError> {
-    sql(tx
-        .query_row(
-            "SELECT at_ms FROM webhook_relay_forgotten WHERE webhook_id = ?1",
-            params![webhook],
-            |r| r.get(0),
-        )
-        .optional())
+/// The latest arrivals among the rows that were dropped for space: a delivery from before them may have run.
+#[derive(Clone, Copy, Default)]
+struct Forgotten {
+    /// Of signed content and senders' ids. Counts for signatures with a time.
+    at: Option<i64>,
+    /// Of relays' ids. Counts for every delivery.
+    ids_at: Option<i64>,
 }
 
-fn forget_until(tx: &Connection, webhook: &str, at: i64) -> Result<(), GatewayStoreError> {
-    sql(tx.execute(
-        "INSERT INTO webhook_relay_forgotten (webhook_id, at_ms) VALUES (?1, ?2) \
-         ON CONFLICT(webhook_id) DO UPDATE SET at_ms = max(at_ms, excluded.at_ms)",
-        params![webhook, at],
-    ))?;
-    Ok(())
+impl Forgotten {
+    fn load(tx: &Connection, webhook: &str) -> Result<Self, GatewayStoreError> {
+        let row = sql(tx
+            .query_row(
+                "SELECT at_ms, ids_at_ms FROM webhook_relay_forgotten WHERE webhook_id = ?1",
+                params![webhook],
+                |r| {
+                    Ok(Forgotten {
+                        at: r.get(0)?,
+                        ids_at: r.get(1)?,
+                    })
+                },
+            )
+            .optional())?;
+        Ok(row.unwrap_or_default())
+    }
+
+    fn add(&mut self, key: &str, at: i64) {
+        let which = if key.starts_with("relay:") {
+            &mut self.ids_at
+        } else {
+            &mut self.at
+        };
+        *which = (*which).max(Some(at));
+    }
+
+    /// Adds to what the webhook has.
+    fn save(self, tx: &Connection, webhook: &str) -> Result<(), GatewayStoreError> {
+        let held = Self::load(tx, webhook)?;
+        sql(tx.execute(
+            "INSERT OR REPLACE INTO webhook_relay_forgotten (webhook_id, at_ms, ids_at_ms) VALUES (?1, ?2, ?3)",
+            params![webhook, self.at.max(held.at), self.ids_at.max(held.ids_at)],
+        ))?;
+        Ok(())
+    }
 }
 
 /// Drop the rows recorded first until keep are left.
@@ -148,21 +176,25 @@ fn trim(tx: &Connection, webhook: &str, keep: i64) -> Result<(), GatewayStoreErr
     let mut oldest = sql(tx.prepare(
         "DELETE FROM webhook_relay_seen WHERE webhook_id = ?1 AND seen_key IN ( \
             SELECT seen_key FROM webhook_relay_seen WHERE webhook_id = ?1 \
-            ORDER BY expires_at_ms, seen_key LIMIT ?2) RETURNING at_ms",
+            ORDER BY seen_key GLOB 'relay:*', expires_at_ms, seen_key LIMIT ?2) RETURNING seen_key, at_ms",
     ))?;
-    let dropped = sql(oldest.query_map(params![webhook, rows - keep], |r| r.get::<_, i64>(0)))?;
-    let mut last = None;
-    for at in dropped {
-        last = last.max(Some(sql(at)?));
+    let dropped = sql(oldest.query_map(params![webhook, rows - keep], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }))?;
+    let mut forgotten = Forgotten::default();
+    for row in dropped {
+        let (key, at) = sql(row)?;
+        forgotten.add(&key, at);
     }
-    last.map_or(Ok(()), |at| forget_until(tx, webhook, at))
+    forgotten.save(tx, webhook)
 }
 
 /// How the rows travel with a webhook that moves to another Hub: as replay keys with this start, which no other key has.
 const MOVED: &str = "relay-seen:";
 const MOVED_HORIZON: &str = "relay-forgotten:";
 
-/// The unexpired rows as replay keys, at most room of them, the latest ones. Dropped ones count as forgotten.
+/// The unexpired rows as replay keys, at most room of them: the relays' ids, then the latest ones. Dropped ones count as
+/// forgotten.
 pub(in crate::gateway) fn to_replay_keys(
     tx: &Connection,
     webhook: &str,
@@ -171,7 +203,8 @@ pub(in crate::gateway) fn to_replay_keys(
 ) -> Result<Vec<(String, u64)>, GatewayStoreError> {
     let mut stmt = sql(tx.prepare(
         "SELECT seen_key, at_ms, same_until_ms, expires_at_ms FROM webhook_relay_seen \
-         WHERE webhook_id = ?1 AND expires_at_ms > ?2 ORDER BY expires_at_ms DESC, seen_key",
+         WHERE webhook_id = ?1 AND expires_at_ms > ?2 \
+         ORDER BY seen_key GLOB 'relay:*' DESC, expires_at_ms DESC, seen_key",
     ))?;
     let rows = sql(stmt.query_map(params![webhook, ms(now_ms)?], |r| {
         Ok((
@@ -181,27 +214,29 @@ pub(in crate::gateway) fn to_replay_keys(
             r.get::<_, i64>(3)?,
         ))
     }))?;
-    let mut forgotten = horizon(tx, webhook)?;
+    let mut forgotten = Forgotten::load(tx, webhook)?;
     let mut out = Vec::new();
     for row in rows {
         let (key, at, same_until, expires) = sql(row)?;
         // One place stays free for the horizon.
         if out.len() + 1 >= room {
-            forgotten = forgotten.max(Some(at));
+            forgotten.add(&key, at);
             continue;
         }
         let expires = u64::try_from(expires)
             .map_err(|_| GatewayStoreError::CorruptData("invalid timestamp"))?;
         out.push((format!("{MOVED}{at}:{same_until}:{key}"), expires));
     }
-    if let Some(at) = forgotten {
+    if forgotten.at.or(forgotten.ids_at).is_some() {
         if room == 0 {
             return Err(GatewayStoreError::CorruptData(
                 "too many replay keys to move this webhook now",
             ));
         }
         let expires = now_ms.saturating_add(REMEMBER_MS);
-        out.push((format!("{MOVED_HORIZON}{at}"), expires));
+        let [at, ids_at] = [forgotten.at, forgotten.ids_at]
+            .map(|at| at.map_or(String::new(), |at| at.to_string()));
+        out.push((format!("{MOVED_HORIZON}{at}:{ids_at}"), expires));
     }
     Ok(out)
 }
@@ -221,8 +256,17 @@ pub(in crate::gateway) fn from_replay_keys(
     };
     const INVALID: GatewayStoreError = GatewayStoreError::CorruptData("invalid moved replay key");
     for (moved, expires) in moved {
-        if let Some(at) = moved.strip_prefix(MOVED_HORIZON) {
-            forget_until(tx, webhook, at.parse().map_err(|_| INVALID)?)?;
+        if let Some(times) = moved.strip_prefix(MOVED_HORIZON) {
+            let (at, ids_at) = times.split_once(':').ok_or(INVALID)?;
+            let time = |at: &str| match at {
+                "" => Ok(None),
+                at => at.parse().map(Some).map_err(|_| INVALID),
+            };
+            let forgotten = Forgotten {
+                at: time(at)?,
+                ids_at: time(ids_at)?,
+            };
+            forgotten.save(tx, webhook)?;
         } else if let Some(row) = moved.strip_prefix(MOVED) {
             let mut parts = row.splitn(3, ':');
             let mut time = || parts.next().and_then(|p| p.parse().ok()).ok_or(INVALID);
