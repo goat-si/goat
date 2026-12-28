@@ -61,16 +61,25 @@ struct Word {
     members: Vec<(usize, usize)>,
 }
 
-/// The language a file's names resolve in: TypeScript, TSX and JavaScript are one family.
+/// The language a file's names resolve in: TypeScript, TSX and JavaScript are one family, and Java
+/// and Objective-C (with C headers) resolve with their interop language, Kotlin and Swift.
 fn family(rel: &str) -> Option<Lang> {
-    let l = Lang::of(Path::new(rel))?;
-    Some(if l == Lang::Tsx { Lang::TypeScript } else { l })
+    Some(match (Lang::of(Path::new(rel))?, rel.rsplit_once('.')?.1) {
+        (Lang::Tsx, _) => Lang::TypeScript,
+        (Lang::Outline, "java") => Lang::Kotlin,
+        (Lang::Outline, "m" | "mm" | "h") => Lang::Swift,
+        (lang, _) => lang,
+    })
 }
 
 /// The type a member belongs to (its impl, class, trait, ...); `None` at top level or in a module.
 fn container<'a>(defs: &'a [Def], def: &Def) -> Option<&'a str> {
-    let parent = defs.get(def.parent? as usize)?;
-    (parent.kind != DefKind::Module).then_some(parent.name.as_str())
+    let mut owner = defs.get(def.parent? as usize)?;
+    // A companion's members are reached through the class around it (`Type.create()`).
+    if owner.signature.contains("companion object") {
+        owner = defs.get(owner.parent? as usize)?;
+    }
+    (owner.kind != DefKind::Module).then_some(owner.name.as_str())
 }
 
 fn name_weight(name: &str, definers: usize, focus: bool) -> f64 {

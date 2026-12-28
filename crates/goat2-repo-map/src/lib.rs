@@ -208,7 +208,12 @@ impl RepoMapper {
             return Err(RepoMapError::SensitivePath);
         }
         let (target, scope) = resolve_target(&root, &request.root, request.path.as_deref(), deny)?;
-        let keep = std::collections::HashSet::new();
+        // Focus files stay in a map the file cap cuts.
+        let keep = request
+            .focus_files
+            .iter()
+            .filter_map(|e| focus_rel(&root, &request.root, e.trim()))
+            .collect();
         let (candidates, scan_truncated) = walk::walk(&root, &target, deny, &keep, MAX_SCAN_FILES);
 
         if let Some(dir) = &self.config.disk_dir
@@ -454,8 +459,36 @@ fn resolve_target(
     Ok((real, if scope.is_empty() { ".".into() } else { scope }))
 }
 
-/// Indexes (into `files`) of the focus files, and the entries that name no mapped file. Entries
-/// are matched lexically: a path outside the root is never looked up.
+/// The root-relative path a focus entry names, resolved lexically: a path outside the root is
+/// never looked up.
+fn focus_rel(root: &Path, given: &Path, entry: &str) -> Option<String> {
+    let path = Path::new(entry);
+    if path.is_absolute() {
+        let folded = lexical(path);
+        return folded
+            .strip_prefix(root)
+            .or_else(|_| folded.strip_prefix(lexical(given)))
+            .map(rel_string)
+            .ok();
+    }
+    let folded = lexical(&Path::new("/").join(path));
+    let escapes = path
+        .components()
+        .scan(0i32, |depth, c| {
+            *depth += match c {
+                Component::ParentDir => -1,
+                Component::Normal(_) => 1,
+                _ => 0,
+            };
+            Some(*depth)
+        })
+        .any(|depth| depth < 0);
+    (!escapes)
+        .then(|| folded.strip_prefix("/").map(rel_string).ok())
+        .flatten()
+}
+
+/// Indexes (into `files`) of the focus files, and the entries that name no mapped file.
 fn resolve_focus(
     root: &Path,
     given: &Path,
@@ -465,31 +498,7 @@ fn resolve_focus(
     let mut focus = std::collections::HashSet::new();
     let mut unmatched = Vec::new();
     for entry in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
-        let path = Path::new(entry);
-        let rel = if path.is_absolute() {
-            let folded = lexical(path);
-            folded
-                .strip_prefix(root)
-                .or_else(|_| folded.strip_prefix(lexical(given)))
-                .map(rel_string)
-                .ok()
-        } else {
-            let folded = lexical(&Path::new("/").join(path));
-            let escapes = path
-                .components()
-                .scan(0i32, |depth, c| {
-                    *depth += match c {
-                        Component::ParentDir => -1,
-                        Component::Normal(_) => 1,
-                        _ => 0,
-                    };
-                    Some(*depth)
-                })
-                .any(|depth| depth < 0);
-            (!escapes)
-                .then(|| folded.strip_prefix("/").map(rel_string).ok())
-                .flatten()
-        };
+        let rel = focus_rel(root, given, entry);
         match rel.and_then(|rel| files.iter().position(|(c, _)| c.rel == rel)) {
             Some(index) => {
                 focus.insert(index);

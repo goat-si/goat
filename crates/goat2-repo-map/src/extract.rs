@@ -223,13 +223,23 @@ impl<'s> Walker<'s> {
         }
     }
 
-    /// Whether an identifier is the member name of an access (`x.name`), whose target is unknown.
-    /// Go's `pkg.Name` is how Go reaches other files, so Go selectors stay plain references.
+    /// Whether an identifier is the member name of an access (`x.name`, `.name`), whose target is
+    /// unknown. Go's `pkg.Name` is how Go reaches other files, so Go selectors stay plain references.
     fn is_member(&self, node: Node<'_>, parent: Option<Node<'_>>) -> bool {
         match self.lang {
             Lang::Rust => node.kind() == "field_identifier",
             Lang::TypeScript | Lang::Tsx => node.kind() == "property_identifier",
-            Lang::Swift | Lang::Kotlin => parent.is_some_and(|p| p.kind() == "navigation_suffix"),
+            // `x.name`, `.name` and `case .name`, but not the end of a `...` range.
+            Lang::Swift => {
+                let before = &self.src[..node.start_byte()];
+                node.kind() == "simple_identifier"
+                    && before.ends_with(b".")
+                    && !before.ends_with(b"..")
+            }
+            // Every name after the receiver.
+            Lang::Kotlin => parent.is_some_and(|p| {
+                p.kind() == "navigation_expression" && p.start_byte() != node.start_byte()
+            }),
             Lang::Python => parent.is_some_and(|p| {
                 p.kind() == "attribute"
                     && p.child_by_field_name("attribute")

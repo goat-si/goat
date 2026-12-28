@@ -73,7 +73,7 @@ fn keyword_line() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"^(?:(?:public|private|protected|internal|static|final|abstract|sealed|open|export|async|inline|extern|virtual|override|partial|data|pub|default)\s+)*(class|struct|interface|enum|trait|record|protocol|module|namespace|def|func|fn|function|sub|message|service|object|impl)\s+([A-Za-z_][A-Za-z0-9_]*)",
+            r"^(?:(?:public|private|protected|internal|static|final|abstract|sealed|open|export|async|inline|extern|virtual|override|partial|data|pub|default)\s+)*(class|struct|interface|enum|trait|record|protocol|module|namespace|def|func|fn|function|sub|message|service|object|impl|@interface|@protocol)\s+([A-Za-z_][A-Za-z0-9_]*)",
         )
         .ok()
     })
@@ -105,7 +105,7 @@ pub(crate) fn keywords(source: &[u8]) -> FileTags {
         let (Some(keyword), Some(name)) = (caps.get(1), caps.get(2)) else {
             continue;
         };
-        let kind = match keyword.as_str() {
+        let kind = match keyword.as_str().trim_start_matches('@') {
             "class" | "record" | "object" => DefKind::Class,
             "struct" | "message" => DefKind::Struct,
             "interface" | "service" => DefKind::Interface,

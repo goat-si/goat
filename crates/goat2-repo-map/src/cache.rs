@@ -17,7 +17,7 @@ use crate::extract::FileTags;
 use crate::walk::Stamp;
 
 /// Bumped whenever extraction changes, so older disk caches are ignored.
-pub(crate) const EXTRACTOR_VERSION: u32 = 1;
+pub(crate) const EXTRACTOR_VERSION: u32 = 2;
 /// Largest uncompressed JSON payload accepted when reading or writing a cache entry.
 const MAX_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 /// Largest compressed disk cache file written.
