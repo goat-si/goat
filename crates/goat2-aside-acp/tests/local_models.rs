@@ -5,6 +5,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use goat2_aside_acp::config::AsideAcpConfig;
+use goat2_aside_acp::local_models::load_local_models;
 use goat2_aside_acp::server::run_server;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
@@ -563,4 +564,511 @@ async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_per
         "{last}"
     );
     assert!(fx.calls("session resume").is_empty());
+}
+
+#[tokio::test]
+async fn provider_metadata_name_overrides_raw_slug_and_sanitizes_invalid_labels() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "gw-team": {
+                "name": "  Team Opencodex  ",
+                "models": [
+                    {"id": "anthropic/claude-opus-5-6", "name": "Claude Opus 5.6", "reasoning": true}
+                ]
+            },
+            "blank-name": {
+                "name": "   ",
+                "models": [{"id": "m1"}]
+            },
+            "ctrl-name": {
+                "name": "Bad\nLabel",
+                "models": [{"id": "m2"}]
+            }
+        }}),
+    );
+
+    let local = load_local_models(&fx.config);
+    let by_id = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing model {id}: {local:?}"))
+    };
+    assert_eq!(
+        by_id("gw-team/anthropic/claude-opus-5-6").source_label,
+        "Team Opencodex"
+    );
+    assert_eq!(by_id("blank-name/m1").source_label, "Blank-name");
+    assert_eq!(by_id("ctrl-name/m2").source_label, "Ctrl-name");
+
+    let model = fx.model_option().await;
+    let sources = model["_meta"]["providerSources"]
+        .as_array()
+        .expect("providerSources");
+    let gw_source = sources
+        .iter()
+        .find(|s| s["id"] == "gw-team")
+        .expect("gw-team source");
+    assert_eq!(gw_source["label"], "Team Opencodex");
+    let gw_group = model["options"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .find(|g| g["name"] == "Team Opencodex");
+    assert!(gw_group.is_some(), "expected Team Opencodex group: {model}");
+
+    // models.toml still takes precedence over ProviderMetadata.name.
+    std::fs::write(
+        &fx.config.models_config_path,
+        "[[sources]]\nid = \"gw-team\"\nlabel = \"TOML Override\"\n",
+    )
+    .expect("write toml");
+    let model = fx.model_option().await;
+    let sources = model["_meta"]["providerSources"]
+        .as_array()
+        .expect("providerSources");
+    let gw_source = sources
+        .iter()
+        .find(|s| s["id"] == "gw-team")
+        .expect("gw-team source");
+    assert_eq!(gw_source["label"], "TOML Override");
+}
+
+#[tokio::test]
+async fn model_speed_capabilities_expose_fast_and_ultrafast_options_locally() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "opencodex": {
+                "name": "Opencodex",
+                "models": [
+                    {
+                        "id": "standard-only",
+                        "name": "Standard Only",
+                        "reasoning": true,
+                        "supportsFastMode": false,
+                        "supportsUltrafastMode": false
+                    },
+                    {
+                        "id": "fast-model",
+                        "name": "Fast Model",
+                        "reasoning": true,
+                        "supportsFastMode": true
+                    },
+                    {
+                        "id": "ultrafast-model",
+                        "name": "Ultrafast Model",
+                        "reasoning": true,
+                        "supportsFastMode": true,
+                        "supportsUltrafastMode": true
+                    }
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "defaultModel": {
+                "provider": "opencodex",
+                "modelId": "ultrafast-model",
+                "thinkingLevel": "high",
+                "speed": "ultrafast"
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let speeds_for = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .speeds
+            .clone()
+    };
+    assert_eq!(speeds_for("opencodex/standard-only"), ["standard"]);
+    assert_eq!(speeds_for("opencodex/fast-model"), ["standard", "fast"]);
+    assert_eq!(
+        speeds_for("opencodex/ultrafast-model"),
+        ["standard", "fast", "ultrafast"]
+    );
+
+    let mut client = Client::start(&fx.config);
+    let session = client.new_session().await;
+    let session_id = session["sessionId"].as_str().expect("sessionId").to_owned();
+    let speed = option(&session, "serviceTier");
+    assert_eq!(speed["currentValue"], "ultrafast", "{session}");
+    let tier_values: Vec<&str> = speed["options"]
+        .as_array()
+        .expect("speed options")
+        .iter()
+        .map(|o| o["value"].as_str().expect("value"))
+        .collect();
+    assert_eq!(tier_values, ["standard", "fast", "ultrafast"]);
+
+    // Switching to fast-only model clamps speed from ultrafast -> fast.
+    let switched = client
+        .call(
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": "model", "value": "opencodex/fast-model"}),
+        )
+        .await["result"]
+        .clone();
+    let fast_speed = option(&switched, "serviceTier");
+    assert_eq!(fast_speed["currentValue"], "fast", "{switched}");
+    let fast_values: Vec<&str> = fast_speed["options"]
+        .as_array()
+        .expect("speed options")
+        .iter()
+        .map(|o| o["value"].as_str().expect("value"))
+        .collect();
+    assert_eq!(fast_values, ["standard", "fast"]);
+
+    // Switching to standard-only model omits serviceTier option.
+    let standard = client
+        .call(
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": "model", "value": "opencodex/standard-only"}),
+        )
+        .await["result"]
+        .clone();
+    assert_eq!(option(&standard, "serviceTier"), Value::Null, "{standard}");
+}
+
+#[tokio::test]
+async fn settings_custom_models_and_aside_catalog_added_are_discovered_with_removed_filtering() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "gw-team": {
+                "name": "Team Gateway",
+                "models": [
+                    {"id": "primary", "name": "Primary", "reasoning": true}
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "customModels": [
+                {
+                    "provider": "gw-team",
+                    "modelId": "anthropic/claude-opus-5-6",
+                    "name": "Claude Opus 5.6",
+                    "reasoning": true,
+                    "supportsFastMode": true,
+                    "contextWindow": 400000
+                },
+                {
+                    "id": "opencodex/anthropic/claude-opus-5-6",
+                    "name": "Opencodex Opus",
+                    "reasoning": true,
+                    "supportsFastMode": true,
+                    "supportsUltrafastMode": true
+                },
+                "openrouter/google/gemini-2.5-pro",
+                "my-local-llm",
+                {"provider": "gw-team", "id": "primary", "name": "Duplicate Ignored"},
+                null,
+                42,
+                {}
+            ],
+            "asideModelCatalog": {
+                "added": [
+                    "pro",
+                    "aside/opus-preview",
+                    {
+                        "id": "deep-fast",
+                        "name": "Deep Fast",
+                        "reasoning": true,
+                        "supportsFastMode": true,
+                        "supportsUltrafastMode": true,
+                        "contextWindow": 300000
+                    },
+                    "hidden-added",
+                    null
+                ],
+                "removed": ["normal", "hidden-added"]
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let by_id = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing model {id}: {local:?}"))
+    };
+    // models.json wins on duplicate id.
+    assert_eq!(by_id("gw-team/primary").name, "Primary");
+    // customModels entry inherits ProviderMetadata.name from models.json.
+    let gw_custom = by_id("gw-team/anthropic/claude-opus-5-6");
+    assert_eq!(gw_custom.provider, "gw-team");
+    assert_eq!(gw_custom.source_label, "Team Gateway");
+    assert_eq!(gw_custom.speeds, ["standard", "fast"]);
+    assert_eq!(gw_custom.context_window_tokens, Some(400_000));
+
+    let oc_custom = by_id("opencodex/anthropic/claude-opus-5-6");
+    assert_eq!(oc_custom.provider, "opencodex");
+    assert_eq!(oc_custom.source_label, "Opencodex");
+    assert_eq!(oc_custom.speeds, ["standard", "fast", "ultrafast"]);
+
+    let or_custom = by_id("openrouter/google/gemini-2.5-pro");
+    assert_eq!(or_custom.provider, "openrouter");
+    assert_eq!(or_custom.source_label, "OpenRouter");
+
+    let bare_custom = by_id("custom/my-local-llm");
+    assert_eq!(bare_custom.provider, "custom");
+
+    // asideModelCatalog.added entries become Aside managed models, minus removed.
+    assert_eq!(by_id("aside/pro").provider, "aside");
+    assert_eq!(by_id("aside/opus-preview").provider, "aside");
+    assert_eq!(
+        by_id("aside/opus-preview").short_name.as_deref(),
+        Some("Aside opus-preview")
+    );
+    let deep_fast = by_id("aside/deep-fast");
+    assert_eq!(deep_fast.provider, "aside");
+    assert_eq!(deep_fast.speeds, ["standard", "fast", "ultrafast"]);
+    assert_eq!(deep_fast.context_window_tokens, Some(300_000));
+    assert!(
+        local.models.iter().all(|m| m.id != "aside/hidden-added"),
+        "removed added model should be hidden: {local:?}"
+    );
+
+    let model = fx.model_option().await;
+    let offered = ids(&model);
+    assert_eq!(
+        offered,
+        [
+            "gw-team/primary",
+            "gw-team/anthropic/claude-opus-5-6",
+            "opencodex/anthropic/claude-opus-5-6",
+            "openrouter/google/gemini-2.5-pro",
+            "custom/my-local-llm",
+            "aside/pro",
+            "aside/opus-preview",
+            "aside/deep-fast",
+            "aside/instant",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nested_slash_model_ids_preserve_provider_prefix_across_all_sources() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "opencodex": {
+                "models": [
+                    {"id": "anthropic/claude-opus-5-6", "reasoning": true},
+                    {"id": "opencodex/anthropic/claude-sonnet-5-6", "reasoning": true},
+                    {"id": "opencodex//empty-segment"},
+                    {"id": "/leading-slash"},
+                    {"id": "trailing-slash/"}
+                ]
+            },
+            "openrouter": {
+                "models": [
+                    {"id": "org/family/model-v2", "reasoning": true}
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "customModels": [
+                "opencodex/openai/gpt-5/mini",
+                "-flag/bad-provider",
+                "opencodex//bad-empty"
+            ],
+            "asideModelCatalog": {
+                "added": [
+                    "anthropic/claude-opus-5-6",
+                    "aside/openai/o4-mini"
+                ]
+            },
+            "defaultModel": {
+                "modelId": "opencodex/anthropic/claude-opus-5-6",
+                "thinkingLevel": "high"
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let pairs: Vec<(&str, &str)> = local
+        .models
+        .iter()
+        .map(|m| (m.provider.as_str(), m.id.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("opencodex", "opencodex/anthropic/claude-opus-5-6"),
+            ("opencodex", "opencodex/anthropic/claude-sonnet-5-6"),
+            ("openrouter", "openrouter/org/family/model-v2"),
+            ("opencodex", "opencodex/openai/gpt-5/mini"),
+            ("aside", "aside/anthropic/claude-opus-5-6"),
+            ("aside", "aside/openai/o4-mini"),
+        ]
+    );
+    assert_eq!(
+        local.default_model.as_ref().map(|d| d.id.as_str()),
+        Some("opencodex/anthropic/claude-opus-5-6")
+    );
+}
+
+#[tokio::test]
+async fn canary_secrets_are_never_retained_and_settings_confinement_holds() {
+    const API_KEY_CANARY: &str = "sk-canary-apikey-99887766";
+    const HEADER_CANARY: &str = "Bearer-canary-header-11223344";
+    const BASE_URL_CANARY: &str = "https://canary-baseurl-55667788.internal";
+    const TOKEN_CANARY: &str = "tok-canary-account-77665544";
+    const EMAIL_CANARY: &str = "canary-secret-user@private.invalid";
+    const THINKING_CANARY: &str = "canary-thinking-val-33445566";
+    let canaries = [
+        API_KEY_CANARY,
+        HEADER_CANARY,
+        BASE_URL_CANARY,
+        TOKEN_CANARY,
+        EMAIL_CANARY,
+        THINKING_CANARY,
+    ];
+
+    let fx = Fixture::new();
+    fx.write(
+        "accounts.json",
+        &json!({
+            "currentAccountId": 0,
+            "accounts": [{
+                "token": TOKEN_CANARY,
+                "email": EMAIL_CANARY,
+                "apiKey": API_KEY_CANARY
+            }]
+        }),
+    );
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "opencodex": {
+                "name": "Opencodex",
+                "apiKey": API_KEY_CANARY,
+                "baseUrl": BASE_URL_CANARY,
+                "headers": {"Authorization": HEADER_CANARY, "x-api-key": API_KEY_CANARY},
+                "models": [{
+                    "id": "anthropic/claude-opus-5-6",
+                    "name": "Claude Opus 5.6",
+                    "reasoning": true,
+                    "supportsFastMode": true,
+                    "apiKey": API_KEY_CANARY,
+                    "headers": {"x-secret": HEADER_CANARY},
+                    "thinkingLevelMap": {"high": THINKING_CANARY, "low": "low"}
+                }]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "apiKey": API_KEY_CANARY,
+            "email": EMAIL_CANARY,
+            "headers": {"Authorization": HEADER_CANARY},
+            "customModels": [{
+                "id": "opencodex/custom-fast",
+                "name": "Custom Fast",
+                "reasoning": true,
+                "supportsFastMode": true,
+                "apiKey": API_KEY_CANARY,
+                "baseUrl": BASE_URL_CANARY,
+                "headers": {"Authorization": HEADER_CANARY},
+                "thinkingLevelMap": {"high": THINKING_CANARY}
+            }],
+            "asideModelCatalog": {
+                "added": [{
+                    "id": "pro-fast",
+                    "name": "Pro Fast",
+                    "reasoning": true,
+                    "availableThinkingLevels": [THINKING_CANARY, "high"],
+                    "supportsFastMode": true,
+                    "apiKey": API_KEY_CANARY,
+                    "headers": {"x-token": TOKEN_CANARY}
+                }],
+                "removed": null
+            },
+            "defaultModel": {
+                "provider": "opencodex",
+                "modelId": "anthropic/claude-opus-5-6",
+                "thinkingLevel": THINKING_CANARY,
+                "speed": HEADER_CANARY
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    assert_eq!(
+        local.models.len(),
+        3,
+        "expected all 3 valid models: {local:?}"
+    );
+    let debug_repr = format!("{local:?}");
+    let serialized = serde_json::to_string(&local.models).expect("serialize models");
+    let session = Client::start(&fx.config).new_session().await;
+    let session_json = session.to_string();
+    for canary in canaries {
+        assert!(
+            !debug_repr.contains(canary),
+            "canary leaked in Debug: {canary}"
+        );
+        assert!(
+            !serialized.contains(canary),
+            "canary leaked in serialized models: {canary}"
+        );
+        assert!(
+            !session_json.contains(canary),
+            "canary leaked in ACP session: {canary}"
+        );
+    }
+
+    // Symlink confinement and 1 MiB cap apply to settings.json as well.
+    let outside = tempfile::tempdir().expect("tempdir");
+    let foreign_settings = outside.path().join("settings.json");
+    std::fs::write(
+        &foreign_settings,
+        json!({"customModels": ["foreign/escaped"]}).to_string(),
+    )
+    .expect("write foreign settings");
+    let settings_path = fx.dir.path().join("aside-home/u/0/settings.json");
+    std::fs::remove_file(&settings_path).expect("remove settings");
+    symlink(&foreign_settings, &settings_path).expect("symlink settings");
+    let linked = load_local_models(&fx.config);
+    assert!(
+        linked.models.iter().all(|m| m.id != "foreign/escaped"),
+        "symlinked settings.json must be refused: {linked:?}"
+    );
+
+    std::fs::remove_file(&settings_path).expect("unlink settings");
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "customModels": ["oversized/model"],
+            "padding": "x".repeat(1024 * 1024)
+        }),
+    );
+    let oversized = load_local_models(&fx.config);
+    assert!(
+        oversized.models.iter().all(|m| m.id != "oversized/model"),
+        "oversized settings.json must be refused: {oversized:?}"
+    );
 }
