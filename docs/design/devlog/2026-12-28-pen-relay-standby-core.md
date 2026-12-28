@@ -33,17 +33,19 @@ Baseline `9c315f11d927b223ae4fc35f5f9b5aac4787c683`. Inferred from reading the c
   The board lists an idle standby relay with the uplink state `standby`.
 - **Standby backoff** (`pathrace/standby_backoff.rs`, `standby-offline.json`): 60 s doubling to 3600 s per peer, on the wall
   clock because it outlives the process. Every use reads the file again, so the daemon and commands see each other's
-  entries; a change is made under a lock file, and one that cannot be saved is kept and made again on the next change.
-  A standby dial enters itself before it starts, and reaching the peer removes the entry, so a 4404 that is older than
-  the peer's return finds nothing to extend, whichever process it arrives in. A peer without an entry costs no write.
-  An entry never ends later than one wait from now; an entry cut for that reason is written back, or a clock
+  entries. An entry never ends later than one wait from now; an entry cut for that reason is written back, or a clock
   set back would hold the peer for as long as it was set back.
+- **Order between processes.** A standby dial saves an entry with a random epoch before it starts, and reaching the peer
+  removes the entry. A 4404 counts only while its epoch is still there, so one that is older than the peer's return
+  changes nothing, whichever process it arrives in. A peer without an entry costs no write.
+- **A file that takes no change.** The lock is tried once, because the code runs on async threads. Nothing is queued to be
+  written later: a dial or 4404 that could not be saved leaves one 60 s wait in its own process, and a removal that could
+  not be saved is tried again for the epoch it saw only.
 - **During a primary outage only 30 s of that wait hold.** The peer opens its own standby uplink 30 to 40 s into the same
   outage, so an hour kept from an earlier offline period would hide it. A 4404 inside the wait does not double it.
 - **`OfflineMemory`** now serves every dial of the node and the CLI's `pipe` and `forward`, and resets on the node's
   records and configured relays. The opener's per-dial switch is gone.
 - A rendezvous for a code join includes standby relays only while the node's own standby uplinks are open.
-
 - Closing standby or fallback uplinks also ends a renewal under way for them (`Links::retire_locked`). The fallback half
   is older than this change.
 
@@ -53,6 +55,11 @@ Round 1, independent, on `83d0b9e42d16`: three P1 findings, all fixed: a backoff
 a late 4404 that brought back a wait another process had cleared, and a renewal that outlived its standby uplink. Its P2
 findings (clearing on a relay's pong, a role change that did not reach the node after a failed request, an unsaved table
 replacing newer entries) are fixed as well.
+
+Round 2, on `8f471e4a25e8`: three P1 findings in the first fix, all from one cause, changes queued in memory and replayed
+on a file other processes had moved on. The queue is gone, and with it the wait for the lock on an async thread and the
+unbounded life of an unanswered entry (P2). Two rounds are the limit, so this last fix has tests for each reported
+sequence and no third independent review.
 
 ## Limits
 

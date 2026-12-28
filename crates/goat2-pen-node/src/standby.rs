@@ -6,7 +6,6 @@
 //! nor an invite changes its shape for a role.
 
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use goat2_pen_net::pathrace::standby_backoff::{
     STANDBY_MAX_PEERS, StandbyBackoff, StandbyDial, StandbyEntry, StandbyStore, WallClock,
@@ -21,8 +20,6 @@ pub const RELAY_ROLES_FILE: &str = "relay-roles.json";
 /// The peers that were offline on a standby relay.
 pub const STANDBY_OFFLINE_FILE: &str = "standby-offline.json";
 const STANDBY_OFFLINE_LOCK: &str = "standby-offline.lock";
-const LOCK_TRIES: u32 = 40;
-const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// The roles `relay-roles.json` sets (none without the file).
 fn own_roles(home: &Home) -> Result<RelayRoles, String> {
@@ -97,16 +94,9 @@ impl StandbyStore for OfflineFile {
     }
 
     fn update(&self, change: &mut dyn FnMut(Vec<StandbyEntry>) -> Vec<StandbyEntry>) -> bool {
-        // Another writer holds the lock for one small write. The wait is bounded: a stopped process that holds it must
-        // not stop this one, which then keeps the change and tries again with its next one.
+        // Tried once: this runs on async threads, and a stopped process may hold the lock for as long as it is stopped.
         let path = self.0.path(STANDBY_OFFLINE_LOCK);
-        let lock = (0..LOCK_TRIES).find_map(|i| {
-            if i > 0 {
-                std::thread::sleep(LOCK_RETRY);
-            }
-            goat2_pen_store::lock::try_lock(&path).ok()
-        });
-        let Some(_lock) = lock else {
+        let Ok(_lock) = goat2_pen_store::lock::try_lock(&path) else {
             return false;
         };
         let next = change(self.load());
@@ -217,7 +207,9 @@ mod tests {
                             e.push(entry(format!("{w}-{i}")));
                             e
                         };
-                        while !file.update(&mut add) {}
+                        while !file.update(&mut add) {
+                            std::thread::yield_now();
+                        }
                     }
                 });
             }

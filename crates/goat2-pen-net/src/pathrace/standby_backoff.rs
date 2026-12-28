@@ -44,8 +44,29 @@ pub trait StandbyStore: Send + Sync {
     /// The saved entries (none when there are none or they cannot be read).
     fn load(&self) -> Vec<StandbyEntry>;
     /// Replaces the saved entries with what `change` makes of them, excluding every other writer from the read to the
-    /// write. False when it could not: nothing changed, and the caller tries again with its next change.
+    /// write. False when it could not, at once and with nothing changed: this runs on async threads, so it never waits
+    /// for another writer.
     fn update(&self, change: &mut dyn FnMut(Vec<StandbyEntry>) -> Vec<StandbyEntry>) -> bool;
+}
+
+/// The store of a process without a home.
+#[derive(Default)]
+struct InMemory(Mutex<Vec<StandbyEntry>>);
+
+impl StandbyStore for InMemory {
+    fn load(&self) -> Vec<StandbyEntry> {
+        lock(&self.0).clone()
+    }
+
+    fn update(&self, change: &mut dyn FnMut(Vec<StandbyEntry>) -> Vec<StandbyEntry>) -> bool {
+        let mut held = lock(&self.0);
+        *held = change(std::mem::take(&mut *held));
+        true
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// How long an entry without an answer is kept: longer than any race.
@@ -66,6 +87,9 @@ fn table(entries: Vec<StandbyEntry>, now: u64) -> Table {
     entries
         .into_iter()
         .filter(|e| !e.peer.is_empty())
+        .filter(|e| {
+            e.wait_secs > 0 || e.next_allowed_unix_secs.saturating_add(UNANSWERED_FOR) > now
+        })
         .take(STANDBY_MAX_PEERS)
         .map(|e| {
             let secs = match e.wait_secs {
@@ -93,88 +117,61 @@ fn entries(t: &Table) -> Vec<StandbyEntry> {
         .collect()
 }
 
-/// One change, kept until the store took it.
-#[derive(Debug, Clone)]
-struct Change {
-    peer: String,
-    at: u64,
-    what: What,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum What {
-    /// A dial of a standby relay starts; `epoch` is the peer's when it has none.
-    Dial { epoch: u64 },
-    /// A standby relay answered 4404 to a dial of `epoch`.
-    Offline { epoch: u64 },
-    /// The peer was reached.
-    Reached,
-}
-
-impl Change {
-    fn apply(&self, t: &mut Table) {
-        match self.what {
-            What::Reached => {
-                t.remove(&self.peer);
-            }
-            What::Dial { epoch } => {
-                if t.contains_key(&self.peer) {
-                    return;
-                }
-                t.retain(|_, w| w.secs > 0 || w.until.saturating_add(UNANSWERED_FOR) > self.at);
-                if t.len() >= STANDBY_MAX_PEERS
-                    && let Some(first) = t
-                        .iter()
-                        .min_by_key(|(_, w)| w.until)
-                        .map(|(p, _)| p.clone())
-                {
-                    t.remove(&first);
-                }
-                let wait = Wait {
-                    epoch,
-                    secs: 0,
-                    until: self.at,
-                };
-                t.insert(self.peer.clone(), wait);
-            }
-            // Another epoch, or none: the peer was reached after this dial started, here or in another process.
-            What::Offline { epoch } => {
-                if let Some(w) = t.get_mut(&self.peer).filter(|w| w.epoch == epoch) {
-                    // The wait doubles once the previous one ended. An answer inside it (several standby relays or
-                    // dials at once, or a dial made while the primaries were down) starts the same wait again.
-                    if w.secs == 0 {
-                        w.secs = STANDBY_FIRST_WAIT.as_secs();
-                    } else if self.at >= w.until {
-                        w.secs = (w.secs * 2).min(STANDBY_MAX_WAIT.as_secs());
-                    }
-                    w.until = self.at.saturating_add(w.secs);
-                }
-            }
-        }
+/// Makes room for one more peer: the one whose wait ends first goes.
+fn make_room<W>(t: &mut BTreeMap<String, W>, until: impl Fn(&W) -> u64) {
+    if t.len() >= STANDBY_MAX_PEERS
+        && let Some(first) = t
+            .iter()
+            .min_by_key(|(_, w)| until(w))
+            .map(|(p, _)| p.clone())
+    {
+        t.remove(&first);
     }
 }
 
+/// Whether a wait of `secs` that ends at `until` still holds; only its first part does while no primary answers.
+fn holds(secs: u64, until: u64, now: u64, primary_offline: bool) -> bool {
+    let part = if primary_offline {
+        secs
+    } else {
+        secs.min(STANDBY_OUTAGE_WAIT.as_secs())
+    };
+    now < until.saturating_sub(secs).saturating_add(part)
+}
+
+/// What one process knows beside the store. None of it is ever written over what another process saved.
 #[derive(Default)]
-struct State {
-    /// The entries as last read, with the unsaved changes.
-    table: Table,
-    /// Changes the store has not taken, in order. They are made again on whatever it holds by then.
-    unsaved: Vec<Change>,
+struct Own {
+    /// Peers that were offline while the store took no change, and until when: a single first wait, for this process.
+    offline: BTreeMap<String, u64>,
+    /// Peers reached while the store took no change, with the epoch they had: that entry, and no later one, still has to
+    /// go.
+    reached: BTreeMap<String, u64>,
+    /// Counts the peers reached, for the dials the store does not know.
+    clears: u64,
+}
+
+impl Own {
+    fn drop_reached(&self, t: &mut Table) {
+        for (peer, epoch) in &self.reached {
+            if t.get(peer).is_some_and(|w| w.epoch == *epoch) {
+                t.remove(peer);
+            }
+        }
+    }
 }
 
 /// The remembered peers of one node.
 #[derive(Clone)]
 pub struct StandbyBackoff {
     now: WallClock,
-    store: Option<Arc<dyn StandbyStore>>,
-    st: Arc<Mutex<State>>,
+    store: Arc<dyn StandbyStore>,
+    own: Arc<Mutex<Own>>,
 }
 
 impl std::fmt::Debug for StandbyBackoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StandbyBackoff")
-            .field("saved", &self.store.is_some())
-            .finish_non_exhaustive()
+        f.debug_struct("StandbyBackoff").finish_non_exhaustive()
     }
 }
 
@@ -183,15 +180,9 @@ impl StandbyBackoff {
     pub fn new(now: WallClock, store: Option<Arc<dyn StandbyStore>>) -> Self {
         Self {
             now,
-            store,
-            st: Arc::default(),
+            store: store.unwrap_or_else(|| Arc::new(InMemory::default())),
+            own: Arc::default(),
         }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.st
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn now(&self) -> u64 {
@@ -200,70 +191,40 @@ impl StandbyBackoff {
             .map_or(0, |d| d.as_secs())
     }
 
-    /// Reads the store's entries into `st`. Entries cut to the present clock are written back, or the same cut would
-    /// be made on every read and the wait never end.
-    fn refresh(&self, st: &mut State, now: u64) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        let read = store.load();
-        st.table = table(read.clone(), now);
+    /// The store's entries. Those cut to the present clock are written back, or the same cut would be made on every
+    /// read and the wait never end.
+    fn read(&self, own: &mut Own, now: u64) -> Table {
+        let read = self.store.load();
+        let mut t = table(read.clone(), now);
         let cut = read.iter().any(|e| {
-            st.table
-                .get(&e.peer)
+            t.get(&e.peer)
                 .is_some_and(|w| w.until < e.next_allowed_unix_secs)
         });
-        for c in &st.unsaved {
-            c.apply(&mut st.table);
+        if (cut || !own.reached.is_empty())
+            && let Some(written) = self.write(own, now, |_| {})
+        {
+            return written;
         }
-        if cut || !st.unsaved.is_empty() {
-            self.save(st, now);
-        }
+        own.drop_reached(&mut t);
+        t
     }
 
-    fn change(&self, st: &mut State, now: u64, peer: &str, what: What) {
-        let c = Change {
-            peer: peer.to_owned(),
-            at: now,
-            what,
-        };
-        if self.store.is_none() {
-            c.apply(&mut st.table);
-            return;
-        }
-        if st.unsaved.len() >= STANDBY_MAX_PEERS {
-            st.unsaved.remove(0);
-        }
-        st.unsaved.push(c);
-        self.save(st, now);
-    }
-
-    /// Makes the unsaved changes on the store's entries, or in memory while it takes none.
-    fn save(&self, st: &mut State, now: u64) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        let changed = |read| {
-            let mut t = table(read, now);
-            for c in &st.unsaved {
-                c.apply(&mut t);
-            }
-            t
-        };
+    /// Changes the store's entries; none when it takes no change now.
+    fn write(&self, own: &mut Own, now: u64, change: impl Fn(&mut Table)) -> Option<Table> {
         let mut next = None;
-        let saved = store.update(&mut |read| {
-            let t = changed(read);
+        let saved = self.store.update(&mut |read| {
+            let mut t = table(read, now);
+            own.drop_reached(&mut t);
+            change(&mut t);
             let out = entries(&t);
             next = Some(t);
             out
         });
-        st.table = match next.filter(|_| saved) {
-            Some(t) => t,
-            None => changed(store.load()),
-        };
-        if saved {
-            st.unsaved.clear();
+        if !saved {
+            return None;
         }
+        own.reached.clear();
+        next
     }
 
     /// Starts one dial to `peer` (its Noise key, base64url).
@@ -271,7 +232,7 @@ impl StandbyBackoff {
         Arc::new(StandbyDial {
             of: self.clone(),
             peer: peer.to_owned(),
-            epoch: Mutex::new(None),
+            started: Mutex::new(None),
         })
     }
 
@@ -279,32 +240,39 @@ impl StandbyBackoff {
     /// records nothing more. A peer without an entry costs one read and no write.
     pub fn clear(&self, peer: &str) {
         let now = self.now();
-        let mut st = self.lock();
-        self.refresh(&mut st, now);
-        if st.table.contains_key(peer) {
-            self.change(&mut st, now, peer, What::Reached);
+        let mut own = lock(&self.own);
+        own.clears = own.clears.wrapping_add(1);
+        own.offline.remove(peer);
+        if let Some(w) = self.read(&mut own, now).get(peer) {
+            own.reached.insert(peer.to_owned(), w.epoch);
+            self.write(&mut own, now, |_| {});
         }
     }
 
     /// The rest of `peer`'s wait.
     pub fn wait_left(&self, peer: &str) -> Duration {
         let now = self.now();
-        let mut st = self.lock();
-        self.refresh(&mut st, now);
-        let left = st
-            .table
-            .get(peer)
-            .map_or(0, |w| w.until.saturating_sub(now));
-        Duration::from_secs(left)
+        let mut own = lock(&self.own);
+        let saved = self.read(&mut own, now).get(peer).map_or(0, |w| w.until);
+        let until = own.offline.get(peer).map_or(saved, |u| saved.max(*u));
+        Duration::from_secs(until.saturating_sub(now))
     }
+}
+
+/// How a dial went to the standby relays.
+#[derive(Debug, Clone, Copy)]
+struct Started {
+    /// The peer's epoch in the store; none when the store did not take the dial, whose 4404 then stays in this process.
+    epoch: Option<u64>,
+    /// [`Own::clears`] at the start.
+    clears: u64,
 }
 
 /// One dial's view of the backoff.
 pub struct StandbyDial {
     of: StandbyBackoff,
     peer: String,
-    /// The peer's epoch once this dial started on a standby relay.
-    epoch: Mutex<Option<u64>>,
+    started: Mutex<Option<Started>>,
 }
 
 impl std::fmt::Debug for StandbyDial {
@@ -314,50 +282,79 @@ impl std::fmt::Debug for StandbyDial {
 }
 
 impl StandbyDial {
-    fn epoch(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
-        self.epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Whether this dial may go to a standby relay now; `primary_offline` is whether a primary relay answered 4404. A
-    /// yes is entered before the relay is dialed, so a clear in any process while it is under way finds it. It holds for
+    /// yes is saved before the relay is dialed, so a clear in any process while it is under way finds it. It holds for
     /// every standby relay of the dial: a 4404 on one does not keep it from the next.
     pub(crate) fn start(&self, primary_offline: bool) -> bool {
-        let mut epoch = self.epoch();
-        if epoch.is_some() {
+        let mut started = lock(&self.started);
+        if started.is_some() {
             return true;
         }
         let now = self.of.now();
-        let mut st = self.of.lock();
-        self.of.refresh(&mut st, now);
-        if let Some(w) = st.table.get(&self.peer) {
-            let holds = if primary_offline {
-                w.secs
-            } else {
-                w.secs.min(STANDBY_OUTAGE_WAIT.as_secs())
-            };
-            if now < w.until.saturating_sub(w.secs).saturating_add(holds) {
+        let mut own = lock(&self.of.own);
+        let first = STANDBY_FIRST_WAIT.as_secs();
+        if let Some(until) = own.offline.get_mut(&self.peer) {
+            *until = (*until).min(now.saturating_add(first));
+            if holds(first, *until, now, primary_offline) {
                 return false;
             }
-        } else {
-            let fresh = u64::from(rand::random::<u32>());
-            self.of
-                .change(&mut st, now, &self.peer, What::Dial { epoch: fresh });
         }
-        *epoch = st.table.get(&self.peer).map(|w| w.epoch);
+        let epoch = match self.of.read(&mut own, now).get(&self.peer) {
+            Some(w) if holds(w.secs, w.until, now, primary_offline) => return false,
+            Some(w) => Some(w.epoch),
+            None => {
+                let epoch = rand::random::<u64>() >> 11;
+                let saved = self.of.write(&mut own, now, |t| {
+                    if !t.contains_key(&self.peer) {
+                        make_room(t, |w| w.until);
+                        let wait = Wait {
+                            epoch,
+                            secs: 0,
+                            until: now,
+                        };
+                        t.insert(self.peer.clone(), wait);
+                    }
+                });
+                saved.and_then(|t| t.get(&self.peer).map(|w| w.epoch))
+            }
+        };
+        *started = Some(Started {
+            epoch,
+            clears: own.clears,
+        });
         true
     }
 
     /// A standby relay answered 4404.
     pub(crate) fn offline(&self) {
-        let Some(epoch) = *self.epoch() else {
+        let Some(started) = *lock(&self.started) else {
             return;
         };
         let now = self.of.now();
-        let mut st = self.of.lock();
-        self.of
-            .change(&mut st, now, &self.peer, What::Offline { epoch });
+        let mut own = lock(&self.of.own);
+        if let Some(epoch) = started.epoch {
+            // Another epoch, or none: the peer was reached after this dial started, here or in another process.
+            let saved = self.of.write(&mut own, now, |t| {
+                if let Some(w) = t.get_mut(&self.peer).filter(|w| w.epoch == epoch) {
+                    // The wait doubles once the previous one ended. An answer inside it (several standby relays or
+                    // dials at once, or a dial made while the primaries were down) starts the same wait again.
+                    if w.secs == 0 {
+                        w.secs = STANDBY_FIRST_WAIT.as_secs();
+                    } else if now >= w.until {
+                        w.secs = (w.secs * 2).min(STANDBY_MAX_WAIT.as_secs());
+                    }
+                    w.until = now.saturating_add(w.secs);
+                }
+            });
+            if saved.is_some() {
+                return;
+            }
+        }
+        if own.clears == started.clears {
+            make_room(&mut own.offline, |until| *until);
+            let until = now.saturating_add(STANDBY_FIRST_WAIT.as_secs());
+            own.offline.insert(self.peer.clone(), until);
+        }
     }
 
     /// The dial reached the peer: its handshake finished, on any path.
@@ -371,10 +368,12 @@ mod tests {
     use super::*;
     use crate::clock::{Clock, ManualClock};
 
-    #[derive(Default)]
+    type Saved = Arc<Mutex<Vec<StandbyEntry>>>;
+
+    /// One process's view of the file: `blocked` while another process holds the lock, or the disk takes no write.
     struct Disk {
-        saved: Mutex<Vec<StandbyEntry>>,
-        broken: std::sync::atomic::AtomicBool,
+        saved: Saved,
+        blocked: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl StandbyStore for Disk {
@@ -382,7 +381,7 @@ mod tests {
             self.saved.lock().unwrap().clone()
         }
         fn update(&self, change: &mut dyn FnMut(Vec<StandbyEntry>) -> Vec<StandbyEntry>) -> bool {
-            if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
                 return false;
             }
             let mut s = self.saved.lock().unwrap();
@@ -391,13 +390,23 @@ mod tests {
         }
     }
 
-    /// A process on `disk`: a new one is a restart.
-    fn process(clock: &Arc<ManualClock>, disk: &Arc<Disk>) -> StandbyBackoff {
-        let c = Arc::clone(clock);
-        StandbyBackoff::new(
-            Arc::new(move || c.wall()),
-            Some(Arc::clone(disk) as Arc<dyn StandbyStore>),
-        )
+    /// A process on `disk` and the switch that blocks its writes: a new one is a restart.
+    fn blockable(
+        clock: &Arc<ManualClock>,
+        disk: &Saved,
+    ) -> (StandbyBackoff, impl Fn(bool) + use<>) {
+        let (c, blocked) = (Arc::clone(clock), Arc::default());
+        let store = Disk {
+            saved: Arc::clone(disk),
+            blocked: Arc::clone(&blocked),
+        };
+        let b = StandbyBackoff::new(Arc::new(move || c.wall()), Some(Arc::new(store)));
+        let switch = move |on| blocked.store(on, std::sync::atomic::Ordering::SeqCst);
+        (b, switch)
+    }
+
+    fn process(clock: &Arc<ManualClock>, disk: &Saved) -> StandbyBackoff {
+        blockable(clock, disk).0
     }
 
     const SEC: Duration = Duration::from_secs(1);
@@ -411,7 +420,7 @@ mod tests {
 
     #[test]
     fn the_wait_doubles_from_a_minute_to_an_hour_across_restarts() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         for want in [60, 120, 240, 480, 960, 1920, 3600, 3600] {
             let b = process(&clock, &disk);
             let d = b.dial("p");
@@ -428,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_primary_outage_shortens_the_wait_and_does_not_grow_it() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         let b = process(&clock, &disk);
         offline(&b, "p");
         assert!(!b.dial("p").start(false));
@@ -442,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_reached_peer_is_forgotten_and_a_dial_under_way_cannot_bring_it_back() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         let b = process(&clock, &disk);
         let (first, late) = (b.dial("p"), b.dial("p"));
         assert!(first.start(true) && late.start(true));
@@ -452,14 +461,14 @@ mod tests {
         late.offline();
         assert_eq!(b.wait_left("p"), STANDBY_FIRST_WAIT, "counted once");
         b.clear("p");
-        assert!(disk.saved.lock().unwrap().is_empty());
+        assert!(disk.lock().unwrap().is_empty());
         late.offline();
         assert_eq!(b.wait_left("p"), Duration::ZERO);
     }
 
     #[test]
     fn a_4404_older_than_a_clear_in_another_process_is_dropped() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         let (daemon, command) = (process(&clock, &disk), process(&clock, &disk));
         // nothing was remembered when the peer came in: the command's dial under way still has to notice
         let old = command.dial("p");
@@ -478,44 +487,105 @@ mod tests {
 
     #[test]
     fn a_clock_set_back_holds_a_peer_for_at_most_one_wait() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         clock.advance(Duration::from_secs(6 * 24 * 3600));
         offline(&process(&clock, &disk), "p");
         clock.rewind_wall(Duration::from_secs(5 * 24 * 3600));
         // A file that claims more than any wait is cut as well.
-        disk.saved.lock().unwrap()[0].wait_secs = u64::MAX;
+        disk.lock().unwrap()[0].wait_secs = u64::MAX;
         assert_eq!(process(&clock, &disk).wait_left("p"), STANDBY_MAX_WAIT);
         clock.advance(STANDBY_MAX_WAIT);
         assert!(process(&clock, &disk).dial("p").start(true));
     }
 
     #[test]
-    fn an_unwritable_store_leaves_the_wait_in_memory() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
-        let b = process(&clock, &disk);
-        disk.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    fn a_blocked_store_leaves_a_first_wait_to_this_process_and_the_file_to_the_others() {
+        let (clock, disk) = (ManualClock::new(), Saved::default());
+        let (b, block) = blockable(&clock, &disk);
+        block(true);
         offline(&b, "p");
         assert!(!b.dial("p").start(true));
-        disk.broken
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        // what another process saved meanwhile stays
-        offline(&process(&clock, &disk), "other");
+        assert_eq!(b.wait_left("p"), STANDBY_FIRST_WAIT);
+        block(false);
         offline(&b, "q");
-        let saved = process(&clock, &disk);
-        for peer in ["p", "q", "other"] {
-            assert_eq!(saved.wait_left(peer), STANDBY_FIRST_WAIT, "{peer}");
+        let other = process(&clock, &disk);
+        assert_eq!(other.wait_left("q"), STANDBY_FIRST_WAIT);
+        assert_eq!(other.wait_left("p"), Duration::ZERO, "never written later");
+        clock.advance(STANDBY_FIRST_WAIT);
+        assert!(b.dial("p").start(true));
+        b.clear("p");
+        assert_eq!(b.wait_left("p"), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_dial_the_store_did_not_take_never_undoes_a_clear_in_another_process() {
+        let (clock, disk) = (ManualClock::new(), Saved::default());
+        let (a, block) = blockable(&clock, &disk);
+        let b = process(&clock, &disk);
+        block(true);
+        let dial = a.dial("p");
+        assert!(dial.start(true));
+        b.clear("p");
+        block(false);
+        dial.offline();
+        offline(&a, "q");
+        assert_eq!(b.wait_left("p"), Duration::ZERO);
+        // in its own process the clear counts as well
+        block(true);
+        let dial = a.dial("r");
+        assert!(dial.start(true));
+        a.clear("r");
+        dial.offline();
+        assert_eq!(a.wait_left("r"), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_clear_the_store_did_not_take_removes_the_entry_it_saw_and_no_later_one() {
+        let (clock, disk) = (ManualClock::new(), Saved::default());
+        let (a, block) = blockable(&clock, &disk);
+        let b = process(&clock, &disk);
+        for peer in ["p", "q"] {
+            offline(&b, peer);
         }
+        block(true);
+        a.clear("p");
+        a.clear("q");
+        assert!(a.dial("p").start(true), "reached: nothing holds here");
+        // the other process reaches p too, and then finds it offline again
+        b.clear("p");
+        offline(&b, "p");
+        block(false);
+        assert_eq!(a.wait_left("p"), STANDBY_FIRST_WAIT);
+        assert_eq!(b.wait_left("p"), STANDBY_FIRST_WAIT);
+        assert_eq!(
+            b.wait_left("q"),
+            Duration::ZERO,
+            "the late clear still lands"
+        );
+    }
+
+    #[test]
+    fn a_dial_without_an_answer_leaves_no_lasting_entry() {
+        let (clock, disk) = (ManualClock::new(), Saved::default());
+        let b = process(&clock, &disk);
+        assert!(b.dial("p").start(true));
+        let first = disk.lock().unwrap()[0].epoch;
+        assert!(b.dial("p").start(true), "it holds nobody back");
+        clock.advance(Duration::from_secs(UNANSWERED_FOR));
+        assert!(b.dial("p").start(true));
+        let saved = disk.lock().unwrap().clone();
+        assert!(saved.len() == 1 && saved[0].epoch != first);
     }
 
     #[test]
     fn remembered_peers_are_bounded() {
-        let (clock, disk) = (ManualClock::new(), Arc::new(Disk::default()));
+        let (clock, disk) = (ManualClock::new(), Saved::default());
         let b = process(&clock, &disk);
         for i in 0..=STANDBY_MAX_PEERS {
             offline(&b, &i.to_string());
             clock.advance(Duration::from_millis(10));
         }
-        assert_eq!(disk.saved.lock().unwrap().len(), STANDBY_MAX_PEERS);
+        assert_eq!(disk.lock().unwrap().len(), STANDBY_MAX_PEERS);
         assert!(!b.dial(&STANDBY_MAX_PEERS.to_string()).start(true));
     }
 }
