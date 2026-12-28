@@ -55,10 +55,11 @@ pub(crate) fn updater_placement(
 /// [updater_placement] for this process, with the user manager answering on `bus_env`.
 pub(super) fn placement_here(
     bus_env: Option<&super::super::systemd::ManagerEnv>,
-) -> UpdaterPlacement {
-    updater_placement(
+) -> Result<UpdaterPlacement, String> {
+    let own_task = super::super::windows_detached::needs_own_task(in_windows_service_task())?;
+    Ok(updater_placement(
         cfg!(target_os = "linux"),
-        super::super::windows_detached::needs_own_task(in_windows_service_task()),
+        own_task,
         bus_env.is_some(),
         which("systemd-run").is_some(),
         || {
@@ -71,7 +72,7 @@ pub(super) fn placement_here(
                 unit_main_pid(unit, user.then_some(bus_env).flatten())
             })
         },
-    )
+    ))
 }
 
 /// The `MainPID` of systemd unit `unit` (a user unit through `user_env`, else the system manager);
@@ -337,7 +338,9 @@ pub fn start_detached_server_update_with(
     let err = out.try_clone().map_err(|e| e.to_string())?;
     // `systemd-run --user` needs a running user manager that answers on its session bus.
     let bus_env = user_bus_env();
-    let placement = placement_here(bus_env.as_ref());
+    let placement = placement_here(bus_env.as_ref()).map_err(|why| {
+        format!("cannot start the server update: it could end with the server it restarts ({why})")
+    })?;
     if placement == UpdaterPlacement::Refuse {
         return Err("cannot start the server update outside this service: no reachable systemd user manager or systemd-run, and an updater left in the service would be killed by the restart it triggers".into());
     }
@@ -465,7 +468,7 @@ fn start_server_update_task(
     mut claim: UpdaterClaim,
 ) -> Result<UpdaterWatch, String> {
     use super::super::windows_detached as detached;
-    const PREFIX: &str = "goat2-auto-update";
+    const PREFIX: &str = detached::UPDATER_TASK;
     let name = detached::transient_task_name(PREFIX, std::process::id(), unix_ms_now().into());
     let task = detached::start_transient_task(
         &super::super::task::ProcessRunner,

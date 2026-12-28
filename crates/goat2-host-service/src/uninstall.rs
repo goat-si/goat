@@ -301,7 +301,7 @@ pub fn apply(request: &Request, extra: &dyn Extra) -> Result<Report, Box<Plan>> 
     }
     report.removed.extend(running);
     #[cfg(windows)]
-    tasks::forget_own_server_starts(request);
+    tasks::forget_own_one_shots(request);
     pen::apply(request, &mut report);
     extra.apply(request, &mut report);
     // Asked again now: a host may have been started from this prefix since the plan.

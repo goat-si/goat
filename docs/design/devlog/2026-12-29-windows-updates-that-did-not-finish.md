@@ -16,9 +16,10 @@ A terminal open in the install folder gives installer exit 4, and the next try w
 ## Decisions
 
 - Where a job lets no process leave, the desktop helper starts through `Win32_Process.Create` and a server or server updater starts as a one-shot scheduled task. A normal start is tried first in both cases.
-- Before the old server stops, a harmless one-shot task must run and answer.
-- A task gets the account's environment. If a proxy, certificate, release source or engine path is set only for the session, the restart is refused and the variable is named. No value is read or written.
-- A stop that reports an error may still end the server. The updater waits up to 120 s for it and then starts the next one. A failed start through Task Scheduler is tried again.
+- Before the old server stops, a harmless one-shot task must run and answer. Without that proof a server in such a job starts no updater, because the updater would end with the server it stops.
+- A task gets the account's environment. If a proxy, certificate, release source, engine path or server setting is set only for the session, the restart is refused and the variable is named. No value is printed or stored.
+- A stop that reports an error may still end the server. The updater waits up to 180 s for it and then starts the next one. A failed start through Task Scheduler is tried again.
+- Uninstall removes the one-shot tasks of its own data folder.
 - A server the GOAT app owns (`ownerId`), also one kept in the background, is never replaced by the server updater. The app replaces it.
 - Packaging stops when a shipped program is in none of the lists that say who ends it.
 - `scripts/release/windows-update-e2e.ts` writes only names of its own, so it can run on a PC with GOAT installed.

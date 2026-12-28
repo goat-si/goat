@@ -559,7 +559,7 @@ async function armWindowsHelper(
     helperPid = await spawn(resolveWindowsPowerShell(request.env), args, request.env);
   } catch (error) {
     await rm(scriptPath, { force: true }).catch(() => undefined);
-    throw new HelperNotStarted(error instanceof Error ? error.message : String(error));
+    throw error instanceof HelperNotStarted ? error : new HelperNotStarted(error instanceof Error ? error.message : String(error));
   }
   const endHelper = (pid: number | undefined): void => {
     if (pid === undefined) return;
@@ -823,7 +823,7 @@ function runWindowsLauncher(
       settled = true;
       const parsed = parseWindowsLauncherLine(line);
       if ("pid" in parsed) resolvePid(parsed.pid);
-      else reject(new Error("could not start the update helper: " + parsed.error));
+      else reject(new HelperNotStarted("could not start the update helper: " + parsed.error));
     };
     launcher.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       outputChunks.push(chunk);
@@ -846,7 +846,7 @@ function runWindowsLauncher(
       }
       if (settled) return;
       settled = true;
-      reject(new Error("the Windows launcher exited without reporting an update helper PID"));
+      reject(new HelperNotStarted("the Windows launcher exited without reporting an update helper PID"));
     });
   });
 }

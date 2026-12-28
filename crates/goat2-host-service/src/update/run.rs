@@ -601,7 +601,9 @@ pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_s
 
 /// How long a server whose stop was not confirmed may still take to end: it closes its engines, Pen and computer use
 /// one after the other.
-const UNMANAGED_STOP_ENDS: std::time::Duration = std::time::Duration::from_secs(120);
+const UNMANAGED_STOP_ENDS: std::time::Duration = std::time::Duration::from_secs(180);
+/// How many looks in a row must find that server not stopping: a busy one can take up a stop it already got later.
+const UNMANAGED_STOP_REFUSED: u32 = 5;
 
 /// What became of a server whose stop reported an error ([UnmanagedHost::after_failed_stop]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -699,17 +701,18 @@ pub fn restart_unmanaged_with(
         // leave nobody to start the next server once it ends.
         let step = std::time::Duration::from_secs(2);
         let mut waited = std::time::Duration::ZERO;
+        let mut not_stopping = 0;
         while !on(host, version) {
-            match host.after_failed_stop(pid) {
+            not_stopping = match host.after_failed_stop(pid) {
                 FailedStop::Gone => break,
-                FailedStop::Ending if waited < UNMANAGED_STOP_ENDS => {
-                    host.pause(step);
-                    waited += step;
-                }
-                FailedStop::Ending | FailedStop::Running => {
-                    return Err(format!("Could not stop the running server: {e}"));
-                }
+                FailedStop::Ending => 0,
+                FailedStop::Running => not_stopping + 1,
+            };
+            if not_stopping >= UNMANAGED_STOP_REFUSED || waited >= UNMANAGED_STOP_ENDS {
+                return Err(format!("Could not stop the running server: {e}"));
             }
+            host.pause(step);
+            waited += step;
         }
     }
     let started = if on(host, version) {

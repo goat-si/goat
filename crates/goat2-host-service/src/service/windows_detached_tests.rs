@@ -600,6 +600,8 @@ fn settings_a_task_would_lose_are_named_and_no_value_is_read() {
         "https_proxy",
         "GOAT2_CLAUDE_BIN",
         "GOAT2_HOST_TOKEN",
+        "GOAT2_HOST_BIN",
+        "GOAT2_MAX_RUNS",
         "NO_PROXY",
         "x'y_PROXY",
     ]);
@@ -607,7 +609,7 @@ fn settings_a_task_would_lose_are_named_and_no_value_is_read() {
     assert_eq!(lost, ["https_proxy", "GOAT2_CLAUDE_BIN"]);
     let script = scheduler.calls.borrow()[0].clone();
     assert!(
-        script.contains("in 'https_proxy','GOAT2_CLAUDE_BIN','NO_PROXY')"),
+        script.contains("in 'https_proxy','GOAT2_CLAUDE_BIN','GOAT2_MAX_RUNS','NO_PROXY')"),
         "{script}"
     );
     // None of them set: Windows is not even asked.
@@ -624,18 +626,17 @@ fn settings_a_task_would_lose_are_named_and_no_value_is_read() {
 #[test]
 fn an_updater_goes_to_a_task_only_when_that_works() {
     let stuck = || Err("in a job".to_owned());
-    assert!(needs_own_task_with(
-        true,
-        || unreachable!(),
-        || unreachable!()
-    ));
-    assert!(!needs_own_task_with(false, || Ok(()), || unreachable!()));
-    assert!(needs_own_task_with(false, stuck, || Ok(())));
-    assert!(!needs_own_task_with(
-        false,
-        stuck,
-        || Err("no logon".into())
-    ));
+    let in_task = needs_own_task_with(true, || unreachable!(), || unreachable!());
+    assert_eq!(in_task, Ok(true));
+    let free = needs_own_task_with(false, || Ok(()), || unreachable!());
+    assert_eq!(free, Ok(false));
+    assert_eq!(needs_own_task_with(false, stuck, || Ok(())), Ok(true));
+    // Neither works: an updater started here would end with the server it stops, so none starts.
+    let why = needs_own_task_with(false, stuck, || Err("no logon".into())).unwrap_err();
+    assert!(
+        why.contains("in a job") && why.contains("no logon"),
+        "{why}"
+    );
 }
 
 #[test]

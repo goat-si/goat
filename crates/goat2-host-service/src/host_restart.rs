@@ -24,6 +24,8 @@ const COME_BACK: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(250);
 /// Between two tries to start a host.
 const RETRY: Duration = Duration::from_secs(5);
+/// What a host that was started late still gets to answer.
+const FIRST_ANSWER: Duration = Duration::from_secs(30);
 
 /// What to restart, and what only the caller knows.
 pub struct Request<'a> {
@@ -727,13 +729,14 @@ fn start_directly(dir: &Path, old: &HostJson, program: &Path) -> Result<(Next, u
 /// Starts a host with `start` until `next` sees one answer, and again when it ends at once. The old host is already
 /// stopped, so a start that fails is tried again after `retry` until `until`; without `retry` it is the answer.
 fn start_until<N>(
-    until: Instant,
+    mut until: Instant,
     retry: Option<Duration>,
     mut next: impl FnMut() -> Option<N>,
     mut start: impl FnMut() -> Result<crate::update::SpawnedServer, String>,
     log: &Path,
 ) -> Result<(N, Option<crate::update::SpawnedServer>), String> {
     let mut server: Option<crate::update::SpawnedServer> = None;
+    let mut started_once = false;
     let mut next_try = Instant::now();
     let mut why = "it did not answer in time".to_owned();
     loop {
@@ -755,7 +758,12 @@ fn start_until<N>(
             }
         } else if now >= next_try {
             match (start(), retry) {
-                (Ok(started), _) => server = Some(started),
+                (Ok(started), _) => {
+                    server = Some(started);
+                    if retry.is_some() && !std::mem::replace(&mut started_once, true) {
+                        until = until.max(Instant::now() + FIRST_ANSWER);
+                    }
+                }
                 (Err(e), None) => return Err(e),
                 (Err(e), Some(pause)) => {
                     why = e;

@@ -418,6 +418,8 @@ pub fn start_transient_task(
 
 /// The one-shot task that runs a server ([start_server_task]).
 pub(crate) const SERVER_TASK: &str = "goat2-server";
+/// The one-shot task that runs a server updater.
+pub(crate) const UPDATER_TASK: &str = "goat2-auto-update";
 /// The one-shot task that proves Task Scheduler can start one ([prove_task_start]).
 const START_CHECK_TASK: &str = "goat2-start-check";
 /// How long the start check has to run and end.
@@ -452,11 +454,10 @@ fn task_start_preflight(program: &Path) -> Result<(), String> {
     )
 }
 
-/// Whether a process that must outlive this one runs as a one-shot task: always from the service's own task, else only
-/// where it cannot leave this process's job and Task Scheduler is proven to start one. Without that proof it is
-/// started directly, as before.
-#[must_use]
-pub fn needs_own_task(in_service_task: bool) -> bool {
+/// Whether a process that must outlive this one runs as a one-shot task: always from the service's own task, else where
+/// it cannot leave this process's job and Task Scheduler is proven to start one. Err: neither works, so a process
+/// started from here could end with this one.
+pub fn needs_own_task(in_service_task: bool) -> Result<bool, String> {
     needs_own_task_with(in_service_task, breakaway_preflight, || {
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         task_start_preflight(&program)
@@ -467,9 +468,39 @@ pub(crate) fn needs_own_task_with(
     in_service_task: bool,
     direct: impl FnOnce() -> Result<(), String>,
     by_task: impl FnOnce() -> Result<(), String>,
-) -> bool {
-    in_service_task || (direct().is_err() && by_task().is_ok())
+) -> Result<bool, String> {
+    if in_service_task {
+        return Ok(true);
+    }
+    let direct = direct();
+    let cannot_leave = direct.is_err();
+    start_preflight_with(direct, by_task).map(|()| cannot_leave)
 }
+
+/// Settings a server reads from its environment, besides the proxies, certificates and release source an updater needs
+/// too ([super::updater_fence::FORWARDED_ENV]) and the engine paths (`GOAT2_*_BIN`).
+const SERVER_SETTINGS: &[&str] = &[
+    "NODE_EXTRA_CA_CERTS",
+    "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
+    "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+    "GOAT2_DISABLE_PROVIDER_AUTO_REFRESH",
+    "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
+    "GOAT2_ENABLE_BOT_CHANNELS",
+    "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
+    "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+    "GOAT2_LOG",
+    "GOAT2_MANAGED_PEN",
+    "GOAT2_MAX_RUNS",
+    "GOAT2_OFFLINE",
+    "GOAT2_OTLP_ENDPOINT",
+    "GOAT2_OTLP_HEADERS",
+    "GOAT2_PEN_DIRECT",
+    "GOAT2_PEN_HOME",
+    "GOAT2_PEN_RELAY",
+    "GOAT2_PEN_RELAYS",
+    "GOAT2_PROVIDER_PROBE_SECS",
+    "GOAT2_WEBHOOK_LISTEN_ADDR",
+];
 
 /// The variables among `here` a server or updater depends on that a one-shot task would start without: a task gets the
 /// account's environment, so one set only for this session is lost. Names only, no value leaves the script.
@@ -484,8 +515,11 @@ pub(crate) fn settings_lost_in_a_task(
             .all(|b| b.is_ascii_alphanumeric() || b == b'_');
         plain
             && (super::updater_fence::FORWARDED_ENV.contains(&upper.as_str())
-                || upper == "NODE_EXTRA_CA_CERTS"
-                || (upper.starts_with("GOAT2_") && upper.ends_with("_BIN")))
+                || SERVER_SETTINGS.contains(&upper.as_str())
+                // GOAT2_HOST_BIN only tells the CLI which server to start.
+                || (upper.starts_with("GOAT2_")
+                    && upper.ends_with("_BIN")
+                    && upper != "GOAT2_HOST_BIN"))
     };
     let names: Vec<String> = here.filter(|name| needed(name)).collect();
     if names.is_empty() {

@@ -310,6 +310,8 @@ fn a_server_that_ends_after_its_stop_failed_is_replaced() {
         )
     };
     fake.after_failed_stop = RefCell::new(vec![
+        // It got the stop but has not taken it up yet.
+        FailedStop::Running,
         FailedStop::Ending,
         FailedStop::Ending,
         FailedStop::Gone,
