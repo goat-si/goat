@@ -291,8 +291,9 @@ Newest at the bottom.
 
 - **An agent may propose turning computer use on and changing remote live access; a person's signed approval applies it**
   (owner, 2026-12-29; devlog [2026-12-29-ucp-p1-human-approval-lease](design/devlog/2026-12-29-ucp-p1-human-approval-lease.md)).
-  This amends both 2026-12-09 entries, which kept agents away from these settings. `computerUseEnabled` and
-  `HostSettings.remoteLiveAccess` change on an agent's proposal only under a `human_approval/1` approval of class R2: the
+  This amends both 2026-12-09 entries, which kept agents away from these settings. On an agent's proposal,
+  `computerUseEnabled` turns on and `HostSettings.remoteLiveAccess` changes only under a `human_approval/1` approval of class
+  R2 (turning computer use off stays open to agents): the
   target machine signs the offer, an enrolled device of a person signs the answer with user presence (biometrics or
   authentication on each use), and the target verifies both. A request whose origin is unknown counts as an agent's. Until
   that path is connected, the refusals of 2026-12-09 (`setting_person_only_enable` among them) stay in force.

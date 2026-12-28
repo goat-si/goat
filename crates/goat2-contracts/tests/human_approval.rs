@@ -251,6 +251,25 @@ fn bounds_and_misleading_text_are_refused() {
 }
 
 #[test]
+fn invisible_characters_are_refused() {
+    assert_eq!(check_text("t", "설정 on (1)", 20), Ok(()));
+    for hidden in [
+        '\u{00A0}',
+        '\u{180B}',
+        '\u{200D}',
+        '\u{2066}',
+        '\u{2800}',
+        '\u{1D173}',
+        '\u{E0041}',
+    ] {
+        assert!(
+            check_text("t", &format!("a{hidden}b"), 20).is_err(),
+            "{hidden:?}"
+        );
+    }
+}
+
+#[test]
 fn argument_hashes_ignore_key_order_and_keep_types_apart() {
     let hash = |args: &Value| canonical_args_hash("a", args).unwrap();
     let one: Value = serde_json::from_str(r#"{"a":1,"b":{"c":2,"d":3}}"#).unwrap();

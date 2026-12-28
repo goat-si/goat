@@ -317,7 +317,8 @@ pub struct LeaseGrant {
     pub uses: u8,
 }
 
-/// Everything a person agrees to when they approve a lease.
+/// Everything the approval of a lease covers. The person reads the grants and the time limit. plan_hash only ties the
+/// lease to a plan, whose text is not part of the offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseTerms {
     pub lease_id: String,
@@ -418,7 +419,7 @@ pub fn approval_key_id(public_key: &[u8; 32]) -> String {
 }
 
 /// Hash of one call's arguments. Object keys are sorted by their UTF-8 bytes, and an integer, a float and a string never
-/// share an encoding. Refuses arguments over 64 KiB or 32 levels deep.
+/// share an encoding. Refuses arguments nested more than 32 levels deep, or whose encoding here is over 64 KiB.
 pub fn canonical_args_hash(action: &str, args: &Value) -> Result<[u8; 32], ApprovalFormatError> {
     let mut t = Transcript::new(PURPOSE_ARGS);
     t.field(1, Some(action.as_bytes()));
@@ -533,10 +534,13 @@ pub fn check_identifier(
 pub fn check_text(field: &'static str, value: &str, max: usize) -> Result<(), ApprovalFormatError> {
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}'
-                | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-                | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
+            || (c.is_whitespace() && c != ' ')
+            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+                | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}')
     };
     if value.trim().is_empty() || value.chars().count() > max || value.chars().any(hidden) {
         return Err(ApprovalFormatError(field));

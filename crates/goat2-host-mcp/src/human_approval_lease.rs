@@ -5,7 +5,8 @@
 //! revision come from this machine's [ApprovalPolicy], and the permit carries the arguments that were approved.
 //!
 //! Open offers and leases live in memory. The gate makes a new boot id when it starts, so a restart ends all of them.
-//! Every step goes to the owner's remote-calls.jsonl, and nothing runs when that write fails.
+//! Offers, answers, lease uses, starts, reported ends and revocations go to the owner's remote-calls.jsonl, and nothing
+//! runs when that write fails. Refusals are recorded up to a limit.
 //!
 //! The methods write to disk and call into the host, so async code runs them on a blocking thread.
 
@@ -17,8 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use goat2_contracts::human_approval::{
     ActionApproval, ActionOffer, ApprovalDisplayField, ApprovalFormatError, ApprovalRequester,
     ApprovalRiskClass, HumanApprovalDecision, LEASE_ACTION, LeaseKey, LeaseTerms,
-    MAX_APPROVAL_ACTION_CHARS, ScopedTaskLease, approval_key_id, canonical_args_hash,
-    check_identifier,
+    MAX_APPROVAL_ACTION_CHARS, MAX_LEASE_GRANTS, ScopedTaskLease, approval_key_id,
+    canonical_args_hash, check_identifier,
 };
 use goat2_host_kit::push::sign::{PushSigner, node_id};
 use goat2_host_kit::remote_audit::{
@@ -38,12 +39,14 @@ pub const OFFER_TTL_MS: i64 = 10 * 60 * 1000;
 /// Longest a lease can last.
 pub const MAX_LEASE_TTL_MS: i64 = 60 * 60 * 1000;
 const MAX_OPEN_OFFERS: usize = 1024;
-/// One thread cannot take every place.
+/// One machine or thread cannot take every place.
+const MAX_OPEN_OFFERS_PER_MACHINE: usize = 128;
 const MAX_OPEN_OFFERS_PER_THREAD: usize = 16;
 /// Refusals recorded for one offer or lease, so repeated bad answers cannot push older records out of the log.
 const MAX_RECORDED_REFUSALS: u8 = 8;
-/// Refusals that name no offer or lease of this gate share one record per minute.
-const UNKNOWN_REFUSAL_INTERVAL_MS: i64 = 60 * 1000;
+/// Refusals of a caller the offer or lease was not made for, or of something this gate did not make, share one record
+/// per minute.
+const STRANGER_REFUSAL_INTERVAL_MS: i64 = 60 * 1000;
 
 pub type OfferSigner = Arc<dyn PushSigner + Send + Sync>;
 
@@ -66,10 +69,12 @@ struct State {
     /// By offer id and nonce. Answered offers stay until they expire.
     offers: HashMap<(String, [u8; 16]), IssuedOffer>,
     leases: HashMap<String, ActiveLease>,
-    last_unknown_refusal: Option<i64>,
+    last_stranger_refusal: Option<i64>,
+    latest_wall: i64,
 }
 
 struct IssuedOffer {
+    machine: String,
     thread_id: String,
     ends: Deadline,
     answered: bool,
@@ -81,6 +86,8 @@ struct IssuedOffer {
 struct PendingLease {
     lease_id: String,
     ends: Deadline,
+    /// The risk each grant had when the person was asked.
+    risks: BTreeMap<LeaseKey, ApprovalRiskClass>,
     revoked: Arc<AtomicBool>,
 }
 
@@ -88,6 +95,7 @@ struct ActiveLease {
     requester: ApprovalRequester,
     approver: ApproverKey,
     remaining: BTreeMap<LeaseKey, u8>,
+    risks: BTreeMap<LeaseKey, ApprovalRiskClass>,
     ends: Deadline,
     revoked: Arc<AtomicBool>,
     refusals: u8,
@@ -96,21 +104,27 @@ struct ActiveLease {
 /// Over as soon as either clock says so: the wall clock keeps running while the machine sleeps, and the monotonic one
 /// cannot be set back.
 #[derive(Clone, Copy)]
-struct Deadline {
+struct Deadline(Now);
+
+/// The wall clock here is the latest time the gate has seen, so what has ended stays ended when the clock is set back.
+#[derive(Clone, Copy)]
+struct Now {
     wall: i64,
     monotonic: i64,
 }
 
-impl Deadline {
-    fn after(clock: &dyn ApprovalClock, ttl_ms: i64) -> Self {
-        Self {
-            wall: clock.now_ms().saturating_add(ttl_ms),
-            monotonic: clock.monotonic_ms().saturating_add(ttl_ms),
-        }
+impl Now {
+    fn plus(self, ttl_ms: i64) -> Deadline {
+        Deadline(Self {
+            wall: self.wall.saturating_add(ttl_ms),
+            monotonic: self.monotonic.saturating_add(ttl_ms),
+        })
     }
+}
 
-    fn passed(self, clock: &dyn ApprovalClock) -> bool {
-        clock.now_ms() >= self.wall || clock.monotonic_ms() >= self.monotonic
+impl Deadline {
+    fn passed(self, now: Now) -> bool {
+        now.wall >= self.0.wall || now.monotonic >= self.0.monotonic
     }
 }
 
@@ -165,7 +179,8 @@ impl std::fmt::Debug for ExecutionPermit {
     }
 }
 
-/// A call that may run now. Run it with [StartedExecution::args] and end it with [StartedExecution::finish].
+/// A call that may run now. Run it with [StartedExecution::args] and end it with [StartedExecution::finish]. One that is
+/// dropped leaves a start record without an end.
 #[must_use]
 pub struct StartedExecution {
     approved: Approved,
@@ -228,7 +243,8 @@ struct Entry<'a> {
     action: &'a str,
     /// Offer id or lease id.
     reference: &'a str,
-    caller: &'a str,
+    /// `node:`, `key:` or `by:` and an id. The log refuses ids that look like a token, which a bare node id can.
+    caller: String,
     role: &'a str,
     thread_id: Option<&'a str>,
 }
@@ -244,7 +260,7 @@ impl<'a> Entry<'a> {
             event,
             action,
             reference,
-            caller: &by.machine,
+            caller: format!("node:{}", by.machine),
             role: if by.origin.is_agent() {
                 "agent"
             } else {
@@ -271,7 +287,7 @@ impl<'a> Entry<'a> {
     ) -> Result<(), Refusal> {
         let input = RemoteAuditInput {
             surface: RemoteAuditSurface::ThreadDispatch,
-            caller_node_id: self.caller.to_owned(),
+            caller_node_id: self.caller.clone(),
             caller_role: self.role.to_owned(),
             action: format!(
                 "human_approval.{}/{}/{}",
@@ -327,8 +343,8 @@ impl HumanApprovalGate {
         request: &ActionRequest,
         unverified_agent_reason: Option<String>,
     ) -> Result<ActionOffer, Refusal> {
-        let description = self.describe(&request.action, &request.args)?;
         let args_hash = canonical_args_hash(&request.action, &request.args)?;
+        let description = self.describe(&request.action, &request.args)?;
         self.issue(
             &request.requester,
             &request.action,
@@ -348,27 +364,33 @@ impl HumanApprovalGate {
         if request.ttl_ms <= 0 || request.ttl_ms > MAX_LEASE_TTL_MS {
             return Err(Refusal::Format(ApprovalFormatError("ttlMs")));
         }
+        if request.grants.len() > MAX_LEASE_GRANTS {
+            return Err(Refusal::Format(ApprovalFormatError("grants")));
+        }
         let mut risk_class = ApprovalRiskClass::R2;
         let mut grants = BTreeMap::new();
+        let mut risks = BTreeMap::new();
         for grant in &request.grants {
+            canonical_args_hash(&grant.action, &grant.args)?;
             let described = self.describe(&grant.action, &grant.args)?;
-            if described.risk_class == ApprovalRiskClass::R4 {
+            if !fits_a_lease(&described) {
                 return Err(Refusal::LeaseNotAllowed);
             }
             risk_class = risk_class.max(described.risk_class);
             let key = self.lease_key(&grant.action, described.subject);
+            risks.insert(key.clone(), described.risk_class);
             if grants.insert(key, grant.uses).is_some() {
                 return Err(Refusal::Format(ApprovalFormatError("grants")));
             }
         }
-        let ends = Deadline::after(&*self.clock, request.ttl_ms);
+        let ends = self.state().now(&*self.clock).plus(request.ttl_ms);
         let terms = LeaseTerms {
             lease_id: new_id("lease"),
             plan_hash: request.plan_hash,
             thread_id: request.requester.thread_id.clone(),
             run_id: request.requester.run_id.clone(),
             grants,
-            expires_at_ms: ends.wall,
+            expires_at_ms: ends.0.wall,
         };
         terms.validate()?;
         let mut display_fields = vec![ApprovalDisplayField {
@@ -377,7 +399,8 @@ impl HumanApprovalGate {
         }];
         display_fields.extend(terms.grants.iter().map(|(key, uses)| ApprovalDisplayField {
             label: key.action.clone(),
-            value: format!("{} (uses: {uses})", key.subject),
+            // The count comes first, where no subject can push it out of sight.
+            value: format!("up to {uses} times: {}", key.subject),
         }));
         let description = ActionDescription {
             risk_class,
@@ -390,6 +413,7 @@ impl HumanApprovalGate {
         let pending = PendingLease {
             lease_id: terms.lease_id.clone(),
             ends,
+            risks,
             revoked: Arc::default(),
         };
         let offer = self.issue(
@@ -412,7 +436,7 @@ impl HumanApprovalGate {
         unverified_agent_reason: Option<String>,
         lease: Option<PendingLease>,
     ) -> Result<ActionOffer, Refusal> {
-        let ends = Deadline::after(&*self.clock, OFFER_TTL_MS);
+        let ends = self.state().now(&*self.clock).plus(OFFER_TTL_MS);
         let mut offer = ActionOffer {
             offer_id: new_id("offer"),
             target_node_id: self.node_id.clone(),
@@ -427,25 +451,33 @@ impl HumanApprovalGate {
             sink_digest: description.sink_digest,
             requester: requester.clone(),
             nonce: rand::random(),
-            expires_at_ms: ends.wall,
+            expires_at_ms: ends.0.wall,
             signature: Vec::new(),
         };
         offer.validate()?;
         offer.signature = self.signer.sign(&offer.signing_bytes()).to_vec();
         let key = (offer.offer_id.clone(), offer.nonce);
+        let machine = requester.machine.clone();
         let thread_id = requester.thread_id.as_str().to_owned();
         {
             let mut state = self.state();
-            state.prune(&*self.clock);
-            let of_thread = state.offers.values().filter(|o| o.thread_id == thread_id);
-            if of_thread.count() >= MAX_OPEN_OFFERS_PER_THREAD
-                || state.offers.len() >= MAX_OPEN_OFFERS
+            let now = state.now(&*self.clock);
+            state.prune(now);
+            let (mut of_machine, mut of_thread) = (0, 0);
+            for open in state.offers.values().filter(|o| o.machine == machine) {
+                of_machine += 1;
+                of_thread += usize::from(open.thread_id == thread_id);
+            }
+            if state.offers.len() >= MAX_OPEN_OFFERS
+                || of_machine >= MAX_OPEN_OFFERS_PER_MACHINE
+                || of_thread >= MAX_OPEN_OFFERS_PER_THREAD
             {
                 return Err(Refusal::TooManyOpenOffers);
             }
             state.offers.insert(
                 key.clone(),
                 IssuedOffer {
+                    machine,
                     thread_id,
                     ends,
                     answered: false,
@@ -472,8 +504,9 @@ impl HumanApprovalGate {
     ) -> Result<ExecutionPermit, Refusal> {
         self.check_own_offer(offer)
             .inspect_err(|refusal| self.record_unknown(*refusal))?;
+        let caller = request.requester.clone();
         self.approve_call(offer, approval, request)
-            .inspect_err(|refusal| self.record_offer_refusal(offer, *refusal))
+            .inspect_err(|refusal| self.record_offer_refusal(offer, &caller, *refusal))
     }
 
     fn approve_call(
@@ -521,7 +554,7 @@ impl HumanApprovalGate {
         self.check_own_offer(offer)
             .inspect_err(|refusal| self.record_unknown(*refusal))?;
         self.open_lease(offer, lease)
-            .inspect_err(|refusal| self.record_offer_refusal(offer, *refusal))
+            .inspect_err(|refusal| self.record_offer_refusal(offer, &offer.requester, *refusal))
     }
 
     fn open_lease(&self, offer: &ActionOffer, lease: &ScopedTaskLease) -> Result<(), Refusal> {
@@ -543,8 +576,12 @@ impl HumanApprovalGate {
         if pending.revoked.load(Ordering::SeqCst) {
             return Err(Refusal::LeaseRevoked);
         }
-        if pending.ends.passed(&*self.clock) {
+        if pending.ends.passed(state.now(&*self.clock)) {
             return Err(Refusal::LeaseExpired);
+        }
+        let key = (offer.offer_id.clone(), offer.nonce);
+        if let Some(issued) = state.offers.get_mut(&key) {
+            issued.lease = None;
         }
         state.leases.insert(
             pending.lease_id,
@@ -552,6 +589,7 @@ impl HumanApprovalGate {
                 requester: offer.requester.clone(),
                 approver,
                 remaining: terms.grants,
+                risks: pending.risks,
                 ends: pending.ends,
                 revoked: pending.revoked,
                 refusals: 0,
@@ -567,20 +605,22 @@ impl HumanApprovalGate {
         lease_id: &str,
         request: ActionRequest,
     ) -> Result<ExecutionPermit, Refusal> {
+        let caller = request.requester.clone();
         self.take_use(lease_id, request)
-            .inspect_err(|refusal| self.record_lease_refusal(lease_id, *refusal))
+            .inspect_err(|refusal| self.record_lease_refusal(lease_id, &caller, *refusal))
     }
 
     fn take_use(&self, lease_id: &str, request: ActionRequest) -> Result<ExecutionPermit, Refusal> {
         // Also refuses arguments that are too large to have been approved.
         canonical_args_hash(&request.action, &request.args)?;
         let description = self.describe(&request.action, &request.args)?;
-        if description.risk_class == ApprovalRiskClass::R4 {
+        if !fits_a_lease(&description) {
             return Err(Refusal::LeaseNotAllowed);
         }
         let key = self.lease_key(&request.action, description.subject.clone());
         let approved = {
             let mut state = self.state();
+            let now = state.now(&*self.clock);
             let lease = state
                 .leases
                 .get_mut(lease_id)
@@ -588,11 +628,18 @@ impl HumanApprovalGate {
             if lease.revoked.load(Ordering::SeqCst) {
                 return Err(Refusal::LeaseRevoked);
             }
-            if lease.ends.passed(&*self.clock) {
+            if lease.ends.passed(now) {
                 return Err(Refusal::LeaseExpired);
             }
             if lease.requester != request.requester {
                 return Err(Refusal::RequestMismatch);
+            }
+            if lease
+                .risks
+                .get(&key)
+                .is_some_and(|approved| description.risk_class > *approved)
+            {
+                return Err(Refusal::StateChanged);
             }
             let uses = lease.remaining.get_mut(&key).ok_or(Refusal::GrantMissing)?;
             *uses = uses.checked_sub(1).ok_or(Refusal::GrantSpent)?;
@@ -636,7 +683,7 @@ impl HumanApprovalGate {
             event: "revoke",
             action: LEASE_ACTION,
             reference: lease_id,
-            caller: revoked_by,
+            caller: format!("by:{revoked_by}"),
             role: "revoker",
             thread_id: None,
         }
@@ -675,11 +722,11 @@ impl HumanApprovalGate {
             return Err(Refusal::StateChanged);
         }
         // revoke_lease sets the flag under this lock, so a revocation comes either before this check or after the start.
-        let _state = self.state();
+        let mut state = self.state();
         if approved.revoked.load(Ordering::SeqCst) {
             return Err(Refusal::LeaseRevoked);
         }
-        if approved.ends.passed(&*self.clock) {
+        if approved.ends.passed(state.now(&*self.clock)) {
             return Err(if approved.from_lease {
                 Refusal::LeaseExpired
             } else {
@@ -757,6 +804,7 @@ impl HumanApprovalGate {
 
     fn use_up(&self, offer: &ActionOffer) -> Result<(Deadline, Option<PendingLease>), Refusal> {
         let mut state = self.state();
+        let now = state.now(&*self.clock);
         // Only an expired offer leaves the table, and this gate signed the one at hand.
         let issued = state
             .offers
@@ -765,7 +813,7 @@ impl HumanApprovalGate {
         if issued.answered {
             return Err(Refusal::OfferReplayed);
         }
-        if issued.ends.passed(&*self.clock) {
+        if issued.ends.passed(now) {
             return Err(Refusal::OfferExpired);
         }
         issued.answered = true;
@@ -778,7 +826,7 @@ impl HumanApprovalGate {
             event: if approved { "approve" } else { "reject" },
             action: &offer.action,
             reference: &offer.offer_id,
-            caller: &approval.approver_key_id,
+            caller: format!("key:{}", approval.approver_key_id),
             role: approval.uv_method.as_str(),
             thread_id: Some(offer.requester.thread_id.as_str()),
         }
@@ -790,60 +838,74 @@ impl HumanApprovalGate {
         }
     }
 
-    fn record_offer_refusal(&self, offer: &ActionOffer, refusal: Refusal) {
-        let mut state = self.state();
-        let issued = state.offers.get_mut(&(offer.offer_id.clone(), offer.nonce));
-        let recorded = issued.map(|o| &mut o.refusals);
+    fn record_offer_refusal(
+        &self,
+        offer: &ActionOffer,
+        caller: &ApprovalRequester,
+        refusal: Refusal,
+    ) {
         // A rejection has its own record.
-        if refusal == Refusal::Rejected || !take_record(recorded) {
+        if refusal == Refusal::Rejected {
             return;
         }
+        let entry = Entry::asked("refuse", &offer.action, &offer.offer_id, caller);
+        if *caller != offer.requester {
+            return self.record_stranger(&entry, refusal);
+        }
+        let key = (offer.offer_id.clone(), offer.nonce);
+        let mut state = self.state();
+        let recorded = state.offers.get_mut(&key).map(|o| &mut o.refusals);
+        let record = take_record(recorded);
         drop(state);
-        self.record_refusal(
-            &Entry::asked("refuse", &offer.action, &offer.offer_id, &offer.requester),
-            refusal,
-        );
+        if record {
+            self.record_refusal(&entry, refusal);
+        }
     }
 
-    fn record_lease_refusal(&self, lease_id: &str, refusal: Refusal) {
+    fn record_lease_refusal(&self, lease_id: &str, caller: &ApprovalRequester, refusal: Refusal) {
         let mut state = self.state();
         let Some(lease) = state.leases.get_mut(lease_id) else {
             drop(state);
-            return self.record_unknown(refusal);
+            return self.record_stranger(
+                &Entry::asked("refuse", LEASE_ACTION, "unknown", caller),
+                refusal,
+            );
         };
-        if !take_record(Some(&mut lease.refusals)) {
-            return;
-        }
-        let requester = lease.requester.clone();
+        let own = lease.requester == *caller;
+        let record = own && take_record(Some(&mut lease.refusals));
         drop(state);
-        self.record_refusal(
-            &Entry::asked("refuse", LEASE_ACTION, lease_id, &requester),
-            refusal,
-        );
+        let entry = Entry::asked("refuse", LEASE_ACTION, lease_id, caller);
+        if !own {
+            self.record_stranger(&entry, refusal);
+        } else if record {
+            self.record_refusal(&entry, refusal);
+        }
     }
 
-    /// A refusal of something this gate did not make. None of its text goes to the log.
+    /// A refusal of an offer this gate did not make. None of its text goes to the log.
     fn record_unknown(&self, refusal: Refusal) {
+        let entry = Entry {
+            event: "refuse",
+            action: "unknown",
+            reference: "unknown",
+            caller: "unknown".into(),
+            role: "unknown",
+            thread_id: None,
+        };
+        self.record_stranger(&entry, refusal);
+    }
+
+    fn record_stranger(&self, entry: &Entry<'_>, refusal: Refusal) {
         let now = self.clock.monotonic_ms();
         {
             let mut state = self.state();
-            let last = state.last_unknown_refusal;
-            if last.is_some_and(|last| now - last < UNKNOWN_REFUSAL_INTERVAL_MS) {
+            let last = state.last_stranger_refusal;
+            if last.is_some_and(|last| now - last < STRANGER_REFUSAL_INTERVAL_MS) {
                 return;
             }
-            state.last_unknown_refusal = Some(now);
+            state.last_stranger_refusal = Some(now);
         }
-        self.record_refusal(
-            &Entry {
-                event: "refuse",
-                action: "unknown",
-                reference: "unknown",
-                caller: "unknown",
-                role: "unknown",
-                thread_id: None,
-            },
-            refusal,
-        );
+        self.record_refusal(entry, refusal);
     }
 
     fn record_refusal(&self, entry: &Entry<'_>, refusal: Refusal) {
@@ -861,12 +923,28 @@ impl HumanApprovalGate {
 }
 
 impl State {
-    fn prune(&mut self, clock: &dyn ApprovalClock) {
-        self.offers.retain(|_, offer| !offer.ends.passed(clock));
-        // Work that outlives its lease can still be revoked.
-        self.leases
-            .retain(|_, lease| !lease.ends.passed(clock) || Arc::strong_count(&lease.revoked) > 1);
+    fn now(&mut self, clock: &dyn ApprovalClock) -> Now {
+        self.latest_wall = self.latest_wall.max(clock.now_ms());
+        Now {
+            wall: self.latest_wall,
+            monotonic: clock.monotonic_ms(),
+        }
     }
+
+    fn prune(&mut self, now: Now) {
+        let in_use = |flag: &Arc<AtomicBool>| Arc::strong_count(flag) > 1;
+        // A lease that is just opening, or whose work outlives it, can still be revoked.
+        self.offers.retain(|_, offer| {
+            !offer.ends.passed(now) || offer.lease.as_ref().is_some_and(|l| in_use(&l.revoked))
+        });
+        self.leases
+            .retain(|_, lease| !lease.ends.passed(now) || in_use(&lease.revoked));
+    }
+}
+
+/// A lease covers neither the highest risk nor a call that hands out a secret: its grants do not name the sink.
+fn fits_a_lease(description: &ActionDescription) -> bool {
+    description.risk_class != ApprovalRiskClass::R4 && description.sink_digest.is_none()
 }
 
 /// A key that signs without asking proves no person. It is enough for the lowest risk, when a person started the work
