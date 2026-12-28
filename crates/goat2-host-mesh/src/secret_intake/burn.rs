@@ -119,12 +119,12 @@ impl BurnLedger {
     /// Opens or creates the ledger. Any setting that would weaken durability refuses.
     pub fn open(data_dir: &Path) -> Result<Self, IntakeError> {
         let path = Self::path(data_dir);
-        let opened = match open_connection(data_dir, &path) {
+        let opened = match open_connection(data_dir, &path, false) {
             Err(error) if error.is_damaged() => {
                 tracing::warn!(%error, "the record of used secret requests is damaged; it is set aside");
                 set_aside(&path)
                     .map_err(OpenError::from)
-                    .and_then(|()| open_connection(data_dir, &path))
+                    .and_then(|()| open_connection(data_dir, &path, true))
             }
             opened => opened,
         };
@@ -581,7 +581,12 @@ fn update_marker(conn: &mut Connection, path: &Path) -> Result<(), OpenError> {
     Ok(())
 }
 
-fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId), OpenError> {
+/// was_damaged: the ledger that was here has just been set aside.
+fn open_connection(
+    data_dir: &Path,
+    path: &Path,
+    was_damaged: bool,
+) -> Result<(Connection, FileId), OpenError> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(OpenError::Setting("path"));
     };
@@ -635,9 +640,10 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
     let other_ledger = match &marked {
         Marked::As(marker) => !is_own(marker, known.as_ref()),
         Marked::Unreadable => true,
-        Marked::Never => false,
+        // A ledger without its marker can be an older copy. This also counts a first start that ended between the two.
+        Marked::Never => known.is_some(),
     };
-    if other_ledger {
+    if other_ledger || was_damaged {
         // Its used offers and its machines with version 2 are not known here, whether or not it ever had an answer.
         tx.execute(
             "INSERT INTO replaced(at) VALUES(?1)",

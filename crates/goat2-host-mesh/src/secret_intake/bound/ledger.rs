@@ -1,5 +1,6 @@
 //! The version 2 part of the record in [BurnLedger]: used offers, and the machines that took version 2.
 
+use goat2_pen_proto::secret_seal::MAX_TTL_MS;
 use goat2_pen_proto::secret_seal::v2::Meta;
 use rusqlite::{OptionalExtension as _, params};
 
@@ -107,8 +108,10 @@ impl BurnLedger {
             )
             .optional()
         })?;
+        // Not later than the offer was made, because none is open for longer.
+        let offered_at = meta.expires_at_ms.saturating_sub(MAX_TTL_MS);
         Ok(match used {
-            None if meta.boot_id != *boot_id && self.was_replaced_since(i64::MIN)? => {
+            None if meta.boot_id != *boot_id && self.was_replaced_since(offered_at)? => {
                 IntakeError::OutcomeUnknown
             }
             None => IntakeError::NotOpen,

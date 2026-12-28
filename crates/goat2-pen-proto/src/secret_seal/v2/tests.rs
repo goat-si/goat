@@ -372,7 +372,7 @@ fn the_versions_share_no_purpose() {
 #[test]
 fn nothing_printed_shows_a_key_or_value() {
     let (key, offer) = offered(oauth());
-    let secret = format!("{:?}", key.secret);
+    let secret = format!("{:?}", **key.secret);
     let prepared = prepare(&offer, "dev_1", device().sign_pub(), CANARY).unwrap();
     let envelope = sealed(&offer);
     let cipher = format!("{:?}", &envelope.ciphertext[..8]);

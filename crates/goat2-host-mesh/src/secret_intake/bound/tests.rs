@@ -384,6 +384,20 @@ fn one_approval_is_used_by_one_device_only() {
     assert_eq!(commits.load(Ordering::SeqCst), 1);
 }
 
+/// Each process has its own open offers, so only the row in the shared record can stop the second one.
+#[test]
+fn two_hosts_on_one_folder_store_one_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let approved = binding("offer_1");
+    let hosts = [intake(dir.path()), intake(dir.path())];
+    let envelopes = hosts.each_ref().map(|host| answered(host, &approved));
+    let commits = AtomicUsize::new(0);
+    let [first, second] = [0, 1].map(|n| submit(&hosts[n], &envelopes[n], &approved, &commits));
+    assert_eq!(first, SecretEnvelopeReceipt::Accepted);
+    assert_eq!(second, SecretEnvelopeReceipt::Rejected);
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
+}
+
 /// The second host opens the same folder while the first one is still storing, as after a crash at that moment.
 #[test]
 fn a_commit_that_was_cut_off_is_unknown_and_never_repeated() {
@@ -892,6 +906,32 @@ fn a_lost_record_does_not_make_a_machine_look_new() {
             host.choose_envelope_version("b", old, lost_at + 8 * DAY),
             Ok(EnvelopeVersion::V1)
         );
+    }
+}
+
+/// An older copy of the record, or a damaged one, whose marker was deleted too.
+#[test]
+fn a_record_without_its_marker_is_not_trusted() {
+    let old = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES;
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        drop(intake(dir.path()));
+        std::fs::remove_file(dir.path().join("secret-burn.current")).unwrap();
+        if damaged {
+            remove_ledger(dir.path());
+            let path = crate::secret_intake::BurnLedger::path(dir.path());
+            std::fs::write(path, b"no database").unwrap();
+        }
+        let host = intake(dir.path());
+        let version = host.choose_envelope_version("a", old, NOW);
+        assert_eq!(version, Err(IntakeError::PeerDowngraded));
+        let (approved, route) = (binding("offer_1"), direct());
+        let sender = BoundSender {
+            ingress: phone("phone_3"),
+            route: &route,
+        };
+        let refused = host.open_bound(&approve(&approved), &sender, NOW);
+        assert_eq!(refused.unwrap_err(), IntakeError::OutcomeUnknown);
     }
 }
 
