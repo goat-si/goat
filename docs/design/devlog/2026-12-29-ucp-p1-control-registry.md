@@ -37,8 +37,40 @@ Baseline `531bb3e7db` (2026-12-28).
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/ucp-p1-control-registry-plan` | UCP PR-4 lane | everything above | see the pull request |
+| `feat/ucp-p1-control-registry-plan` | UCP PR-4 lane | everything above | code `abcefec7d7`; the commit after it changes only this file |
 
 ## Verification Proofs
 
-PROOFS_HERE
+On code commit `abcefec7d7` (base `531bb3e7db`), Linux, `CARGO_BUILD_JOBS` at most 2:
+
+| Command | Result |
+|---|---|
+| `cargo test --locked -p goat2-contracts` | 1130 passed, 0 failed |
+| `cargo test --locked -p goat2-host-mcp-dispatch` | 887 passed, 0 failed, 1 ignored |
+| `cargo test --locked --lib -p goat2-host-mcp -p goat2-host-ports -p goat2-host-api -p goat2-host-mcp-catalog` | 1429 passed, 0 failed, 1 ignored |
+| `cargo test --locked --lib -p goat2-host-core` | 831 passed, 0 failed, 3 ignored |
+| `cargo test --locked --lib -p goat2-engine-claude` | 299 passed, 0 failed |
+| `cargo test --locked --lib -p goat2-host-service` | 912 passed, 0 failed, 1 ignored |
+| `cargo test --locked --lib -p goat2-engine-sdk`, after `cargo build -p goat2-engine-sdk --bins` | 302 passed, 0 failed |
+| `cargo test --locked -p goat2-host --test control_cli --test mcp_control_extended --test remote_settings_mcp` (the last one pairs two hosts) | 27 passed, 0 failed |
+| `cargo clippy --locked --all-targets -p goat2-contracts -p goat2-host-mcp-dispatch -- -D warnings` | exit 0 |
+| the same for `goat2-host-mcp`, `goat2-host-ports`, `goat2-host-api`, `goat2-host-mcp-catalog`, `goat2-host-core`, `goat2-host-service`, `goat2-host`, `goat2-engine-claude`, `goat2-engine-acp` | exit 0 |
+| `cargo fmt --all -- --check` | exit 0 |
+| `pnpm --filter @goat2/client typecheck`, `pnpm --filter @goat2/web typecheck` | exit 0 |
+| `vitest run src/agentSurface` in `packages/contracts` | 56 passed |
+| `pnpm check:ratchets` | exit 0. Prompt 14733 of 15129 bytes, `goat2-host-core/src` 81168 of 81182 lines |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
+| `node scripts/mcp-catalog-codegen.ts --check` | in sync |
+| `.dSYM` bundles in `target/` | 0 |
+
+With the old `settingsAccess.ts` put back, the comparison test fails on `automaticServerUpdates` and `pullRequestWatchPolicy` only.
+
+Review of `75ae6f2917` by Gemini 4 Neon found one P1 and two P2.
+
+- P1, cleanup limits left out at their defaults read as null: not reproduced. `StorageCleanupSettings::shown()` already puts both limits in. `cleanup_limits_left_out_at_their_defaults_are_read_and_restored` covers both reported cases.
+- P2, request ids were trimmed: fixed. A run now belongs to the id as written.
+- P2, missing proofs here: fixed.
+
+`scripts/disk-preflight.sh` exits 1 on this machine: 165 GB are free, but kache and the OpenSSL headers are not installed.
+
+NOT RUN: `cargo test --workspace`, the other `goat2-host` integration tests, the packaged app, macOS and Windows. A second review of `abcefec7d7` is still open.
