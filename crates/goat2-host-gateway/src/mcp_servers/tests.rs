@@ -2081,3 +2081,161 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks_and_sibling_secret_refs_isolate()
+ {
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretError, McpEnvSecretResolver, McpEnvSpawnContext,
+    };
+    use goat2_host_secrets::requests::ZeroizingString;
+    use std::sync::{Barrier, Mutex};
+
+    // Simulates McpEnvBoundSink's `ephemeral` mutex to prove consume_lock is NEVER held when
+    // `on_secret_ref_removed` runs (eliminating AB-BA deadlock with commit_envelope).
+    struct LockingResolver {
+        ephemeral: Mutex<Vec<String>>,
+    }
+
+    impl McpEnvSecretResolver for LockingResolver {
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self
+        }
+
+        fn resolve_env_secret(
+            &self,
+            _secret_ref: &str,
+            _ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            Err(McpEnvSecretError::Missing)
+        }
+
+        fn on_secret_ref_removed(&self, secret_ref: &str, _now_ms: i64) {
+            self.ephemeral.lock().unwrap().push(secret_ref.to_owned());
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = Arc::new(SettingsStore::open(tmp.path()));
+    let store = Arc::new(McpServerStore::open(tmp.path()).unwrap());
+    let resolver = Arc::new(LockingResolver {
+        ephemeral: Mutex::new(Vec::new()),
+    });
+    assert!(store.set_bound_resolver(Arc::clone(&resolver) as Arc<dyn McpEnvSecretResolver>));
+
+    // P2 #3: rotating TOKEN_A must NOT invalidate TOKEN_B's config_revision.
+    let cfg_pair = store
+        .upsert(
+            settings.as_ref(),
+            "dual-ref",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "TOKEN_A".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                        },
+                    ),
+                    (
+                        "TOKEN_B".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        },
+                    ),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_b_before = store
+        .config_revision_for_env_key("dual-ref", &cfg_pair, "TOKEN_B")
+        .unwrap();
+    let cfg_rotated = store
+        .upsert(
+            settings.as_ref(),
+            "dual-ref",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "TOKEN_A".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:cccccccccccccccccccccccccccccccc".into(),
+                        },
+                    ),
+                    ("TOKEN_B".into(), McpSecretInput::Keep),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_b_after = store
+        .config_revision_for_env_key("dual-ref", &cfg_rotated, "TOKEN_B")
+        .unwrap();
+    assert_eq!(
+        rev_b_before, rev_b_after,
+        "rotating sibling SecretRef TOKEN_A must not break TOKEN_B's config_revision"
+    );
+
+    // P1-B: run concurrent commit-side (ephemeral -> consume_lock) and edit-side (upsert/replace
+    // -> on_secret_ref_removed -> ephemeral) threads under a strict 5s timeout.
+    let barrier = Arc::new(Barrier::new(2));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    let s1 = Arc::clone(&store);
+    let r1 = Arc::clone(&resolver);
+    let set1 = Arc::clone(&settings);
+    let b1 = Arc::clone(&barrier);
+    let tx1 = done_tx.clone();
+    let t_deliver = std::thread::spawn(move || {
+        b1.wait();
+        for _ in 0..80 {
+            let _guard = r1.ephemeral.lock().unwrap();
+            if let Some(cfg) = set1.get().mcp_servers.get("dual-ref") {
+                let _ = s1.config_revision_for_env_key("dual-ref", cfg, "TOKEN_A");
+            }
+        }
+        let _ = tx1.send("deliver");
+    });
+
+    let s2 = Arc::clone(&store);
+    let set2 = Arc::clone(&settings);
+    let b2 = Arc::clone(&barrier);
+    let t_edit = std::thread::spawn(move || {
+        b2.wait();
+        for i in 0..80 {
+            let ref_id = format!("mcp-bound:{i:032x}");
+            s2.upsert(
+                set2.as_ref(),
+                "dual-ref",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), "true".into()],
+                    env: BTreeMap::from([
+                        (
+                            "TOKEN_A".into(),
+                            McpSecretInput::SecretRef { secret_ref: ref_id },
+                        ),
+                        ("TOKEN_B".into(), McpSecretInput::Keep),
+                    ]),
+                },
+            )
+            .unwrap();
+        }
+        let _ = done_tx.send("edit");
+    });
+
+    for _ in 0..2 {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("concurrent delivery and secretRef replacement deadlocked!");
+    }
+    t_deliver.join().unwrap();
+    t_edit.join().unwrap();
+}

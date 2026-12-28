@@ -94,9 +94,9 @@ fn verify_provider_effective_origin(
     instance_id: &str,
     expected_origin: &str,
 ) -> Result<(), (ErrorCode, &'static str, String)> {
-    let override_origin = host
+    let override_origins = host
         .provider_registry()
-        .effective_secret_destination_origin(instance_id)
+        .effective_secret_destination_origins(instance_id)
         .map_err(|msg| {
             (
                 ErrorCode::FailedPrecondition,
@@ -104,8 +104,9 @@ fn verify_provider_effective_origin(
                 msg,
             )
         })?;
-    if let Some(actual) = override_origin
-        && actual != expected_origin
+    if override_origins
+        .iter()
+        .any(|actual| actual != expected_origin)
     {
         return Err((
             ErrorCode::PermissionDenied,

@@ -436,8 +436,18 @@ impl McpServerStore {
         if let McpServerConfig::Stdio { env, .. } = config {
             let lock = self.secrets.consume_lock();
             let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-            for key in env.keys() {
+            for (key, slot) in env {
                 if key == env_key {
+                    continue;
+                }
+                // Sibling SecretRef slots hash a stable marker so rotating one bound secret does
+                // not invalidate another bound secret on the same server; Stored/Reference slots
+                // (e.g. NODE_OPTIONS) hash their full stored bytes so any value edit bumps revision.
+                if slot.source == McpSecretSource::SecretRef {
+                    other_digests.insert(
+                        key.clone(),
+                        Sha256::digest(b"goat2-sibling-secret-ref-v1").into(),
+                    );
                     continue;
                 }
                 let store_key = secret_store_key(server_name, McpSecretKind::Env, key);
@@ -606,38 +616,44 @@ impl McpServerStore {
             }
         };
 
-        // Notify the bound resolver for any SecretRef replaced in place (same slot overwritten).
-        if let Some(resolver) = self.bound_resolver.get() {
-            let now_ms =
-                i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-                    .unwrap_or(i64::MAX);
-            for (store_key, previous) in rollback {
-                let Some(prev_bytes) = previous else {
-                    continue;
-                };
-                let Ok(StoredMcpSecret::SecretRef {
-                    secret_ref: old_ref,
-                }) = serde_json::from_slice::<StoredMcpSecret>(&prev_bytes)
-                else {
-                    continue;
-                };
-                let still_same = self
-                    .secrets
-                    .get(&store_key)
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| serde_json::from_slice::<StoredMcpSecret>(&bytes).ok())
-                    .is_some_and(|cur| {
-                        matches!(cur, StoredMcpSecret::SecretRef { secret_ref } if secret_ref == old_ref)
-                    });
-                if !still_same {
-                    resolver.on_secret_ref_removed(&old_ref, now_ms);
-                }
+        // Collect any SecretRef values replaced in place (same slot overwritten) BEFORE releasing
+        // consume_lock; notify the bound resolver ONLY AFTER releasing consume_lock so we never
+        // invert the lock order against McpEnvBoundSink::commit_envelope (ephemeral -> consume_lock).
+        let mut removed_secret_refs: Vec<String> = Vec::new();
+        for (store_key, previous) in rollback {
+            let Some(prev_bytes) = previous else {
+                continue;
+            };
+            let Ok(StoredMcpSecret::SecretRef {
+                secret_ref: old_ref,
+            }) = serde_json::from_slice::<StoredMcpSecret>(&prev_bytes)
+            else {
+                continue;
+            };
+            let still_same = self
+                .secrets
+                .get(&store_key)
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<StoredMcpSecret>(&bytes).ok())
+                .is_some_and(|cur| {
+                    matches!(cur, StoredMcpSecret::SecretRef { secret_ref } if secret_ref == old_ref)
+                });
+            if !still_same {
+                removed_secret_refs.push(old_ref);
             }
         }
 
         // Phase 3: remove stale secret files for keys removed or left behind by a transport switch.
-        self.remove_stale_secrets_for_server(name, existing, &active_secret_keys)?;
+        self.remove_stale_secrets_for_server(
+            name,
+            existing,
+            &active_secret_keys,
+            &mut removed_secret_refs,
+        )?;
+        // Release consume_lock BEFORE notifying the bound resolver to prevent AB-BA deadlock.
+        drop(_guard);
+        self.notify_removed_secret_refs(removed_secret_refs);
         Ok(next_config)
     }
 
@@ -668,7 +684,16 @@ impl McpServerStore {
         self.note_mutation();
 
         let keep_none = HashSet::new();
-        self.remove_stale_secrets_for_server(name, Some(&existing), &keep_none)?;
+        let mut removed_secret_refs = Vec::new();
+        self.remove_stale_secrets_for_server(
+            name,
+            Some(&existing),
+            &keep_none,
+            &mut removed_secret_refs,
+        )?;
+        // Release consume_lock BEFORE notifying the bound resolver to prevent AB-BA deadlock.
+        drop(_guard);
+        self.notify_removed_secret_refs(removed_secret_refs);
         Ok(())
     }
 
@@ -771,6 +796,7 @@ impl McpServerStore {
         server_name: &str,
         existing: Option<&McpServerConfig>,
         active_secret_keys: &HashSet<String>,
+        removed_secret_refs: &mut Vec<String>,
     ) -> Result<(), McpServerError> {
         let mut stale: HashSet<String> = HashSet::new();
         if let Some(cfg) = existing {
@@ -803,19 +829,30 @@ impl McpServerStore {
                 }
             }
         }
-        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-            .unwrap_or(i64::MAX);
         for key in stale {
-            if let Some(resolver) = self.bound_resolver.get()
-                && let Ok(Some(bytes)) = self.secrets.get(&key)
+            if let Ok(Some(bytes)) = self.secrets.get(&key)
                 && let Ok(StoredMcpSecret::SecretRef { secret_ref }) =
                     serde_json::from_slice::<StoredMcpSecret>(&bytes)
             {
-                resolver.on_secret_ref_removed(&secret_ref, now_ms);
+                removed_secret_refs.push(secret_ref);
             }
             self.secrets.remove(&key)?;
         }
         Ok(())
+    }
+
+    fn notify_removed_secret_refs(&self, removed_secret_refs: Vec<String>) {
+        if removed_secret_refs.is_empty() {
+            return;
+        }
+        let Some(resolver) = self.bound_resolver.get() else {
+            return;
+        };
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
+        for secret_ref in removed_secret_refs {
+            resolver.on_secret_ref_removed(&secret_ref, now_ms);
+        }
     }
 }
 
