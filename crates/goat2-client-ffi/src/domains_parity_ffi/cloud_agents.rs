@@ -3,8 +3,9 @@
 use std::panic::catch_unwind;
 
 use goat2_client_core::domains::cloud_agents::{
-    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudSessionAction, CloudStepOutcome,
-    cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents, cloud_refresh_settles,
+    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudSessionAction, CloudStartRetry,
+    CloudStepOutcome, cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents,
+    cloud_refresh_settles, cloud_start_form, cloud_start_request, cloud_start_retry,
     cloud_step_outcome, project_cloud_agents, project_cloud_preflight,
 };
 use serde::Serialize;
@@ -99,12 +100,46 @@ pub fn cloud_agents_cost_limit_cents(typed: String, current_cents: Option<u32>) 
     catch_unwind(|| cloud_cost_limit_cents(&typed, current_cents)).unwrap_or(None)
 }
 
+/// The choices of a start: the accounts, the models of the chosen one and the efforts of the chosen model, in the envelope of
+/// [project_cloud_agents_json]. `overview_json` is the machine's newest `overview` answer. `input_json` is `{ choice?, change? }` with the
+/// `choice` of the form before, handed back as it came. A choice that is gone stays, with a `problem`.
+#[uniffi::export]
+pub fn cloud_start_form_json(overview_json: String, input_json: String) -> String {
+    envelope("cloud_start_form", || {
+        cloud_start_form(&overview_json, &input_json)
+    })
+}
+
+/// The `request` of a `check` or a `start`, in the envelope of [project_cloud_agents_json]. The code of a refusal says why nothing may be
+/// sent, for example `model_gone`.
+#[uniffi::export]
+pub fn cloud_start_request_json(overview_json: String, step_json: String) -> String {
+    envelope("cloud_start_request", || {
+        let request = cloud_start_request(&overview_json, &step_json)?;
+        serde_json::from_str::<Value>(&request)
+            .map_err(|_| CloudAgentsError::InvalidRequest("the step has an invalid value".into()))
+    })
+}
+
+/// What to do about an earlier start without a definite answer: `new` sends with a new id, `repeat` with the id of that start, and `ask`
+/// needs a person who says that this one is meant as another. `held` is its outcome from [cloud_agents_step_outcome].
+#[uniffi::export]
+pub fn cloud_agents_start_retry(held: Option<String>, is_same: bool) -> String {
+    let held = held.as_deref().map(CloudStepOutcome::from_code);
+    catch_unwind(|| cloud_start_retry(held, is_same))
+        .unwrap_or(CloudStartRetry::Ask)
+        .as_str()
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const FIXTURE: &str =
         include_str!("../../../goat2-client-core/tests/fixtures/cloud-agents.json");
+    const START_FIXTURE: &str =
+        include_str!("../../../goat2-client-core/tests/fixtures/cloud-agent-start.json");
 
     /// The envelope of a call, as the shared cases write an outcome.
     fn outcome(envelope: &str, kind: &str) -> Value {
@@ -163,6 +198,38 @@ mod tests {
             let current = case["current"].as_u64().map(|cents| cents as u32);
             let cents = cloud_agents_cost_limit_cents(typed, current);
             assert_eq!(json!(cents), case["expect"]);
+        }
+    }
+
+    #[test]
+    fn every_shared_case_of_a_start_crosses_the_boundary_unchanged() {
+        let fixture: Value = serde_json::from_str(START_FIXTURE).expect("fixture");
+        let cases = |key: &str| fixture[key].as_array().expect("cases").clone();
+        let overview = |case: &Value| {
+            fixture["overviews"][case["overview"].as_str().expect("name")].to_string()
+        };
+        for case in cases("forms") {
+            let form = cloud_start_form_json(overview(&case), case["input"].to_string());
+            assert_eq!(
+                outcome(&form, "cloud_start_form"),
+                case["expect"],
+                "{}",
+                case["name"]
+            );
+        }
+        for case in cases("starts") {
+            let built = cloud_start_request_json(overview(&case), case["step"].to_string());
+            assert_eq!(
+                outcome(&built, "cloud_start_request"),
+                case["expect"],
+                "{}",
+                case["name"]
+            );
+        }
+        for case in cases("retries") {
+            let held = case["held"].as_str().map(str::to_owned);
+            let retry = cloud_agents_start_retry(held, case["isSame"].as_bool().expect("isSame"));
+            assert_eq!(json!(retry), case["expect"], "{case}");
         }
     }
 
