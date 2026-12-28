@@ -264,7 +264,6 @@ impl DiscordStateStore {
         ] {
             tx.execute(sql, params![connection_id])?;
         }
-        crate::link_revocation::forget_connection(&tx, connection_id)?;
         let removed = tx.execute(
             "DELETE FROM discord_connections WHERE connection_id = ?1",
             params![connection_id],

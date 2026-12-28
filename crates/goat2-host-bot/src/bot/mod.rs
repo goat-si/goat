@@ -511,10 +511,9 @@ fn apply_bot_message_mapping(
     formatted: String,
     message_range: std::ops::Range<usize>,
 ) {
-    input.authored_range = input
-        .authored_range
-        .take()
-        .and_then(|range| brief::map_message_range(&input.text, message_range, range));
+    let mapped = |range| brief::map_message_range(&input.text, message_range.clone(), range);
+    input.source_range = input.source_range.take().and_then(mapped);
+    input.authored_range = input.authored_range.take().and_then(mapped);
     input.authored_text = input
         .authored_range
         .as_ref()
@@ -583,7 +582,9 @@ pub(crate) fn frame_turn(
     if card.kind != ThreadKind::Bot {
         return standard;
     }
-    report_boundary::frame_reports(batch, inputs);
+    report_boundary::frame_reports(batch, inputs, briefed, |q| {
+        report_boundary::is_retried_report(host, &card.id, q)
+    });
     if briefed {
         proactive::continuity::mark_seen(host, &card.id);
     } else if let Some(context) = proactive::continuity::unseen(host, &card.id, run)

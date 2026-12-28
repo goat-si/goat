@@ -592,17 +592,7 @@ impl SlackChannelManager {
                 .leases
                 .release(connection_id, machine_id, current.lease_seq, now_ms);
         }
-        if let Ok(users) = self.auth.list_linked_users(connection_id) {
-            for user in users {
-                let _ = self.auth.unlink_user(
-                    connection_id,
-                    &user.team_id,
-                    &user.slack_user_id,
-                    now_ms,
-                );
-            }
-        }
-        self.auth.delete_link_codes_for_connection(connection_id)?;
+        self.auth.delete_links_for_connection(connection_id)?;
         {
             let consume_lock = self.secret_store.consume_lock();
             let _lock = consume_lock

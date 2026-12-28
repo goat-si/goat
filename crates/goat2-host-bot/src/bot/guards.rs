@@ -1266,6 +1266,7 @@ fn run_lines(
                         NotifyKind::Ack,
                     )
                 } else {
+                    // Taken here: this line is tried again until it is written.
                     let text = stop.take().map_or_else(
                         || lang.session_no_reply().to_owned(),
                         |stop| stop.text(lang),
@@ -1292,35 +1293,16 @@ fn run_lines(
         source: Some(source),
     });
     if let Err(err) = host.append(thread, vec![event.clone()]) {
-        // The run's only remaining obligation: tried again a few times, then given up loudly.
+        // The run's only remaining obligation.
         tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written; retrying");
-        let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
-        // A scheduled fallback can settle this result before the retry. Only count
-        // deliveries since this attempt: earlier bubbles may answer other inputs.
-        let after = host.store().last_seq(&thread).unwrap_or_default();
-        let tracker = host.clone();
-        let task = tokio::spawn(async move {
-            let every = host.options().bot_guards.check_every;
-            for _ in 0..RESULT_RETRIES {
-                tokio::time::sleep(every).await;
-                match retry_line(&host, &thread, &run, after, &event).await {
-                    Ok(()) => {
-                        if session_answer {
-                            held_results::answered(&host, &thread, &run);
-                        }
-                        if result_line {
-                            reply_sink::late_reply(&host, &thread, &run);
-                        }
-                        return;
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written")
-                    }
-                }
+        write_later(host, thread, run, event, move |host, thread, run| {
+            if session_answer {
+                held_results::answered(host, thread, run);
             }
-            tracing::error!(target: "goat2_host_core::bot::guards", %thread, "bot result never written");
+            if result_line {
+                reply_sink::late_reply(host, thread, run);
+            }
         });
-        tracker.track(&task);
         return if result_line {
             Reply::Pending
         } else {
@@ -1334,6 +1316,35 @@ fn run_lines(
     } else {
         sent(&state)
     }
+}
+
+/// Write a run's line that could not be written: tried again a few times, then given up loudly.
+fn write_later(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    event: LogEvent,
+    written: impl FnOnce(&Host, &ThreadId, &RunId) + Send + 'static,
+) {
+    let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
+    // A scheduled fallback can settle this result before the retry. Only count
+    // deliveries since this attempt: earlier bubbles may answer other inputs.
+    let after = host.store().last_seq(&thread).unwrap_or_default();
+    let tracker = host.clone();
+    let task = tokio::spawn(async move {
+        let every = host.options().bot_guards.check_every;
+        for _ in 0..RESULT_RETRIES {
+            tokio::time::sleep(every).await;
+            match retry_line(&host, &thread, &run, after, &event).await {
+                Ok(()) => return written(&host, &thread, &run),
+                Err(err) => {
+                    tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written")
+                }
+            }
+        }
+        tracing::error!(target: "goat2_host_core::bot::guards", %thread, "bot result never written");
+    });
+    tracker.track(&task);
 }
 
 /// Race a late result only under the same fence as the scheduler. If the log
@@ -1442,4 +1453,4 @@ pub fn owed(host: &Host) -> usize {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

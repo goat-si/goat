@@ -378,7 +378,6 @@ impl TelegramConfigStore {
             "telegram_link_attempts",
             "telegram_dedup_keys",
             "telegram_conversations",
-            "channel_link_revocations",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE connection_id = ?1"),

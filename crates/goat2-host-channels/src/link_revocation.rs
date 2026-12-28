@@ -3,6 +3,7 @@
 //! A link code names no person, and a sign-in started before the unlink can still finish after it. So
 //! deleting the link alone lets the same person link again. The marker is written with the delete
 //! and refuses every link of that person until all codes and sign-ins from before it have expired.
+//! It outlives its connection: a sign-in can bring a removed connection back.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -116,15 +117,6 @@ pub(crate) fn refuses_link(
         tracing::info!(connection_id = %who.connection_id, "channel user not linked: unlinked a moment ago");
     }
     Ok(refused)
-}
-
-/// A removed connection takes its markers along with its codes.
-pub(crate) fn forget_connection(conn: &Connection, connection_id: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM channel_link_revocations WHERE connection_id = ?1",
-        params![connection_id],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

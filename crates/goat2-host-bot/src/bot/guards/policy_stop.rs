@@ -23,6 +23,15 @@ const LIMIT: usize = 3;
 const PAGE: usize = 200;
 /// A refusal is short; a longer answer is none.
 const ANSWER_MAX_BYTES: usize = 64 * 1024;
+/// Paths that also refuse for a passing reason (a folder the system blocks, access that changed
+/// mid-call). A code cell's row does not say which it was, so inside a cell they do not count.
+const PASSING_REFUSAL_PATHS: [&str; 5] = [
+    "thread.start",
+    "thread.launch",
+    "task.create",
+    "thread.send",
+    "thread.send_attachments",
+];
 /// How deep an engine may wrap a tool's answer.
 const WRAPPERS_MAX: usize = 6;
 
@@ -59,7 +68,7 @@ impl PolicyStop {
     }
 
     /// What the line says.
-    pub(super) fn text(self, lang: ReceiptLang) -> String {
+    pub(super) fn text(&self, lang: ReceiptLang) -> String {
         lang.policy_stop().to_owned()
     }
 
@@ -75,8 +84,9 @@ impl PolicyStop {
             text: self.text(lang),
             source: Some(NotificationSource::Watchdog),
         });
-        if let Err(err) = host.append(thread, vec![event]) {
-            tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %run, %err, "policy stop not written");
+        if let Err(err) = host.append(thread, vec![event.clone()]) {
+            tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %run, %err, "policy stop not written; retrying");
+            write_later(host, thread, run, event, |_, _, _| {});
         }
     }
 }
@@ -97,7 +107,10 @@ fn refusals_in(host: &Host, thread: &ThreadId, done: &ItemCompleted) -> usize {
         .map_or(0, |calls| {
             calls
                 .iter()
-                .filter(|c| c.error_code.as_deref() == Some("permission_denied"))
+                .filter(|c| {
+                    c.error_code.as_deref() == Some("permission_denied")
+                        && !PASSING_REFUSAL_PATHS.contains(&c.path.as_str())
+                })
                 .count()
         });
     if inner > 0 {
@@ -144,7 +157,7 @@ fn is_refusal(answer: &Value, wrappers: usize) -> bool {
                 return serde_json::from_value::<SurfaceError>(error.clone())
                     .is_ok_and(|e| e.code == ErrorCode::PermissionDenied && !e.retryable);
             }
-            ["structuredContent", "content", "text"]
+            ["structuredContent", "content", "text", "output"]
                 .iter()
                 .filter_map(|key| map.get(*key))
                 .any(|inner| is_refusal(inner, wrappers))

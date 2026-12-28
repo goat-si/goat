@@ -424,25 +424,26 @@ impl SlackAuthGuard {
         Ok(removed > 0)
     }
 
-    /// Removes every one-time link code issued for a connection, and the markers of the people
-    /// unlinked from it. Returns the number of codes removed.
-    pub fn delete_link_codes_for_connection(
+    /// Removes the links and one-time link codes of a connection that goes away. Its people were not
+    /// unlinked one by one, so no marker is written ([crate::link_revocation]).
+    pub fn delete_links_for_connection(
         &self,
         connection_id: &str,
-    ) -> Result<usize, SlackAuthStoreError> {
-        let conn = self
+    ) -> Result<(), SlackAuthStoreError> {
+        let mut conn = self
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = conn.execute(
-            "DELETE FROM slack_link_codes WHERE connection_id = ?1",
-            params![connection_id.trim()],
-        )?;
-        link_revocation::forget_connection(&conn, connection_id.trim())?;
-        if removed > 0 {
-            self.maybe_maintain_locked(&conn, None);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for table in ["slack_user_links", "slack_link_codes"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE connection_id = ?1"),
+                params![connection_id.trim()],
+            )?;
         }
-        Ok(removed)
+        tx.commit()?;
+        self.maybe_maintain_locked(&conn, None);
+        Ok(())
     }
 
     /// Looks up the GOAT account linked to `(connection_id, team_id, slack_user_id)`.

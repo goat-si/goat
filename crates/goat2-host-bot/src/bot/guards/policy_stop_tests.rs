@@ -147,6 +147,18 @@ fn nudged(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
         .any(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key))
 }
 
+/// The nudge of `run` went through the thread's actor.
+async fn until_nudged(host: &Host, thread: &ThreadId, run: &RunId) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !nudged(host, thread, run) {
+            // discipline-allow: test-fixed-sleep polls a condition, bounded by the timeout above
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a run under the limit is nudged");
+}
+
 const PROMISE: &str = "I'll check later.";
 
 /// A routine GOAT refused three times is not told to try again, and says once why it stopped.
@@ -173,8 +185,11 @@ async fn three_refusals_in_one_run_stop_the_retry_nudge_and_leave_one_marker() {
     for hint in ["try again", "another tool instead", "ask me again"] {
         assert!(!found[0].text.contains(hint), "{}", found[0].text);
     }
-    // A nudge is queued through the thread's actor: give it the time the control case needs.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The actor takes nudges in order: once a later run has its own, this one's would be there.
+    let later = RunId::new("later");
+    write_run(&host, &thread, &later, InputSource::System, vec![]);
+    check_promise(&host, &thread, &later, PROMISE).await;
+    until_nudged(&host, &thread, &later).await;
     assert!(!nudged(&host, &thread, &run));
     host.shutdown().await;
 }
@@ -213,6 +228,9 @@ async fn refusals_of_earlier_runs_and_other_failures_do_not_add_up() {
             refusal("not_found", false),
             json!({"status": "ok", "value": {"error": no["error"].clone()}}),
             cell(&["permission_denied", "not_found"]),
+            json!({"status": "ok", "value": {"innerCalls": [
+                {"path": "thread.start", "status": "failed", "errorCode": "permission_denied"},
+            ]}}),
             no,
         ],
     );
@@ -221,13 +239,7 @@ async fn refusals_of_earlier_runs_and_other_failures_do_not_add_up() {
         assert!(markers(&host, &thread, run).is_empty(), "{run}");
     }
     check_promise(&host, &thread, &third, PROMISE).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !nudged(&host, &thread, &third) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("a run under the limit is still nudged");
+    until_nudged(&host, &thread, &third).await;
     host.shutdown().await;
 }
 
