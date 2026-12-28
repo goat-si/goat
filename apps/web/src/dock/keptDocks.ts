@@ -29,7 +29,10 @@ export interface KeptDock {
   readonly own?: string | undefined;
   /** The composer draft store key of that message, whose quote stays with it. This page only. */
   readonly messageDraftKey?: string | null | undefined;
-  /** Puts the set-aside message back into the composer's draft, also after the chat is gone. */
+  /**
+   * Puts the set-aside message back where a composer without a draft store key keeps its text, also after the chat is gone.
+   * It holds the whole chat that made it, unmounted or not, so it is here only while such a message waits.
+   */
   readonly restore?: ((message: string) => void) | undefined;
 }
 
@@ -104,7 +107,10 @@ registerTypedCarrier((from) => {
     if (thread === null) continue;
     const own = dockKeys(from, thread);
     if (own.key !== key) continue;
-    if (dock.message !== null) dock.restore?.(dock.message);
+    if (dock.message !== null) {
+      if (dock.messageDraftKey) setComposerDraftText(dock.messageDraftKey, dock.message);
+      else dock.restore?.(dock.message);
+    }
     const settled: KeptDock = { drafts: dock.drafts, indexes: dock.indexes, message: null, shownMode: null };
     keepDock(key, settled, own.draftKey, null);
     left.push({ thread, dock: { ...settled, own: dock.own }, ...quoteOf(from, dock.messageDraftKey) });

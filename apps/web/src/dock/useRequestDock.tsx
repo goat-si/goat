@@ -179,7 +179,11 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
   const loading = useDockLoading(input.keptDraftKey);
-  const [kept] = useState(() => (keepKey === null || loading ? undefined : keptDock(keepKey, input.keptDraftKey)));
+  // Its values only: a kept dock this chat held on to would keep the chat before it alive, and that one the chat before.
+  const [kept] = useState(() => {
+    const dock = keepKey === null || loading ? undefined : keptDock(keepKey, input.keptDraftKey);
+    return dock && { drafts: dock.drafts, indexes: dock.indexes, message: dock.message, shownMode: dock.shownMode };
+  });
   const loadedKey = useRef(loading ? undefined : keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
@@ -345,7 +349,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null && !loading) {
-      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, messageDraftKey: input.messageDraftKey, restore: setDraft };
+      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, messageDraftKey: input.messageDraftKey, ...(message.current !== null && !input.messageDraftKey ? { restore: setDraft } : {}) };
       keepDock(keepKey, now, input.keptDraftKey, input.disabled === true ? null : input.openRequests);
     }
   });
