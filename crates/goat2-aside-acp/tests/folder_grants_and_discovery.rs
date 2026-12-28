@@ -326,7 +326,7 @@ case "$1 $2" in
     }},
     {{
       "id": 1,
-      "name": "email.as.name@example.com",
+      "name": "Display Name <email.as.name@example.com>",
       "subscriptionPlan": "free",
       "hasSession": false
     }}

@@ -26,16 +26,20 @@ Wire Aside Remote Control folder grants (`settings.listFolderGrants` / `settings
    - **P1-2:** Added `subscribeCache` / `snapshotCache` and entry deletion on last unsubscribe in `asideDiagnosticsStore.ts` so closing mid-load or StrictMode remounts never wedge at `loading`.
    - **P2-1..P2-8 & P3:** Optimistically cleared `revokingPath` and removed revoked grant on `POST` 200 before refresh; wired `invalidateAsideDiagnostics` into `AsideDetailsFields` config patches; added explicit `check_revoke_reply` and fail-closed `parse_folder_grants` with `folderGrantsOmitted` reporting; stripped email-like/path-like labels in `cli_discovery.rs` and used fixed per-kind discovery error messages in `ext.rs`; reused single `/remote/hosts` call within one 15s budget and bounded revoke lock wait; surfaced `discoveryErrors` in UI; removed unwired `dispatch_ext_method`; preserved trailing spaces in folder grant path validation; avoided misclassifying peer structured `404 not_found` as `remote_outdated`.
 
+3. **Opus 5.6 Round 2 review (`cd33ac0194`, `APPROVED` — 0 P0 / 0 P1) P2 cleanups applied:**
+   - **P2-A:** Rendered `folderGrantsOmitted` even when `folderGrants` is empty, suppressing `"No granted folders."` and counting omitted grants in the summary chip.
+   - **P2-B:** Upgraded email detection to catch embedded emails (`Display Name <user@example.com>`), applied the same sanitizer to Remote Control `device_name`, and skipped account entries without usable IDs instead of guessing positional selectors.
+
 ## Verification Proofs
-All commands below ran fresh on the current branch after applying Round 1 review fixes:
+All commands below ran fresh on the final branch head:
 - `cargo test --locked -p goat2-aside-acp`: **PASS** (39 unit + all integration suites incl. `folder_grants_and_discovery`, 0 failures).
 - `cargo clippy --locked --all-targets -p goat2-aside-acp -- -D warnings`: **PASS** (0 warnings).
 - `cargo test --locked -p goat2-host-engines --lib providers::aside_config`: **PASS** (2/2 passed).
 - `cargo test --locked -p goat2-host-ws --lib aside_http`: **PASS** (2/2 passed).
 - `cargo clippy --locked -p goat2-host-engines -p goat2-host-ws --lib -- -D warnings`: **PASS** (0 warnings).
 - `cargo test --locked -p goat2-host --test vault_fence_starts`: **PASS** (`every_program_start_has_a_reason`, 1/1 passed).
-- `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/providers/AsideDetailsFields.test.tsx`: **PASS** (13/13 passed, React Compiler on/off).
-- `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/providers/ src/test/entryIsolation.test.ts`: **PASS** (58/58 test files, 546+ tests).
+- `pnpm --filter @goat2/web exec vitest run --project unit src/providers/AsideDetailsFields.test.tsx`: **PASS** (14/14 passed; also verified under React Compiler by Opus 5.6 review).
+- `pnpm --filter @goat2/web exec vitest run --project unit --project unit-compiled src/providers/ src/test/entryIsolation.test.ts`: **PASS** (58/58 test files, 549+ tests).
 - `pnpm --filter @goat2/web typecheck`: **PASS** (0 errors).
 - `pnpm check:i18n`: **PASS** (9 languages, 17,000 keys, 0 missing, 0 problems, 0 hardcoded UI text).
 - `pnpm check:ratchets`: **PASS** (0 violations across ratchets, layers, perf guards, unwired seams, and Recessed Precision invariants).

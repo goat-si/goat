@@ -57,9 +57,11 @@ export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: Aside
   const revoking = snapshot.revokingPath !== null;
   const disabled = busy || revoking;
 
+  const omittedCount = data?.folderGrantsOmitted ?? 0;
+  const totalGrantCount = (data?.folderGrants.length ?? 0) + omittedCount;
   const summaryBits = [
     data?.grantsAvailable
-      ? tr("providers.aside.folderGrants.count", { count: data.folderGrants.length })
+      ? tr("providers.aside.folderGrants.count", { count: totalGrantCount })
       : null,
     data?.config.preferredTransport === "remote_control"
       ? tr("providers.aside.diagnostics.transportRemote")
@@ -269,7 +271,7 @@ export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: Aside
                       <span style={text(12, FAINT)}>{tr("providers.aside.folderGrants.needsToken")}</span>
                     ) : data.grantsError ? (
                       <ErrorLine error={data.grantsError} />
-                    ) : data.folderGrants.length === 0 ? (
+                    ) : data.folderGrants.length === 0 && omittedCount === 0 ? (
                       <span style={text(12, FAINT)}>{tr("providers.aside.folderGrants.empty")}</span>
                     ) : (
                       <>
@@ -299,9 +301,9 @@ export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: Aside
                             </div>
                           );
                         })}
-                        {data.folderGrantsOmitted && data.folderGrantsOmitted > 0 ? (
+                        {omittedCount > 0 ? (
                           <span data-aside-folder-grants-omitted="" style={text(12, FAINT)}>
-                            {tr("providers.aside.folderGrants.omitted", { count: data.folderGrantsOmitted })}
+                            {tr("providers.aside.folderGrants.omitted", { count: omittedCount })}
                           </span>
                         ) : null}
                       </>

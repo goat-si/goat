@@ -282,8 +282,13 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
         remote_res;
     for rh in remote_hosts {
         if !hosts.iter().any(|existing| existing.id == rh.id) {
+            let label = rh
+                .device_name
+                .as_deref()
+                .and_then(|name| crate::cli_discovery::sanitize_non_secret_label(name, 128))
+                .unwrap_or_else(|| rh.id.clone());
             hosts.push(DiscoveredHost {
-                label: rh.device_name.unwrap_or_else(|| rh.id.clone()),
+                label,
                 id: rh.id,
                 online: rh.online,
                 remote_control_enabled: rh.remote_control_enabled,

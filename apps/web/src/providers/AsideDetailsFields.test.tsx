@@ -757,4 +757,57 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(retryBtn).toBeDefined();
     expect(retryBtn!.disabled).toBe(false);
   });
+
+  it("shows omitted grants notice instead of 'No granted folders.' when all grants were omitted", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          instanceId: "aside-omitted-only",
+          diagnostics: {
+            config: {
+              apiUrl: "https://api.aside.com",
+              customApiUrl: false,
+              hasApiToken: true,
+              accountSelectorActive: false,
+              onThisMachine: false,
+              preferredTransport: "remote_control",
+            },
+            accounts: [],
+            hosts: [],
+            profiles: [],
+            folderGrants: [],
+            folderGrantsOmitted: 3,
+            remoteHostId: "host-1",
+            grantsAvailable: true,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const { container } = mount(
+      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
+        <ProviderDetailsSection
+          e={asideEntry({ instanceId: "aside-omitted-only", config: ["apiToken"] })}
+          open
+          onToggle={() => {}}
+        />
+      </ProvidersProvider>,
+    );
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Diagnostics & folder grants"),
+    )!;
+    await act(async () => {
+      toggle.click();
+    });
+
+    expect(container.textContent).not.toContain("No granted folders.");
+    expect(container.textContent).toContain("3 granted");
+    expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("3");
+  });
 });

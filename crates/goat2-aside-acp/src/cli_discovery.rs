@@ -62,16 +62,17 @@ pub(crate) fn validate_cli_selector<'a>(label: &str, raw: &'a str) -> Result<&'a
     Ok(trimmed)
 }
 
-fn looks_like_email(s: &str) -> bool {
-    let Some((local, domain)) = s.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !local.chars().any(char::is_whitespace)
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && !domain.chars().any(char::is_whitespace)
+fn contains_email(s: &str) -> bool {
+    s.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''))
+        .any(|token| {
+            let Some((local, domain)) = token.split_once('@') else {
+                return false;
+            };
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        })
 }
 
 fn looks_like_filesystem_path(s: &str) -> bool {
@@ -81,17 +82,22 @@ fn looks_like_filesystem_path(s: &str) -> bool {
         || (s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':')
 }
 
+pub(crate) fn sanitize_non_secret_label(raw: &str, max_len: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || trimmed.chars().any(char::is_control)
+        || contains_email(trimmed)
+        || looks_like_filesystem_path(trimmed)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 fn clean_label(val: Option<&Value>, max_len: usize) -> Option<String> {
     val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= max_len
-                && !s.chars().any(char::is_control)
-                && !looks_like_email(s)
-                && !looks_like_filesystem_path(s)
-        })
-        .map(str::to_owned)
+        .and_then(|s| sanitize_non_secret_label(s, max_len))
 }
 
 fn clean_id(val: Option<&Value>, max_len: usize) -> Option<String> {
@@ -101,7 +107,7 @@ fn clean_id(val: Option<&Value>, max_len: usize) -> Option<String> {
             !s.is_empty()
                 && s.len() <= max_len
                 && !s.chars().any(char::is_control)
-                && !looks_like_email(s)
+                && !contains_email(s)
         })
         .map(str::to_owned)
 }
@@ -121,7 +127,7 @@ pub(crate) fn parse_accounts_json(raw: &Value) -> Vec<DiscoveredAccount> {
         .cloned()
         .unwrap_or_default();
     let mut out = Vec::new();
-    for (idx, item) in items.iter().take(MAX_DISCOVERY_ITEMS).enumerate() {
+    for item in items.iter().take(MAX_DISCOVERY_ITEMS) {
         let Some(obj) = item.as_object() else {
             continue;
         };
@@ -134,7 +140,7 @@ pub(crate) fn parse_accounts_json(raw: &Value) -> Vec<DiscoveredAccount> {
             let matches = current_str.as_deref() == Some(sel.as_str());
             (sel, matches)
         } else {
-            (format!("u{idx}"), current_id == Some(idx as i64))
+            continue;
         };
         let label = clean_label(obj.get("name").or_else(|| obj.get("label")), 128)
             .unwrap_or_else(|| selector.clone());
