@@ -10,6 +10,8 @@ use std::{fs, io};
 #[serde(deny_unknown_fields)]
 struct Entry {
     root: PathBuf,
+    #[serde(skip)]
+    initial: Option<PathBuf>,
     #[serde(default)]
     untrusted_project: bool,
     #[serde(default)]
@@ -63,7 +65,7 @@ impl WorkspacePolicies {
                     "acknowledgements require canonical roots",
                 ));
             }
-            entry.root = real;
+            entry.initial = Some(real);
         }
         let rules = Arc::new(Rules {
             config_dir,
@@ -105,7 +107,10 @@ pub fn for_path(path: &Path) -> WorkspacePolicy {
             e.untrusted_project
                 && (path.starts_with(&e.root)
                     || real.as_ref().is_some_and(|p| {
-                        p.starts_with(&e.root)
+                        e.initial
+                            .as_ref()
+                            .is_some_and(|original| p.starts_with(original))
+                            || p.starts_with(&e.root)
                             || fs::canonicalize(&e.root).is_ok_and(|now| p.starts_with(now))
                     }))
         }) {
@@ -116,4 +121,27 @@ pub fn for_path(path: &Path) -> WorkspacePolicy {
         }
     }
     WorkspacePolicy::default()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn distrust_follows_the_configured_name_and_original_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("current");
+    let old = dir.path().join("old");
+    let new = dir.path().join("new");
+    fs::create_dir_all(old.join("child")).unwrap();
+    fs::create_dir_all(new.join("child")).unwrap();
+    std::os::unix::fs::symlink(&old, &root).unwrap();
+    fs::write(
+        dir.path().join("workspace-policy.json"),
+        serde_json::json!([{"root":root,"untrusted_project":true}]).to_string(),
+    )
+    .unwrap();
+    let _policy = WorkspacePolicies::load(dir.path()).unwrap();
+    fs::remove_file(&root).unwrap();
+    std::os::unix::fs::symlink(&new, &root).unwrap();
+    for path in [old, new, root] {
+        assert!(for_path(&path.join("child")).untrusted_project, "{path:?}");
+    }
 }

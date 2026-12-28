@@ -63,7 +63,9 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::credentials::is_sensitive_credential_env_key;
 use crate::egress_fence::{is_no_proxy_env_key, is_proxy_env_key};
-use crate::egress_proxy::{EgressRules, ProxyServer, ProxyToken, bind_loopback_pair, fill_random};
+use crate::egress_proxy::{
+    EgressProxy, EgressRules, ProxyServer, ProxyToken, bind_loopback_pair, fill_random,
+};
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, windows_drive_path};
 use crate::windows::{
@@ -230,14 +232,19 @@ pub fn run_windows_launch(
 
     let proxy = match policy.network {
         NetworkPolicy::Allowlist { .. } => {
-            let token = ProxyToken::random()?;
-            let server =
-                ProxyServer::new(EgressRules::from_policy(&policy.network)?, token.clone());
-            let url = token.url(serve(&server, &bare)?);
+            let server = ProxyServer::new(
+                EgressRules::from_policy(&policy.network)?,
+                ProxyToken::random()?,
+            );
+            let listeners = bare
+                .act(bind_loopback_pair)?
+                .map_err(|error| failed(format!("cannot open the proxy's port: {error}")))?;
+            let guard = EgressProxy::with_listeners(Arc::clone(&server), listeners)?;
+            let url = guard.url();
             for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
                 environment.insert(key.to_owned(), url.clone());
             }
-            Some(server)
+            Some((server, guard))
         }
         _ => None,
     };
@@ -259,8 +266,8 @@ pub fn run_windows_launch(
     )?;
     started.verify(&container, &capabilities, &job)?;
     let code = started.resume_and_wait()?;
-    if let Some(server) = proxy {
-        server.revoke();
+    if let Some((server, guard)) = proxy {
+        drop(guard);
         let until = Instant::now() + DRAIN;
         std::thread::sleep(Duration::from_millis(20));
         while server.active() > 0 && Instant::now() < until {
@@ -625,26 +632,6 @@ fn open(path: &Path, rights: u32) -> io::Result<File> {
     options.access_mode(rights);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     options.open(path)
-}
-
-/// Open the proxy's listener inside the container, serve it from here and answer its port.
-fn serve(server: &Arc<ProxyServer>, container: &ContainerToken) -> Result<u16, SandboxError> {
-    let listeners = container
-        .act(bind_loopback_pair)?
-        .map_err(|error| failed(format!("cannot open the proxy's port: {error}")))?;
-    let port = listeners
-        .first()
-        .and_then(|listener| listener.local_addr().ok())
-        .ok_or_else(|| failed("the proxy has no port"))?
-        .port();
-    for listener in listeners {
-        let server = Arc::clone(server);
-        std::thread::Builder::new()
-            .name("egress-proxy-accept".to_owned())
-            .spawn(move || server.serve(&listener))
-            .map_err(|error| failed(format!("cannot serve the proxy: {error}")))?;
-    }
-    Ok(port)
 }
 
 /// Try to get out with the rights of the container before the program can. "own" is a server of this process

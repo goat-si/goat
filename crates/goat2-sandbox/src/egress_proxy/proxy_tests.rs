@@ -450,3 +450,18 @@ fn a_client_hello_is_followed_only_by_framed_records() {
     invalid.extend(b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
     assert_eq!(tunnel_upload(&invalid), records);
 }
+
+#[test]
+fn failed_launch_revokes_and_joins_the_listener_threads() {
+    let server = ProxyServer::new(rules(&["ok.test"], &[443]), ProxyToken::random().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let failed_launch = || -> Result<(), SandboxError> {
+        let _guard = EgressProxy::with_listeners(Arc::clone(&server), vec![listener])?;
+        Err(SandboxError::InvalidNetworkPolicy("launch refused".into()))
+    };
+    assert!(failed_launch().is_err());
+    assert!(server.stopped.load(Ordering::SeqCst));
+    assert_eq!(Arc::strong_count(&server), 1);
+    assert!(TcpListener::bind(address).is_ok());
+}
