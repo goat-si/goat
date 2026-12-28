@@ -2,6 +2,7 @@
 //! react each time, and is then killed together with every helper it started.
 
 use std::future::Future;
+#[cfg(unix)]
 use std::io;
 use std::time::Duration;
 
