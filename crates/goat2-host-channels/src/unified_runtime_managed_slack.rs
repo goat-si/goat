@@ -219,6 +219,7 @@ pub(super) async fn process_managed_slack_frame(
             outcome,
         );
     };
+    managed_slack::learn_names(deps, &ev);
     let mut inb = extract_slack_attachments(v);
     if inb.refs.is_empty()
         && let Some(arr) = v.get("attachments").and_then(Value::as_array)

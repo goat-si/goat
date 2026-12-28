@@ -28,6 +28,7 @@ use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, Sla
 
 mod agent;
 mod attachments;
+mod names;
 mod quiet_parent;
 
 const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");

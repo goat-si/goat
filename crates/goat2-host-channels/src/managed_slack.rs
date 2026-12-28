@@ -9,6 +9,7 @@ use goat2_contracts::{SlackChannelScope, SlackConnectionConfig, SlackToolGate};
 use serde_json::Value;
 
 use super::{RuntimeDeps, now_ms};
+use crate::slack::SlackInboundEvent;
 use crate::slack::tools::{
     self, RunningConnection, SlackCaller, SlackToolCall, SlackToolError, SlackToolIo,
     take_connection, workspace_mismatch,
@@ -272,6 +273,20 @@ pub(super) fn live_io(
     let ActiveWorkspace { cfg, grant, seq } = active(deps, connection_id)?;
     let io = ManagedIo::new(deps, http(deps)?, cfg, seq, grant.bot_token, None, None);
     Some((Arc::new(io), seq))
+}
+
+/// Learns the names an accepted event leaves out, in a task of its own: the message does not wait.
+pub(super) fn learn_names(deps: &RuntimeDeps, event: &SlackInboundEvent) {
+    let (id, open_deps) = (event.connection_id.clone(), deps.clone());
+    let lookup = crate::slack::learn_names(deps.slack.clone(), event.clone(), move || {
+        live_io(&open_deps, &id)
+    });
+    let mut lookups = deps
+        .slack_name_lookups
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    while lookups.try_join_next().is_some() {}
+    lookups.spawn(lookup);
 }
 
 struct ManagedIo {
