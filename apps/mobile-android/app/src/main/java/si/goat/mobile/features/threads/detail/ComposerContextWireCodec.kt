@@ -105,6 +105,7 @@ object ComposerContextWireCodec {
         """(?<!!)(?:\[@Browser\]\(capability:browser\)|\[@Computer\]\(capability:computer-use\)|\[@Phone\]\(capability:phone\))""",
     )
     private val APP_LINK_REGEX = Regex("""(?<!!)\[@([^\]\n]+)\]\(app:([^)\s]+)\)""")
+    private val TAB_LINK_REGEX = Regex("""(?<!!)\[([^\]\n]+)\]\(goat-context://v1/tab/([A-Za-z0-9_-]{1,128})\)""")
     private val THREAD_LINK_REGEX = Regex("""(?<!!)\[(?:Thread|Bot):\s*([^\]\n]+)\]\(thread:([^)\s]+)\)""")
     private val FENCE_OPENER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})(.*)$""")
     private val FENCE_CLOSER_REGEX = Regex("""^[ \t>]*(`{3,}|~{3,})[ \t]*$""")
@@ -115,6 +116,28 @@ object ComposerContextWireCodec {
         val label = escapeReadableLabel(name.ifBlank { appBundleId })
         val encoded = encodeUriSegment(appBundleId.trim())
         return "[@$label](app:$encoded) "
+    }
+
+    /** A window as the web writes it: `[@App · Title](app:bundle:window)`. */
+    fun formatWindowMention(appName: String, appBundleId: String, windowId: String, title: String): String {
+        val label = escapeReadableLabel("$appName · $title".replace('`', '\''))
+        return "[@$label](app:${encodeUriSegment(appBundleId.trim())}:${encodeUriSegment(windowId.trim())}) "
+    }
+
+    /** A tab while the message is written. [prepareForWire] puts its address in, because a draft shows only the names of mentions. */
+    fun formatTabMention(title: String, mentionId: String): String =
+        "[${escapeReadableLabel(title.replace('`', '\'').take(MAX_CONTEXT_LABEL_CHARS))}](goat-context://v1/tab/$mentionId) "
+
+    private fun writeTabLinks(text: String, records: List<ComposerContextWireRecord>): String {
+        if ("](goat-context://v1/tab/" !in text) return text
+        val tabs = records.filterIsInstance<ComposerContextWireRecord.Tab>().associateBy { it.mentionId }
+        return replaceOutsideCode(text) { segment ->
+            TAB_LINK_REGEX.replace(segment) { match ->
+                val url = tabs[match.groupValues[2]]?.url?.trim()?.replace(" ", "%20")?.replace("(", "%28")?.replace(")", "%29")
+                // Without its record a tab is only a name.
+                if (url.isNullOrEmpty()) unescapeReadableLabel(match.groupValues[1]) else "[${match.groupValues[1]}]($url)"
+            }
+        }
     }
 
     fun formatThreadMention(
@@ -142,7 +165,7 @@ object ComposerContextWireCodec {
         trackedRecords: List<ComposerContextWireRecord> = emptyList(),
     ): PreparedComposerWirePayload {
         val contextRecords = collectReferencedContextRecords(text, trackedRecords)
-        val expandedText = expandCapabilityMentionsForSend(text)
+        val expandedText = expandCapabilityMentionsForSend(writeTabLinks(text, contextRecords))
         return PreparedComposerWirePayload(text = expandedText, contextRecords = contextRecords)
     }
 
@@ -180,6 +203,7 @@ object ComposerContextWireCodec {
         trackedRecords: List<ComposerContextWireRecord> = emptyList(),
     ): List<ComposerContextWireRecord> {
         val trackedAppsByBundle = LinkedHashMap<String, ComposerContextWireRecord.App>()
+        val trackedWindowsByTarget = LinkedHashMap<Pair<String, String>, ComposerContextWireRecord.Window>()
         val trackedThreadsByKey = LinkedHashMap<Pair<String?, String>, ComposerContextWireRecord.Thread>()
         val passthroughRecords = ArrayList<ComposerContextWireRecord>()
 
@@ -190,8 +214,8 @@ object ComposerContextWireCodec {
                     val key = record.machine?.nodeId to record.threadId
                     trackedThreadsByKey.putIfAbsent(key, record)
                 }
+                is ComposerContextWireRecord.Window -> trackedWindowsByTarget.putIfAbsent(record.appBundleId to record.windowId, record)
                 is ComposerContextWireRecord.Tab,
-                is ComposerContextWireRecord.Window,
                 is ComposerContextWireRecord.Bot,
                 -> passthroughRecords.add(record)
             }
@@ -214,8 +238,21 @@ object ComposerContextWireCodec {
         run {
             for (match in APP_LINK_REGEX.findAll(text).filterNot(::isExample)) {
                 val label = unescapeReadableLabel(match.groupValues[1])
-                val bundleId = decodeUriSegment(match.groupValues[2]).trim()
+                val target = match.groupValues[2]
+                val bundleId = decodeUriSegment(target.substringBefore(':')).trim()
                 if (bundleId.isEmpty()) continue
+                val windowId = decodeUriSegment(target.substringAfter(':', "")).trim()
+                if (windowId.isNotEmpty()) {
+                    val window = trackedWindowsByTarget[bundleId to windowId] ?: ComposerContextWireRecord.Window(
+                        mentionId = safeMentionId("window", "$bundleId:$windowId", usedIds, ordered.size),
+                        appBundleId = bundleId,
+                        windowId = windowId,
+                        appName = label.substringBefore(" · ").trim().ifEmpty { null },
+                        windowTitle = label.substringAfter(" · ", "").trim().ifEmpty { null },
+                    )
+                    addIfValid(window, "win:$bundleId:$windowId")
+                    continue
+                }
                 val existing = trackedAppsByBundle[bundleId]
                 val record = existing ?: ComposerContextWireRecord.App(
                     mentionId = safeMentionId("app", bundleId, usedIds, ordered.size),

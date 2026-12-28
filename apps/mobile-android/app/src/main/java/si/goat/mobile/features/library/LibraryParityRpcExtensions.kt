@@ -30,8 +30,8 @@ import si.goat.mobile.features.settings.ComputerUsePermissionsResult
 import si.goat.mobile.features.settings.DirectoryBrowseEntry
 import si.goat.mobile.features.settings.DirectoryBrowseResult
 import si.goat.mobile.features.settings.ForgeProviderStatusRecord
-import si.goat.mobile.features.settings.GlobalSkillEntry
 import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
+import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
 import si.goat.mobile.features.settings.PublishRepositoryResult
 import si.goat.mobile.features.settings.VcsPatchResult
 import si.goat.mobile.features.settings.WebhookDeliveryRecord
@@ -325,13 +325,7 @@ internal suspend fun LiveLibraryAndMemoryClients.execRescanGlobalSkills(
     }
     return performRoutedJsonRpc(environmentId, "rescan_global_skills", params) { root ->
         val arr = (root.optJSONObject("globalSkills") ?: root).optJSONArray("skills") ?: JSONArray()
-        GlobalSkillsInventoryResult(
-            arr.mapObjects { obj ->
-                val name = obj.optText("name").trim().ifEmpty { return@mapObjects null }
-                val builtIn = obj.optText("scope").trim().equals("builtin", true) || obj.optBoolean("builtIn", false)
-                GlobalSkillEntry(name, obj.optText("description").ifBlank { null }, obj.optText("path").ifBlank { null }, builtIn)
-            },
-        )
+        GlobalSkillsInventoryResult(arr.mapObjects(LiveSettingsSuiteParsers::parseGlobalSkill))
     }
 }
 

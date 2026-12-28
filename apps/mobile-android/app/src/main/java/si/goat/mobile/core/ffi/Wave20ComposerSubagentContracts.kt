@@ -172,7 +172,7 @@ data class RustKeptThreadPlace(
 
 enum class RustCanonicalTriggerKind { MENTION, SKILL, SLASH_COMMAND, PULL_REQUEST }
 
-enum class RustCanonicalMentionPrefix { CAPABILITY, SKILL, APP, WINDOW, FILE, THREAD, TAB }
+enum class RustCanonicalMentionPrefix { BOT, CAPABILITY, SKILL, APP, WINDOW, FILE, THREAD, TAB }
 
 enum class RustComposerSurface { THREAD, SIDE_CHAT, NEW_TASK, BOT_CHAT }
 

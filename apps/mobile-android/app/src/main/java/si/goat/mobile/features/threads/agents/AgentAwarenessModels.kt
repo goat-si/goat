@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.agents
 
+import si.goat.mobile.core.ffi.RustSkillInput
 import si.goat.mobile.features.threads.ThreadChildKind
 
 /**
@@ -133,6 +134,8 @@ enum class MentionKind(val prior: Int, val sectionLabel: String) {
     CAPABILITY(7, "Capabilities"),
     SKILL(6, "Skills"),
     APP(4, "Apps"),
+    WINDOW(3, "Windows"),
+    TAB(3, "Open tabs"),
     THREAD(3, "Threads"),
     FILE(2, "Files & folders"),
     MODEL(1, "Models"),
@@ -150,6 +153,8 @@ data class TriggerCandidate(
     val aliases: List<String> = emptyList(),
     val recencyMs: Long? = null,
     val frecency: Double = 0.0,
+    /** The skill behind a [MentionKind.SKILL] row, as the computer or the provider described it. */
+    val skill: RustSkillInput? = null,
 )
 
 /**
@@ -195,6 +200,7 @@ data class TriggerMenuRow(
     val action: ComposerTriggerAction? = null,
     val keepsMenuOpen: Boolean = false,
     val pullRequest: PullRequestCandidate? = null,
+    val badge: SkillRowBadge? = null,
 )
 
 data class TriggerMenuSection(val label: String, val rows: List<TriggerMenuRow>)

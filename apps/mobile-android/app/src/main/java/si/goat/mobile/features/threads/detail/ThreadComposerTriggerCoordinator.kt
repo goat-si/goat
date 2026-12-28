@@ -1,7 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -11,26 +10,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import si.goat.mobile.core.copyWhileShared
+import si.goat.mobile.core.ffi.RustSkillContext
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListState
-import si.goat.mobile.features.settings.ComputerUseAppRecord
 import si.goat.mobile.features.settings.ComputerUsePermissionsResult
 import si.goat.mobile.features.settings.GlobalSkillEntry
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.agents.ComposerSkillZones
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.TriggerCandidate
-import si.goat.mobile.features.usage.ParsedProviderSkill
+import si.goat.mobile.features.threads.composer.MentionPicksStore
 import si.goat.mobile.features.usage.ProviderSlashCommandParser
 
 internal data class SideChatSendCommand(
@@ -42,7 +40,8 @@ internal data class ComposerLiveTriggerData(
     val skills: List<TriggerCandidate> = emptyList(),
     val fileSuggestions: List<ComposerSuggestion> = emptyList(),
     val appSuggestions: List<ComposerSuggestion> = emptyList(),
-    val appRecordsBySuggestionId: Map<String, ComposerContextWireRecord.App> = emptyMap(),
+    val appRecordsBySuggestionId: Map<String, ComposerContextWireRecord> = emptyMap(),
+    val tabs: MentionTargets = MentionTargets(),
     val threadSuggestions: List<ComposerSuggestion> = emptyList(),
     val threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread> = emptyMap(),
     val pullRequestSuggestions: List<ComposerSuggestion> = emptyList(),
@@ -128,7 +127,14 @@ internal class ThreadComposerTriggerCoordinator(
             .keys
     }
 
+    /** The open tabs of the thread's browser, for `@tab:`. */
+    fun updateBrowserTabs(tabs: List<Wave11FBrowserTab>) {
+        val offered = ComposerDesktopTargets.tabMentions(tabs)
+        _liveData.update { if (it.tabs == offered) it else it.copy(tabs = offered) }
+    }
+
     fun trackSelectedRow(row: ComposerPopoverRow) {
+        MentionPicksStore.record(row.id, clockMs())
         val record = row.contextRecord ?: return
         trackedContextRecords[record.mentionId] = record
     }
@@ -176,11 +182,18 @@ internal class ThreadComposerTriggerCoordinator(
         )
         val liveCombined = liveTriggerData.fileSuggestions +
             liveTriggerData.appSuggestions +
+            liveTriggerData.tabs.suggestions +
             liveTriggerData.threadSuggestions +
             liveTriggerData.pullRequestSuggestions
-        val effectiveSkills = mergeSkillCandidates(
-            globalSkills = cachedGlobalSkills,
-            providerSkills = ProviderSlashCommandParser.allSkillsForEnvironment(envId, resolveThreadCwd()) + providerCatalog.skills,
+        val effectiveSkills = ComposerSkillZones.candidates(
+            global = cachedGlobalSkills,
+            provider = providerCatalog.skills + ProviderSlashCommandParser.allSkillsForEnvironment(envId, resolveThreadCwd()),
+        )
+        // Before the catalog arrives, the name of the provider is what is known.
+        val place = RustSkillContext(
+            providerCatalog.driver ?: selection.providerInstanceId.takeUnless { it.isNullOrBlank() },
+            if (popoverActive) MentionPicksStore.usage() else emptyList(),
+            clockMs(),
         )
         val mergedSuggestions = if (popoverActive) {
             mergeLiveComposerSuggestions(
@@ -189,7 +202,7 @@ internal class ThreadComposerTriggerCoordinator(
                 liveSuggestions = liveCombined,
                 workspaceThreads = coreClient.workspace.value.threads,
                 availableModels = effectiveSnapshot?.availableModels.orEmpty(),
-                liveSkills = effectiveSkills,
+                liveSkills = effectiveSkills.filter { it.skill?.enabled != false && it.skill?.userInvocable != false },
                 excludedThreadIds = excludedSideChatThreadIds(),
                 currentEnvironmentId = envId,
             )
@@ -220,11 +233,12 @@ internal class ThreadComposerTriggerCoordinator(
                 providerDriver = providerCatalog.driver,
                 providerCommands = providerCatalog.slashCommands,
                 skills = effectiveSkills,
-                appRecordsBySuggestionId = liveTriggerData.appRecordsBySuggestionId,
-                threadRecordsBySuggestionId = liveTriggerData.threadRecordsBySuggestionId,
+                recordsBySuggestionId = liveTriggerData.appRecordsBySuggestionId + liveTriggerData.tabs.records + liveTriggerData.threadRecordsBySuggestionId,
                 computerUseUnavailableReason = liveTriggerData.computerUseUnavailableReason,
                 isLoading = isLoadingTrigger,
                 bots = if (isRelayedThread()) emptyList() else mentionableBots(coreClient.workspace.value, envId, rawTid),
+                place = place,
+                recentIds = MentionPicksStore.recentIds(clockMs()),
             )
         } else {
             null
@@ -272,9 +286,11 @@ internal class ThreadComposerTriggerCoordinator(
         }
         when (parsed.kind) {
             null -> {
-                // Bare `@` MUST NEVER fetch `@app:` CUA apps (seq 877 ground truth).
-                appFetchJob?.cancel(); appFetchJob = null
                 if (needle.isEmpty()) {
+                    // Bare `@` MUST NEVER fetch `@app:` CUA apps (seq 877 ground truth).
+                    appFetchJob?.cancel(); appFetchJob = null
+                    // A recent skill can only be offered once the list is here.
+                    if (MentionPicksStore.usage().any { it.id.startsWith("skill:") }) ensureSkillsLoaded()
                     fileSearchJob?.cancel(); fileSearchJob = null
                     threadSearchJob?.cancel(); threadSearchJob = null
                     if (_liveData.value.fileSuggestions.isNotEmpty()) {
@@ -284,6 +300,7 @@ internal class ThreadComposerTriggerCoordinator(
                     ensureSkillsLoaded()
                     refreshFiles(needle)
                     refreshThreads(needle)
+                    refreshApps()
                 }
             }
             MentionKind.FILE -> {
@@ -297,7 +314,7 @@ internal class ThreadComposerTriggerCoordinator(
                 threadSearchJob?.cancel(); threadSearchJob = null
                 ensureSkillsLoaded()
             }
-            MentionKind.APP -> {
+            MentionKind.APP, MentionKind.WINDOW -> {
                 fileSearchJob?.cancel(); fileSearchJob = null
                 threadSearchJob?.cancel(); threadSearchJob = null
                 ensureComputerUsePermissionsLoaded()
@@ -308,7 +325,7 @@ internal class ThreadComposerTriggerCoordinator(
                 appFetchJob?.cancel(); appFetchJob = null
                 refreshThreads(needle)
             }
-            MentionKind.BOT, MentionKind.CAPABILITY, MentionKind.MODEL -> {
+            MentionKind.BOT, MentionKind.CAPABILITY, MentionKind.TAB, MentionKind.MODEL -> {
                 fileSearchJob?.cancel(); fileSearchJob = null
                 appFetchJob?.cancel(); appFetchJob = null
                 threadSearchJob?.cancel(); threadSearchJob = null
@@ -336,7 +353,7 @@ internal class ThreadComposerTriggerCoordinator(
             (now - skillsCachedAtMs) in 0L until SKILLS_CACHE_TTL_MS
 
         if (cacheFresh) {
-            val merged = mergeSkillCandidates(cachedGlobalSkills, providerSkills)
+            val merged = ComposerSkillZones.candidates(cachedGlobalSkills, providerSkills)
             _liveData.update { it.copy(skills = merged, isLoadingSkills = false) }
             return
         }
@@ -346,7 +363,7 @@ internal class ThreadComposerTriggerCoordinator(
 
         // Publish provider skills immediately while rescanGlobalSkills runs.
         if (providerSkills.isNotEmpty()) {
-            _liveData.update { it.copy(skills = mergeSkillCandidates(cachedGlobalSkills, providerSkills)) }
+            _liveData.update { it.copy(skills = ComposerSkillZones.candidates(cachedGlobalSkills, providerSkills)) }
         }
         skillsFetchJob?.cancel()
         skillsInFlightKey = cacheKey
@@ -375,7 +392,7 @@ internal class ThreadComposerTriggerCoordinator(
                 val latestProviderSkills = ProviderSlashCommandParser.allSkillsForEnvironment(envId, cwd)
                 _liveData.update {
                     it.copy(
-                        skills = mergeSkillCandidates(cachedGlobalSkills, latestProviderSkills),
+                        skills = ComposerSkillZones.candidates(cachedGlobalSkills, latestProviderSkills),
                         isLoadingSkills = false,
                     )
                 }
@@ -432,67 +449,14 @@ internal class ThreadComposerTriggerCoordinator(
         _liveData.update { it.copy(isLoadingApps = true) }
         appFetchJob = scope.launch {
             try {
-                var anySucceeded = false
-                val appsById = LinkedHashMap<String, ComputerUseAppRecord>()
-                when (val cuaRes = coreClient.settingsSuite.listComputerUseApps(envId, rawTid)) {
-                    is M4CResult.Success -> {
-                        anySucceeded = true
-                        for (app in cuaRes.value.apps) {
-                            val key = (app.bundleId ?: app.app).trim().lowercase(Locale.ROOT)
-                            if (key.isNotEmpty()) appsById.putIfAbsent(key, app)
-                        }
-                    }
-                    is M4CResult.Failure -> Unit
-                }
-                // Supplement with list_desktop_apps when available on host so running/installed apps appear.
-                val rpc = coreClient as? LiveViewHostRpc
-                if (rpc != null) {
-                    val params = JSONObject().apply {
-                        if (rawTid.isNotBlank()) put("threadId", rawTid)
-                    }
-                    val deskRes = runCatching {
-                        rpc.performLiveViewRpc(envId, "list_desktop_apps", params, "crq-${UUID.randomUUID()}")
-                    }.getOrNull()
-                    if (deskRes is CoreValueResult.Success) {
-                        anySucceeded = true
-                        for (app in parseDesktopApps(deskRes.value)) {
-                            val key = (app.bundleId ?: app.app).trim().lowercase(Locale.ROOT)
-                            if (key.isNotEmpty()) appsById.putIfAbsent(key, app)
-                        }
-                    }
-                }
-                if (anySucceeded) {
+                val apps = ComposerDesktopTargets.load(coreClient, envId, rawTid)
+                if (apps != null) {
                     appsCacheKey = cacheKey
                     appsCachedAtMs = clockMs()
                 }
-                val suggestions = ArrayList<ComposerSuggestion>(appsById.size)
-                val records = LinkedHashMap<String, ComposerContextWireRecord.App>(appsById.size)
-                appsById.values.forEachIndexed { idx, app ->
-                    val bundleId = app.bundleId?.trim()?.takeIf { it.isNotEmpty() } ?: app.app.trim()
-                    val displayName = app.app.trim().ifEmpty { bundleId }
-                    val suggestionId = "app:$bundleId"
-                    val mentionId = ComposerContextWireCodec.safeMentionId("app", bundleId, index = idx)
-                    records[suggestionId] = ComposerContextWireRecord.App(
-                        mentionId = mentionId,
-                        appBundleId = bundleId,
-                        name = displayName,
-                    )
-                    suggestions.add(
-                        ComposerSuggestion(
-                            id = suggestionId,
-                            trigger = SuggestionTrigger.MENTION,
-                            insertText = ComposerContextWireCodec.formatAppMention(displayName, bundleId),
-                            title = displayName,
-                            subtitle = bundleId,
-                        ),
-                    )
-                }
+                val offered = ComposerDesktopTargets.mentions(apps.orEmpty())
                 _liveData.update {
-                    it.copy(
-                        appSuggestions = suggestions,
-                        appRecordsBySuggestionId = records,
-                        isLoadingApps = false,
-                    )
+                    it.copy(appSuggestions = offered.suggestions, appRecordsBySuggestionId = offered.records, isLoadingApps = false)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -681,24 +645,6 @@ internal class ThreadComposerTriggerCoordinator(
         }
     }
 
-    private fun parseDesktopApps(rawJson: String): List<ComputerUseAppRecord> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val listing = root.optJSONObject("desktopApps") ?: root
-        val arr = listing.optJSONArray("apps") ?: JSONArray()
-        return buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = if (obj.isNull("id")) "" else obj.optString("id", "").trim()
-                val name = if (obj.isNull("name")) "" else obj.optString("name", "").trim()
-                val bundleId = if (obj.isNull("bundleId")) null else obj.optString("bundleId", "").trim().takeIf { it.isNotEmpty() }
-                val effectiveName = name.ifEmpty { id }
-                if (effectiveName.isNotEmpty()) {
-                    add(ComputerUseAppRecord(app = effectiveName, bundleId = bundleId ?: id.takeIf { it.isNotEmpty() }))
-                }
-            }
-        }
-    }
-
     companion object {
         const val SKILLS_CACHE_TTL_MS: Long = 30_000L
         private val SIDE_CHAT_COMMAND_REGEX = Regex("^/(side|btw)(?:\\s+([\\s\\S]*))?$", RegexOption.IGNORE_CASE)
@@ -720,52 +666,6 @@ internal class ThreadComposerTriggerCoordinator(
                 "disabled" -> "Computer use is disabled on this host."
                 else -> "Computer use permissions required in Settings > Computer."
             }
-        }
-
-        fun mergeSkillCandidates(
-            globalSkills: List<GlobalSkillEntry>,
-            providerSkills: List<ParsedProviderSkill>,
-        ): List<TriggerCandidate> {
-            val byKey = LinkedHashMap<String, TriggerCandidate>()
-            for (skill in globalSkills) {
-                val name = skill.name.trim()
-                if (name.isEmpty()) continue
-                val key = name.lowercase(Locale.ROOT)
-                byKey.putIfAbsent(
-                    key,
-                    TriggerCandidate(
-                        id = "skill:$name",
-                        kind = MentionKind.SKILL,
-                        title = name,
-                        description = skill.description?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: if (skill.builtIn) "Built-in skill" else null,
-                        insertText = "$$name ",
-                        sortKey = name.lowercase(Locale.ROOT),
-                        aliases = listOfNotNull(skill.path?.substringAfterLast('/')),
-                    ),
-                )
-            }
-            for (skill in providerSkills) {
-                if (!skill.enabled || !skill.userInvocable) continue
-                val name = skill.name.trim()
-                if (name.isEmpty()) continue
-                val key = name.lowercase(Locale.ROOT)
-                val existing = byKey[key]
-                val candidate = TriggerCandidate(
-                    id = "skill:$name",
-                    kind = MentionKind.SKILL,
-                    title = name,
-                    description = skill.description.trim().takeIf { it.isNotEmpty() }
-                        ?: existing?.description,
-                    insertText = "$$name ",
-                    sortKey = name.lowercase(Locale.ROOT),
-                    aliases = listOfNotNull(skill.displayName),
-                )
-                if (existing == null || (existing.description.isNullOrBlank() && !candidate.description.isNullOrBlank())) {
-                    byKey[key] = candidate
-                }
-            }
-            return byKey.values.toList()
         }
     }
 }

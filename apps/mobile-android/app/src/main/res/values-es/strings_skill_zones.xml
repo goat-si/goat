@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">Disponibles en este hilo</string>
+    <string name="skill_zones_other">Otros harnesses</string>
+    <string name="skill_zones_recent">Recientes</string>
+    <string name="skill_zones_windows">Ventanas</string>
+    <string name="skill_zones_open_tabs">Pestañas abiertas</string>
+    <string name="skill_zones_tabs">Pestañas</string>
+    <string name="skill_zones_tabs_hint">Hacer referencia a una pestaña abierta del navegador</string>
+    <string name="skill_zones_built_in">Integrada</string>
+    <string name="skill_zones_project">Proyecto</string>
+    <string name="skill_zones_global">Global</string>
+    <string name="skill_zones_also_in">también en %1$d más</string>
+</resources>

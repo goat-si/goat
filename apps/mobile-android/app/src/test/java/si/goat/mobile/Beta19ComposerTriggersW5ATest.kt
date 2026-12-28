@@ -271,13 +271,13 @@ class Beta19ComposerTriggersW5ATest {
             vm.selectPopoverRow(appRows.first { it.title == "Safari" })
             assertEquals("[@Safari](app:com.apple.Safari) ", vm.uiState.value.draftText)
 
-            // Unprefixed 1-char @g must NOT surface model: rows (2-char floor), and backspacing from @app: must NOT leak cached apps
+            // Unprefixed 1-char @g must NOT surface model: rows (2-char floor). Typed text finds apps without @app: too.
             vm.updateDraftText("@g")
             val oneCharRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
             assertFalse("1-char unprefixed @ must not surface models", oneCharRows.any { it.id.startsWith("model:") })
             vm.updateDraftText("@Saf")
             val backspacedRows = vm.uiState.value.popoverState?.sections?.flatMap { it.rows }.orEmpty()
-            assertFalse("Unprefixed @ must not leak cached @app: rows", backspacedRows.any { it.id.startsWith("app:") })
+            assertTrue("Unprefixed @Saf finds the app, got $backspacedRows", backspacedRows.any { it.id == "app:com.apple.Safari" })
 
             // @file: hits searchFiles with stripped query, NEVER leaks model:gpt-5.4 or threads, and inserts canonical markdown link
             fileSearchQueries.clear()

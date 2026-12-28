@@ -1,5 +1,11 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.detail.DesktopTarget
+import si.goat.mobile.features.threads.composer.MentionPicksStore
+import si.goat.mobile.features.threads.agents.TriggerCandidate
+import si.goat.mobile.features.threads.agents.ComposerSkillZones
+import si.goat.mobile.core.ffi.RustSkillContext
+import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
@@ -133,15 +139,20 @@ internal fun NewTaskDraftComposerBar(
         }
     }
 
-    var skills by remember(environmentId, draftCwd) { mutableStateOf<List<NewTaskTriggerSupport.SkillCandidate>>(emptyList()) }
+    var skills by remember(environmentId, draftCwd) { mutableStateOf<List<TriggerCandidate>>(emptyList()) }
     var files by remember(environmentId, draftCwd) { mutableStateOf<List<String>>(emptyList()) }
-    var apps by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.AppCandidate>>(emptyList()) }
+    var apps by remember(environmentId) { mutableStateOf<List<DesktopTarget>>(emptyList()) }
     var threads by remember(environmentId) { mutableStateOf<List<NewTaskTriggerSupport.ThreadCandidate>>(emptyList()) }
     var pullRequests by remember(environmentId, draftCwd) { mutableStateOf<List<NewTaskTriggerSupport.PullRequestOption>>(emptyList()) }
     var cuaUnavailableReason by remember(environmentId) { mutableStateOf<String?>(null) }
     var triggerLoading by remember(requestId) { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    remember(context) { MentionPicksStore.attach(context) }
+    val typesMention = mentionQuery != null && mentionQuery.kind == null && mentionQuery.text.isNotBlank()
+    val offersRecentSkills = mentionQuery != null && MentionPicksStore.usage().any { it.id.startsWith("skill:") }
     val needsSkills = activeTrigger?.kind == ComposerTriggerKind.SKILL ||
+        typesMention || offersRecentSkills ||
         activeTrigger?.kind == ComposerTriggerKind.SLASH_COMMAND ||
         mentionQuery?.kind == MentionKind.SKILL
     LaunchedEffect(needsSkills, environmentId, uploadEnvironmentId, isFleetTarget, draftCwd, connected) {
@@ -169,7 +180,7 @@ internal fun NewTaskDraftComposerBar(
         )
     }
 
-    val needsApps = mentionQuery?.kind == MentionKind.APP
+    val needsApps = typesMention || mentionQuery?.kind == MentionKind.APP || mentionQuery?.kind == MentionKind.WINDOW
     LaunchedEffect(needsApps, environmentId, uploadEnvironmentId, isFleetTarget, connected) {
         if (!needsApps || !connected) return@LaunchedEffect
         triggerLoading = apps.isEmpty()
@@ -200,7 +211,7 @@ internal fun NewTaskDraftComposerBar(
         triggerLoading = false
     }
 
-    val needsThreads = mentionQuery?.kind == MentionKind.THREAD
+    val needsThreads = typesMention || mentionQuery?.kind == MentionKind.THREAD
     LaunchedEffect(needsThreads, mentionQuery?.text, environmentId) {
         if (!needsThreads) return@LaunchedEffect
         triggerLoading = threads.isEmpty()
@@ -239,7 +250,7 @@ internal fun NewTaskDraftComposerBar(
     ) {
         NewTaskTriggerSupport.buildPopoverState(
             trigger = activeTrigger,
-            skills = skills,
+            skills = skills + ComposerSkillZones.candidates(emptyList(), providerCatalog.skills),
             files = files,
             apps = apps,
             threads = threads,
@@ -249,6 +260,8 @@ internal fun NewTaskDraftComposerBar(
             pullRequests = pullRequests,
             providerCommands = providerCatalog.slashCommands,
             providerDriver = providerCatalog.driver,
+            place = RustSkillContext(providerCatalog.driver ?: selection.providerInstanceId, MentionPicksStore.usage(), System.currentTimeMillis()),
+            recentIds = MentionPicksStore.recentIds(),
         )
     }
 
@@ -270,6 +283,7 @@ internal fun NewTaskDraftComposerBar(
             ThreadComposerPopover(
                 state = popoverState,
                 onSelect = { row ->
+                    MentionPicksStore.record(row.id)
                     when (row.action) {
                         ComposerTriggerAction.OPEN_MODEL_PICKER -> {
                             val (nextText, nextCursor) = ComposerTriggerMenuLogic.replaceTrigger(

@@ -258,6 +258,7 @@ internal suspend fun loadBotSkillsCached(
     }.getOrNull()
     val loaded = when (res) {
         is M4CResult.Success -> res.value.skills
+            .filter { it.enabled && it.userInvocable }
             .distinctBy { it.name.lowercase(Locale.ROOT) }
             .map { GoatBotTriggerSkill(name = it.name, description = it.description.orEmpty()) }
         else -> emptyList()
