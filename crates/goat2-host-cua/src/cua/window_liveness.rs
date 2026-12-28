@@ -21,6 +21,7 @@ pub const PROBE: Duration = Duration::from_millis(250);
 /// How long a window may stay silent before a call is refused.
 pub const REFUSE_AFTER: Duration = Duration::from_secs(2);
 /// What is left of a call's time to answer it once the probes are over.
+#[cfg(windows)]
 const TO_ANSWER: Duration = Duration::from_millis(50);
 
 /// What one probe found.

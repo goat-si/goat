@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[path = "fallback_handoff.rs"]
+mod handoff;
+pub(crate) use handoff::request_tab_owned;
+
 pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
     match request {
         ScreenTabRequest::Close { tab_ref, .. }
@@ -735,6 +739,21 @@ impl TabPort for FallbackTabPort {
         self.desktop.favicon_hash_for_tab(thread, tab_id, url)
     }
 
+    fn take_last_fill_diagnostics(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+    ) -> Option<(
+        Option<crate::screen::auth_diagnostics::LocatorError>,
+        Option<crate::screen::auth_diagnostics::SubmissionDiagnostics>,
+    )> {
+        let thread_key = self.desktop.thread_key(thread)?;
+        self.headless
+            .as_ref()
+            .and_then(|h| h.take_last_fill_diagnostics(thread_key.as_str(), tab_id))
+            .or_else(|| self.desktop.take_last_fill_diagnostics(thread, tab_id))
+    }
+
     async fn send(
         &self,
         thread: &ThreadId,
@@ -755,7 +774,7 @@ impl TabPort for FallbackTabPort {
         let Some(thread_key) = self.desktop.thread_key(thread) else {
             return TabSend::Unavailable;
         };
-        let target_tab = request_tab(&request).map(|tab| {
+        let target_tab = request_tab_owned(&request).map(|tab| {
             (
                 tab.thread_id.as_str().to_owned(),
                 tab.tab_id.as_str().to_owned(),

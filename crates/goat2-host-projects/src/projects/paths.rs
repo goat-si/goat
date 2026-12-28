@@ -252,3 +252,98 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(all(test, unix))]
 #[path = "paths_fenced_tests.rs"]
 mod fenced_tests;
+
+/// A registration grants access to a whole tree. Compare components, never a
+/// string prefix such as "/usr" against "/usr-local".
+pub(super) fn sensitive(root: &Path, home: Option<&Path>) -> bool {
+    let plain = goat2_engine_api::verbatim::plain_path(root);
+    let path = plain.as_ref();
+    if path.parent().is_none() || !path.is_absolute() {
+        return true;
+    }
+    if let Some(home) = home
+        && (home == path || same_file(home, path))
+    {
+        return true;
+    }
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let lower = lower.strip_prefix("//?/").unwrap_or(&lower);
+    if lower.as_bytes().get(1) == Some(&b':') {
+        let first = lower.split('/').nth(1).unwrap_or_default();
+        return first == "windows" || first.starts_with("program files");
+    }
+    [
+        "/system",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/etc",
+        "/var",
+        "/library",
+        "/private/etc",
+        "/private/var",
+    ]
+    .iter()
+    .any(|tree| Path::new(lower).starts_with(tree))
+}
+
+/// Resolve the existing part before any create-if-missing side effect.
+pub(super) fn prospective_root(
+    raw: &str,
+    home: Option<&Path>,
+) -> Result<PathBuf, WorkspaceRootError> {
+    let expanded = expand_home(raw, home);
+    let failed = |source| WorkspaceRootError::StatFailed {
+        normalized: raw.to_owned(),
+        phase: "check-parent",
+        source,
+    };
+    let path = resolve(&expanded).map_err(failed)?;
+    for parent in path.ancestors() {
+        match std::fs::canonicalize(parent) {
+            Ok(real) => {
+                return Ok(real.join(
+                    path.strip_prefix(parent)
+                        .map_err(io::Error::other)
+                        .map_err(failed)?,
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err(WorkspaceRootError::NotExists {
+        normalized: raw.to_owned(),
+    })
+}
+
+#[test]
+fn system_tree_policy_observes_component_boundaries() {
+    #[cfg(unix)]
+    for tree in [
+        "/", "/System", "/usr/lib", "/bin", "/sbin", "/etc", "/var/log", "/Library",
+    ] {
+        assert!(sensitive(Path::new(tree), None), "{tree}");
+    }
+    #[cfg(unix)]
+    for allowed in [
+        "/usr-project",
+        "/various",
+        "/home/user/repo",
+        "/work/Library",
+    ] {
+        assert!(!sensitive(Path::new(allowed), None), "{allowed}");
+    }
+    #[cfg(windows)]
+    for tree in [
+        r"C:\",
+        r"C:\Windows\system32",
+        r"D:\PROGRAM FILES (x86)\app",
+        r"\\?\C:\Program Files\app",
+    ] {
+        assert!(sensitive(Path::new(tree), None), "{tree}");
+    }
+}

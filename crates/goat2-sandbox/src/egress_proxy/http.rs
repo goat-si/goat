@@ -12,6 +12,7 @@ const MAX_HEADERS: usize = 128;
 pub struct Head {
     pub method: String,
     pub target: String,
+    require_host: bool,
     headers: Vec<(String, Vec<u8>)>,
 }
 
@@ -85,6 +86,7 @@ pub fn parse_head(bytes: &[u8]) -> Option<Head> {
         ));
     }
     Some(Head {
+        require_host: version == "HTTP/1.1",
         method: method.to_owned(),
         target: target.to_owned(),
         headers,
@@ -122,10 +124,43 @@ impl Head {
             .then(|| credential.trim_ascii())
     }
 
+    fn check_host(&self, target: &Target, default: u16) -> Option<()> {
+        let mut values = self.values("host");
+        let Some(value) = values.next() else {
+            return (!self.require_host).then_some(());
+        };
+        let host = parse_authority(std::str::from_utf8(value).ok()?, Some(default))?;
+        (host == *target && values.next().is_none()).then_some(())
+    }
+
+    /// Plain HTTP within a CONNECT stream retains the connection's authority.
+    pub(super) fn tunnel_body(mut self, expected: &Target) -> Option<u64> {
+        self.require_host = true;
+        if self.method.eq_ignore_ascii_case("CONNECT")
+            || self.values("proxy-authorization").next().is_some()
+        {
+            return None;
+        }
+        if self.target.starts_with('/') && !self.target.starts_with("//") {
+            self.target = format!("http://{expected}{}", self.target);
+        }
+        match self.into_request()? {
+            Request::Forward { target, body, .. } if &target == expected => Some(body),
+            _ => None,
+        }
+    }
+
     /// Turn the head into what the proxy does with it. None is a bad request.
     pub fn into_request(self) -> Option<Request> {
         if self.method == "CONNECT" {
-            return parse_authority(&self.target, None).map(Request::Connect);
+            let target = parse_authority(&self.target, None)?;
+            self.check_host(&target, target.port)?;
+            if self.values("content-length").next().is_some()
+                || self.values("transfer-encoding").next().is_some()
+            {
+                return None;
+            }
+            return Some(Request::Connect(target));
         }
         let url = self.target.as_str();
         if !url.get(..7)?.eq_ignore_ascii_case("http://") || url.contains('#') {
@@ -134,6 +169,7 @@ impl Head {
         let rest = &url[7..];
         let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
         let target = parse_authority(authority, Some(80))?;
+        self.check_host(&target, 80)?;
         // A body length only one reading exists for, and no protocol change.
         if self.values("transfer-encoding").next().is_some()
             || self.values("upgrade").next().is_some()

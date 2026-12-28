@@ -170,7 +170,11 @@ impl Projects {
                 &inputs,
                 &current.member_roots,
                 &root,
-                |raw| self.normalize_for(raw.trim(), false, fenced),
+                |raw| {
+                    let resolved = self.normalize_for(raw.trim(), false, fenced)?;
+                    self.check_registration(&patch.project_id, Path::new(&resolved))?;
+                    Ok(resolved)
+                },
             )?);
         }
         self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
@@ -269,6 +273,15 @@ impl Projects {
         let mut file = self.lock();
         if !file.projects.is_empty() || fs::symlink_metadata(&self.options.path).is_ok() {
             return Ok(false);
+        }
+        for row in &rows {
+            for raw in std::iter::once(row.workspace_root.as_str())
+                .chain(row.member_roots.iter().map(|m| m.path.as_str()))
+            {
+                let root =
+                    crate::projects::paths::prospective_root(raw, self.options.home.as_deref())?;
+                self.check_registration(&row.id, &root)?;
+            }
         }
         sort_rows(&mut rows);
         let staged = ProjectsFile {

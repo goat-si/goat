@@ -236,6 +236,12 @@ impl ManagedSecretsVault {
         })
     }
 
+    /// Returns the last classified keychain/wallet failure observed on a vault key operation
+    /// (distinguishing `BiometricAuthRequired` and `KeychainLocked` from `CredentialMissing`).
+    pub fn last_keychain_failure(&self) -> Option<crate::keyring::KeychainProbeFailure> {
+        self.core.last_keychain_failure()
+    }
+
     /// Lists metadata-only entries sorted deterministically by name, then id.
     /// Never reads secret values.
     pub fn list(&self) -> Result<Vec<ManagedSecretEntry>, VaultError> {

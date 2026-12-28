@@ -803,3 +803,79 @@ async fn without_the_flag_a_long_list_passes_unchanged() {
     assert!(list.to_string().contains(&"d".repeat(200)));
     session.close().await;
 }
+
+/// Tools of the preflight tests: the strict one, one that takes anything, one with a schema no model can use.
+const CHECKED_TOOLS: &str = r#"[
+    {"name": "args", "inputSchema": {"type": "object", "properties": {"threadId": {"type": "string"}, "text": {"type": "string"}}, "required": ["threadId", "text"], "additionalProperties": false}},
+    {"name": "echo", "inputSchema": {"type": "object"}},
+    {"name": "broken", "inputSchema": {"type": "object", "properties": {"a": {}}, "required": ["a", "ghost"]}}
+]"#;
+
+#[tokio::test]
+async fn a_call_with_wrong_arguments_is_refused_before_the_server_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("server.json");
+    let extra = [("FAKE_MCP_TOOLS", CHECKED_TOOLS)];
+    let mut s = spawn_with(dir.path(), Opts::new(60_000, &cache), &extra);
+    s.handshake().await;
+    s.request(1, "tools/list", json!({})).await;
+    s.close().await;
+    let before = starts(dir.path());
+
+    let mut s = spawn_with(dir.path(), Opts::new(60_000, &cache), &extra);
+    s.handshake().await;
+    s.request(1, "tools/list", json!({})).await;
+    let missing = s.call(2, "args", json!({"text": "hi"})).await;
+    assert_eq!(missing["error"]["code"], -32602, "{missing}");
+    assert_eq!(missing["error"]["data"]["missing"], json!(["threadId"]));
+    assert_eq!(missing["error"]["data"]["nothingSent"], true);
+    let unknown = s
+        .call(
+            3,
+            "args",
+            json!({"threadId": "t", "text": "hi", "Thread_ID": "t"}),
+        )
+        .await;
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    assert_eq!(
+        unknown["error"]["data"]["unknown"],
+        json!([{"name": "Thread_ID", "didYouMean": "threadId"}])
+    );
+    assert_eq!(starts(dir.path()), before, "nothing was started for them");
+
+    let sent = s
+        .call(
+            4,
+            "args",
+            json!({"threadId": "t", "text": "hi", "toolSummary": "says hi"}),
+        )
+        .await;
+    let got: Value = serde_json::from_str(&text_of(&sent)).unwrap();
+    assert_eq!(got, json!({"threadId": "t", "text": "hi"}));
+    assert_eq!(starts(dir.path()), before + 1);
+    s.close().await;
+}
+
+#[tokio::test]
+async fn a_tool_with_an_impossible_schema_is_left_out_and_the_others_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("server.json");
+    let extra = [("FAKE_MCP_TOOLS", CHECKED_TOOLS)];
+    // From the server, then from the cache.
+    for round in 0..2 {
+        let mut s = spawn_with(dir.path(), Opts::new(60_000, &cache), &extra);
+        s.handshake().await;
+        let list = s.request(1, "tools/list", json!({})).await;
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["args", "echo"], "round {round}");
+        assert!(text_of(&s.call(2, "echo", json!({})).await).starts_with("pid "));
+        let broken = s.call(3, "broken", json!({"a": 1})).await;
+        assert_eq!(broken["error"]["data"]["reason"], "tool_quarantined");
+        s.close().await;
+    }
+}

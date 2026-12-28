@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentSpawnRequest};
+use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentSpawnRequest};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -113,6 +113,63 @@ fn values(option: &Value) -> impl Iterator<Item = &Value> {
     option["options"].as_array().into_iter().flatten()
 }
 
+/// The name of a model without the level at its end, as in "Name (High)".
+fn without_level<'a>(name: &'a str, level: &str) -> Option<&'a str> {
+    let name = name.trim_end_matches(')');
+    let at = name.len().checked_sub(level.len())?;
+    let same = name.get(at..)?.eq_ignore_ascii_case(level);
+    let rest = name[..at].trim_end_matches([' ', '(', '-', ':']);
+    (same && !rest.is_empty()).then_some(rest)
+}
+
+/// The models Devin offers this account. The variants of a group are one model with an effort level each, as [with_effort] reads
+/// them. The model's id is the variant that a start without an effort gets: the account's current one, or the first.
+pub(super) fn models(options: &Options) -> Vec<CloudAgentModel> {
+    let current = options.current("devin_version");
+    let offered = || {
+        let values = options.option("devin_version").into_iter().flat_map(values);
+        values
+            .filter_map(|value| Some((value, value["value"].as_str().filter(|id| !id.is_empty())?)))
+    };
+    let mut done = BTreeSet::new();
+    let mut models = Vec::new();
+    for (value, id) in offered() {
+        let group = meta(value, "group");
+        let variants: Vec<_> = offered()
+            .filter(|(value, _)| group.is_some() && meta(value, "group") == group)
+            .filter_map(|(value, id)| Some((id, meta(value, "groupLabel")?)))
+            .collect();
+        let (Some(group), Some(level), true) =
+            (group, meta(value, "groupLabel"), variants.len() > 1)
+        else {
+            models.push(CloudAgentModel {
+                id: id.to_owned(),
+                label: value["name"].as_str().map(str::to_owned),
+                efforts: Vec::new(),
+            });
+            continue;
+        };
+        if !done.insert(group) {
+            continue;
+        }
+        let name = value["name"]
+            .as_str()
+            .and_then(|name| without_level(name, level));
+        let now = variants
+            .iter()
+            .find(|(id, _)| Some(*id) == current.as_deref());
+        models.push(CloudAgentModel {
+            id: now.map_or(id, |(id, _)| id).to_owned(),
+            label: Some(name.unwrap_or(group).to_owned()),
+            efforts: variants
+                .iter()
+                .map(|(_, level)| (*level).to_owned())
+                .collect(),
+        });
+    }
+    models
+}
+
 /// The variant of a model with the asked effort. Devin lists each as a model of one group.
 fn with_effort(
     options: &Options,
@@ -205,6 +262,7 @@ pub(super) async fn start(
 ) -> Result<SessionUpdate, DriverError> {
     let until = call.deadline;
     let (id, options) = pending(&mut acp, until).await?;
+    call.learn_models(models(&options));
     let names: Vec<String> = repos.iter().map(full_name).collect();
     // What Devin says after the last choice.
     let mut now = None;

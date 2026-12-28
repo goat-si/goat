@@ -310,12 +310,14 @@ impl Node {
             .unwrap();
     }
 
-    pub async fn stop(self) {
+    /// Stops the daemon; its home stays usable (a restart).
+    pub async fn stop(self) -> Scratch {
         self.core.stop(StopReason::Signal);
         let ended = tokio::time::timeout(WAIT, self.task)
             .await
             .expect("daemon stopped in time");
         assert_eq!(ended.expect("daemon task"), Ok(StopReason::Signal));
+        self.s
     }
 }
 

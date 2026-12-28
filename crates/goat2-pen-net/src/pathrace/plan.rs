@@ -12,6 +12,7 @@ use crate::conn::close_code;
 use crate::limits::{
     DIRECT_HEAD_START, FALLBACK_HEAD_START, MAX_RELAY_WINNERS, PRIMARY_HEAD_START,
 };
+use goat2_pen_proto::relay_roles::RelayRoles;
 use goat2_pen_proto::wire::relay_key;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,8 @@ pub enum PathKind {
     SecondaryRelay,
     /// An allowlisted relay the caller did not name.
     Fallback,
+    /// A standby relay, named by the caller or not: dialed once every other relay failed or stayed silent.
+    Standby,
 }
 
 impl PathKind {
@@ -38,10 +41,11 @@ impl PathKind {
             Self::PrimaryRelay => "primary_relay",
             Self::SecondaryRelay => "secondary_relay",
             Self::Fallback => "fallback",
+            Self::Standby => "standby",
         }
     }
 
-    /// Whether the path is a relay the caller named.
+    /// Whether the path is a primary relay the caller named.
     pub fn is_caller_relay(self) -> bool {
         matches!(self, Self::PrimaryRelay | Self::SecondaryRelay)
     }
@@ -63,6 +67,16 @@ pub fn plan_candidates(
     relays: &[String],
     fallback: &[String],
 ) -> Vec<Candidate> {
+    plan_with_roles(direct, relays, fallback, &RelayRoles::default())
+}
+
+/// [`plan_candidates`] with the standby relays of `roles` told apart.
+pub fn plan_with_roles(
+    direct: &[String],
+    relays: &[String],
+    fallback: &[String],
+    roles: &RelayRoles,
+) -> Vec<Candidate> {
     let mut is_direct = HashSet::new();
     let mut out = Vec::new();
     for u in direct {
@@ -78,12 +92,13 @@ pub fn plan_candidates(
     let mut first = true;
     for u in relays {
         if take(u) {
-            let kind = if first {
+            let kind = if roles.is_standby(u) {
+                PathKind::Standby
+            } else if std::mem::take(&mut first) {
                 PathKind::PrimaryRelay
             } else {
                 PathKind::SecondaryRelay
             };
-            first = false;
             out.push(Candidate {
                 url: u.clone(),
                 kind,
@@ -94,7 +109,11 @@ pub fn plan_candidates(
         if take(u) {
             out.push(Candidate {
                 url: u.clone(),
-                kind: PathKind::Fallback,
+                kind: if roles.is_standby(u) {
+                    PathKind::Standby
+                } else {
+                    PathKind::Fallback
+                },
             });
         }
     }

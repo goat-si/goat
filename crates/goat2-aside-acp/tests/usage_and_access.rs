@@ -29,6 +29,7 @@ fn config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         caller_agent: "other".to_owned(),
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
+        aside_home: None,
     }
 }
 

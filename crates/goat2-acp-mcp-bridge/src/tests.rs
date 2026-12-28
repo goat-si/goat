@@ -107,7 +107,8 @@ async fn relay_times_out_when_sse_body_stalls_after_headers() {
         .expect_err("stalled SSE body must time out");
     let _ = release_tx.send(());
     server.join().unwrap();
-    assert_eq!(err.kind, ErrorKind::Transport);
+    assert_eq!(err.kind, ErrorKind::UnknownOutcome, "the call had arrived");
+    assert!(err.rpc_may_have_started);
     assert!(
         err.message.to_lowercase().contains("timed out"),
         "unexpected error: {}",

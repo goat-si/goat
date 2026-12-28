@@ -20,6 +20,8 @@ pub mod build_info;
 pub mod cancel;
 pub mod channel_ssrf;
 pub mod chromium;
+pub mod pinned_fetch;
+pub mod workspace_policy;
 // One shared computation per key for identical concurrent requests.
 pub mod coalesce;
 pub mod data_dir;
@@ -101,3 +103,6 @@ pub mod wait_probe;
 mod wait_probe_tests;
 pub mod win_handle_list;
 pub mod wsl;
+
+#[cfg(test)]
+mod pinned_fetch_tests;

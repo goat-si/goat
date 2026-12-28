@@ -204,6 +204,19 @@ impl OfflineDial {
         dial.relays.values().all(|offline| *offline)
     }
 
+    /// Counts `relay_url` as offline in this dial without a dial of its own (a standby relay still cooling down).
+    pub(crate) fn assume_offline(&self, relay_url: &str) {
+        let mut st = self.mem.lock();
+        if let Some(dial) = st.dials.get_mut(&self.id) {
+            let key = OfflineKey {
+                relay: relay_key(relay_url),
+                node_id: dial.node_id.clone(),
+                noise_pub: dial.noise_pub.clone(),
+            };
+            dial.relays.insert(key, true);
+        }
+    }
+
     /// Checks whether `relay_url`'s remembered 4404 still holds for this dial, registering
     /// `relay_url` in this dial's relay set.
     pub fn is_offline(&self, relay_url: &str) -> bool {

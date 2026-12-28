@@ -27,6 +27,9 @@ pub struct StoredSessionRecord {
     pub effort: String,
     pub speed: String,
     pub mode: String,
+    /// The options the Aside session last ran with; they differ from the ones above after a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_selection: Option<SessionSelection>,
     #[serde(default)]
     pub recent_summary: Vec<String>,
 }

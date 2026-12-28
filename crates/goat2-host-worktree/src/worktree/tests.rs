@@ -6860,3 +6860,29 @@ async fn a_changed_approved_hook_is_refused_only_where_the_hook_gate_is_on() {
     create_worktree(&git, &ungated, &sink).await.unwrap();
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "changed\n");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_carry_hook_rolls_back_new_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let mut request = input(&root, dir.path(), "carry-hook-test");
+    let mut snapshot = super::carry::capture::capture_snapshot(&git, &root)
+        .await
+        .unwrap();
+    request.carry_snapshot = Some(snapshot.ref_name.clone());
+    request.carry_snapshot_oid = Some(snapshot.commit_oid.clone());
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::setup_script::approve_project_worktree_hook(dir.path(), &root, "post-checkout", &hook)
+        .unwrap();
+    let before = sh(&root, &["worktree", "list", "--porcelain"]);
+    create_worktree(&git, &request, &sink).await.unwrap_err();
+    assert_eq!(sh(&root, &["worktree", "list", "--porcelain"]), before);
+    assert_eq!(sh(&root, &["branch", "--list", "carry-hook-test"]), "");
+    snapshot.cleanup().await.unwrap();
+}

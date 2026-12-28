@@ -63,7 +63,9 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::credentials::is_sensitive_credential_env_key;
 use crate::egress_fence::{is_no_proxy_env_key, is_proxy_env_key};
-use crate::egress_proxy::{EgressRules, ProxyServer, ProxyToken, bind_loopback_pair, fill_random};
+use crate::egress_proxy::{
+    EgressProxy, EgressRules, ProxyServer, ProxyToken, bind_loopback_pair, fill_random,
+};
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, windows_drive_path};
 use crate::windows::{
@@ -72,6 +74,10 @@ use crate::windows::{
 use crate::windows_acl::{Sid, apply, lets_all_containers, wide};
 use crate::windows_runtime::{WindowsJobGuard, create_job, own};
 use crate::workspace_protect::{contains, real_root};
+
+#[path = "windows_desktop.rs"]
+mod desktop;
+use desktop::Desktop;
 
 const STAGE: &str = "windows_container";
 /// Every container name starts so. The number of the launcher's process follows.
@@ -109,6 +115,9 @@ fn os_failed(what: &str) -> SandboxError {
 /// What the system enforces for "policy". A host list means no network at all, and a proxy beside it.
 fn enforced(policy: &SandboxPolicy) -> Result<SandboxPolicy, SandboxError> {
     policy.validate()?;
+    let mut policy = policy.clone();
+    crate::windows_paths::skip_locked_grants(&mut policy);
+    let policy = &policy;
     match policy.network {
         NetworkPolicy::Deny => Ok(policy.clone()),
         NetworkPolicy::Allowlist { .. } => Ok(SandboxPolicy {
@@ -227,14 +236,19 @@ pub fn run_windows_launch(
 
     let proxy = match policy.network {
         NetworkPolicy::Allowlist { .. } => {
-            let token = ProxyToken::random()?;
-            let server =
-                ProxyServer::new(EgressRules::from_policy(&policy.network)?, token.clone());
-            let url = token.url(serve(&server, &bare)?);
+            let server = ProxyServer::new(
+                EgressRules::from_policy(&policy.network)?,
+                ProxyToken::random()?,
+            );
+            let listeners = bare
+                .act(bind_loopback_pair)?
+                .map_err(|error| failed(format!("cannot open the proxy's port: {error}")))?;
+            let guard = EgressProxy::with_listeners(Arc::clone(&server), listeners)?;
+            let url = guard.url();
             for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
                 environment.insert(key.to_owned(), url.clone());
             }
-            Some(server)
+            Some((server, guard))
         }
         _ => None,
     };
@@ -256,7 +270,8 @@ pub fn run_windows_launch(
     )?;
     started.verify(&container, &capabilities, &job)?;
     let code = started.resume_and_wait()?;
-    if let Some(server) = proxy {
+    if let Some((server, guard)) = proxy {
+        drop(guard);
         let until = Instant::now() + DRAIN;
         std::thread::sleep(Duration::from_millis(20));
         while server.active() > 0 && Instant::now() < until {
@@ -623,26 +638,6 @@ fn open(path: &Path, rights: u32) -> io::Result<File> {
     options.open(path)
 }
 
-/// Open the proxy's listener inside the container, serve it from here and answer its port.
-fn serve(server: &Arc<ProxyServer>, container: &ContainerToken) -> Result<u16, SandboxError> {
-    let listeners = container
-        .act(bind_loopback_pair)?
-        .map_err(|error| failed(format!("cannot open the proxy's port: {error}")))?;
-    let port = listeners
-        .first()
-        .and_then(|listener| listener.local_addr().ok())
-        .ok_or_else(|| failed("the proxy has no port"))?
-        .port();
-    for listener in listeners {
-        let server = Arc::clone(server);
-        std::thread::Builder::new()
-            .name("egress-proxy-accept".to_owned())
-            .spawn(move || server.serve(&listener))
-            .map_err(|error| failed(format!("cannot serve the proxy: {error}")))?;
-    }
-    Ok(port)
-}
-
 /// Try to get out with the rights of the container before the program can. "own" is a server of this process
 /// that a container must not reach. The rules that keep a container in belong to a service of Windows, so they
 /// are not taken for granted.
@@ -696,6 +691,7 @@ fn inheritable(handle: HANDLE) -> Result<Option<OwnedHandle>, SandboxError> {
 
 /// The program before its first instruction. Dropped without a start, it ends.
 struct Suspended {
+    _desktop: Option<Desktop>,
     process: OwnedHandle,
     thread: OwnedHandle,
 }
@@ -754,6 +750,10 @@ impl Suspended {
             // SAFETY: all zeroes is a valid value of these plain structs.
             let (mut start, mut made): (STARTUPINFOEXW, PROCESS_INFORMATION) =
                 unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            let mut desktop = Desktop::create()?;
+            if let Some(desk) = desktop.as_mut() {
+                start.StartupInfo.lpDesktop = desk.path.as_mut_ptr();
+            }
             start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
             start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             start.StartupInfo.hStdInput = raw(&input);
@@ -785,6 +785,7 @@ impl Suspended {
                 return Err(os_failed("cannot start the program"));
             }
             Ok(Self {
+                _desktop: desktop,
                 process: own(made.hProcess, STAGE)?,
                 thread: own(made.hThread, STAGE)?,
             })

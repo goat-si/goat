@@ -7,13 +7,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::McpOAuthErrorCode;
-use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use url::Url;
 
 use super::fetch::{self, Body, FetchError};
 use super::net_guard::{EndpointPolicy, GuardRefusal, IpClass, NetGuard};
+use super::server_headers::ServerHeaders;
 
+/// Longest a whole discovery takes: several documents on servers that may each be slow.
+pub const DISCOVERY_TIME: Duration = Duration::from_secs(20);
 /// Default negative-cache cooldown for unreachable MCP OAuth discovery endpoints.
 pub const DEFAULT_DISCOVERY_COOLDOWN: Duration = Duration::from_secs(60);
 
@@ -241,6 +243,7 @@ async fn probe_challenge(
     guard: &NetGuard,
     policy: EndpointPolicy,
     server_url: &str,
+    configured: &ServerHeaders,
 ) -> Result<Option<String>, (McpOAuthErrorCode, bool)> {
     let init = json!({
         "jsonrpc": "2.0",
@@ -259,7 +262,7 @@ async fn probe_challenge(
         server_url,
         Body::Json(&init),
         None,
-        HeaderMap::new(),
+        configured,
     )
     .await
     .map_err(|err| (guard_error(err), is_unreachable_fetch_error(err)))?;
@@ -276,6 +279,7 @@ async fn authorization_server_metadata_classified(
     policy: EndpointPolicy,
     issuer: &str,
     accepted: &[String],
+    configured: &ServerHeaders,
 ) -> Result<Option<(Value, String)>, (McpOAuthErrorCode, bool)> {
     let parsed = Url::parse(issuer).map_err(|_| (McpOAuthErrorCode::Discovery, false))?;
     let mut candidates = authorization_server_candidates(&parsed);
@@ -290,7 +294,7 @@ async fn authorization_server_metadata_classified(
     let mut saw_unreachable = false;
     let mut saw_reachable = false;
     for candidate in candidates {
-        match fetch::get_json(guard, policy, &candidate).await {
+        match fetch::get_json(guard, policy, &candidate, configured).await {
             Ok(Some(meta)) => {
                 saw_reachable = true;
                 let advertised = meta.get("issuer").and_then(Value::as_str).unwrap_or("");
@@ -349,27 +353,30 @@ pub async fn discover_with_hint(
     server_url: &str,
     resource_metadata_hint: Option<&str>,
 ) -> Result<Discovered, McpOAuthErrorCode> {
-    discover_with_hint_classified(guard, server_url, resource_metadata_hint)
+    let none = ServerHeaders::default();
+    discover_with_hint_classified(guard, server_url, resource_metadata_hint, &none)
         .await
         .map_err(|(code, _)| code)
 }
 
 /// Like [`discover_with_hint`], guarded by a bounded [`DiscoveryCooldownCache`] so unreachable
 /// endpoints do not stall repeated turns. Passing `bypass_cooldown = true` clears any cached
-/// failure first (used on explicit retry or reconnect).
-pub async fn discover_with_hint_cached(
+/// failure first (used on explicit retry or reconnect). configured are the headers of that server.
+pub(super) async fn discover_with_hint_cached(
     guard: &NetGuard,
     server_url: &str,
     resource_metadata_hint: Option<&str>,
     cache: &DiscoveryCooldownCache,
     bypass_cooldown: bool,
+    configured: &ServerHeaders,
 ) -> Result<Discovered, McpOAuthErrorCode> {
     if bypass_cooldown {
         cache.clear(server_url);
     } else if let Some(cached_err) = cache.check_at(server_url, Instant::now()) {
         return Err(cached_err);
     }
-    match discover_with_hint_classified(guard, server_url, resource_metadata_hint).await {
+    match discover_with_hint_classified(guard, server_url, resource_metadata_hint, configured).await
+    {
         Ok(discovered) => {
             cache.clear(server_url);
             Ok(discovered)
@@ -398,7 +405,8 @@ pub async fn discover_with_hint_cached_at(
     } else if let Some(cached_err) = cache.check_at(server_url, now) {
         return Err(cached_err);
     }
-    match discover_with_hint_classified(guard, server_url, resource_metadata_hint).await {
+    let none = ServerHeaders::default();
+    match discover_with_hint_classified(guard, server_url, resource_metadata_hint, &none).await {
         Ok(discovered) => {
             cache.clear(server_url);
             Ok(discovered)
@@ -415,6 +423,19 @@ async fn discover_with_hint_classified(
     guard: &NetGuard,
     server_url: &str,
     resource_metadata_hint: Option<&str>,
+    configured: &ServerHeaders,
+) -> Result<Discovered, (McpOAuthErrorCode, bool)> {
+    let found = discover_now(guard, server_url, resource_metadata_hint, configured);
+    tokio::time::timeout(DISCOVERY_TIME, found)
+        .await
+        .unwrap_or(Err((McpOAuthErrorCode::Discovery, true)))
+}
+
+async fn discover_now(
+    guard: &NetGuard,
+    server_url: &str,
+    resource_metadata_hint: Option<&str>,
+    configured: &ServerHeaders,
 ) -> Result<Discovered, (McpOAuthErrorCode, bool)> {
     let class = guard
         .server_class(server_url)
@@ -431,7 +452,7 @@ async fn discover_with_hint_classified(
     let policy = EndpointPolicy::for_server_class(class);
     let server = Url::parse(server_url).map_err(|_| (McpOAuthErrorCode::NotHttpServer, false))?;
 
-    let challenge = probe_challenge(guard, policy, server_url).await?;
+    let challenge = probe_challenge(guard, policy, server_url, configured).await?;
     let challenge_scopes: Vec<String> = challenge
         .as_deref()
         .and_then(|h| fetch::auth_param(h, "scope"))
@@ -466,7 +487,7 @@ async fn discover_with_hint_classified(
     let mut saw_prm_reachable = false;
     let mut hinted_prm_unreachable = false;
     for (candidate, is_hinted) in prm_candidates {
-        match fetch::get_json(guard, policy, &candidate).await {
+        match fetch::get_json(guard, policy, &candidate, configured).await {
             Ok(Some(doc)) => {
                 saw_prm_reachable = true;
                 prm = Some(doc);
@@ -530,15 +551,18 @@ async fn discover_with_hint_classified(
         }
     };
 
-    let (meta, issuer) =
-        match authorization_server_metadata_classified(guard, policy, &issuer, &accepted).await? {
-            Some(found) => found,
-            None if prm.is_none() && hinted_prm_unreachable => {
-                return Err((McpOAuthErrorCode::Discovery, true));
-            }
-            None if prm.is_none() => return Err((McpOAuthErrorCode::OauthUnsupported, false)),
-            None => return Err((McpOAuthErrorCode::Discovery, false)),
-        };
+    let (meta, issuer) = match authorization_server_metadata_classified(
+        guard, policy, &issuer, &accepted, configured,
+    )
+    .await?
+    {
+        Some(found) => found,
+        None if prm.is_none() && hinted_prm_unreachable => {
+            return Err((McpOAuthErrorCode::Discovery, true));
+        }
+        None if prm.is_none() => return Err((McpOAuthErrorCode::OauthUnsupported, false)),
+        None => return Err((McpOAuthErrorCode::Discovery, false)),
+    };
 
     if !strings(meta.get("code_challenge_methods_supported"))
         .iter()
@@ -662,6 +686,7 @@ mod tests {
             policy,
             &issuer,
             std::slice::from_ref(&issuer),
+            &ServerHeaders::default(),
         )
         .await
         .expect("the tenant's metadata is found")
@@ -697,7 +722,8 @@ mod tests {
                 &NetGuard::system(),
                 policy,
                 &issuer,
-                std::slice::from_ref(&issuer)
+                std::slice::from_ref(&issuer),
+                &ServerHeaders::default(),
             )
             .await
             .unwrap_err()

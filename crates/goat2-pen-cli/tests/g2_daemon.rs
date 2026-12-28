@@ -315,17 +315,16 @@ fn a_cancelled_join_stops_dialing_during_its_retries() {
         rt.spawn(async move {
             let me =
                 std::sync::Arc::new(goat2_pen_proto::identity::PenIdentity::generate().unwrap());
-            goat2_pen_node::wiring::open_join(
-                goat2_pen_proto::wire::ChannelTag::Release,
-                &goat2_pen_net::socket::NetEnv::system(),
-                me,
-                goat2_pen_proto::noise::PqMode::Prefer,
-                &tok,
-                "joiner",
-                &cancel,
-            )
-            .await
-            .map(|_| ())
+            let channel = goat2_pen_proto::wire::ChannelTag::Release;
+            let from = goat2_pen_node::wiring::JoinFrom {
+                channel,
+                env: &goat2_pen_net::socket::NetEnv::system(),
+                pq: goat2_pen_proto::noise::PqMode::Prefer,
+                standby: &goat2_pen_node::standby::StandbyPolicy::without_home(channel),
+            };
+            goat2_pen_node::wiring::open_join(&from, me, &tok, "joiner", &cancel)
+                .await
+                .map(|_| ())
         })
     };
     // the first dial reached the relay (and was answered 4404: nobody is the inviter there)

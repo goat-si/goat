@@ -3,7 +3,6 @@
 //! Zero-polling streaming over non-JSON stdout/stderr pipes with explicit `--permission`,
 //! `NO_COLOR=1`, `NO_UPDATE_NOTIFIER=1`, and `goat2_engine_api::spawn_guard`.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,6 +18,7 @@ use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
     SessionSelection,
 };
+pub use crate::cli_stderr::StderrLineParser;
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::usage::AsideUsageSummary;
@@ -26,6 +26,9 @@ use crate::usage::AsideUsageSummary;
 /// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
 /// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
 const USAGE_TIMEOUT_SECS: u64 = 19;
+
+/// Longest stderr line read; the rest of a longer one is dropped.
+const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -134,6 +137,8 @@ pub fn build_turn_args(
     args.push("--permission".to_owned());
     args.push(perm.to_owned());
 
+    // The CLI splits at the first "/" and prefers this over --provider, so a model id with slashes
+    // must keep its provider in front.
     if selection.model != DEFAULT_MODEL_ID && !selection.model.trim().is_empty() {
         args.push("--model".to_owned());
         args.push(selection.model.clone());
@@ -277,13 +282,26 @@ pub async fn run_streaming_turn(
 
     let stderr_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
-        let mut line = String::new();
+        let mut line = Vec::new();
         let mut parser = StderrLineParser::default();
-        while let Ok(n) = reader.read_line(&mut line).await {
-            if n == 0 {
-                break;
-            }
-            for ev in parser.feed_line(&line) {
+        let mut open = true;
+        let mut line_ended = true;
+        while open {
+            line.clear();
+            open = (&mut reader)
+                .take(MAX_STDERR_LINE_BYTES)
+                .read_until(b'\n', &mut line)
+                .await
+                .is_ok_and(|n| n > 0);
+            let starts_line = std::mem::replace(&mut line_ended, line.ends_with(b"\n"));
+            let events = if !open {
+                parser.finish()
+            } else if starts_line {
+                parser.feed_line(&String::from_utf8_lossy(&line))
+            } else {
+                Vec::new()
+            };
+            for ev in events {
                 match &ev {
                     CliStreamEvent::SessionId(id) => {
                         *observed_for_stderr.lock().await = Some(id.clone());
@@ -295,7 +313,6 @@ pub async fn run_streaming_turn(
                 }
                 let _ = tx_stderr.send(ev);
             }
-            line.clear();
         }
     });
 
@@ -419,111 +436,6 @@ fn utf8_valid_prefix_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// Stateful parser for non-JSON `NO_COLOR=1` `aside` CLI `stderr` lines.
-#[derive(Default)]
-pub struct StderrLineParser {
-    in_thinking: bool,
-    active_tool_id: Option<String>,
-    tool_seq: u64,
-    tool_ids_by_call: HashMap<String, String>,
-}
-
-impl StderrLineParser {
-    pub fn feed_line(&mut self, raw_line: &str) -> Vec<CliStreamEvent> {
-        let trimmed = raw_line.trim_end_matches(&['\r', '\n'][..]);
-        let trimmed_ws = trimmed.trim();
-        if trimmed_ws.is_empty() {
-            self.in_thinking = false;
-            return Vec::new();
-        }
-
-        if let Some(id) = trimmed_ws
-            .strip_prefix("created new session:")
-            .or_else(|| trimmed_ws.strip_prefix("continuing existing session:"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.in_thinking = false;
-            return vec![CliStreamEvent::SessionId(id.to_owned())];
-        }
-
-        if let Some(rest) = trimmed.strip_prefix("Thinking:") {
-            self.in_thinking = true;
-            let text = rest.trim_start();
-            if !text.is_empty() {
-                return vec![CliStreamEvent::ThoughtDelta(format!("{text}\n"))];
-            }
-            return Vec::new();
-        }
-
-        if let Some(msg) = trimmed_ws
-            .strip_prefix("• Error")
-            .or_else(|| trimmed_ws.strip_prefix("Error:"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.in_thinking = false;
-            return vec![CliStreamEvent::ErrorLine(msg.to_owned())];
-        }
-
-        if let Some(out) = trimmed.strip_prefix(" > ") {
-            self.in_thinking = false;
-            if let Some(id) = self.active_tool_id.clone() {
-                return vec![CliStreamEvent::ToolResult {
-                    id,
-                    output: out.to_owned(),
-                }];
-            }
-            return Vec::new();
-        }
-
-        if let Some((name, args_preview, explicit_id)) = parse_tool_start_line(trimmed_ws) {
-            self.in_thinking = false;
-            let id = explicit_id.unwrap_or_else(|| {
-                self.tool_seq += 1;
-                format!("cli-tool-{}", self.tool_seq)
-            });
-            self.tool_ids_by_call.insert(id.clone(), name.clone());
-            self.active_tool_id = Some(id.clone());
-            return vec![CliStreamEvent::ToolStart {
-                id,
-                name,
-                args_preview,
-            }];
-        }
-
-        if self.in_thinking {
-            return vec![CliStreamEvent::ThoughtDelta(format!("{trimmed}\n"))];
-        }
-
-        Vec::new()
-    }
-}
-
-fn parse_tool_start_line(line: &str) -> Option<(String, String, Option<String>)> {
-    let open = line.find('(')?;
-    let name = &line[..open];
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ':')
-    {
-        return None;
-    }
-    let rest = &line[open + 1..];
-    if let Some(bracket_start) = rest.rfind(") [")
-        && rest.ends_with(']')
-    {
-        let args = &rest[..bracket_start];
-        let id = &rest[bracket_start + 3..rest.len() - 1];
-        if !id.trim().is_empty() {
-            return Some((name.to_owned(), args.to_owned(), Some(id.trim().to_owned())));
-        }
-    }
-    let args = rest.strip_suffix(')')?;
-    Some((name.to_owned(), args.to_owned(), None))
-}
-
 /// Convert a CLI stream event into an ACP `session/update` payload.
 pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
     match event {
@@ -593,6 +505,7 @@ mod tests {
             caller_agent: "other".to_owned(),
             state_dir: "/tmp/s".into(),
             models_config_path: "/tmp/m.toml".into(),
+            aside_home: None,
         };
         let sel = SessionSelection {
             model: "opencodex/gpt-6.1-terra".to_owned(),
@@ -622,6 +535,7 @@ mod tests {
             caller_agent: "other".to_owned(),
             state_dir: "/tmp/s".into(),
             models_config_path: "/tmp/m.toml".into(),
+            aside_home: None,
         };
         let selection = SessionSelection::default();
         let has_account = |cfg: &AsideAcpConfig, resume: Option<&str>| {
@@ -642,6 +556,120 @@ mod tests {
         cfg.api_token = None;
         assert!(has_account(&cfg, None) && has_account(&cfg, Some("ses_1")));
         assert_eq!(account_env(&cfg), None, "left as inherited");
+    }
+
+    fn feed(text: &str) -> Vec<CliStreamEvent> {
+        let mut parser = StderrLineParser::default();
+        let mut events: Vec<_> = text
+            .split_inclusive('\n')
+            .flat_map(|l| parser.feed_line(l))
+            .collect();
+        events.extend(parser.finish());
+        events
+    }
+
+    /// Every started tool: id, name, arguments and the last output reported for it.
+    fn tools(text: &str) -> Vec<(String, String, String, String)> {
+        let mut tools: Vec<(String, String, String, String)> = Vec::new();
+        for event in feed(text) {
+            match event {
+                CliStreamEvent::ToolStart {
+                    id,
+                    name,
+                    args_preview,
+                } => {
+                    tools.push((id, name, args_preview, String::new()));
+                }
+                CliStreamEvent::ToolResult { id, output } => {
+                    tools.iter_mut().find(|t| t.0 == id).expect("started").3 = output;
+                }
+                _ => {}
+            }
+        }
+        tools
+    }
+
+    fn tool(id: &str, name: &str, args: &str, output: &str) -> (String, String, String, String) {
+        (id.into(), name.into(), args.into(), output.into())
+    }
+
+    #[test]
+    fn a_tool_call_over_several_lines_keeps_all_its_arguments() {
+        assert_eq!(
+            tools("open(\n  url: 'https://example.com',\n  wait: true\n) [tc_1]\n > opened\n"),
+            [tool(
+                "tc_1",
+                "open",
+                "url: 'https://example.com',\n  wait: true",
+                "opened"
+            )]
+        );
+        // Lines of code that end with ")" or are blank do not end the call.
+        assert_eq!(
+            tools("repl(code: const a = f()\n\nconsole.log(a)\ng(a))\n > 1\n"),
+            [tool(
+                "cli-tool-1",
+                "repl",
+                "code: const a = f()\n\nconsole.log(a)\ng(a)",
+                "1"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_parenthesis_inside_a_string_does_not_keep_a_call_open() {
+        assert_eq!(
+            tools("type(text: ':(')\nopen(url)\n > ok\n"),
+            [
+                tool("cli-tool-1", "type", "text: ':('", ""),
+                tool("cli-tool-2", "open", "url", "ok"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_output_over_several_lines_is_reported_whole() {
+        assert_eq!(
+            tools(
+                "a(x) [1]\n > first\n   second\n\n   Error: quoted(page)\nplain\nb(y) [2]\n > one\n > two\n"
+            ),
+            [
+                tool(
+                    "1",
+                    "a",
+                    "x",
+                    "first\n   second\n\n   Error: quoted(page)\nplain"
+                ),
+                tool("2", "b", "y", "one\ntwo"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unfinished_tool_call_neither_hides_later_events_nor_grows_without_bound() {
+        let events = feed("type(text: ':('\nThinking: next\nopen(url) [tc_2]\n > ok\n");
+        assert!(matches!(&events[0], CliStreamEvent::ToolStart { name, .. } if name == "type"));
+        assert!(matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t == "next\n"));
+        assert!(matches!(&events[2], CliStreamEvent::ToolStart { id, .. } if id == "tc_2"));
+
+        let long = "é".repeat(200) + "\n";
+        let text = format!(
+            "run(\n{}) [tc_3]\n > {}",
+            long.repeat(500),
+            long.repeat(500)
+        );
+        let found = tools(&text);
+        assert_eq!((found.len(), found[0].0.as_str()), (1, "tc_3"));
+        assert!(found[0].2.len() < 20_000 && found[0].3.len() < 20_000);
+        let one_line = tools(&format!("run({}) [tc_4]\n", "a".repeat(100_000)));
+        assert!(one_line[0].2.len() < 20_000);
+
+        // Prose that looks like the start of a call stays a thought.
+        let events = feed("Thinking: compare\nfoo(bar and more\nError: stopped\n");
+        assert!(
+            matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t.contains("bar and more"))
+        );
+        assert!(matches!(&events[2], CliStreamEvent::ErrorLine(_)));
     }
 
     #[test]
