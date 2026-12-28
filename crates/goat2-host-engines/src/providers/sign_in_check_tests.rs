@@ -1344,19 +1344,59 @@ async fn the_entry_of_an_account_is_found_by_its_full_address() {
 /// The driver can have saved another account before it says so, and a cancel does not undo that.
 #[tokio::test]
 async fn an_open_or_cancelled_sign_in_confirms_nobody_until_the_next_check() {
+    for before in ["checked", "signed in here"] {
+        let f = fixture(CLAUDE);
+        f.signed_in("personal", BEA).await;
+        if before == "checked" {
+            f.signed_in("work", KYC02).await;
+        } else {
+            let ended = f.sign_in("work", KYC02).await;
+            assert_eq!(ended.phase, ProviderAuthPhase::Succeeded);
+            f.refresh("work").await;
+        }
+        assert_eq!(f.switch("work", KYC02), Ok(()), "{before}");
+        let flow = f.start("work").await.flow_id.unwrap();
+        f.next("work", KYC09);
+        f.driver.sign_in(&f.target("work"));
+        let open = unconfirmed("work", UnconfirmedReason::SigningIn);
+        assert_eq!(f.switch("work", KYC02), Err(open), "{before}");
+        let cancelled = f.providers().auth_cancel(&f.host, "work", &flow);
+        let cancelled = cancelled.await.unwrap();
+        assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+        let unchecked = || Err(unconfirmed("work", UnconfirmedReason::NotChecked));
+        assert_eq!(f.switch("work", KYC02), unchecked(), "{before}");
+        let not_signed_in = unconfirmed("work", UnconfirmedReason::NotSignedIn);
+        assert_eq!(f.outcome(KYC02, &cancelled), not_signed_in);
+        // A check that fails says nothing either.
+        let odd = |odd| f.driver.odd.lock().unwrap().extend(odd);
+        odd(Some(("work".to_owned(), Odd::Fails)));
+        f.refresh("work").await;
+        assert_eq!(f.switch("work", KYC02), unchecked(), "{before}");
+        f.driver.odd.lock().unwrap().clear();
+        f.refresh("work").await;
+        assert_eq!(f.switch("work", KYC02), Err(mismatch("work")), "{before}");
+        assert_eq!(f.switch("work", KYC09), Ok(()), "{before}");
+    }
+}
+
+/// It can have read the account that a sign-in cancelled meanwhile replaced.
+#[tokio::test]
+async fn a_check_from_before_a_cancelled_sign_in_confirms_nobody() {
     let f = fixture(CLAUDE);
     f.signed_in("work", KYC02).await;
+    let gate = f.driver.hold("work");
+    let checks = f.driver.probes_of("work");
+    let host = f.host.clone();
+    let old = tokio::spawn(async move { host.providers().refresh(&host, Some("work")).await });
+    eventually("the check runs", || f.driver.probes_of("work") > checks).await;
     let flow = f.start("work").await.flow_id.unwrap();
-    f.driver.sign_in(&f.target("work"));
-    let open = unconfirmed("work", UnconfirmedReason::SigningIn);
-    assert_eq!(f.switch("work", KYC02), Err(open));
     let cancelled = f.providers().auth_cancel(&f.host, "work", &flow);
-    let cancelled = cancelled.await.unwrap();
-    assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+    cancelled.await.unwrap();
+    gate.add_permits(1);
+    old.await.unwrap().unwrap();
     let unchecked = unconfirmed("work", UnconfirmedReason::NotChecked);
     assert_eq!(f.switch("work", KYC02), Err(unchecked));
-    let not_signed_in = unconfirmed("work", UnconfirmedReason::NotSignedIn);
-    assert_eq!(f.outcome(KYC02, &cancelled), not_signed_in);
+    gate.add_permits(1);
     f.refresh("work").await;
     assert_eq!(f.switch("work", KYC02), Ok(()));
 }
@@ -1376,6 +1416,15 @@ async fn one_address_with_several_workspaces_needs_the_account_id() {
         Err(mismatch("work"))
     );
     assert_eq!(f.switch("work", "ana@example.com#team"), Ok(()));
+    // Its next check fails. It had the address when it was last read, so the address alone is still not enough.
+    let failing = ("work".to_owned(), Odd::Fails);
+    f.driver.odd.lock().unwrap().extend([failing]);
+    f.refresh("work").await;
+    let unchecked = unconfirmed("work", UnconfirmedReason::NotChecked);
+    assert_eq!(f.switch("work", "ana@example.com#team"), Err(unchecked));
+    let several = unconfirmed("personal", UnconfirmedReason::SeveralWorkspaces);
+    assert_eq!(f.find(ANA), several);
+    assert_eq!(f.switch("personal", "ana@example.com#own"), Ok(()));
 }
 
 /// Signed in to another workspace of one address outside GOAT, while the limits could not be read or a session still
@@ -1385,22 +1434,33 @@ async fn an_account_id_from_before_the_last_check_confirms_nothing() {
     let f = fixture(CODEX);
     f.signed_in("work", "ana@example.com#own").await;
     assert_eq!(f.switch("work", "ana@example.com#own"), Ok(()));
+    let session_reports = |account: &str| {
+        let usage = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "work", "accountId": account, "checkedAt": "2026-12-23T00:00:00Z",
+            "windows": [],
+        }));
+        let epoch = f.providers().usage_epoch("work");
+        let session = UsageProducer::new("thr_1".into(), 1);
+        f.providers().record_usage(
+            &f.host,
+            Some(&"work".into()),
+            epoch,
+            session,
+            usage.unwrap(),
+        );
+    };
+    // What a session reports takes nothing from the check, and adds nothing to it.
+    session_reports("own");
+    assert_eq!(f.switch("work", "ana@example.com#own"), Ok(()));
+    session_reports("team");
+    assert_eq!(
+        f.switch("work", "ana@example.com#team"),
+        Err(mismatch("work"))
+    );
     f.signed_in("work", "ana@example.com#").await;
     let unread = || Err(unconfirmed("work", UnconfirmedReason::NoAccountId));
     assert_eq!(f.switch("work", "ana@example.com#own"), unread());
-    let repeated = serde_json::from_value(serde_json::json!({
-        "providerInstanceId": "work", "accountId": "own", "checkedAt": "2026-12-23T00:00:01Z",
-        "windows": [],
-    }));
-    let epoch = f.providers().usage_epoch("work");
-    let session = UsageProducer::new("thr_1".into(), 1);
-    f.providers().record_usage(
-        &f.host,
-        Some(&"work".into()),
-        epoch,
-        session,
-        repeated.unwrap(),
-    );
+    session_reports("own");
     assert_eq!(f.switch("work", "ana@example.com#own"), unread());
 }
 
@@ -1436,7 +1496,10 @@ async fn a_duplicate_of_an_entry_that_is_off_is_judged_by_what_it_said() {
     other_flow.flow_id = Some("flow-other".into());
     let unchecked = unconfirmed("personal", UnconfirmedReason::NotChecked);
     assert_eq!(f.outcome(KYC02, &other_flow), unchecked);
-    invalidate_probes(&mut f.providers().state.lock().unwrap(), "personal");
+    // A sign-in there that is cancelled can have saved another account.
+    let flow = f.start("personal").await.flow_id.unwrap();
+    let cancelled = f.providers().auth_cancel(&f.host, "personal", &flow);
+    cancelled.await.unwrap();
     assert_eq!(f.outcome(KYC02, &ended), unchecked);
 }
 

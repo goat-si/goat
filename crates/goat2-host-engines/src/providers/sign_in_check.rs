@@ -35,8 +35,6 @@ const CHECKING_ACCOUNT: &str = "Checking which account signed in.";
 const CHECK_CANCELLED: &str = "Sign-in cancelled. The account it saved stays signed in.";
 const CHECK_BROKE: &str = "GOAT could not check this sign-in. Try again.";
 const ALREADY_CHECKING: &str = "This sign-in is already being checked.";
-/// The producer of the readings a check takes ([Providers::record_probe_usage]).
-const PROBE_PRODUCER: &str = "__probe__";
 
 /// The sign-in checks of all entries, part of [State].
 #[derive(Default)]
@@ -46,13 +44,25 @@ pub(super) struct SignInChecks {
     /// Per instance, the account its last checked sign-in ended on and the usage epoch that sign-in began: known
     /// before the row is, and void as soon as the epoch moves.
     accepted: HashMap<String, (u64, Account)>,
-    /// Per instance, the last usage reading before its last conclusive check. Absent from the moment a sign-in opens
-    /// until the next such check, so a row left from before it confirms nobody.
-    checked: HashMap<String, u64>,
+    /// Per instance, what says for certain who is signed in. Absent from the moment a sign-in opens until it is accepted
+    /// or a check that began after it reads the instance.
+    confirmed: HashMap<String, Confirmed>,
+    /// Per instance, who was signed in when that was last certain. Confirms nobody, but can cast doubt on another entry.
+    last_read: HashMap<String, ServerProviderAuth>,
+    /// Per instance, the newest check that had begun when its last sign-in was open or ended.
+    flow_checks: HashMap<String, u64>,
     /// Per instance, the sibling a refused sign-in was compared with, when the host had to ask who that is.
     refused: HashMap<String, Refused>,
     /// Per provider, held while one check compares and ends.
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+}
+
+/// Where the certainty comes from.
+enum Confirmed {
+    /// The row a check left.
+    Row,
+    /// [SignInChecks::accepted].
+    SignIn,
 }
 
 /// What a sibling without a usable row said during the check that refused a sign-in.
@@ -201,35 +211,64 @@ pub(super) fn is_signing_in(state: &State, instance_id: &str) -> bool {
     state.sign_in_checks.running.contains_key(instance_id) || has_open_flow(state, instance_id)
 }
 
-/// A sign-in of the instance opened or succeeded: what the last check read may be over.
-pub(super) fn forget_check(state: &mut State, instance_id: &str) {
-    state.sign_in_checks.checked.remove(instance_id);
+/// A sign-in of the instance is open or just ended: who was signed in before it may be over. That goes for checks that had
+/// begun by then and for what a refused sibling found out about this instance too.
+pub(super) fn sign_in_moved(state: &mut State, instance_id: &str) {
+    let begun = state.gens.get(instance_id).copied().unwrap_or(0);
+    let checks = &mut state.sign_in_checks;
+    checks.confirmed.remove(instance_id);
+    checks.flow_checks.insert(instance_id.to_owned(), begun);
+    checks
+        .refused
+        .retain(|_, refused| refused.sibling != instance_id);
 }
 
-/// A check read who the instance is signed in as. The usage it read is recorded after this.
+/// Whether the check that lands now began after the instance's last sign-in was over. It is the newest one, or it lands
+/// over a row without a result and began after that row was made.
+fn began_after_sign_in(state: &State, instance_id: &str) -> bool {
+    let Some(flow) = state.sign_in_checks.flow_checks.get(instance_id) else {
+        return true;
+    };
+    let of = |gens: &HashMap<String, u64>| gens.get(instance_id).copied().unwrap_or(0);
+    let has_result = state
+        .probes
+        .get(instance_id)
+        .is_some_and(|row| row.auth.status != ServerProviderAuthStatus::Unknown);
+    of(&state.gens) > *flow && (has_result || of(&state.row_gens) >= *flow)
+}
+
+/// A check read who the instance is signed in as. The account id it read comes after this.
 pub(super) fn note_check(state: &mut State, instance_id: &str, auth: &ServerProviderAuth) {
-    if auth.status != ServerProviderAuthStatus::Unknown && !has_open_flow(state, instance_id) {
-        let seen = state.usage_seq;
-        let checked = &mut state.sign_in_checks.checked;
-        checked.insert(instance_id.to_owned(), seen);
+    if auth.status == ServerProviderAuthStatus::Unknown {
+        return;
     }
+    state.health.forget_checked_id(instance_id);
+    if has_open_flow(state, instance_id) || !began_after_sign_in(state, instance_id) {
+        state.sign_in_checks.confirmed.remove(instance_id);
+        return;
+    }
+    confirm(state, instance_id, Confirmed::Row, auth);
 }
 
-/// The account id that the check after the usage reading seen reported. A session can repeat the id of the account
-/// before, and a failed limits read keeps the old one, so neither counts.
-fn checked_account_id<'a>(state: &'a State, instance_id: &str, seen: u64) -> Option<&'a str> {
-    state
-        .usage
-        .iter()
-        .filter(|((instance, _), (seq, producer, _))| {
-            instance == instance_id && *seq > seen && producer.thread.as_str() == PROBE_PRODUCER
-        })
-        .max_by_key(|(_, (seq, _, _))| *seq)
-        .and_then(|((_, account), _)| account.as_deref())
+fn confirm(state: &mut State, instance_id: &str, by: Confirmed, auth: &ServerProviderAuth) {
+    let checks = &mut state.sign_in_checks;
+    checks.confirmed.insert(instance_id.to_owned(), by);
+    checks
+        .last_read
+        .insert(instance_id.to_owned(), auth.clone());
+}
+
+/// Who was signed in to the instance when that was last certain.
+pub(super) fn last_sign_in<'a>(state: &'a State, instance_id: &str) -> Option<SignIn<'a>> {
+    let auth = state.sign_in_checks.last_read.get(instance_id)?;
+    Some(SignIn {
+        auth,
+        account_id: None,
+    })
 }
 
 /// The account the instance is certainly signed in to: from its last check, or from its last sign-in while no check
-/// has read it since.
+/// has read it since. A session can repeat the account id of before, so only the id a check read counts.
 pub(super) fn confirmed_sign_in<'a>(
     state: &'a State,
     instance_id: &str,
@@ -237,17 +276,18 @@ pub(super) fn confirmed_sign_in<'a>(
     if is_signing_in(state, instance_id) {
         return Err(UnconfirmedReason::SigningIn);
     }
-    let sign_in = match state.sign_in_checks.checked.get(instance_id) {
-        Some(seen) => state.probes.get(instance_id).map(|row| SignIn {
+    let sign_in = match state.sign_in_checks.confirmed.get(instance_id) {
+        Some(Confirmed::Row) => state.probes.get(instance_id).map(|row| SignIn {
             auth: &row.auth,
-            account_id: checked_account_id(state, instance_id, *seen),
+            account_id: state.health.checked_id(instance_id),
         }),
-        None => state
+        Some(Confirmed::SignIn) => state
             .sign_in_checks
             .accepted
             .get(instance_id)
             .filter(|(epoch, _)| *epoch == epoch_of(state, instance_id))
             .map(|(_, account)| account.sign_in()),
+        None => None,
     };
     sign_in
         .filter(|sign_in| sign_in.auth.status != ServerProviderAuthStatus::Unknown)
@@ -371,7 +411,7 @@ impl Providers {
                 });
             }
             s.auth.insert(instance_id.to_owned(), verifying.clone());
-            forget_check(&mut s, instance_id);
+            sign_in_moved(&mut s, instance_id);
             s.sign_in_checks.running.insert(
                 instance_id.to_owned(),
                 Running {
@@ -786,6 +826,7 @@ impl Providers {
                     // One step: the success, the one new epoch it brings, and the account under that epoch.
                     store_auth(s, id, succeeded.clone());
                     if current {
+                        confirm(s, id, Confirmed::SignIn, &reading.account.auth);
                         let account = (epoch_of(s, id), reading.account);
                         s.sign_in_checks.accepted.insert(id.to_owned(), account);
                     }

@@ -239,6 +239,8 @@ pub struct CooldownBook {
     accounts: BTreeMap<String, String>,
     /// Per instance, how it signs in. Kept while its row is checked again, so a paid key stays known as one.
     kinds: BTreeMap<String, AccountKind>,
+    /// Per instance, the account id its last check read. Not saved.
+    checked_ids: BTreeMap<String, String>,
     /// Bumped by every change, so a writer knows what it saved.
     revision: u64,
 }
@@ -309,7 +311,18 @@ impl CooldownBook {
         *self.generations.entry(instance_id.to_owned()).or_default() += 1;
         self.entries.retain(|key, _| key.instance_id != instance_id);
         self.accounts.remove(instance_id);
+        self.checked_ids.remove(instance_id);
         self.revision += 1;
+    }
+
+    /// The account id the last check of the instance read, for a provider whose accounts are known only by it.
+    pub(super) fn checked_id(&self, instance_id: &str) -> Option<&str> {
+        self.checked_ids.get(instance_id).map(String::as_str)
+    }
+
+    /// A new check read the instance. The id it read, if any, comes next ([Self::note_reading]).
+    pub(super) fn forget_checked_id(&mut self, instance_id: &str) {
+        self.checked_ids.remove(instance_id);
     }
 
     /// A check found the instance signed in to account_key. When its cooldowns belong to another account
@@ -399,6 +412,13 @@ impl CooldownBook {
         usage: &ProviderUsageSnapshot,
         now_ms: i64,
     ) -> bool {
+        // Of these providers only a check's reading comes here, never a session's.
+        if usage_account::needs_account_id(driver)
+            && let Some(id) = named(usage.account_id.as_deref())
+        {
+            let instance_id = usage.provider_instance_id.to_string();
+            self.checked_ids.insert(instance_id, id);
+        }
         // Others go on past 100% or report no hard windows, so their readings end nothing.
         if !matches!(driver, CODEX | CLAUDE) || usage.status.is_some() || usage.windows.is_empty() {
             return false;

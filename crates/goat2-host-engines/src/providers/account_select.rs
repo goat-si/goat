@@ -152,8 +152,8 @@ pub(super) fn match_instance(
 }
 
 /// [match_account] for an instance among the others of its provider. An address alone does not say which of its
-/// workspaces is meant, so it is not enough while another instance has the same address and is not known to be the
-/// same account.
+/// workspaces is meant, so it is not enough while another instance has the same address, or had it when it was last
+/// read, and is not known to be the same account.
 pub(super) fn match_sign_in(
     state: &State,
     instance: &ProviderInstance,
@@ -171,7 +171,11 @@ pub(super) fn match_sign_in(
         .instances
         .iter()
         .filter(|other| other.instance_id != id && same_provider(instance, other))
-        .filter_map(|other| sign_in_check::confirmed_sign_in(state, &other.instance_id).ok())
+        .filter_map(|other| {
+            let id = other.instance_id.as_str();
+            let known = sign_in_check::confirmed_sign_in(state, id).ok();
+            known.or_else(|| sign_in_check::last_sign_in(state, id))
+        })
         .any(|other| {
             matched(&match_account(&instance.driver, id, expected, other))
                 && !same_account(&instance.driver, sign_in, other)

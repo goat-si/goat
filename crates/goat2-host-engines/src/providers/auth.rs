@@ -1066,8 +1066,12 @@ pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthSt
         invalidate_probes(s, instance_id);
         account_select::kind_may_change(s, instance_id);
     }
-    if state.phase == ProviderAuthPhase::Succeeded || auth_running(&state.phase) {
-        sign_in_check::forget_check(s, instance_id);
+    let was_open = s
+        .auth
+        .get(instance_id)
+        .is_some_and(|flow| auth_running(&flow.phase));
+    if was_open || state.phase == ProviderAuthPhase::Succeeded || auth_running(&state.phase) {
+        sign_in_check::sign_in_moved(s, instance_id);
     }
     s.auth.insert(instance_id.to_owned(), state);
 }
