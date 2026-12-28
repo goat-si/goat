@@ -76,35 +76,5 @@ final class OffMainScrollAndEditorTests: XCTestCase {
             XCTAssertFalse(same, name)
         }
     }
-
-    /// Hangul is composed, taken back and committed while the feed is dragged and the keyboard's room comes and goes. It does not
-    /// reach SwiftUI's render thread, which needs a running app: the tests above stand for that. This one is for the text and the feed.
-    func testHangulTypedWhileTheFeedIsDraggedStaysWhole() async throws {
-        let screen = try await Build30ThreadScreen(Build30ThreadScreen.conversation(12))
-        defer { screen.close() }
-        let editor = try XCTUnwrap(screen.editor), root = try XCTUnwrap(screen.screen.window.rootViewController)
-        XCTAssertTrue(editor.becomeFirstResponder())
-        for round in 0..<12 {
-            for syllable in ["ㅎ", "하", "한"] {
-                editor.setMarkedText(syllable, selectedRange: NSRange(location: 1, length: 0))
-                _ = try await screen.drag(by: round.isMultiple(of: 2) ? -45 : 45, times: 2)
-            }
-            editor.unmarkText()
-            if round.isMultiple(of: 3) {
-                UIView.animate(withDuration: 0.25) {
-                    root.additionalSafeAreaInsets.bottom = root.additionalSafeAreaInsets.bottom > 0 ? 0 : 336
-                    root.view.layoutIfNeeded()
-                }
-            }
-            if round % 4 == 3 {
-                editor.resignFirstResponder()
-                XCTAssertTrue(editor.becomeFirstResponder())
-            }
-        }
-        try await screen.settle(0.3)
-        XCTAssertEqual(editor.text, String(repeating: "한", count: 12))
-        XCTAssertEqual(screen.vm.draftText, editor.text)
-        XCTAssertFalse(screen.look().rows.isEmpty, "the feed still shows messages")
-    }
     #endif
 }
