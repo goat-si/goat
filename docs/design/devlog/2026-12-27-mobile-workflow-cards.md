@@ -63,7 +63,10 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
   disclosure and ends every agent. A single background task still stops at once. Running has the same shape on both apps,
   Android says durations in the words of the language, the switcher says that it counts listed agents, and the Android wake
   divider breaks lines between words only. 616 focused Android tests pass. 92 focused Swift tests: 1 skipped, 0 failures.
-- NOT RUN after the design changes: the compile checks against the generated core bindings, and a tap on the iOS question.
+- After goat2 3f883bd971 was merged in on 2026-12-29 (one conflict, new entries on both sides of the string catalog):
+  goat2-client-core and goat2-client-ffi 1,715 tests pass, Android 616 pass, Swift 138 with 1 skipped and 0 failures, and
+  both apps compile against freshly generated core bindings.
+- NOT RUN: a tap on the iOS question.
 - NOT RUN: an iOS app linked with the Rust core on a simulator or device. The Rust simulator target is not installed on the
   build machine.
 - NOT RUN: Android tests with the native library loaded, and either app paired to a live host.
