@@ -259,3 +259,49 @@ async fn a_desk_that_revokes_everything_ends_the_lease() {
     desk.0.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(refused_click(&engine).await, lease_refused("lease_revoked"));
 }
+
+/// The app a refused bind named is read the way bind_app reads it: an empty bundle id gives way to the other
+/// spelling, and a mentioned app is the app even when the call names GOAT's window id.
+#[tokio::test]
+async fn a_bind_of_another_app_is_never_taken_for_goats() {
+    use goat2_host_screen::screen::{AppBindingHint, WindowBindingHint};
+    let mut engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
+    let _kept = leased_goat_window(&mut engine).await;
+    _kept.0.show("settings/vault", &[FRAME]);
+    let mut c = ctx(None, None);
+    let app = |id: &str, bundle: &str| AppBindingHint {
+        mention_id: id.into(),
+        app_bundle_id: bundle.into(),
+        name: None,
+    };
+    let window = |id: &str, bundle: &str| WindowBindingHint {
+        mention_id: id.into(),
+        app_bundle_id: bundle.into(),
+        window_id: "7".into(),
+        app_name: None,
+        window_title: None,
+    };
+    c.binding_hints.apps = vec![app("vault-app", "com.1password.1password"), app("goat-app", "si.goat.goat2")];
+    c.binding_hints.windows = vec![
+        window("vault-window", "com.1password.1password"),
+        window("goat-window", "si.goat.goat2"),
+    ];
+    for (args, judged) in [
+        (json!({"bundle_id": "", "bundleId": "com.1password.1password", "windowId": 7}), false),
+        (json!({"bundle_id": "", "bundleId": "si.goat.goat2", "windowId": 7}), true),
+        (json!({"bundle_id": 5, "bundleId": "com.1password.1password", "windowId": 7}), false),
+        (json!({"mentionId": "vault-app", "windowId": 7}), false),
+        (json!({"mention_id": "vault-app", "window_id": 7}), false),
+        (json!({"mentionId": "goat-app", "windowId": 7}), true),
+        (json!({"mentionId": "vault-window"}), false),
+        (json!({"mentionId": "goat-window"}), true),
+        (json!({"mentionId": "unknown", "windowId": 7}), false),
+    ] {
+        let error = AppError::new("app_excluded", "GOAT never controls this app.", Effect::NotSent);
+        let error = engine
+            .explain_self_ui_refusal(&c, AppMethod::BindApp, &args, error)
+            .await;
+        let expected = if judged { "self_ui_hard_excluded" } else { "app_excluded" };
+        assert_eq!(error.code(), expected, "{args}");
+    }
+}

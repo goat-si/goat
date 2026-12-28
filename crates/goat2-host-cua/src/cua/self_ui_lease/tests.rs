@@ -1071,3 +1071,53 @@ fn an_earlier_clock_reading_keeps_the_other_waiting_offer() {
             .is_ok()
     );
 }
+
+/// The engine reads a modifier list under either name, and foreground delivery under several. A call may
+/// not hide one behind an empty or harmless other.
+#[test]
+fn every_name_the_engine_reads_for_a_modifier_or_the_foreground_is_a_zone() {
+    let (setup, _) = Setup::leased();
+    let os = excluded(SelfUiZone::OsEscapeAndShortcuts);
+    let held = [
+        json!({"modifier": ["cmd"]}),
+        json!({"modifiers": [], "modifier": ["command"]}),
+        json!({"modifiers": ["shift"], "modifier": ["ctrl"]}),
+        json!({"modifiers": null, "modifier": ["alt"]}),
+        json!({"modifiers": ["cmd"], "modifier": []}),
+        json!({"modifier": "cmd"}),
+        json!({"modifier": [null]}),
+        json!({"dispatch": "foreground"}),
+        json!({"deliveryMode": "foreground"}),
+        json!({"delivery_mode": "Foreground"}),
+        json!({"headed": true}),
+        json!({"options": {"allow_foreground": true}}),
+    ];
+    for extra in held {
+        for (method, base) in [
+            (AppMethod::PressKey, json!({"key": "tab"})),
+            (AppMethod::Click, json!({"x": 1, "y": 1})),
+        ] {
+            let mut args = base;
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                setup.call(method, args.clone(), at(1)),
+                os,
+                "{method:?} {args}"
+            );
+        }
+    }
+    for args in [
+        json!({"key": "tab", "modifier": ["shift"]}),
+        json!({"key": "tab", "modifiers": [], "modifier": []}),
+        json!({"key": "tab", "modifiers": ["shift"], "modifier": ["shift"]}),
+        json!({"key": "tab", "delivery_mode": "background", "foreground": false}),
+    ] {
+        assert_eq!(
+            setup.call(AppMethod::PressKey, args.clone(), at(1)),
+            Some(Ok(())),
+            "{args}"
+        );
+    }
+}

@@ -12,6 +12,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::cua::desktop::input_plan::requests_foreground_delivery;
+use crate::cua::leases;
 use crate::screen::app_port::AppMethod;
 
 /// A part of GOAT's own window that stays refused while a lease is active.
@@ -410,8 +411,8 @@ pub(super) fn call_zone(method: AppMethod, args: &Value) -> Option<SelfUiZone> {
         | AppMethod::FindText
         | AppMethod::WaitFor => {}
     }
-    let foreground = args.as_object().is_some_and(requests_foreground_delivery);
-    (foreground || holds_modifier(args) || !is_plain_press(args)).then_some(OsEscapeAndShortcuts)
+    (asks_foreground(args) || holds_modifier(args) || !is_plain_press(args))
+        .then_some(OsEscapeAndShortcuts)
 }
 
 /// Whether a call presses its target the ordinary way. A named action can open a native menu
@@ -435,14 +436,27 @@ fn presses_window_key(args: &Value) -> bool {
         && args.get("keys").is_none()
 }
 
-/// Whether the call holds any modifier but Shift. A list in an unknown shape counts as one.
+/// Whether the call holds any modifier but Shift. The engine reads the list under either name, so both are
+/// checked, and a list in an unknown shape counts as one.
 fn holds_modifier(args: &Value) -> bool {
-    match args.get("modifiers") {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(held)) => held.iter().any(|key| {
-            !key.as_str()
-                .is_some_and(|key| key.eq_ignore_ascii_case("shift"))
-        }),
-        Some(_) => true,
-    }
+    ["modifiers", "modifier"]
+        .iter()
+        .any(|name| match args.get(*name) {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(held)) => held.iter().any(|key| {
+                !key.as_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case("shift"))
+            }),
+            Some(_) => true,
+        })
+}
+
+/// Whether the call asks to act in front, under any name the engine, the app leases or a secret fill reads.
+fn asks_foreground(args: &Value) -> bool {
+    args.as_object().is_some_and(requests_foreground_delivery)
+        || leases::foreground(args, 0)
+        || args
+            .get("deliveryMode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("foreground"))
 }

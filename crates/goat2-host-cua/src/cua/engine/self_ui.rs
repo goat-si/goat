@@ -71,15 +71,25 @@ impl CuaAppEngine {
             return None;
         }
         let text = |keys: [&str; 2]| {
-            keys.iter()
-                .find_map(|key| args.get(*key).and_then(Value::as_str))
-                .filter(|value| !value.is_empty())
+            keys.iter().find_map(|key| {
+                args.get(*key)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+            })
         };
         let mention = text(["mentionId", "mention_id"]);
         let hint = mention.and_then(|id| ctx.binding_hints.window_by_mention_id(id));
-        let bundle = hint
-            .map(|hint| hint.app_bundle_id.as_str())
-            .or_else(|| text(["bundle_id", "bundleId"]));
+        let bundle = match (mention, hint) {
+            (_, Some(window)) => Some(window.app_bundle_id.as_str()),
+            // bind_app refuses a mention it does not know, so nothing here says it meant GOAT.
+            (Some(id), None) => Some(
+                ctx.binding_hints
+                    .app_by_mention_id(id)?
+                    .app_bundle_id
+                    .as_str(),
+            ),
+            (None, None) => text(["bundle_id", "bundleId"]),
+        };
         let named_goat = match bundle {
             Some(bundle) => is_goat_window_app(bundle),
             // Without a bundle id the name chose the app, and without a name the window did.
