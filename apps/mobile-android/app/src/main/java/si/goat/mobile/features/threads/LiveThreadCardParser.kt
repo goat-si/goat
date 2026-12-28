@@ -243,10 +243,10 @@ internal object LiveThreadCardParser {
         ) to rawProjectId
     }
 
-    /** Re-evaluates `autoReviewActive` (and `providerId`) on cached cards after a machine's `providers` frame arrives. */
+    /** Re-evaluates `autoReviewActive` (and `providerId`) on cached cards per transport bucket after `providers` arrives. */
     fun refreshAutoReview(
         cardsByEnv: Map<String, LinkedHashMap<String, ThreadSummary>>,
-        factsByScopedId: Map<String, CardAutoReviewFacts>,
+        factsByEnv: Map<String, Map<String, CardAutoReviewFacts>>,
         targetEnvId: String,
         providerDrivers: Map<String, String>,
         onBucketMutated: (String) -> Unit,
@@ -254,10 +254,11 @@ internal object LiveThreadCardParser {
         if (providerDrivers.isEmpty()) return false
         var anyChanged = false
         for ((bucketEnv, envCards) in cardsByEnv) {
+            val bucketFacts = factsByEnv[bucketEnv] ?: continue
             var bucketChanged = false
             for ((scopedId, summary) in envCards.entries.toList()) {
                 if (summary.environmentId != targetEnvId) continue
-                val facts = factsByScopedId[scopedId] ?: continue
+                val facts = bucketFacts[scopedId] ?: continue
                 val mapped = facts.providerInstanceId?.let(providerDrivers::get)
                 val nextAuto = facts.resolve(mapped)
                 val nextProviderId = mapped ?: summary.providerId

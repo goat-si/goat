@@ -86,7 +86,7 @@ internal class LiveGoatCoreClientCardsStore(
     private val projectRootsByEnv = LinkedHashMap<String, Map<String, String>>()
     private val projectsByEnv = LinkedHashMap<String, List<LiveProjectRecord>>()
     private val cardProjectIdByScopedId = LinkedHashMap<String, String>()
-    private val autoReviewFactsByScopedId = LinkedHashMap<String, CardAutoReviewFacts>()
+    private val autoReviewFactsByEnv = LinkedHashMap<String, LinkedHashMap<String, CardAutoReviewFacts>>()
     private val remoteCardHubByNodeId = ConcurrentHashMap<String, Pair<String, String>>()
     private val remoteCardWireNodeIdByCanonicalId = ConcurrentHashMap<String, String>()
     private val cardsCursorByEnv = ConcurrentHashMap<String, String>()
@@ -315,8 +315,8 @@ internal class LiveGoatCoreClientCardsStore(
 
     private fun evictEnvCardStorageLocked(environmentId: String) {
         val removedKeys = cardsByEnv.remove(environmentId)?.keys.orEmpty()
-        removedKeys.forEach { key -> if (cardsByEnv.values.none { it.containsKey(key) }) { cardProjectIdByScopedId.remove(key); autoReviewFactsByScopedId.remove(key) } }
-        metadataByEnv.remove(environmentId)
+        removedKeys.forEach { key -> if (cardsByEnv.values.none { it.containsKey(key) }) cardProjectIdByScopedId.remove(key) }
+        metadataByEnv.remove(environmentId); autoReviewFactsByEnv.remove(environmentId)
         clearRawBaselineLocked(environmentId)
         cardPagesByEnv.remove(environmentId)
     }
@@ -445,6 +445,7 @@ internal class LiveGoatCoreClientCardsStore(
                 }
                 removedKeys.forEach { key ->
                     if (cardsByEnv.values.none { it.containsKey(key) }) cardProjectIdByScopedId.remove(key)
+                    autoReviewFactsByEnv[environmentId]?.remove(key)
                     rawCardsByEnv[environmentId]?.remove(key)?.let { prev ->
                         rawCardBytesByEnv[environmentId] = ((rawCardBytesByEnv[environmentId] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
                     }
@@ -481,6 +482,7 @@ internal class LiveGoatCoreClientCardsStore(
             authoritativeCardEnvs.add(environmentId)
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val envMeta = metadataByEnv.getOrPut(environmentId) { LinkedHashMap() }
+            val envFacts = autoReviewFactsByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
             val projectRoots = projectRootsByEnv[environmentId].orEmpty()
             val localNodeMap = localNodeIdMapProvider()
@@ -489,7 +491,7 @@ internal class LiveGoatCoreClientCardsStore(
                 val appliedSeq = card.optLong("appliedSeq", 0L)
                 val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap, providerDriversProvider) ?: continue
                 val summary = parsed.first
-                autoReviewFactsByScopedId[summary.id] = CardAutoReviewFacts.from(card)
+                envFacts[summary.id] = CardAutoReviewFacts.from(card)
                 if (summary.environmentId.isNotBlank() && summary.environmentId != environmentId) {
                     remoteCardHubByNodeId[summary.environmentId] = environmentId to summary.environmentName
                     card.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
@@ -551,13 +553,13 @@ internal class LiveGoatCoreClientCardsStore(
             var r1 = false; var r2 = false // Its own computer knows best. One that is linked to it can still hold a copy.
             for (holder in if (cardEnvironmentId == transportEnvironmentId) cardsByEnv.keys.toSet() else setOf(transportEnvironmentId)) {
                 r1 = cardsByEnv[holder]?.remove(scopedId) != null || r1
-                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2
+                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2; autoReviewFactsByEnv[holder]?.remove(scopedId)
                 rawCardsByEnv[holder]?.remove(scopedId)?.let { prev ->
                     rawCardBytesByEnv[holder] = ((rawCardBytesByEnv[holder] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
                 }
             }
             if (cardsByEnv.values.none { it.containsKey(scopedId) }) {
-                cardProjectIdByScopedId.remove(scopedId); autoReviewFactsByScopedId.remove(scopedId); threadModels.remove(scopedId)
+                cardProjectIdByScopedId.remove(scopedId); threadModels.remove(scopedId)
             }
             if (r1) cardsDirty = true; if (r2) metadataDirty = true
             if (r1 || r2) catchupGuard.recordMutation(transportEnvironmentId)
@@ -566,7 +568,7 @@ internal class LiveGoatCoreClientCardsStore(
         if (removed) schedulePublishCards()
     }
 
-    fun onProvidersUpdated(environmentId: String) { if (synchronized(cardsLock) { LiveThreadCardParser.refreshAutoReview(cardsByEnv, autoReviewFactsByScopedId, environmentId, providerDriversProvider(environmentId)) { cardsDirty = true; catchupGuard.recordMutation(it) } }) schedulePublishCards() }
+    fun onProvidersUpdated(environmentId: String) { if (synchronized(cardsLock) { LiveThreadCardParser.refreshAutoReview(cardsByEnv, autoReviewFactsByEnv, environmentId, providerDriversProvider(environmentId)) { cardsDirty = true; catchupGuard.recordMutation(it) } }) schedulePublishCards() }
 
     private inline fun mutateScopedCards(scopedId: String, transform: (ThreadSummary) -> ThreadSummary) {
         var changed = false

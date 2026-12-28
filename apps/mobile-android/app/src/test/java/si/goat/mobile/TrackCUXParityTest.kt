@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -10,17 +12,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.FeedPlanStep
 import si.goat.mobile.core.rpc.FeedPlanStepStatus
 import si.goat.mobile.core.rpc.FeedRowFacts
 import si.goat.mobile.core.rpc.FeedRowFactsStore
+import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.features.threads.LiveThreadCardParser
+import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.CardAutoReviewFacts
 import si.goat.mobile.features.threads.detail.ThreadAutoReviewDecision
@@ -167,10 +175,132 @@ class TrackCUXParityTest {
         val beforeProviders = parseSummary(lateCard, env = "env-2")
         assertFalse(beforeProviders.autoReviewActive)
         val cardsByEnv = mapOf("env-2" to linkedMapOf(beforeProviders.id to beforeProviders))
-        val factsById = mapOf(beforeProviders.id to CardAutoReviewFacts.from(lateCard))
+        val factsByEnv = mapOf("env-2" to mapOf(beforeProviders.id to CardAutoReviewFacts.from(lateCard)))
         catalog.handleProvidersFrame("env-2", JSONObject().put("providers", JSONArray().put(JSONObject().put("instanceId", "late-work").put("driver", "codex"))))
-        assertTrue(LiveThreadCardParser.refreshAutoReview(cardsByEnv, factsById, "env-2", catalog.providerDriversFor("env-2")) {})
+        assertTrue(LiveThreadCardParser.refreshAutoReview(cardsByEnv, factsByEnv, "env-2", catalog.providerDriversFor("env-2")) {})
         assertTrue(cardsByEnv["env-2"]!![beforeProviders.id]!!.autoReviewActive)
+    }
+
+    @Test
+    fun directAndHubBucketsKeepAutoReviewFactsIsolatedAcrossOrdersModesAndRemoval() {
+        fun makeCard(threadId: String, runtimeMode: String, relayedFrom: String? = null): JSONObject =
+            JSONObject()
+                .put("id", threadId)
+                .put("title", threadId)
+                .put("updatedAt", "2026-12-29T05:00:00Z")
+                .put("engine", JSONObject().put("providerInstanceId", "work").put("runtimeMode", runtimeMode))
+                .apply {
+                    if (relayedFrom != null) {
+                        put("machine", JSONObject().put("nodeId", relayedFrom).put("name", "Direct Mac"))
+                    }
+                }
+
+        fun emptyWorkspace() = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected("env-direct", "Direct Mac", "LAN"),
+            activeEnvironmentName = "Direct Mac",
+            accountInitial = "G",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = emptyList(),
+            inboxItems = emptyList(),
+            librarySections = emptyList(),
+            hosts = emptyList(),
+        )
+
+        fun runScenario(
+            directFirst: Boolean,
+            directMode: String,
+            hubMode: String,
+            expectedWithDirect: Boolean,
+            expectedAfterDirectCleared: Boolean,
+        ) {
+            val catalog = LiveGoatCoreClientUsageAndCatalog { 1_797_844_000_000L }
+            val workspaceFlow = MutableStateFlow(emptyWorkspace())
+            val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+            val store = LiveGoatCoreClientCardsStore(
+                workspaceFlow = workspaceFlow,
+                threadFlows = threadFlows,
+                streamingDeltaFlows = ConcurrentHashMap(),
+                latestSeqByThread = ConcurrentHashMap(),
+                threadModels = LiveThreadModels(catalog = catalog, threads = threadFlows),
+                onFleetUpdated = {},
+                onCardsCaughtUpProvider = { null },
+                onCardsCursorUpdatedProvider = { null },
+                providerDriversProvider = catalog::providerDriversFor,
+                clockMs = { 1_797_844_000_000L },
+                coalesceScope = null,
+                cardsPublishDebounceMs = 0L,
+                coalesceYieldOnly = true,
+            )
+            val scopedId = HostScopedThreadId.format("env-direct", "t-1")
+            val directCard = makeCard("t-1", directMode)
+            val hubCard = makeCard("t-1", hubMode, relayedFrom = "env-direct")
+            if (directFirst) {
+                store.upsertCards("env-direct", listOf(directCard))
+                store.upsertCards("env-hub", listOf(hubCard))
+            } else {
+                store.upsertCards("env-hub", listOf(hubCard))
+                store.upsertCards("env-direct", listOf(directCard))
+            }
+            // Providers frame arrives after both cards
+            catalog.handleProvidersFrame(
+                "env-direct",
+                JSONObject().put("providers", JSONArray().put(JSONObject().put("instanceId", "work").put("driver", "codex"))),
+            )
+            store.onProvidersUpdated("env-direct")
+            val visibleWithDirect = workspaceFlow.value.threads.single { it.id == scopedId }
+            assertEquals(
+                "directFirst=$directFirst direct=$directMode hub=$hubMode",
+                expectedWithDirect,
+                visibleWithDirect.autoReviewActive,
+            )
+
+            // Direct bucket cleared -> falls back to hub bucket's own facts
+            store.clearEnvironment("env-direct")
+            store.flushCardsNow(forceIfDirtyOnly = false)
+            val visibleAfterFallback = workspaceFlow.value.threads.single { it.id == scopedId }
+            assertEquals(
+                "fallback directFirst=$directFirst direct=$directMode hub=$hubMode",
+                expectedAfterDirectCleared,
+                visibleAfterFallback.autoReviewActive,
+            )
+        }
+
+        // All 4 combinations of arrival order x mode:
+        runScenario(directFirst = true, directMode = "full-access", hubMode = "auto", expectedWithDirect = false, expectedAfterDirectCleared = true)
+        runScenario(directFirst = true, directMode = "auto", hubMode = "full-access", expectedWithDirect = true, expectedAfterDirectCleared = false)
+        runScenario(directFirst = false, directMode = "full-access", hubMode = "auto", expectedWithDirect = false, expectedAfterDirectCleared = true)
+        runScenario(directFirst = false, directMode = "auto", hubMode = "full-access", expectedWithDirect = true, expectedAfterDirectCleared = false)
+
+        // Hub remote cards_reset clears hub facts without disturbing direct bucket facts
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 1_797_844_000_000L }
+        val workspaceFlow = MutableStateFlow(emptyWorkspace())
+        val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
+        val store = LiveGoatCoreClientCardsStore(
+            workspaceFlow = workspaceFlow,
+            threadFlows = threadFlows,
+            streamingDeltaFlows = ConcurrentHashMap(),
+            latestSeqByThread = ConcurrentHashMap(),
+            threadModels = LiveThreadModels(catalog = catalog, threads = threadFlows),
+            onFleetUpdated = {},
+            onCardsCaughtUpProvider = { null },
+            onCardsCursorUpdatedProvider = { null },
+            providerDriversProvider = catalog::providerDriversFor,
+            clockMs = { 1_797_844_000_000L },
+            coalesceScope = null,
+            cardsPublishDebounceMs = 0L,
+            coalesceYieldOnly = true,
+        )
+        val scopedId = HostScopedThreadId.format("env-direct", "t-reset")
+        store.upsertCards("env-direct", listOf(makeCard("t-reset", "auto")))
+        store.upsertCards("env-hub", listOf(makeCard("t-reset", "full-access", relayedFrom = "env-direct")))
+        store.handleCardsReset("env-hub", JSONObject().put("machine", JSONObject().put("nodeId", "env-direct")), keepsRows = false)
+        catalog.handleProvidersFrame(
+            "env-direct",
+            JSONObject().put("providers", JSONArray().put(JSONObject().put("instanceId", "work").put("driver", "codex"))),
+        )
+        store.onProvidersUpdated("env-direct")
+        assertTrue(workspaceFlow.value.threads.single { it.id == scopedId }.autoReviewActive)
     }
 
     @Test

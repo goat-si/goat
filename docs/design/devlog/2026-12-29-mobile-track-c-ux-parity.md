@@ -56,6 +56,9 @@ Deliver 1:1 Native iOS (SwiftUI) + Native Android (Jetpack Compose) + shared `go
   - Replaced `providerInstanceId` substring matching (`contains("codex") || contains("antigravity")`) and default-`true` fallback across Rust (`parser_cards.rs`, `remote_catalog_ffi.rs`), iOS (`ThreadAutoReviewBadgeView.swift`, `LiveGoatCoreClientFrames+ThreadList.swift`, `LiveGoatCoreClientFrames+CardParsing.swift`), and Android (`ThreadAutoReviewBadge.kt`, `LiveGoatCoreClientUsageAndCatalog.kt`, `LiveThreadCardParser.kt`, `LiveGoatCoreClientCardsStore.kt`, `LiveGoatCoreClientFrames.kt`).
   - Strict resolution priority now matches `card.rs:121-128, 157-159, 562-572`: (1) explicit host signal (`autoReview` / `approvalsReviewer`), (2) exact driver resolved from the machine's `providers` list (`instanceId -> driver`), (3) `engineRef.driver` (plain string or `acpRegistry.agentId`). At `runtimeMode == "auto"`, only exact driver `"codex"` activates the badge; unknown drivers always return `false`.
   - Added dynamic re-evaluation when `providers` arrives after `cards` on both iOS and Android, and added regression tests across Rust, iOS, and Android covering `work`/`codex` -> `true`, `work`/`antigravity` -> `false`, `codex-lab`/`pi` -> `false`, and unknown -> `false` for both thread list and header.
+- **Native UI Audit Round 2 Android P1 Fix (post-PR #7719 `7c19d8aacf56`)**:
+  - Keyed `LiveGoatCoreClientCardsStore.autoReviewFactsByEnv` per transport bucket `(transportEnv, scopedId)` instead of a flat `scopedId` map, cleaned up per-bucket on `evictEnvCardStorageLocked`, remote `handleCardsReset`, and `removeCard`, and updated `LiveThreadCardParser.refreshAutoReview` to evaluate each bucket strictly from its own facts.
+  - Added end-to-end `LiveGoatCoreClientCardsStore` regression tests covering all 4 `(arrival order x direct/hub mode)` combinations, direct removal fallback to hub, and hub remote reset isolation.
 
 ## Verification
 
