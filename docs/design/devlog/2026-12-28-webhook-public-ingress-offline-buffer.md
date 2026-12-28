@@ -249,5 +249,5 @@ this change against a new host (the shapes are compared, the old binaries were n
 14. Replay keys carried over by the update (W18c) hold the signature of the secret of that time. If the owner also changes the
     secret within three days after it, a late repeat of an untimed request without a sender id can run again. Closing this
     would set aside every kept delivery of those webhooks for three days after the update.
-15. They are carried over once. What an older version runs on the same database after that, after a rollback or because its
-    process was not stopped before the new one started, has only replay keys, and a late repeat of it can run again.
+15. They are carried over once. What an older version runs after a rollback has only replay keys, and a late repeat of it can
+    run again once the Hub is updated again. Two hosts at once on one data folder are refused by the thread store's lock.
