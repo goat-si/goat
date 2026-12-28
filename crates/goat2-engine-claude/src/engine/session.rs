@@ -575,7 +575,8 @@ impl EngineSession for ClaudeSession {
                         json!({"action": "accept", "content": elicitation_default_content(&schema)})
                     }
                 }
-                // Explicit Cancel on decline/cancel/timeout (aligned with ACP).
+                // MCP: "decline" is the person's no, "cancel" a request closed without an answer.
+                RequestOutcome::Decline => json!({"action": "decline"}),
                 _ => json!({"action": "cancel"}),
             },
             Pending::ElicitationForm { schema } => match (&answer.outcome, &answer.answers) {
@@ -583,6 +584,7 @@ impl EngineSession for ClaudeSession {
                     "action": "accept",
                     "content": elicitation_answers_to_content(&schema, answers),
                 }),
+                (RequestOutcome::Decline, _) => json!({"action": "decline"}),
                 _ => json!({"action": "cancel"}),
             },
             Pending::UiRequest { kind, _timeout } => {
@@ -646,9 +648,7 @@ impl EngineSession for ClaudeSession {
         ) {
             PermissionMode::Default
         } else {
-            pinned.unwrap_or(PermissionMode::for_runtime_mode(
-                settings.runtime_mode.clone(),
-            ))
+            PermissionMode::for_runtime_mode(settings.runtime_mode.clone()).narrowed_to(pinned)
         };
         // Every refusal comes before any change, so a refused request leaves the session as it was.
         if mode != current_mode

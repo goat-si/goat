@@ -173,7 +173,11 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
     goat.watch_missing = true;
     roots.push(goat);
     if let Some(home) = home_dir {
-        let places = Places::of(home);
+        let mut places = Places::of(home);
+        match super::aside::configured_account(host_skills_dir.parent()) {
+            super::aside::ConfiguredAccount::Unset => {}
+            configured => places.set_aside_account(configured),
+        }
         let mut shared = DiscoveredSkillRoot::new(home.join(".agents/skills"), SkillSource::Agents);
         shared.layout = SkillLayout::NESTED;
         shared.watch_missing = true;

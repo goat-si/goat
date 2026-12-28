@@ -977,6 +977,31 @@ for line in sys.stdin:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The agent may not edit any built-in skill the host hands it.
+#[test]
+fn every_built_in_skill_folder_is_read_only() {
+    let skill = |name: &str| Some(PathBuf::from(format!("/skills/{name}/SKILL.md")));
+    let skills = goat2_engine_api::SessionSkills {
+        screen_code_skill_path: skill("screen-code"),
+        browser_skill_path: skill("browser"),
+        computer_use_skill_path: skill("computer-use"),
+        phone_use_skill_path: skill("phone-use"),
+        code_mode_skill_path: skill("code-mode"),
+        artifacts_skill_path: skill("artifacts"),
+        ..Default::default()
+    };
+    let expected = [
+        "screen-code",
+        "browser",
+        "computer-use",
+        "phone-use",
+        "code-mode",
+        "artifacts",
+    ]
+    .map(|name| PathBuf::from(format!("/skills/{name}")));
+    assert_eq!(built_in_skill_dirs(&skills), expected);
+}
+
 #[test]
 fn session_skills_safe_env_and_skill_dirs_reach_claude_launch() {
     let dir = std::env::temp_dir().join(format!("claude-skills-test-{}", util::uuid()));

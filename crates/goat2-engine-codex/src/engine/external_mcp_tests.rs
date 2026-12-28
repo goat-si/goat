@@ -806,6 +806,50 @@ fn collect_codex_skill_extra_roots_dedups_and_normalizes_paths() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Every built-in skill the host hands over is readable, wherever its folder lies.
+#[test]
+fn every_built_in_skill_folder_is_an_extra_root() {
+    let root = tempfile::tempdir().unwrap();
+    let skill = |name: &str| {
+        let folder = root.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("SKILL.md");
+        std::fs::write(&file, name).unwrap();
+        Some(file)
+    };
+    let skills = goat2_engine_api::SessionSkills {
+        screen_code_skill_path: skill("screen-code"),
+        browser_skill_path: skill("browser"),
+        computer_use_skill_path: skill("computer-use"),
+        phone_use_skill_path: skill("phone-use"),
+        code_mode_skill_path: skill("code-mode"),
+        artifacts_skill_path: skill("artifacts"),
+        ..Default::default()
+    };
+    let roots = collect_codex_skill_extra_roots(&skills);
+    let names: Vec<_> = roots
+        .iter()
+        .map(|dir| {
+            std::path::Path::new(dir)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "screen-code",
+            "browser",
+            "computer-use",
+            "phone-use",
+            "code-mode",
+            "artifacts"
+        ]
+    );
+}
+
 async fn run_open_thread_with_skill_roots_mock(
     spec: SessionSpec,
     extra_roots_reply: Result<Value, Value>,

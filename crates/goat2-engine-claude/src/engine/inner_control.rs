@@ -754,9 +754,7 @@ impl Inner {
         ) {
             PermissionMode::Default
         } else {
-            pinned.unwrap_or(PermissionMode::for_runtime_mode(
-                settings.runtime_mode.clone(),
-            ))
+            PermissionMode::for_runtime_mode(settings.runtime_mode.clone()).narrowed_to(pinned)
         };
         let live = (mode == current_mode && !self.thinking_limits_differ(&current_model, &model))
             .then(|| self.live_flag_change(&current_model, &model))

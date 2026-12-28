@@ -26,7 +26,7 @@ const HOUR: i64 = 60 * MIN;
 const T0: i64 = 1_800_000_000_000;
 
 #[tokio::test]
-async fn terminal_preparation_during_start_promotes_queue_on_final_unmark() {
+async fn terminal_preparation_during_start_frees_its_lane_on_final_unmark() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
     work_ledger::ADMISSION_ON
@@ -34,18 +34,11 @@ async fn terminal_preparation_during_start_promotes_queue_on_final_unmark() {
         .unwrap()
         .insert(dir.path().to_path_buf());
     let (bot, parent, card) = worker(&host, "First");
-    work_ledger::with(&host, |l| l.set_max_lanes(&bot, 1));
     let mut hold = work_ledger::admit_child_start(&host, &parent, "First", "task", Some("first"))
         .unwrap()
         .unwrap();
     hold.bind(&card.id);
     hold.sending();
-    assert!(
-        work_ledger::admit_child_start(&host, &parent, "Second", "task", Some("second")).is_err()
-    );
-    assert!(
-        work_ledger::admit_child_start(&host, &parent, "Third", "task", Some("third")).is_err()
-    );
     let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
         "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
     })).unwrap();
@@ -74,37 +67,23 @@ async fn terminal_preparation_during_start_promotes_queue_on_final_unmark() {
     });
     hold.started();
     work_ledger::with(&host, |l| {
-        assert_eq!(
-            l.entries
-                .iter()
-                .filter(|e| e.work_key == "second" && e.state == WorkState::Running)
-                .count(),
-            1
-        );
-        assert_eq!(
-            l.entries
-                .iter()
-                .filter(|e| e.work_key == "third" && e.state == WorkState::Queued)
-                .count(),
-            1
-        );
-        assert_eq!(l.running(&bot), 1);
+        assert!(l.entry_for_thread(&card.id).is_none());
+        assert_eq!(l.running(&bot), 0);
     });
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn archived_worker_is_not_a_work_row_but_queued_work_remains() {
+async fn archived_worker_is_not_a_work_row_but_other_work_remains() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
     let (b, _, card) = worker(&host, "Archived");
     work_ledger::with(&host, |l| {
-        l.set_max_lanes(&b, 1);
         started(l, b.as_str(), "Archived", card.id.as_str(), T0);
         assert!(matches!(
-            l.request(req(b.as_str(), "queued", WorkOrigin::Bot), T0),
-            Admission::Queued { .. }
+            l.request(req(b.as_str(), "other", WorkOrigin::Bot), T0),
+            Admission::Start { .. }
         ));
     });
     host.append(
@@ -119,59 +98,7 @@ async fn archived_worker_is_not_a_work_row_but_queued_work_remains() {
     .unwrap();
     let rows = watchdog::work_rows(&host, &b);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].work_key, "queued");
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn terminal_preparation_promotes_the_existing_queue_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    work_ledger::ADMISSION_ON
-        .lock()
-        .unwrap()
-        .insert(dir.path().to_path_buf());
-    let (b, parent, card) = worker(&host, "First");
-    work_ledger::with(&host, |l| {
-        l.set_max_lanes(&b, 1);
-        started(l, b.as_str(), "First", card.id.as_str(), T0);
-        assert!(matches!(
-            l.request(req(b.as_str(), "Second", WorkOrigin::Bot), T0 + 1),
-            Admission::Queued { .. }
-        ));
-    });
-    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
-    host.append(
-        &card.id,
-        crate::worktree::wiring::prepared_events(
-            &card.id,
-            Some(workspace),
-            Err(crate::worktree::prepare::PreparationFailure {
-                error: "invalid".into(),
-                can_retry: false,
-                reason: goat2_contracts::PreparationFailureReason::Add,
-                log: None,
-                created: None,
-                setup_script_approval: None,
-            }),
-        ),
-    )
-    .unwrap();
-    let result = work_ledger::admit_child_start(&host, &parent, "First", "new", Some("fresh"));
-    assert!(result.is_err());
-    work_ledger::with(&host, |l| {
-        assert!(
-            l.entries
-                .iter()
-                .any(|e| e.work_key == "second" && e.state == WorkState::Running)
-        );
-        assert!(
-            l.entries
-                .iter()
-                .any(|e| e.work_key == "first" && e.state == WorkState::Queued)
-        );
-    });
-    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    assert_eq!(rows[0].work_key, "other");
     host.shutdown().await;
 }
 
@@ -184,7 +111,6 @@ async fn terminal_preparation_frees_ledger_and_archived_rows_disappear() {
         .unwrap()
         .insert(dir.path().to_path_buf());
     let (b, parent, card) = worker(&host, "Failed setup");
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
     work_ledger::with(&host, |l| {
         let mut request = req(b.as_str(), "Failed setup", WorkOrigin::Bot);
         request.request_id = Some(format!("key:{parent}:old"));
@@ -312,84 +238,137 @@ fn started(l: &mut WorkLedger, b: &str, key: &str, t: &str, now: i64) {
     assert!(l.bind(&bot(b), key, &thread(t), now));
 }
 
-// --- maxLanes FIFO ---------------------------------------------------------------------------
+/// Leave `req` as a version that limited a bot to 4 lanes stored it: queued, never started.
+fn queued_by_an_earlier_version(l: &mut WorkLedger, req: WorkRequest, now: i64) {
+    assert!(matches!(l.request(req, now), Admission::Start { .. }));
+    let e = l.entries.last_mut().unwrap();
+    e.state = WorkState::Queued;
+    e.started_at_ms = None;
+}
+
+fn promoted_keys(l: &WorkLedger) -> Vec<&str> {
+    l.outbox
+        .iter()
+        .filter_map(|o| match &o.notice {
+            Notice::Promoted { promotion } => Some(promotion.work_key.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+// --- Lanes without a limit -------------------------------------------------------------------
 
 #[test]
-fn max_lanes_queue_is_fifo_and_each_freed_lane_promotes_exactly_one() {
+fn a_bots_work_starts_at_once_however_much_of_it_runs() {
+    // 40 pieces, spread out so the fan-out guard (12 in 10 minutes) stays out of it.
     let mut l = WorkLedger::default();
-    for i in 1..=4 {
-        started(&mut l, "b", &format!("w{i}"), &format!("t{i}"), T0 + i);
+    for i in 0..40 {
+        started(
+            &mut l,
+            "b",
+            &format!("w{i}"),
+            &format!("t{i}"),
+            T0 + i * MIN,
+        );
     }
-    assert_eq!(l.running(&bot("b")), 4, "default maxLanes is 4");
-    assert_eq!(
-        l.request(req("b", "w5", WorkOrigin::Bot), T0 + 5),
-        Admission::Queued { position: 1 }
-    );
-    assert_eq!(
-        l.request(req("b", "w6", WorkOrigin::Routine), T0 + 6),
-        Admission::Queued { position: 2 }
-    );
-    // Another bot has its own lanes.
-    assert!(matches!(
-        l.request(req("other", "w5", WorkOrigin::Bot), T0 + 7),
-        Admission::Start { .. }
-    ));
-
-    let p = l.ended(&thread("t2"), true, T0 + 10).expect("a lane freed");
-    assert_eq!((p.work_key.as_str(), p.task.as_str()), ("w5", "do w5"));
-    assert_eq!(p.target_machine.as_deref(), Some("mac-studio"));
-    assert_eq!(l.running(&bot("b")), 4, "exactly one promoted");
-    assert_eq!(l.queued(&bot("b")).len(), 1);
-    assert!(l.bind(&bot("b"), "w5", &thread("t5"), T0 + 11));
-
-    let p = l.ended(&thread("t1"), true, T0 + 12).expect("next in line");
-    assert_eq!(p.work_key, "w6");
-    assert!(l.queued(&bot("b")).is_empty());
-    assert_eq!(l.ended(&thread("t3"), true, T0 + 13), None, "queue empty");
-    assert_eq!(l.running(&bot("b")), 3);
+    assert_eq!(l.running(&bot("b")), 40);
+    assert!(l.ended(&thread("t2"), true, T0 + HOUR));
+    assert_eq!(l.running(&bot("b")), 39);
+    assert!(l.outbox.is_empty(), "nothing waited, nobody is woken");
     // Ending an unknown thread changes nothing.
-    assert_eq!(l.ended(&thread("nope"), true, T0 + 14), None);
+    assert!(!l.ended(&thread("nope"), true, T0 + HOUR));
+}
+
+/// After an update: the stored ledger of a version with a limit (its `maxLanes` settings and its
+/// queue) is read, every waiting piece is released in order and starts exactly once.
+#[test]
+fn work_queued_by_an_earlier_version_is_released_and_starts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(work_ledger::FILE);
+    let mut old = WorkLedger::default();
+    for i in 0..4 {
+        started(&mut old, "b", &format!("w{i}"), &format!("t{i}"), T0);
+    }
+    let keyed = |key: &str, id: &str| WorkRequest {
+        request_id: Some(id.into()),
+        ..req("b", key, WorkOrigin::Bot)
+    };
+    queued_by_an_earlier_version(&mut old, keyed("compare one", "r1"), T0 + 1);
+    queued_by_an_earlier_version(&mut old, keyed("compare two", "r2"), T0 + 2);
+    queued_by_an_earlier_version(&mut old, keyed("compare three", "r3"), T0 + 3);
+    queued_by_an_earlier_version(&mut old, req("gone", "orphan", WorkOrigin::Bot), T0 + 4);
+    old.entries[4].notes.push("also the README".into());
+    let mut stored = serde_json::to_value(&old).unwrap();
+    stored["config"]["maxLanes"] = 4.into();
+    stored["maxLanes"] = serde_json::json!({ "b": 4 });
+    assert_eq!(stored["entries"][4]["state"], "queued");
+    std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
+
+    let mut l = WorkLedger::load(&file).unwrap();
+    // A request before the release joins the piece, so its stored task is not replaced.
+    let mut more = keyed("compare three", "r4");
+    more.task = "and the prices".into();
+    assert_eq!(
+        l.request(more, T0 + HOUR),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    let live = |b: &BotId| b == &bot("b");
+    let before = l.clone();
+    assert!(watchdog::release_queued(&mut l, T0 + HOUR, live));
+    assert_eq!(
+        promoted_keys(&l),
+        ["compare one", "compare two", "compare three"]
+    );
+    assert_eq!(l.running(&bot("b")), 7);
+    let text = watchdog::bot_text(&l.outbox[2].notice).unwrap();
+    assert!(
+        text.contains("do compare three") && text.contains("Joined note: and the prices"),
+        "{text}"
+    );
+    let text = watchdog::bot_text(&l.outbox[0].notice).unwrap();
+    assert!(
+        text.contains("do compare one") && text.contains("Joined note: also the README"),
+        "{text}"
+    );
+    // The work of a bot no notice can reach waits for its bot.
+    assert_eq!(l.entries[7].state, WorkState::Queued);
+    // Nothing is released or announced twice, and a release repeated after a crash (the ledger
+    // was not written yet) uses the same ids, which are the wakes' clientRequestIds.
+    assert!(!watchdog::release_queued(&mut l, T0 + 2 * HOUR, live));
+    assert_eq!(l.outbox.len(), 3);
+    let ids = |l: &WorkLedger| l.outbox.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+    let mut again = before;
+    watchdog::release_queued(&mut again, T0 + 3 * HOUR, live);
+    assert_eq!(ids(&again), ids(&l));
+
+    // The woken bot's call starts it; the first call's late retry joins that start.
+    assert_eq!(
+        l.request(keyed("compare one", "new"), T0 + HOUR + 1),
+        start_key("compare one")
+    );
+    assert_eq!(
+        l.request(keyed("compare one", "r1"), T0 + HOUR + 2),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
+    );
+    assert_eq!(l.entries.len(), 8);
 }
 
 #[test]
-fn max_lanes_is_configurable_per_bot_and_by_default() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 2,
-        ..WorkConfig::default()
-    });
-    started(&mut l, "b", "a", "ta", T0);
-    started(&mut l, "b", "b", "tb", T0);
-    assert_eq!(
-        l.request(req("b", "c", WorkOrigin::Bot), T0),
-        Admission::Queued { position: 1 }
-    );
-    l.set_max_lanes(&bot("solo"), 1);
-    started(&mut l, "solo", "x", "tx", T0);
-    assert_eq!(
-        l.request(req("solo", "y", WorkOrigin::Bot), T0),
-        Admission::Queued { position: 1 }
-    );
-    l.set_max_lanes(&bot("solo"), 0);
-    assert_eq!(l.lanes_for(&bot("solo")), 2, "0 = back to the default");
-}
-
-#[test]
-fn an_abandoned_start_frees_its_lane_for_the_queue() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
-    assert!(matches!(
-        l.request(req("b", "first", WorkOrigin::Bot), T0),
-        Admission::Start { .. }
-    ));
-    assert_eq!(
-        l.request(req("b", "second", WorkOrigin::Bot), T0 + 1),
-        Admission::Queued { position: 1 }
-    );
-    let p = l.abandon(&bot("b"), "first", T0 + 2).expect("promoted");
-    assert_eq!(p.work_key, "second");
-    assert_eq!(l.abandon(&bot("b"), "first", T0 + 3), None, "already gone");
+fn an_abandoned_start_frees_its_lane() {
+    let mut l = WorkLedger::default();
+    for key in ["first", "second"] {
+        assert!(matches!(
+            l.request(req("b", key, WorkOrigin::Bot), T0),
+            Admission::Start { .. }
+        ));
+    }
+    assert!(l.abandon(&bot("b"), "first"));
+    assert_eq!(l.running(&bot("b")), 1, "the other start is left alone");
+    assert!(!l.abandon(&bot("b"), "first"), "already gone");
 }
 
 // --- STOPPED_AGAIN -------------------------------------------------------------------------------
@@ -398,10 +377,7 @@ fn an_abandoned_start_frees_its_lane_for_the_queue() {
 fn a_person_stop_blocks_automatic_reruns_for_24_hours() {
     let mut l = WorkLedger::default();
     started(&mut l, "b", "Nightly Deploy", "t1", T0);
-    assert!(
-        l.stop_by_person(&bot("b"), "nightly deploy", None, T0)
-            .is_empty()
-    );
+    l.stop_by_person(&bot("b"), "nightly deploy", None, T0);
     assert_eq!(l.running(&bot("b")), 0);
     let until = T0 + 24 * HOUR;
     for (origin, at) in [
@@ -460,36 +436,48 @@ fn only_the_persons_explicit_resume_lifts_a_stop_early() {
     ));
 }
 
+/// Released remote work whose notice cannot be delivered for hours is kept, with its stored task.
+/// The silence bound counts from the delivery.
 #[test]
-fn stopping_running_work_promotes_the_queue_and_a_queued_stop_frees_nothing() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
-    started(&mut l, "b", "a", "ta", T0);
-    l.request(req("b", "b", WorkOrigin::Bot), T0);
-    l.request(req("b", "c", WorkOrigin::Bot), T0);
-    assert!(
-        l.stop_by_person(&bot("b"), "c", None, T0 + 1).is_empty(),
-        "queued"
+fn released_remote_work_does_not_expire_before_its_notice_is_delivered() {
+    let mut l = WorkLedger::default();
+    let silence = l.config.remote_silence_ms;
+    queued_by_an_earlier_version(&mut l, remote_req("Remote two", "r2"), T0);
+    assert!(watchdog::release_queued(&mut l, T0, |_| true));
+    let late = T0 + silence + HOUR;
+    assert!(scan(&mut l, late).is_empty());
+    let Notice::Promoted { promotion } = l.outbox[0].notice.clone() else {
+        panic!("{:?}", l.outbox);
+    };
+    assert!(watchdog::still_running(&l, &promotion), "still announced");
+    let id = l.outbox[0].id.clone();
+    watchdog::mark_sent(&mut l, id);
+    assert!(scan(&mut l, late + silence - 1).is_empty());
+    assert_eq!(
+        scan(&mut l, late + silence).len(),
+        1,
+        "never started: dropped"
     );
-    let p = l
-        .stop_by_person(&bot("b"), "a", None, T0 + 2)
-        .into_iter()
-        .next()
-        .expect("lane freed");
-    assert_eq!(p.work_key, "b");
-    assert!(l.queued(&bot("b")).is_empty());
+    assert!(l.entries.is_empty());
+}
+
+/// A stop also takes work an earlier version left queued: it is not released afterwards.
+#[test]
+fn stopped_work_of_an_earlier_versions_queue_is_not_released() {
+    let mut l = WorkLedger::default();
+    started(&mut l, "b", "a", "ta", T0);
+    queued_by_an_earlier_version(&mut l, req("b", "c", WorkOrigin::Bot), T0);
+    l.stop_by_person(&bot("b"), "c", None, T0 + 1);
+    assert!(!watchdog::release_queued(&mut l, T0 + 2, |_| true));
+    assert_eq!(l.running(&bot("b")), 1);
+    assert!(l.outbox.is_empty());
 }
 
 // --- JOINED_NOTE ---------------------------------------------------------------------------------
 
 #[test]
-fn a_second_request_for_running_or_queued_work_joins_it() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+fn a_second_request_for_running_or_starting_work_joins_it() {
+    let mut l = WorkLedger::default();
     started(&mut l, "b", "Fix CI", "t1", T0);
     assert_eq!(
         l.request(req("b", " fix   ci ", WorkOrigin::Bot), T0 + 1),
@@ -500,10 +488,10 @@ fn a_second_request_for_running_or_queued_work_joins_it() {
     assert_eq!(l.running(&bot("b")), 1, "no second worker");
     assert_eq!(l.entries.len(), 1);
 
-    // Queued work keeps the note and starts with it.
+    // Work that is starting keeps the note until its worker exists.
     assert_eq!(
         l.request(req("b", "docs", WorkOrigin::Bot), T0 + 2),
-        Admission::Queued { position: 1 }
+        start_key("docs")
     );
     let mut note = req("b", "Docs", WorkOrigin::Routine);
     note.task = "also the README".into();
@@ -513,9 +501,8 @@ fn a_second_request_for_running_or_queued_work_joins_it() {
             existing_thread_id: None
         }
     );
-    assert_eq!(l.queued(&bot("b")).len(), 1);
-    let p = l.ended(&thread("t1"), true, T0 + 4).expect("promoted");
-    assert_eq!(p.notes, vec!["also the README".to_owned()]);
+    assert_eq!(l.entries.len(), 2);
+    assert_eq!(l.entries[1].notes, ["also the README"]);
 }
 
 // --- Watchdog ------------------------------------------------------------------------------------
@@ -616,7 +603,7 @@ fn a_worker_whose_asks_could_not_be_read_is_not_stalled_until_they_are() {
 fn a_worker_that_ends_without_its_report_is_a_silent_death_after_the_grace() {
     let mut l = WorkLedger::default();
     started(&mut l, "b", "w", "t1", T0);
-    assert_eq!(l.ended(&thread("t1"), false, T0 + MIN), None);
+    assert!(l.ended(&thread("t1"), false, T0 + MIN));
     assert_eq!(l.running(&bot("b")), 0, "an ended worker holds no lane");
     assert!(scan(&mut l, T0 + 3 * MIN - 1).is_empty());
     let alerts = scan(&mut l, T0 + 3 * MIN);
@@ -660,7 +647,6 @@ fn a_worker_that_ends_without_its_report_is_a_silent_death_after_the_grace() {
 fn runaway_fanout_pauses_automatic_delegation_and_is_reported_once() {
     let cfg = WorkConfig {
         fanout_limit: 3,
-        max_lanes: 10,
         ..WorkConfig::default()
     };
     let mut l = WorkLedger::new(cfg);
@@ -717,7 +703,6 @@ fn runaway_fanout_pauses_automatic_delegation_and_is_reported_once() {
 fn spread_out_delegation_never_trips_the_fanout_pause() {
     let mut l = WorkLedger::new(WorkConfig {
         fanout_limit: 3,
-        max_lanes: 100,
         ..WorkConfig::default()
     });
     for i in 0..12 {
@@ -789,12 +774,9 @@ fn workers_started_outside_the_ledger_are_tracked_and_count_toward_fanout() {
 fn the_ledger_survives_a_restart_without_repeating_alerts() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(work_ledger::FILE);
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+    let mut l = WorkLedger::default();
     started(&mut l, "b", "slow", "t1", T0);
-    l.request(req("b", "next", WorkOrigin::Bot), T0 + 1);
+    l.request(req("b", "next", WorkOrigin::Bot), T0 + 10 * MIN);
     started(&mut l, "c", "dead", "t2", T0);
     l.ended(&thread("t2"), false, T0);
     l.stop_by_person(&bot("c"), "halted", None, T0);
@@ -817,11 +799,9 @@ fn the_ledger_survives_a_restart_without_repeating_alerts() {
             until_ms: T0 + 24 * HOUR
         }
     );
-    let p = back
-        .ended(&thread("t1"), true, T0 + 20 * MIN)
-        .expect("queue kept");
-    assert_eq!(p.work_key, "next");
-    // The sequence goes on, so FIFO order holds across restarts.
+    assert!(back.ended(&thread("t1"), true, T0 + 20 * MIN));
+    assert_eq!(back.running(&bot("b")), 1, "the other start is kept");
+    // The sequence goes on, so arrival order holds across restarts.
     back.request(req("b", "later", WorkOrigin::Bot), T0 + 21 * MIN);
     assert!(
         back.entries
@@ -847,8 +827,9 @@ fn notices_are_queued_once_even_after_delivery() {
         notes: vec!["note".into()],
         target_machine: None,
     };
-    watchdog::enqueue_promotion(&mut l, promotion.clone(), T0);
-    watchdog::enqueue_promotion(&mut l, promotion.clone(), T0);
+    let notice = Notice::Promoted { promotion };
+    assert!(watchdog::enqueue(&mut l, "n1".into(), notice.clone()));
+    assert!(!watchdog::enqueue(&mut l, "n1".into(), notice.clone()));
     assert_eq!(l.outbox.len(), 1);
     let text = watchdog::bot_text(&l.outbox[0].notice).unwrap();
     assert!(
@@ -856,7 +837,7 @@ fn notices_are_queued_once_even_after_delivery() {
         "{text}"
     );
     l.sent.push(l.outbox.remove(0).id);
-    watchdog::enqueue_promotion(&mut l, promotion, T0);
+    assert!(!watchdog::enqueue(&mut l, "n1".into(), notice));
     assert!(l.outbox.is_empty(), "delivered ids are remembered");
 }
 
@@ -1109,16 +1090,12 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
         request_id: None,
         remote: false,
     };
-    for i in 0..4 {
+    for i in 0..5 {
         assert!(matches!(
             work_ledger::admit(&host, ask(&format!("w{i}")), T0).unwrap(),
             Admission::Start { .. }
         ));
     }
-    assert_eq!(
-        work_ledger::admit(&host, ask("w4"), T0).unwrap(),
-        Admission::Queued { position: 1 }
-    );
     assert!(work_ledger::bind(&host, &b, "w0", &thread("t0"), T0).unwrap());
     work_ledger::stop(&host, &b, "w0", T0).unwrap();
     host.shutdown().await;
@@ -1131,15 +1108,103 @@ async fn host_admission_is_kept_on_disk_across_a_host_restart() {
             until_ms: T0 + 24 * HOUR
         }
     );
-    // The stop promoted w4 into the freed lane, and the promotion waits for delivery.
     work_ledger::with(&host, |l| {
-        assert!(l.queued(&b).is_empty());
         assert_eq!(l.running(&b), 4);
-        assert!(
-            matches!(&l.outbox[..], [o] if matches!(&o.notice, Notice::Promoted { promotion } if promotion.work_key == "w4"))
-        );
     });
     assert!(work_ledger::resume(&host, &b, "w0").unwrap());
+    host.shutdown().await;
+}
+
+/// The first round after an update wakes the bot for work an earlier version left queued, before
+/// any lane frees, and the ledger that says so is on disk before the wake goes.
+#[tokio::test]
+async fn the_first_round_after_an_update_wakes_the_bot_for_its_queued_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let main = host.bots_snapshot()[0].clone();
+    work_ledger::change(&host, |l| {
+        for i in 0..4 {
+            started(
+                l,
+                main.bot_id.as_str(),
+                &format!("w{i}"),
+                &format!("t{i}"),
+                T0,
+            );
+        }
+        for key in ["compare one", "compare two"] {
+            queued_by_an_earlier_version(l, req(main.bot_id.as_str(), key, WorkOrigin::Bot), T0);
+        }
+        // The four are workers on another machine, so no card is expected here.
+        for e in &mut l.entries[..4] {
+            e.remote = Some(work_ledger::RemoteWatch {
+                host: "peer-b".into(),
+                correlations: vec![format!("corr-{}", e.seq)],
+                waiting_on_person: false,
+            });
+        }
+    })
+    .unwrap();
+    host.shutdown().await;
+    drop(host);
+
+    let host = test_host(dir.path()).await;
+    watchdog::reconcile(&host, T0 + MIN);
+    let stored = WorkLedger::load(&work_ledger::path(&host)).unwrap();
+    assert_eq!(promoted_keys(&stored), ["compare one", "compare two"]);
+    assert_eq!(stored.running(&main.bot_id), 6);
+    let wakes = |host: &Host| {
+        let (lines, _) = host
+            .store()
+            .read_page(&main.session_thread_id, u64::MAX, 400)
+            .unwrap();
+        lines
+            .iter()
+            .filter(|l| {
+                matches!(&l.event, LogEvent::InputAccepted(a) if a.text.starts_with("[GOAT work queue]"))
+            })
+            .count()
+    };
+    watchdog::flush(&host, T0 + MIN).await;
+    assert_eq!(wakes(&host), 2);
+    watchdog::reconcile(&host, T0 + 2 * MIN);
+    watchdog::tick(&host, T0 + 2 * MIN);
+    watchdog::flush(&host, T0 + 2 * MIN).await;
+    assert_eq!(wakes(&host), 2, "each piece wakes the bot once");
+
+    // A piece the bot started and finished before its notice went is not announced any more.
+    work_ledger::with(&host, |l| {
+        queued_by_an_earlier_version(
+            l,
+            req(main.bot_id.as_str(), "compare three", WorkOrigin::Bot),
+            T0 + 3 * MIN,
+        );
+    });
+    watchdog::tick(&host, T0 + 3 * MIN);
+    work_ledger::with(&host, |l| {
+        assert_eq!(promoted_keys(l), ["compare three"]);
+        started(l, main.bot_id.as_str(), "compare three", "t9", T0 + 3 * MIN);
+        l.ended(&thread("t9"), true, T0 + 4 * MIN);
+    });
+    watchdog::flush(&host, T0 + 4 * MIN).await;
+    assert_eq!(wakes(&host), 2);
+    work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
+
+    // One another call started meanwhile is still announced: the stored task reaches the bot,
+    // whose own call joins the worker.
+    work_ledger::with(&host, |l| {
+        queued_by_an_earlier_version(
+            l,
+            req(main.bot_id.as_str(), "compare four", WorkOrigin::Bot),
+            T0 + 5 * MIN,
+        );
+    });
+    watchdog::tick(&host, T0 + 5 * MIN);
+    work_ledger::with(&host, |l| {
+        started(l, main.bot_id.as_str(), "compare four", "t10", T0 + 5 * MIN);
+    });
+    watchdog::flush(&host, T0 + 5 * MIN).await;
+    assert_eq!(wakes(&host), 3);
     host.shutdown().await;
 }
 
@@ -1457,34 +1522,19 @@ async fn work_admitted_while_the_supervisor_sleeps_arms_its_tick() {
 }
 
 #[test]
-fn a_person_stop_of_one_duplicate_keeps_the_other_and_frees_each_lane_once() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 2,
-        ..WorkConfig::default()
-    });
+fn a_person_stop_of_one_duplicate_keeps_the_other() {
+    let mut l = WorkLedger::default();
     l.observe_worker(&bot("b"), "dup", &thread("t1"), None, T0);
     l.observe_worker(&bot("b"), "dup", &thread("t2"), None, T0);
-    assert_eq!(
-        l.request(req("b", "q1", WorkOrigin::Bot), T0),
-        Admission::Queued { position: 1 }
-    );
-    l.request(req("b", "q2", WorkOrigin::Bot), T0);
-    l.request(req("b", "q3", WorkOrigin::Bot), T0);
-    // The person stops t1: t2 keeps running and stays tracked; one lane, one promotion.
-    let p = l.stop_by_person(&bot("b"), "dup", Some(&thread("t1")), T0 + 1);
-    assert_eq!(
-        p.iter().map(|p| p.work_key.as_str()).collect::<Vec<_>>(),
-        ["q1"]
-    );
+    // The person stops t1: t2 keeps running and stays tracked.
+    l.stop_by_person(&bot("b"), "dup", Some(&thread("t1")), T0 + 1);
+    assert!(l.entry_for_thread(&thread("t1")).is_none());
     assert!(l.entry_for_thread(&thread("t2")).is_some());
+    assert_eq!(l.running(&bot("b")), 1);
     assert!(l.stopped_until(&bot("b"), "dup", T0 + 2).is_some());
-    // Stopping the key frees every lane it held, each to the next in line.
-    l.bind(&bot("b"), "q1", &thread("tq1"), T0 + 2);
-    let p = l.stop_by_person(&bot("b"), "dup", None, T0 + 3);
-    assert_eq!(
-        p.iter().map(|p| p.work_key.as_str()).collect::<Vec<_>>(),
-        ["q2"]
-    );
+    // Stopping the key frees every lane it held.
+    l.stop_by_person(&bot("b"), "dup", None, T0 + 3);
+    assert_eq!(l.running(&bot("b")), 0);
 }
 
 /// A worker the main bot started with `thread.launch` (no child registration).
@@ -2752,7 +2802,7 @@ fn error_reason(out: crate::api::SurfaceResult) -> String {
 }
 
 /// Blocker 3: with the switch on, a bot's production `task.create` goes through its work ledger
-/// (lanes held and freed, maxLanes FIFO, JOINED_NOTE, STOPPED_AGAIN, fan-out pause, keyed
+/// (lanes held and freed, JOINED_NOTE, STOPPED_AGAIN, fan-out pause, keyed
 /// retries); with it off nothing changes.
 #[tokio::test]
 async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() {
@@ -2777,9 +2827,8 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
             .filter(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot_thread))
             .count()
     };
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
 
-    // Switch off: the ledger is not involved, its lane limit is not enforced.
+    // Switch off: the ledger is not involved.
     for (title, key) in [("Off one", "off-1"), ("Off two", "off-2")] {
         let out = ok_value(host.mcp().task_create(&caller, args(title, key)).await);
         assert!(out["taskId"].is_string(), "{out}");
@@ -2829,19 +2878,15 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
     assert_eq!(again["taskId"], first["taskId"]);
     work_ledger::with(&host, |l| assert_eq!(l.entries.len(), 1));
 
-    // Every lane busy: queued, nothing made; its retry gets the same answer.
+    // Another piece starts right away next to it.
+    let second = ok_value(
+        host.mcp()
+            .task_create(&caller, args("Lane B", "key-b"))
+            .await,
+    );
+    let lane_b = ThreadId::new(second["taskId"].as_str().expect("started"));
+    work_ledger::with(&host, |l| assert_eq!(l.running(&b), 2));
     let made = children(&host);
-    for _ in 0..2 {
-        let queued = ok_value(
-            host.mcp()
-                .task_create(&caller, args("Lane B", "key-b"))
-                .await,
-        );
-        assert_eq!(queued["admission"], "QUEUED", "{queued}");
-        assert_eq!(queued["position"], 1);
-    }
-    assert_eq!(children(&host), made);
-    work_ledger::with(&host, |l| assert_eq!(l.queued(&b).len(), 1));
 
     // The same work under another call: JOINED_NOTE to the worker that runs it.
     let joined = ok_value(
@@ -2853,7 +2898,7 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
     assert_eq!(joined["existingThreadId"], a.as_str());
     assert_eq!(children(&host), made);
 
-    // The person stops lane A: STOPPED_AGAIN for a day, and lane B gets the lane.
+    // The person stops lane A: STOPPED_AGAIN for a day, and lane B runs on.
     work_ledger::stop(&host, &b, "Lane A", watchdog::now_ms()).unwrap();
     let stopped = host
         .mcp()
@@ -2861,24 +2906,15 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
         .await;
     assert_eq!(error_reason(stopped), "stopped_again");
     assert_eq!(children(&host), made);
-    // The promoted piece starts on the bot's next call for it.
-    let promoted = ok_value(
-        host.mcp()
-            .task_create(&caller, args("Lane B", "key-b2"))
-            .await,
-    );
-    let lane_b = ThreadId::new(promoted["taskId"].as_str().expect("started"));
     work_ledger::with(&host, |l| {
         assert_eq!(
             l.entry_for_thread(&lane_b).map(|e| e.state),
             Some(WorkState::Running)
         );
-        assert!(l.queued(&b).is_empty());
         assert_eq!(l.running(&b), 1);
     });
 
     // A start that fails after its admission (the parent's child budget is full) frees its lane.
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
     let held: Vec<_> = std::iter::from_fn(|| host.reserve_child(&bot_thread)).collect();
     let refused = host
         .mcp()
@@ -2908,11 +2944,8 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
 }
 
 #[test]
-fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+fn a_retry_gets_its_first_decision_and_a_released_piece_is_claimed_once() {
+    let mut l = WorkLedger::default();
     let keyed = |key: &str, id: &str| WorkRequest {
         request_id: Some(id.into()),
         ..req("b", key, WorkOrigin::Bot)
@@ -2934,16 +2967,6 @@ fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
             existing_thread_id: None
         }
     );
-    assert_eq!(
-        l.request(keyed("two", "r2"), T0 + 3),
-        Admission::Queued { position: 1 }
-    );
-    assert_eq!(
-        l.request(keyed("two", "r2"), T0 + 4),
-        Admission::Queued { position: 1 },
-        "a queued retry keeps its place"
-    );
-    assert_eq!(l.entries.len(), 2);
     // Its worker exists: a retry is told where it runs.
     assert!(l.bind_request(&bot("b"), "r1", &thread("t1"), T0 + 5));
     assert_eq!(
@@ -2952,9 +2975,10 @@ fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
             existing_thread_id: Some(thread("t1"))
         }
     );
-    // The worker ends: "two" is promoted; one call claims it, the next joins it.
-    let p = l.ended(&thread("t1"), true, T0 + 7).expect("promoted");
-    assert_eq!(p.work_key, "two");
+    assert!(l.ended(&thread("t1"), true, T0 + 7));
+    // "two", queued by an earlier version, is released; one call claims it, the next joins it.
+    queued_by_an_earlier_version(&mut l, keyed("two", "r2"), T0 + 7);
+    assert!(watchdog::release_queued(&mut l, T0 + 7, |_| true));
     assert!(matches!(
         l.request(keyed("two", "r3"), T0 + 8),
         Admission::Start { .. }
@@ -2971,9 +2995,9 @@ fn a_retry_gets_its_first_decision_and_a_promoted_piece_is_claimed_once() {
         Admission::Start { .. }
     ));
     // The lost start's late failure frees nothing it no longer holds.
-    assert_eq!(l.abandon_request(&bot("b"), "r3", T0 + HOUR), None);
+    assert!(!l.abandon_request(&bot("b"), "r3"));
     assert_eq!(l.running(&bot("b")), 1);
-    assert!(l.abandon_request(&bot("b"), "r5", T0 + HOUR).is_none());
+    assert!(l.abandon_request(&bot("b"), "r5"));
     assert_eq!(l.running(&bot("b")), 0, "r5's lane freed");
 }
 
@@ -2994,8 +3018,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         .unwrap()
         .insert(dir.path().to_path_buf());
     let now = watchdog::now_ms();
-    let (b, bot_thread, slow) = worker(&host, "Slow start");
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
+    let (_, bot_thread, slow) = worker(&host, "Slow start");
     let state = |t: &ThreadId| work_ledger::with(&host, |l| l.entry_for_thread(t).map(|e| e.state));
     let admit = |title: &str, key: &str| {
         work_ledger::admit_child_start(&host, &bot_thread, title, "do it", Some(key))
@@ -3005,10 +3028,6 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     //    stall window.
     let mut hold = admit("Slow start", "k1").unwrap().expect("a lane");
     hold.bind(&slow.id);
-    let Err(queued) = admit("Next", "k2") else {
-        panic!("the only lane is held");
-    };
-    assert_eq!(ok_value(*queued)["admission"], "QUEUED");
     watchdog::tick(&host, now + 21 * MIN);
     assert_eq!(
         state(&slow.id),
@@ -3064,7 +3083,6 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
     );
 
     // 3. A call cancelled before its task went frees the lane at once.
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
     let (_, _, cancelled) = worker(&host, "Cancelled start");
     let mut hold = admit("Cancelled start", "k3").unwrap().expect("a lane");
     hold.bind(&cancelled.id);
@@ -3074,8 +3092,6 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
 
     // 4. A worker with no start under way (its start died with an earlier process) that never
     //    got a task: the supervisor frees it past the stall window.
-    //    (The freed lane of step 3 went to the queued "Next": a third lane for this one.)
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 3));
     let (_, _, orphan) = worker(&host, "Orphan start");
     let mut hold = admit("Orphan start", "k4").unwrap().expect("a lane");
     hold.bind(&orphan.id);
@@ -3117,13 +3133,6 @@ async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
         .lock()
         .unwrap()
         .insert(dir.path().to_path_buf());
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
-    let busy = ok_value(
-        host.mcp()
-            .task_create(&caller, args("Busy", "key-busy"))
-            .await,
-    );
-    let busy = ThreadId::new(busy["taskId"].as_str().expect("started"));
 
     // An earlier call made its child, then went away before the task was sent (no lane held).
     let replay = ThreadId::new(format!(
@@ -3150,21 +3159,23 @@ async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
         },
     )
     .unwrap();
-    let out = ok_value(
-        host.mcp()
-            .task_create(&caller, args("Replay", "key-r"))
-            .await,
-    );
-    assert_eq!(out["admission"], "QUEUED", "{out}");
+    // While the fan-out guard refuses it a lane, its task is not sent.
+    let limit = work_ledger::with(&host, |l| std::mem::take(&mut l.config.fanout_limit));
+    let refused = host
+        .mcp()
+        .task_create(&caller, args("Replay", "key-r"))
+        .await;
+    assert_eq!(error_reason(refused), "fanout_paused");
     assert_eq!(
         inputs(&host, &replay),
         Some(0),
-        "no task sent past the lane limit"
+        "no task sent without a lane"
     );
 
-    // A lane frees: the same call again sends the task, and the child holds the lane.
+    // Admitted, the same call sends the task, and the child holds the lane.
     work_ledger::with(&host, |l| {
-        l.ended(&busy, true, watchdog::now_ms());
+        l.config.fanout_limit = limit;
+        l.fanout.clear();
     });
     let out = ok_value(
         host.mcp()
@@ -3194,22 +3205,7 @@ async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_aga
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     let (b, _, card) = worker(&host, "Rerun after stop");
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
     watchdog::observe(&host, &running_since_now(&card, "run-1"), now);
-    let other = WorkRequest {
-        bot_id: b.clone(),
-        work_key: "Other".into(),
-        target_machine: None,
-        task: "do other".into(),
-        origin: WorkOrigin::Bot,
-        resume: false,
-        request_id: None,
-        remote: false,
-    };
-    assert_eq!(
-        work_ledger::admit(&host, other, now).unwrap(),
-        Admission::Queued { position: 1 }
-    );
     tick_ms().await;
     // Unseen: the person stops run 1, then the worker starts run 2.
     whole_run(
@@ -3227,7 +3223,6 @@ async fn an_earlier_person_stop_does_not_free_the_lane_of_a_worker_that_runs_aga
     work_ledger::with(&host, |l| {
         assert!(l.stopped_until(&b, "rerun after stop", now + 1).is_some());
         assert_eq!(l.running(&b), 1, "one lane, still the worker's");
-        assert_eq!(l.queued(&b).len(), 1, "nothing promoted");
         let e = l.entry_for_thread(&card.id).expect("tracked");
         assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
         assert!(l.outbox.iter().any(
@@ -3263,10 +3258,7 @@ fn start_key(key: &str) -> Admission {
 /// here under the same title does not take its lane.
 #[test]
 fn remote_work_holds_its_lane_until_its_peers_result() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+    let mut l = WorkLedger::default();
     let b = bot("b");
     let worker = thread("thr_on_peer_b");
     assert_eq!(
@@ -3275,10 +3267,7 @@ fn remote_work_holds_its_lane_until_its_peers_result() {
     );
     assert!(l.remote_sending(&b, "r1", "corr-1").unwrap());
     assert!(l.remote_started(&b, "r1", "corr-1", Some(&worker), T0 + 1));
-    assert_eq!(
-        l.request(remote_req("Remote two", "r2"), T0 + 2),
-        Admission::Queued { position: 1 }
-    );
+    queued_by_an_earlier_version(&mut l, remote_req("Remote two", "r2"), T0 + 2);
     assert_eq!(l.remote_host_of(&worker).as_deref(), Some("peer-b"));
 
     assert_eq!(l.remote_report("corr-other", &worker, true, T0 + 3), None);
@@ -3288,31 +3277,31 @@ fn remote_work_holds_its_lane_until_its_peers_result() {
     );
     assert_eq!(l.running(&b), 1, "progress is not a result");
 
-    let Some(RemoteSettled::Done(Some(p))) =
-        l.remote_report("corr-1", &worker, true, T0 + 20 * MIN)
-    else {
-        panic!("the result frees the lane for the queued piece");
-    };
-    assert_eq!(p.work_key, "remote two");
-    assert_eq!(p.target_machine.as_deref(), Some("peer-b"));
+    assert_eq!(
+        l.remote_report("corr-1", &worker, true, T0 + 20 * MIN),
+        Some(RemoteSettled::Done)
+    );
+    assert_eq!(l.running(&b), 0, "the result frees the lane");
     assert!(l.entry_for_thread(&worker).is_none());
     assert_eq!(
         l.remote_report("corr-1", &worker, true, T0 + 21 * MIN),
         None
     );
-    let text = watchdog::bot_text(&Notice::Promoted { promotion: p }).unwrap();
+    // Remote work an earlier version left queued is released with its machine.
+    assert!(watchdog::release_queued(&mut l, T0 + 21 * MIN, |_| true));
+    let text = watchdog::bot_text(&l.outbox[0].notice).unwrap();
     assert!(text.contains(r#"host "peer-b""#), "{text}");
 
-    // The promoted remote piece waits for the bot's call: a local worker with its title is new
+    // The released remote piece waits for the bot's call: a local worker with its title is new
     // work, not the remote piece's start.
     let local = thread("thr_local");
     assert!(matches!(
         l.observe_worker(&b, "Remote two", &local, None, T0 + 22 * MIN),
         Observed::New { .. }
     ));
-    let promoted = l.entries.iter().find(|e| e.remote.is_some()).unwrap();
+    let released = l.entries.iter().find(|e| e.remote.is_some()).unwrap();
     assert_eq!(
-        (promoted.state, promoted.thread_id.as_ref()),
+        (released.state, released.thread_id.as_ref()),
         (WorkState::Running, None)
     );
 }
@@ -3322,34 +3311,22 @@ fn remote_work_holds_its_lane_until_its_peers_result() {
 /// refusal of a retry keeps the lane until that frame's report.
 #[test]
 fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+    let mut l = WorkLedger::default();
     let b = bot("b");
     assert_eq!(
         l.request(remote_req("Remote one", "r1"), T0),
         start_key("Remote one")
     );
-    assert_eq!(
-        l.request(remote_req("Remote two", "r2"), T0),
-        Admission::Queued { position: 1 }
-    );
-    let p = l
-        .abandon_remote(&b, "r1", None, true, T0 + 1)
-        .expect("lane freed");
-    assert_eq!(p.work_key, "remote two");
+    l.abandon_remote(&b, "r1", None, true);
+    assert!(l.entries.is_empty(), "lane freed");
 
-    // The promoted piece, claimed by the bot's next call, is refused by the peer.
+    // A piece whose frame left is refused by the peer.
     assert_eq!(
         l.request(remote_req("Remote two", "r2b"), T0 + 2),
         start_key("Remote two")
     );
     assert!(l.remote_sending(&b, "r2b", "corr-2").unwrap());
-    assert_eq!(
-        l.abandon_remote(&b, "r2b", Some("corr-2"), true, T0 + 3),
-        None
-    );
+    l.abandon_remote(&b, "r2b", Some("corr-2"), true);
     assert_eq!(l.running(&b), 0, "refused by the peer: freed");
     assert!(l.entries.is_empty());
 
@@ -3364,14 +3341,11 @@ fn a_remote_launch_that_never_started_frees_its_lane_at_once() {
         start_key("Remote three")
     );
     assert!(l.remote_sending(&b, "r3", "corr-4").unwrap());
-    assert_eq!(
-        l.abandon_remote(&b, "r3", Some("corr-4"), true, T0 + 6),
-        None
-    );
+    l.abandon_remote(&b, "r3", Some("corr-4"), true);
     assert_eq!(l.running(&b), 1, "corr-3 may have started it");
     assert_eq!(
         l.remote_report("corr-3", &thread("thr_b3"), true, T0 + 7),
-        Some(RemoteSettled::Done(None))
+        Some(RemoteSettled::Done)
     );
     assert_eq!(l.running(&b), 0);
 }
@@ -3455,15 +3429,12 @@ async fn a_remote_worker_waiting_on_a_person_keeps_its_lane_past_the_silence_bou
 }
 
 /// (c) A peer that never answers again cannot hold a lane forever: after remote_silence_ms
-/// (default 4 h) with no report the lane is freed, the bot told once and the queue promoted.
+/// (default 4 h) with no report the lane is freed and the bot told once.
 /// Any report restarts the clock; a remote worker is never called stalled (its card is not here).
 #[test]
 fn silent_remote_work_gives_its_lane_back_after_the_silence_bound() {
     let dir = tempfile::tempdir().unwrap();
-    let mut l = WorkLedger::new(WorkConfig {
-        max_lanes: 1,
-        ..WorkConfig::default()
-    });
+    let mut l = WorkLedger::default();
     assert_eq!(l.config.remote_silence_ms, 4 * HOUR);
     let silence = l.config.remote_silence_ms;
     let b = bot("b");
@@ -3471,10 +3442,6 @@ fn silent_remote_work_gives_its_lane_back_after_the_silence_bound() {
     assert_eq!(l.request(remote_req("Quiet", "r1"), T0), start_key("Quiet"));
     l.remote_sending(&b, "r1", "corr-1").unwrap();
     l.remote_started(&b, "r1", "corr-1", Some(&worker), T0);
-    assert_eq!(
-        l.request(remote_req("Next", "r2"), T0),
-        Admission::Queued { position: 1 }
-    );
 
     assert!(scan(&mut l, T0 + 30 * MIN).is_empty(), "never STALLED");
     assert!(scan(&mut l, T0 + silence - 1).is_empty());
@@ -3512,19 +3479,12 @@ fn silent_remote_work_gives_its_lane_back_after_the_silence_bound() {
         "{text}"
     );
     assert!(l.entry_for_thread(&worker).is_none());
-    assert_eq!(l.running(&b), 1, "the queued piece took the lane");
-    assert!(
-        l.outbox.iter().any(|o| matches!(
-            &o.notice,
-            Notice::Promoted { promotion } if promotion.work_key == "next"
-        )),
-        "{:?}",
-        l.outbox
-    );
+    assert_eq!(l.running(&b), 0);
     assert!(scan(&mut l, due + 1).is_empty(), "reported once");
     assert_eq!(l.remote_report("corr-1", &worker, true, due + 2), None);
 
-    // The promoted piece the bot never started is reclaimed the same way.
+    // A start whose frame never left is reclaimed the same way.
+    assert_eq!(l.request(remote_req("Next", "r2"), due), start_key("Next"));
     let unused = scan(&mut l, due + silence);
     assert!(
         matches!(
@@ -3573,7 +3533,6 @@ async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() 
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
     let admit = |title: &str, key: &str| {
         work_ledger::admit_remote_start(&host, &bot_thread, title, "do it", Some(key), "peer-b")
     };
@@ -3582,44 +3541,26 @@ async fn a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports() 
     drop(admit("Remote one", "k1").unwrap().expect("admitted"));
     work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
 
-    // Sent, no answer: held, and the next piece queues.
+    // Sent, no answer: held.
     let mut lane = admit("Remote one", "k2").unwrap().expect("admitted");
     lane.sending("corr-2").unwrap();
     drop(lane);
-    let queued = ok_value(*admit("Remote two", "k3").err().expect("queued"));
-    assert_eq!(queued["admission"], "QUEUED", "{queued}");
-    assert!(
-        queued["next"]
-            .as_str()
-            .unwrap()
-            .contains(r#"host "peer-b""#),
-        "{queued}"
-    );
     let now = watchdog::now_ms();
     watchdog::reconcile(&host, now);
     watchdog::tick(&host, now + 20 * MIN);
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 1, "still held"));
 
-    // The peer's result (the report hook) frees the lane for the queued piece.
+    // The peer's result (the report hook) frees the lane.
     work_ledger::remote_reported(
         &host,
         "corr-2",
         &thread("thr_on_b"),
         OriginReportStatus::Completed,
     );
-    work_ledger::with(&host, |l| {
-        let e = l
-            .entries
-            .iter()
-            .find(|e| e.state == WorkState::Running)
-            .unwrap();
-        assert_eq!(e.work_key, "remote two", "promoted");
-    });
+    work_ledger::with(&host, |l| assert!(l.entries.is_empty()));
 
-    // The promoted piece's launch is refused by the peer: freed at once.
-    let mut lane = admit("Remote two", "k4")
-        .unwrap()
-        .expect("claims the promoted lane");
+    // A launch the peer refuses is freed at once.
+    let mut lane = admit("Remote two", "k4").unwrap().expect("admitted");
     lane.sending("corr-4").unwrap();
     lane.failed();
     work_ledger::with(&host, |l| assert_eq!(l.running(&b), 0));
@@ -3719,7 +3660,7 @@ fn a_remote_start_with_a_frame_out_is_not_presumed_lost() {
     assert_eq!(e.remote.as_ref().unwrap().correlations, ["corr-1"]);
     assert_eq!(
         l.remote_report("corr-1", &thread("thr_b1"), true, T0 + 21 * MIN),
-        Some(RemoteSettled::Done(None))
+        Some(RemoteSettled::Done)
     );
 
     assert_eq!(
@@ -3768,7 +3709,7 @@ fn unanswered_frames_are_bounded_and_never_forgotten() {
     let last = format!("corr-{}", work_ledger::REMOTE_CORRELATIONS_MAX);
     assert_eq!(
         l.remote_report(&last, &thread("thr_b1"), true, T0 + 1),
-        Some(RemoteSettled::Done(None))
+        Some(RemoteSettled::Done)
     );
 }
 
@@ -3786,7 +3727,6 @@ async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last
     let main = host.bots_snapshot()[0].clone();
     let b = main.bot_id.clone();
     let bot_thread = main.session_thread_id.clone();
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 1));
     let admit = |title: &str, key: &str| {
         work_ledger::admit_remote_start(&host, &bot_thread, title, "do it", Some(key), "peer-b")
     };
@@ -3795,8 +3735,6 @@ async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last
     let mut second = admit("Remote one", "k1")
         .unwrap()
         .expect("same request, same lane");
-    let queued = ok_value(*admit("Remote two", "k2").err().expect("queued"));
-    assert_eq!(queued["admission"], "QUEUED", "{queued}");
     drop(first);
     work_ledger::with(&host, |l| {
         assert!(
@@ -3804,7 +3742,6 @@ async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last
             "the other call still holds it: {:?}",
             l.entries
         );
-        assert_eq!(l.queued(&b).len(), 1, "nothing promoted");
     });
     second.sending("corr-2").unwrap();
     second.started("corr-2", Some(&thread("thr_b2")));
@@ -3816,7 +3753,6 @@ async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last
 
     // Review R2 (P1): a start a call here still holds is never taken over by another request
     // for the same work, however old it is.
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 3));
     let held = admit("Remote old", "k-old").unwrap().expect("admitted");
     work_ledger::with(&host, |l| {
         let e = l
@@ -3843,7 +3779,6 @@ async fn concurrent_calls_of_one_remote_request_free_its_lane_only_with_the_last
     });
 
     // The ledger file cannot be written: the frame must not leave, nothing is recorded.
-    work_ledger::with(&host, |l| l.set_max_lanes(&b, 4));
     let mut third = admit("Remote three", "k3").unwrap().expect("admitted");
     let file = work_ledger::path(&host);
     std::fs::remove_file(&file).unwrap();
@@ -4467,7 +4402,7 @@ fn row_state(host: &Host, bot: &BotId, thread: &ThreadId) -> goat2_contracts::Bo
 
 /// Lane goat2_p7_host_events S5 (PRD part7/multi-bot "screens"): a bot's work rows follow the
 /// ledger and the worker's card: Working, No progress (and back on Wait), Waiting for you,
-/// Waiting reset (usage limit), Done; work over the lane limit is Queued.
+/// Waiting reset (usage limit), Done; work an earlier version left queued is Queued.
 #[tokio::test]
 async fn work_rows_follow_the_ledger_and_the_workers_card() {
     use goat2_contracts::BotWorkState;
@@ -4539,8 +4474,14 @@ async fn work_rows_follow_the_ledger_and_the_workers_card() {
                 T0 + HOUR,
             );
         }
+        l.entries.last_mut().unwrap().state = WorkState::Queued;
     });
     let rows = watchdog::work_rows(&host, &b);
+    assert!(
+        rows.iter()
+            .any(|r| r.work_key == "w3" && r.state == BotWorkState::Working),
+        "{rows:?}"
+    );
     assert!(
         rows.iter().any(|r| r.work_key == "w4"
             && r.state == BotWorkState::Queued

@@ -82,18 +82,45 @@ fn command_list(skills: &[AsideSkill]) -> Vec<Value> {
     std::iter::once(proactive).chain(skills).collect()
 }
 
-/// What the CLI lists, else what this machine's Aside keeps on disk. An error when neither has any, so a
-/// later session asks again.
+/// Merges what the CLI lists with visible built-in skill headers on disk (CLI metadata and
+/// disablement flags win). Returns an error when neither yields any skill so a later session retries.
 async fn discover(config: AsideAcpConfig) -> Result<Vec<AsideSkill>, ()> {
-    if let Ok(reply) = cli::list_skills(&config).await {
-        let entries = reply.get("skills").unwrap_or(&reply).as_array();
-        let listed = visible(entries.into_iter().flatten().cloned());
-        if !listed.is_empty() {
-            return Ok(listed);
-        }
-    }
-    let on_disk = tokio::task::spawn_blocking(move || visible(builtin_headers(&config))).await;
-    on_disk.ok().filter(|skills| !skills.is_empty()).ok_or(())
+    let disk_config = config.clone();
+    let (cli_reply, disk_entries) = tokio::join!(
+        cli::list_skills(&config),
+        tokio::task::spawn_blocking(move || builtin_headers(&disk_config)),
+    );
+    let cli_entries: Vec<Value> = cli_reply
+        .ok()
+        .and_then(|reply| reply.get("skills").unwrap_or(&reply).as_array().cloned())
+        .unwrap_or_default();
+    let disk_entries = disk_entries.unwrap_or_default();
+    let merged = merge_discovered(cli_entries, disk_entries);
+    (!merged.is_empty()).then_some(merged).ok_or(())
+}
+
+fn merge_discovered(cli_entries: Vec<Value>, disk_entries: Vec<Value>) -> Vec<AsideSkill> {
+    // A skill the CLI explicitly reports as disabled/hidden/siteSpecific/internal must not be
+    // resurrected from static built-in frontmatter on disk.
+    let suppressed: HashSet<String> = cli_entries
+        .iter()
+        .filter(|entry| hidden(entry))
+        .filter_map(|entry| {
+            entry
+                .get("name")?
+                .as_str()
+                .map(|name| name.trim().to_ascii_lowercase())
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    let disk_entries = disk_entries.into_iter().filter(|entry| {
+        entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|name| !suppressed.contains(&name.trim().to_ascii_lowercase()))
+            .unwrap_or(true)
+    });
+    visible(cli_entries.into_iter().chain(disk_entries))
 }
 
 /// The skills a person can call, each name once.
@@ -127,14 +154,34 @@ fn hidden(entry: &Value) -> bool {
         Some(Value::String(text)) => is_true(text),
         _ => false,
     };
+    let explicit_false = |value: Option<&Value>| match value {
+        Some(Value::Bool(set)) => !*set,
+        Some(Value::String(text)) => is_false(text),
+        _ => false,
+    };
     set(entry.get("disabled"))
+        || explicit_false(entry.get("enabled"))
         || set(entry.get("siteSpecific"))
+        || set(entry.get("hidden"))
+        || set(entry.get("internal"))
         || set(entry.pointer("/metadata/internal"))
-        || entry.get("name").and_then(Value::as_str).map(str::trim) == Some(WRAPPER_SKILL)
+        || set(entry.pointer("/metadata/hidden"))
+        || set(entry.pointer("/metadata/disabled"))
+        || set(entry.pointer("/metadata/siteSpecific"))
+        || entry
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(WRAPPER_SKILL))
 }
 
 fn is_true(text: &str) -> bool {
     ["true", "yes", "on"]
+        .iter()
+        .any(|word| text.trim().eq_ignore_ascii_case(word))
+}
+
+fn is_false(text: &str) -> bool {
+    ["false", "no", "off"]
         .iter()
         .any(|word| text.trim().eq_ignore_ascii_case(word))
 }
@@ -158,23 +205,47 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// Verifies every directory component under `home` is a real non-symlink directory confined to
+/// `canonicalize(home)` before enumerating it.
+fn confined_dir(home: &std::path::Path, below: &[&str]) -> Option<std::path::PathBuf> {
+    let real_home = std::fs::canonicalize(home).ok()?;
+    let mut path = home.to_path_buf();
+    let mut expected = real_home;
+    for component in below {
+        path.push(component);
+        expected.push(component);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+    }
+    let real = std::fs::canonicalize(&path).ok()?;
+    (real == expected).then_some(path)
+}
+
 /// The headers of the account's built-in skills. Only these files are opened, through no symbolic link,
-/// and never a pipe or a device.
+/// and never a pipe or a device. Skipped when targeting a remote host or using an API token (which
+/// binds its own remote/account scope).
 fn builtin_headers(config: &AsideAcpConfig) -> Vec<Value> {
     let Some((home, account)) = config
         .aside_home
         .as_deref()
-        .filter(|_| config.on_this_machine())
-        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
+        .filter(|_| config.on_this_machine() && config.active_token().is_none())
+        .and_then(|home| Some((home, account_folder(home, config.account_selector())?)))
     else {
         return Vec::new();
     };
-    let folder = home.join("u").join(&account).join("skills").join("builtin");
+    let Some(folder) = confined_dir(home, &["u", &account, "skills", "builtin"]) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .take(MAX_FOLDERS)
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+        })
         .collect();
     names.sort();
     names
@@ -188,7 +259,14 @@ fn builtin_headers(config: &AsideAcpConfig) -> Vec<Value> {
             let mut head = Vec::new();
             file.take(MAX_HEADER_BYTES).read_to_end(&mut head).ok()?;
             let mut header = header(&String::from_utf8_lossy(&head))?;
-            header.entry("name").or_insert_with(|| json!(name));
+            if header
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|n| n.trim().is_empty())
+            {
+                header.insert("name".to_owned(), json!(name));
+            }
+            header.insert("scope".to_owned(), json!("builtin"));
             Some(Value::Object(header))
         })
         .collect()
@@ -203,7 +281,7 @@ fn header(text: &str) -> Option<Map<String, Value>> {
         return None;
     }
     let mut fields = Map::new();
-    let mut internal = false;
+    let mut meta_flags = MetadataFlags::default();
     let mut open: Option<(String, Vec<String>)> = None;
     let mut closed = false;
     for line in lines {
@@ -217,7 +295,7 @@ fn header(text: &str) -> Option<Map<String, Value>> {
         if line.starts_with([' ', '\t']) {
             if let Some((key, parts)) = open.as_mut() {
                 if key == "metadata" {
-                    internal |= sets_internal(line);
+                    meta_flags.record(line);
                 } else {
                     parts.push(line.trim().to_owned());
                 }
@@ -225,21 +303,63 @@ fn header(text: &str) -> Option<Map<String, Value>> {
             continue;
         }
         close(&mut fields, open.take());
-        let Some((key, value)) = line.split_once(':') else {
+        let Some((raw_key, value)) = line.split_once(':') else {
             continue;
         };
+        let key = raw_key.trim().trim_matches(['"', '\'']);
         let value = value.trim();
-        if key.trim() == "metadata" {
-            let inline = value.trim_start_matches('{').trim_end_matches('}');
-            internal |= inline.split(',').any(sets_internal);
+        if key == "metadata" {
+            let without_comment = value.split_once(" #").map_or(value, |(v, _)| v).trim();
+            let inline = without_comment
+                .trim_start_matches('{')
+                .trim_end_matches('}');
+            for pair in inline.split(',') {
+                meta_flags.record(pair);
+            }
         }
         let block = value.starts_with(['>', '|']);
         let first = (!block && !value.is_empty()).then(|| value.to_owned());
-        open = Some((key.trim().to_owned(), first.into_iter().collect()));
+        open = Some((key.to_owned(), first.into_iter().collect()));
     }
     close(&mut fields, open);
-    fields.insert("metadata".to_owned(), json!({ "internal": internal }));
+    fields.insert(
+        "metadata".to_owned(),
+        json!({
+            "internal": meta_flags.internal,
+            "hidden": meta_flags.hidden,
+            "disabled": meta_flags.disabled,
+            "siteSpecific": meta_flags.site_specific,
+        }),
+    );
     closed.then_some(fields)
+}
+
+#[derive(Default)]
+struct MetadataFlags {
+    internal: bool,
+    hidden: bool,
+    disabled: bool,
+    site_specific: bool,
+}
+
+impl MetadataFlags {
+    fn record(&mut self, field: &str) {
+        let Some((key, value)) = field.split_once(':') else {
+            return;
+        };
+        let cleaned = scalar(value);
+        let cleaned = cleaned.trim().trim_end_matches('}').trim();
+        if !is_true(cleaned) {
+            return;
+        }
+        match key.trim().trim_matches(['"', '\'']) {
+            "internal" => self.internal = true,
+            "hidden" => self.hidden = true,
+            "disabled" => self.disabled = true,
+            "siteSpecific" => self.site_specific = true,
+            _ => {}
+        }
+    }
 }
 
 fn close(fields: &mut Map<String, Value>, open: Option<(String, Vec<String>)>) {
@@ -248,12 +368,6 @@ fn close(fields: &mut Map<String, Value>, open: Option<(String, Vec<String>)>) {
     {
         fields.insert(key, json!(scalar(&parts.join(" "))));
     }
-}
-
-fn sets_internal(field: &str) -> bool {
-    field.split_once(':').is_some_and(|(key, value)| {
-        key.trim().trim_matches(['"', '\'']) == "internal" && is_true(&scalar(value))
-    })
 }
 
 /// A YAML scalar without its quotes or a comment after it.
