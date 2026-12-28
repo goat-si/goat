@@ -56,4 +56,17 @@ There is no third round (repository rule: at most two). The round 2 fixes are co
 |---|---|---|---|
 | `fix/channel-message-provenance` | channel-provenance lane | Shared provenance of external messages and triggers, guards, replays, ruleset | round 1 `1dc9ca420f` (2026-12-28) |
 
-@@PROOFS@@
+## Verification Proofs
+Run on macOS arm64 at `d2d55f1cab` (or on the same tree just before that commit), with `TMPDIR` inside `~/.cache/goat2/scratch`:
+- `cargo test --no-fail-fast` for `goat2-contracts`, `goat2-host-channels`, `goat2-host-ports`, `goat2-host-scheduler`, `goat2-host-bot`, `goat2-host-slack`, `goat2-host-mcp-dispatch`, `goat2-host-core`, `goat2-client-core`: 6,033 passed, 3 failed, 4 ignored.
+  - `claude_tui_hands_off_a_private_instance_and_releases_it_on_exit` fails the same way on `goat2` at `1f3037478a`.
+  - `force_stop_answers_when_the_engine_never_stops` and `ticker_loop_backs_off_on_claim_error...` failed in the full run and passed alone (timing under load).
+- `cargo test -p goat2-host --test bot_runtime`: 147 passed, 4 failed. Three of them also fail on `goat2` at `da23612faa`. The fourth, `a_result_before_the_read_report...`, passed alone.
+- With the default macOS `TMPDIR` more tests fail on any branch since #7628: `/private/var` counts as a sensitive workspace root.
+- `cargo clippy --no-deps --tests ... -- -D warnings` for those crates plus `goat2-host-kit` and `goat2-host`, `cargo fmt --all -- --check`, `cargo check --workspace --tests`, `pnpm check:ratchets`, `check-layers.py --manifests`, `pnpm check:parity`, `pnpm -r typecheck`: pass. `pnpm --filter @goat2/client test`: 5,035 passed.
+- Regression proof: with the old slash-command exemption put back, `a_bare_slash_command_from_any_channel_keeps_its_provenance` fails.
+- Guard proofs, each restored afterwards:
+  1. Without the Telegram arm in `provenance_from_input_source`, `goat2-host-channels` does not compile (E0004).
+  2. With a new `Matrix` platform and no fixture, `channel_provenance_conformance` does not compile (E0004).
+  3. Without the room field in the renderer, three conformance tests fail.
+- `NOT RUN:` live Slack, Discord or Telegram round trip, a live webhook or email, the full workspace test run, and the host on Linux or Windows.
