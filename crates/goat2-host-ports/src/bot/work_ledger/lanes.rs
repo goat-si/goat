@@ -153,20 +153,18 @@ impl WorkLedger {
         if let Some(i) = self.active_index(&bot, &key) {
             let stall_ms = self.config.stall_ms;
             let e = &mut self.entries[i];
-            // This work has an entry and no start is under way: a piece an earlier version left
-            // queued, released or not, that no call claimed yet, or a start that has not produced
-            // its worker within the stall window (its outcome unknown so far, presumed lost).
-            // This request starts it.
-            let unstarted = e.thread_id.is_none();
-            let unclaimed = e.state == WorkState::Queued || e.request_id.is_none();
+            // A lane is held for this work and no start is under way: a released piece no call
+            // claimed yet, or a start that has not produced its worker within the stall window
+            // (its outcome unknown so far, presumed lost). This request starts it. A piece still
+            // queued is joined instead: its own task and notes reach the bot with its release.
+            let unstarted = e.state == WorkState::Running && e.thread_id.is_none();
             // A remote start whose frame may have left (its outcome unknown), or that a call
             // here still holds, is not lost: its peer's report or the silence bound settles it.
             let remote_pending = e.remote.as_ref().is_some_and(|r| {
                 !r.correlations.is_empty() || e.request_id.as_deref().is_some_and(&in_flight)
             });
             let lost = !remote_pending && e.started_at_ms.is_some_and(|at| now_ms - at >= stall_ms);
-            if unstarted && (unclaimed || lost) {
-                e.state = WorkState::Running;
+            if unstarted && (e.request_id.is_none() || lost) {
                 e.request_id = Some(claim);
                 e.started_at_ms = Some(now_ms);
                 e.last_progress_at_ms = now_ms;

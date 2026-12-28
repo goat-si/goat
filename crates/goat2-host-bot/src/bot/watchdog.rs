@@ -442,7 +442,7 @@ pub fn seen(host: &Host, card_seq: u64, now_ms: i64) {
 /// the very first start there is no last look: the cursor is set and history is left alone.
 /// Work an earlier version left queued is released here, so it starts right after an update.
 pub fn reconcile(host: &Host, now_ms: i64) {
-    let bots = live_bots(host);
+    let bots = releasable_bots(host);
     work_ledger::with(host, |l| release_queued(l, now_ms, |b| bots.contains(b)));
     let head = host.store().card_head();
     let cards = host.store().cards();
@@ -481,12 +481,19 @@ pub fn reconcile(host: &Host, now_ms: i64) {
     persist(host, true);
 }
 
-/// The bots a notice can reach ([deliver]): registered and not archived. A bot a Hub transfer is
-/// still installing is not registered yet.
-fn live_bots(host: &Host) -> std::collections::BTreeSet<BotId> {
+/// The bots whose queued work may start now ([release_queued]): a notice can reach them
+/// ([deliver]: registered, not archived) and no unfinished Hub transfer installs them, which
+/// compares the ledger with what it wrote when it is resumed. Empty without queued work.
+fn releasable_bots(host: &Host) -> std::collections::BTreeSet<BotId> {
+    if !work_ledger::with(host, |l| {
+        l.entries.iter().any(|e| e.state == WorkState::Queued)
+    }) {
+        return Default::default();
+    }
+    let installing = super::auto_hub::archive::unfinished_bots(host);
     host.bots_snapshot()
         .into_iter()
-        .filter(|b| b.archived_at.is_none())
+        .filter(|b| b.archived_at.is_none() && !installing.contains(&b.bot_id))
         .map(|b| b.bot_id)
         .collect()
 }
@@ -539,7 +546,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         }
     }
     release_unstarted(host, now_ms);
-    let bots = live_bots(host);
+    let bots = releasable_bots(host);
     let (alerts, released) = work_ledger::with(host, |l| {
         // Queued work can still come in from a Hub transfer written by an earlier version.
         let released = release_queued(l, now_ms, |b| bots.contains(b));
@@ -686,6 +693,11 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
                 Err(err) => return Err(format!("escalation of {item_id} failed: {err}")),
             }
         }
+        return Ok(());
+    }
+    if let Notice::Promoted { promotion } = &o.notice
+        && !work_ledger::with(host, |l| unclaimed(l, promotion))
+    {
         return Ok(());
     }
     let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice))

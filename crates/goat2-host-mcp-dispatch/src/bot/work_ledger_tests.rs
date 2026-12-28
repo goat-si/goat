@@ -305,16 +305,28 @@ fn work_queued_by_an_earlier_version_is_released_and_starts_once() {
     std::fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
 
     let mut l = WorkLedger::load(&file).unwrap();
-    // The bot asks for one again before the release: that call starts it, with no wake for it.
+    // A request before the release joins the piece, so its stored task is not replaced.
+    let mut more = keyed("compare three", "r4");
+    more.task = "and the prices".into();
     assert_eq!(
-        l.request(keyed("compare three", "r3"), T0 + HOUR),
-        start_key("compare three")
+        l.request(more, T0 + HOUR),
+        Admission::JoinedNote {
+            existing_thread_id: None
+        }
     );
     let live = |b: &BotId| b == &bot("b");
     let before = l.clone();
     assert!(watchdog::release_queued(&mut l, T0 + HOUR, live));
-    assert_eq!(promoted_keys(&l), ["compare one", "compare two"]);
+    assert_eq!(
+        promoted_keys(&l),
+        ["compare one", "compare two", "compare three"]
+    );
     assert_eq!(l.running(&bot("b")), 7);
+    let text = watchdog::bot_text(&l.outbox[2].notice).unwrap();
+    assert!(
+        text.contains("do compare three") && text.contains("Joined note: and the prices"),
+        "{text}"
+    );
     let text = watchdog::bot_text(&l.outbox[0].notice).unwrap();
     assert!(
         text.contains("do compare one") && text.contains("Joined note: also the README"),
@@ -325,7 +337,7 @@ fn work_queued_by_an_earlier_version_is_released_and_starts_once() {
     // Nothing is released or announced twice, and a release repeated after a crash (the ledger
     // was not written yet) uses the same ids, which are the wakes' clientRequestIds.
     assert!(!watchdog::release_queued(&mut l, T0 + 2 * HOUR, live));
-    assert_eq!(l.outbox.len(), 2);
+    assert_eq!(l.outbox.len(), 3);
     let ids = |l: &WorkLedger| l.outbox.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
     let mut again = before;
     watchdog::release_queued(&mut again, T0 + 3 * HOUR, live);
@@ -1133,6 +1145,24 @@ async fn the_first_round_after_an_update_wakes_the_bot_for_its_queued_work() {
     watchdog::tick(&host, T0 + 2 * MIN);
     watchdog::flush(&host, T0 + 2 * MIN).await;
     assert_eq!(wakes(&host), 2, "each piece wakes the bot once");
+
+    // A piece the bot started and finished before its notice went is not announced any more.
+    work_ledger::with(&host, |l| {
+        queued_by_an_earlier_version(
+            l,
+            req(main.bot_id.as_str(), "compare three", WorkOrigin::Bot),
+            T0 + 3 * MIN,
+        );
+    });
+    watchdog::tick(&host, T0 + 3 * MIN);
+    work_ledger::with(&host, |l| {
+        assert_eq!(promoted_keys(l), ["compare three"]);
+        started(l, main.bot_id.as_str(), "compare three", "t9", T0 + 3 * MIN);
+        l.ended(&thread("t9"), true, T0 + 4 * MIN);
+    });
+    watchdog::flush(&host, T0 + 4 * MIN).await;
+    assert_eq!(wakes(&host), 2);
+    work_ledger::with(&host, |l| assert!(l.outbox.is_empty()));
     host.shutdown().await;
 }
 

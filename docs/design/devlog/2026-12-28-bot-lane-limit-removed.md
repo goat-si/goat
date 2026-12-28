@@ -25,8 +25,10 @@ Remove the limit. No new number and no setting.
   entry unclaimed running work and wakes the bot once. Its next call for the key claims the entry, so
   the work starts once. The notice id comes from the entry, so a release repeated after a crash uses
   the same `clientRequestId`.
-- Only work of a registered, unarchived bot is released. The notice of any other bot is dropped, and a
-  Hub transfer repeated before its bots are registered must still match what it installed.
+- Only work of a registered, unarchived bot is released, because the notice of any other bot is dropped.
+  A bot of a Hub transfer waits until the transfer's receipt is written: an interrupted transfer is
+  compared with the ledger when it resumes.
+- A notice is dropped at delivery when its piece was already claimed, so a late one starts nothing again.
 - The Hub transfer keeps its `lanes` field, always empty, because older machines require it.
 - The unused contract constant `MAX_CHILDREN_PER_BOT = 4` is deleted. Only tests read it.
 

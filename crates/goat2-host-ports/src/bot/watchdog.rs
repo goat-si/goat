@@ -334,7 +334,7 @@ pub fn enqueue(l: &mut WorkLedger, id: String, notice: Notice) -> bool {
 /// for its key starts it, once ([WorkLedger::request]), and a notice tells the bot to make that
 /// request. The notice's id comes from the entry alone: a release repeated after a crash wakes
 /// the bot with the same clientRequestId. Work of a bot that is not `live` stays queued, because
-/// its notice would be dropped. Returns whether anything was released.
+/// its notice would be dropped or its Hub transfer is not finished. Returns whether anything was released.
 pub fn release_queued(l: &mut WorkLedger, now_ms: i64, live: impl Fn(&BotId) -> bool) -> bool {
     let mut released: Vec<(String, Promotion)> = Vec::new();
     for e in &mut l.entries {
@@ -362,6 +362,18 @@ pub fn release_queued(l: &mut WorkLedger, now_ms: i64, live: impl Fn(&BotId) -> 
         enqueue(l, id, Notice::Promoted { promotion });
     }
     any
+}
+
+/// Whether the bot still has to start the released piece `p`: no call claimed it, no worker runs it
+/// and it did not leave the ledger. A notice delivered later than that would start it again.
+pub fn unclaimed(l: &WorkLedger, p: &Promotion) -> bool {
+    l.entries.iter().any(|e| {
+        e.seq == p.seq
+            && e.bot_id == p.bot_id
+            && e.state == WorkState::Running
+            && e.thread_id.is_none()
+            && e.request_id.is_none()
+    })
 }
 
 pub fn mark_sent(l: &mut WorkLedger, id: String) {
