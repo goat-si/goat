@@ -650,8 +650,10 @@ fn open_connection(
             params![real_now_ms()],
         )?;
     }
+    // A new id for a record that is not the one of the marker. With the old id, its lower count of changes would go into
+    // the marker, and a second older copy could then pass for the current one.
     let (id, changes) = match known {
-        Some((id, changes)) if lost.is_none() => (id, changes + 1),
+        Some((id, changes)) if lost.is_none() && !other_ledger => (id, changes + 1),
         _ => (uuid::Uuid::new_v4().simple().to_string(), 1),
     };
     if let Some(at) = lost {
