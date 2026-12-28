@@ -65,6 +65,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "thread_not_interruptible" => before(Conflict),
         "not_home" => before(Conflict),
         "conflict" => before(Conflict),
+        // An approval ended between the check and the start of a control plan: ask again under the same key.
+        "approval_ended" => fixable(Conflict),
         // Circuit breaker refused the call before invoking the downstream tool/provider.
         "circuit_open" => before(Unavailable),
         "provider_unavailable" => before(Unavailable),

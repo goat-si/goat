@@ -32,7 +32,7 @@ pub fn handles(path: &str) -> bool {
             | "secret.locate_peer_vault"
             | "channel.list"
             | "channel.status"
-    )
+    ) || super::control_plane::handles(path)
 }
 
 pub const MAX_SCHEMA_KEYS: usize = 64;
