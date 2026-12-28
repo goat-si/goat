@@ -268,6 +268,12 @@ fn launch_arguments_never_widen_the_threads_mode() {
             P::Auto,
             P::Auto,
         ),
+        // The flag takes no value, so the short flag after it stays.
+        (
+            vec!["--allow-dangerously-skip-permissions", "-d"],
+            P::Auto,
+            P::Auto,
+        ),
     ] {
         let options = LaunchOptions {
             launch_args: words.iter().map(|w| (*w).to_owned()).collect(),
@@ -293,6 +299,7 @@ fn launch_arguments_never_widen_the_threads_mode() {
             .map(|w| w[1].as_str())
             .collect();
         assert_eq!(modes, [expected.as_str()], "{words:?} on {asked:?}");
+        assert_eq!(argv.iter().any(|a| a == "-d"), words.contains(&"-d"));
         assert_eq!(
             argv.iter().any(|a| a.contains("skip-permissions")),
             expected == P::BypassPermissions,

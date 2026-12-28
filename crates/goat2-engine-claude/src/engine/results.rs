@@ -42,8 +42,8 @@ pub(super) enum QuotaNotice {
 const MAX_QUOTA_NOTICE_BYTES: usize = 256;
 
 /// The quota notice `text` is, when it is nothing else: "You've hit your session limit · resets
-/// 5:20pm (Europe/Berlin)", "Usage limit reached.", "Credit balance is too low".
-pub(super) fn quota_notice(text: &str) -> Option<QuotaNotice> {
+/// 5:20pm (Europe/Berlin)", "You're out of extra usage", "Credit balance is too low".
+fn quota_notice(text: &str) -> Option<QuotaNotice> {
     let text = text.trim();
     if text.len() > MAX_QUOTA_NOTICE_BYTES || text.contains('\n') {
         return None;
@@ -52,42 +52,95 @@ pub(super) fn quota_notice(text: &str) -> Option<QuotaNotice> {
         return Some(QuotaNotice::Credits);
     }
     let text = text.replace('\u{2019}', "'");
-    if matches!(
-        text.as_str(),
-        "Usage limit reached" | "Usage limit reached."
-    ) {
-        return Some(QuotaNotice::Usage);
-    }
-    // One to three words name the limit ("session", "weekly", "Opus weekly").
-    let (name, rest) = text
-        .strip_prefix("You've hit your ")?
-        .split_once(" limit")?;
-    let named = (1..=3).contains(&name.split(' ').count())
-        && name.split(' ').all(|word| {
-            !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        });
+    let rest = [
+        "Usage limit reached",
+        "Claude AI usage limit reached",
+        "You're out of extra usage",
+    ]
+    .iter()
+    .find_map(|notice| text.strip_prefix(notice))
+    .or_else(|| {
+        // Up to three words name the limit ("session", "weekly", "Opus weekly").
+        let (name, rest) = text.strip_prefix("You've hit your ")?.split_once("limit")?;
+        let words: Vec<_> = name.split_terminator(' ').collect();
+        let named = (name.is_empty() || name.ends_with(' '))
+            && words.len() <= 3
+            && words.iter().all(|word| {
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
+        named.then_some(rest)
+    })?;
     let ends = matches!(rest, "" | ".") || rest.starts_with(" \u{b7} resets ");
-    (named && ends).then_some(QuotaNotice::Usage)
+    ends.then_some(QuotaNotice::Usage)
+}
+
+/// The latest text of a turn, all blocks of its message together, and who wrote it. A tool call
+/// ends it: what follows the call is about something else.
+#[derive(Debug)]
+pub(super) struct LastText {
+    message_id: Option<String>,
+    /// Claude Code wrote it itself (model "<synthetic>").
+    synthetic: bool,
+    text: String,
+}
+
+impl LastText {
+    /// Reads one root assistant message. The CLI may send the blocks of a message one by one.
+    pub(super) fn observe(last: &mut Option<Self>, body: &Value) {
+        let field = |key: &str| body.get(key).and_then(Value::as_str);
+        let message_id = field("id").map(str::to_owned);
+        let synthetic = field("model") == Some("<synthetic>");
+        let blocks = body.get("content").and_then(Value::as_array);
+        for block in blocks.into_iter().flatten() {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    match last {
+                        Some(last) if message_id.is_some() && last.message_id == message_id => {
+                            last.text.push_str(text);
+                        }
+                        _ => {
+                            *last = Some(Self {
+                                message_id: message_id.clone(),
+                                synthetic,
+                                text: text.to_owned(),
+                            });
+                        }
+                    }
+                }
+                Some("tool_use" | "server_tool_use" | "mcp_tool_use") => *last = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The model wrote `text`, or something that has it in it, however it was split into blocks.
+    fn is_models_own(&self, text: &str) -> bool {
+        let joined = |text: &str| text.split_whitespace().collect::<String>();
+        !self.synthetic && joined(&self.text).contains(&joined(text))
+    }
 }
 
 /// The quota stop Claude Code wrote as an ordinary answer, with the failed result it stands for.
-/// Only text the model did not write counts (Claude Code's own messages carry the model
-/// "<synthetic>", or the result comes without any message), so a reply that quotes or repeats a
-/// notice stays an answer.
+/// Only text the model did not write counts, so a reply that quotes or repeats a notice stays an
+/// answer. A result without text stands for Claude Code's own last message.
 pub(super) fn quota_stop(turn: &Turn, message: &Value) -> Option<(QuotaNotice, Value)> {
-    if turn.model_quoted_quota
-        || !matches!(
-            result_outcome(message, turn.interrupted, false, false),
-            TurnOutcome::Done
-        )
-    {
+    if !matches!(
+        result_outcome(message, turn.interrupted, false, false),
+        TurnOutcome::Done
+    ) {
         return None;
     }
+    let last = turn.last_text.as_ref();
     let result = message.get("result").and_then(Value::as_str);
-    let text = result
-        .filter(|text| !text.trim().is_empty())
-        .or(turn.held_text.as_ref().map(|(_, text)| text.as_str()))?
-        .trim();
+    let text = match result.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) if last.is_some_and(|last| last.is_models_own(text)) => return None,
+        Some(text) => text,
+        None => last.filter(|last| last.synthetic)?.text.trim(),
+    };
     let notice = quota_notice(text)?;
     let mut failed = message.clone();
     failed["is_error"] = json!(true);

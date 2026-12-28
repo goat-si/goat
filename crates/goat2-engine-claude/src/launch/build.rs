@@ -22,7 +22,11 @@ pub(super) fn parse_launch_args(args: &[String]) -> Vec<(String, Option<String>,
             continue;
         }
         let takes_value = index < args.len() && !args[index].starts_with("--");
-        if takes_value && flag != "dangerously-skip-permissions" {
+        let is_switch = matches!(
+            flag,
+            "dangerously-skip-permissions" | "allow-dangerously-skip-permissions"
+        );
+        if takes_value && !is_switch {
             let value = args[index].clone();
             index += 1;
             out.push((

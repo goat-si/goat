@@ -8,6 +8,7 @@ impl Inner {
             return;
         };
         let body = message.get("message").cloned().unwrap_or(Value::Null);
+        results::LastText::observe(&mut turn.last_text, &body);
         // Claude's own error frames ("<synthetic>" model with an `error`) are not model output.
         if let Some(error) = message.get("error").and_then(Value::as_str) {
             if error == "authentication_failed" {
@@ -18,11 +19,9 @@ impl Inner {
             }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
                 turn.billing_failure = error == "billing_error";
-                turn.model_quoted_quota = false;
                 return;
             }
         }
-        let synthetic = body.get("model").and_then(Value::as_str) == Some("<synthetic>");
         turn.empty.observe(&body, turn.prompt_started);
         self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
@@ -61,8 +60,6 @@ impl Inner {
                     if let Some(turn) = state.turn.as_mut() {
                         turn.held_text = Some((id, text.to_string()));
                         turn.saw_text = true;
-                        turn.model_quoted_quota =
-                            !synthetic && results::quota_notice(text).is_some();
                     }
                 }
                 Some("thinking") => {
