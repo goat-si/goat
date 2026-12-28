@@ -4,16 +4,15 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{
-    GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource, is_valid_skill_folder_name,
-};
+use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource};
 
 use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
     find_plugin_skill_in_roots, find_skill_in_ordered_roots, is_disk_skill_disabled,
-    read_skill_file_nofollow, sanitize_skill_body,
+    read_skill_file_nofollow, sanitize_skill_body, skill_file,
 };
 use super::prompt_paths::read_in_full_paths_notice;
+use super::safe_fs::is_external_skill_name;
 use super::{
     DiscoveredSkillRoot, GlobalSkills, MAX_FILE, MAX_SKILL, MAX_SKILLS_PER_TURN, MAX_TOTAL,
     TurnSkillContext, builtin, directory_name, escape_xml_attr, joined_utf16_len,
@@ -141,15 +140,10 @@ impl GlobalSkills {
                     } else {
                         SkillSource::Agents
                     };
-                    DiscoveredSkillRoot {
-                        path: root.clone(),
-                        source,
-                        plugin_name: None,
-                        confinement_root: is_ws
-                            .then_some(ctx.workspace_boundary)
-                            .flatten()
-                            .map(Path::to_path_buf),
-                    }
+                    let mut root = DiscoveredSkillRoot::new(root.clone(), source);
+                    let boundary = ctx.workspace_boundary.filter(|_| is_ws);
+                    root.confinement_root = boundary.map(Path::to_path_buf);
+                    root
                 })
                 .collect()
         } else {
@@ -170,6 +164,7 @@ impl GlobalSkills {
                 name: String,
                 dir: PathBuf,
                 confinement_boundary: Option<PathBuf>,
+                source: SkillSource,
             },
         }
 
@@ -179,10 +174,13 @@ impl GlobalSkills {
             |folder: &str| in_scope(&[folder, &format!("{GOAT_SKILL_NAME_PREFIX}{folder}")]);
         // A disk hit that is a GOAT skill (by its slug, or a link to one) is checked as that skill.
         let disk_ok = |slug: Option<&str>, folder: &str, dir: &Path| {
-            let linked = goat2_engine_api::goat_skill_folder(&self.root, &dir.join("SKILL.md"));
+            let linked = goat2_engine_api::goat_skill_folder(&self.root, &skill_file(dir));
             match linked.or_else(|| Some(slug?.strip_prefix(GOAT_SKILL_NAME_PREFIX)?.to_owned())) {
                 Some(goat) => goat_ok(&goat),
-                None => in_scope(&[slug.unwrap_or(folder)]),
+                None => {
+                    let name = slug.unwrap_or(folder);
+                    in_scope(&[name, &name.to_ascii_lowercase()])
+                }
             }
         };
         let mut seen: HashSet<String> = HashSet::new();
@@ -231,6 +229,7 @@ impl GlobalSkills {
                         name: raw.clone(),
                         dir: self.root.join(folder),
                         confinement_boundary: None,
+                        source: SkillSource::Goat,
                     });
                 }
                 continue;
@@ -240,7 +239,7 @@ impl GlobalSkills {
             if let Some((prefix, token)) = raw.split_once(':') {
                 if prefix != GOAT_SKILL_SCOPE
                     && plugins::is_valid_plugin_component(prefix)
-                    && is_valid_skill_folder_name(token)
+                    && is_external_skill_name(token)
                     && let Some(found) = find_plugin_skill_in_roots(prefix, token, ordered_roots)
                 {
                     let is_disabled =
@@ -257,6 +256,7 @@ impl GlobalSkills {
                             name: raw.clone(),
                             dir: found.dir,
                             confinement_boundary: found.confinement_boundary,
+                            source: found.source,
                         });
                     }
                 }
@@ -266,7 +266,7 @@ impl GlobalSkills {
             // 3. Plain user/workspace/plugin skill ($<token>, e.g. $cxc-loop, $aside-jun),
             //    searched in exact ordered roots (workspace > goat > active harness (+ plugins)
             //    > agents > other harnesses (+ plugins)).
-            if is_valid_skill_folder_name(raw)
+            if is_external_skill_name(raw)
                 && let Some(found) = find_skill_in_ordered_roots(raw, ordered_roots, &self.root)
             {
                 let is_disabled = is_disk_skill_disabled(
@@ -282,6 +282,7 @@ impl GlobalSkills {
                         name: raw.clone(),
                         dir: found.dir,
                         confinement_boundary: found.confinement_boundary,
+                        source: found.source,
                     });
                 }
                 continue;
@@ -341,6 +342,7 @@ impl GlobalSkills {
                     name,
                     dir,
                     confinement_boundary,
+                    source,
                 } => {
                     let block =
                         read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
@@ -355,10 +357,7 @@ impl GlobalSkills {
                             });
                     Prepared {
                         name,
-                        source: ordered_roots
-                            .iter()
-                            .find(|root| dir.parent() == Some(root.path.as_path()))
-                            .map_or(SkillSource::Goat, |root| root.source),
+                        source,
                         dir: Some(dir),
                         block,
                     }

@@ -3,6 +3,7 @@
 //! goat2-host re-exports it at `goat2_host::skills`. The module keeps its old folder
 //! (`src/skills/`) so every moved file is a pure git rename.
 
+pub mod commands;
 mod skills;
 
 pub use skills::*;

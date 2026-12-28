@@ -1,0 +1,181 @@
+//! Reading files other programs own: skills, manifests and settings of harnesses. Nothing here waits
+//! on a pipe or a device, follows a link in the last step, or reads without a limit.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+/// Largest manifest or settings file read. A larger one counts as absent: the part before a cut
+/// could say something else than the whole.
+pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+
+/// The start of a file, and whether there was more.
+pub(crate) struct BoundedRead {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
+}
+
+/// Reads at most max_bytes of a regular file. Refuses a link, folder, pipe, socket or device, judged
+/// on the opened file, so what is at the path cannot be swapped between the check and the read.
+pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Result<BoundedRead> {
+    let file = open_regular(path)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > max_bytes;
+    bytes.truncate(max_bytes);
+    Ok(BoundedRead { bytes, truncated })
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Without O_NONBLOCK, opening a pipe waits for a writer.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let kind = file.metadata()?.file_type();
+    if kind.is_symlink() || !kind.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn untrusted(path: &Path) -> bool {
+    goat2_host_kit::workspace_policy::for_path(path).untrusted_project
+}
+
+/// A settings file in the person's own folders. It may be a link (dotfile managers make them); what
+/// it leads to is held to the same rules.
+pub(crate) fn read_user_config(path: &Path) -> Option<String> {
+    let real = fs::canonicalize(path).ok()?;
+    if untrusted(path) || untrusted(&real) {
+        return None;
+    }
+    whole_text(&real)
+}
+
+/// A manifest inside a workspace, plugin or marketplace. Neither it nor a folder on its way may lead
+/// out of boundary.
+pub(crate) fn read_confined_config(path: &Path, boundary: &Path) -> Option<String> {
+    let folder = real_within(path.parent()?, boundary)?;
+    if untrusted(path) || untrusted(&folder) {
+        return None;
+    }
+    whole_text(&folder.join(path.file_name()?))
+}
+
+fn whole_text(path: &Path) -> Option<String> {
+    let read = read_bounded_regular_file(path, MAX_CONFIG_BYTES).ok()?;
+    if read.truncated {
+        return None;
+    }
+    String::from_utf8(read.bytes).ok()
+}
+
+/// The real path of path when it lies in the real boundary.
+pub(crate) fn real_within(path: &Path, boundary: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(path).ok()?;
+    real.starts_with(fs::canonicalize(boundary).ok()?)
+        .then_some(real)
+}
+
+/// One folder name taken from a file or an environment: no separator, no .., no control character.
+pub(crate) fn is_plain_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+}
+
+/// A manifest's ./relative/path as a path below the manifest's folder. None for an absolute path, a
+/// path with .., and for the folder itself.
+pub(crate) fn plain_relative(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("./").unwrap_or(raw).trim_end_matches('/');
+    let mut path = PathBuf::new();
+    for part in raw.split('/') {
+        if !is_plain_component(part) {
+            return None;
+        }
+        path.push(part);
+    }
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(path)
+}
+
+/// A folder name of a skill GOAT only reads: ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$. GOAT's own skills
+/// keep [goat2_contracts::is_valid_skill_folder_name].
+pub(crate) fn is_external_skill_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_stops_at_its_limit_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        fs::write(&file, "12345").unwrap();
+        let read = |max| {
+            let read = read_bounded_regular_file(&file, max).unwrap();
+            (read.bytes.len(), read.truncated)
+        };
+        assert_eq!(
+            [read(4), read(5), read(6)],
+            [(4, true), (5, false), (5, false)]
+        );
+        assert!(read_bounded_regular_file(dir.path(), 5).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_sockets_and_devices_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("f"), dir.path().join("l"));
+        fs::write(&file, "x").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let socket = dir.path().join("s");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        for path in [link.as_path(), &socket, Path::new("/dev/zero")] {
+            assert!(read_bounded_regular_file(path, 8).is_err(), "{path:?}");
+        }
+        // The person's own settings may be a link, a workspace's may not.
+        assert_eq!(read_user_config(&link).as_deref(), Some("x"));
+        assert_eq!(read_confined_config(&link, dir.path()), None);
+        assert_eq!(
+            read_confined_config(&file, dir.path()).as_deref(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn manifest_paths_stay_below_their_folder() {
+        for good in ["skills", "./skills", "a/b/", "./a/b"] {
+            assert!(plain_relative(good).is_some(), "{good}");
+        }
+        for bad in [
+            "", ".", "./", "..", "../x", "a/../b", "/abs", "a//b", "a\\b", "C:/x", "a\0b", "a\nb",
+        ] {
+            assert_eq!(plain_relative(bad), None, "{bad:?}");
+        }
+    }
+}

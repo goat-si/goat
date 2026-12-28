@@ -84,6 +84,10 @@ pub fn merge_provider_skills(
 
 /// `name` is the `$` token (`goat:<folder>` for GOAT's own); the scope names the root kind.
 fn provider_skill(name: String, entry: GlobalSkillEntry) -> ServerProviderSkill {
+    let aliases = entry.aliases.map(|mut aliases| {
+        aliases.retain(|alias| *alias != name);
+        aliases
+    });
     ServerProviderSkill {
         name,
         description: entry.description,
@@ -94,7 +98,12 @@ fn provider_skill(name: String, entry: GlobalSkillEntry) -> ServerProviderSkill 
         short_description: None,
         user_invocation_only: entry.user_invocation_only,
         user_invocable: entry.user_invocable,
-        ..Default::default()
+        source: entry.source,
+        harness_id: entry.harness_id,
+        also_in: entry.also_in,
+        also_in_harnesses: entry.also_in_harnesses,
+        plugin_name: entry.plugin_name,
+        aliases: aliases.filter(|aliases| !aliases.is_empty()),
     }
 }
 
