@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
 
 /// Largest frame and message read. A tool result with images is one frame.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Longest wait for a stop request to be written. The interrupt call after it does the same.
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
@@ -55,14 +58,26 @@ impl RemoteControlClient {
         }
         let (mut sink, mut stream) = ws_stream.split();
 
-        let send_json = |val: Value| Message::Text(val.to_string().into());
-        sink.send(send_json(json!({ "op": "open" })))
-            .await
-            .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+        // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. A
+        // broken socket shows when reading. The set ends the task when this turn is over.
+        let (outgoing, mut to_send) = mpsc::unbounded_channel::<Value>();
+        let mut writer = tokio::task::JoinSet::new();
+        writer.spawn(async move {
+            while let Some(frame) = to_send.recv().await {
+                if sink
+                    .send(Message::Text(frame.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let _ = outgoing.send(json!({ "op": "open" }));
 
         let submit_id = uuid::Uuid::new_v4().to_string();
         let ts = crate::state::now_epoch_ms();
-        let submit = send_json(json!({
+        let _ = outgoing.send(json!({
             "op": "submit",
             "requestId": submit_id,
             "mode": "prompt",
@@ -72,16 +87,6 @@ impl RemoteControlClient {
                 "timestamp": ts
             }
         }));
-        // Images take a while on a slow link.
-        tokio::select! {
-            _ = wait_cancel(&mut cancel_rx) => {
-                self.interrupt_session(host_id, aside_session_id).await?;
-                return Ok((String::new(), "cancelled".to_owned()));
-            }
-            sent = sink.send(submit) => {
-                sent.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
-            }
-        }
 
         let mut assistant_text = String::new();
         let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
@@ -107,10 +112,12 @@ impl RemoteControlClient {
                     if ended.is_some() {
                         continue;
                     }
-                    let _ = sink.send(send_json(json!({
+                    let _ = outgoing.send(json!({
                         "op": "stop",
                         "requestId": uuid::Uuid::new_v4().to_string()
-                    }))).await;
+                    }));
+                    drop(outgoing);
+                    let _ = tokio::time::timeout(STOP_WAIT, writer.join_next()).await;
                     self.interrupt_session(host_id, aside_session_id).await?;
                     return Ok((assistant_text, "cancelled".to_owned()));
                 }
@@ -154,9 +161,7 @@ impl RemoteControlClient {
                                             &mut media,
                                         );
                                         for name in names {
-                                            // A broken socket shows at the next read.
-                                            let request = json!({ "op": "media", "ref": name });
-                                            let _ = sink.send(send_json(request)).await;
+                                            let _ = outgoing.send(json!({ "op": "media", "ref": name }));
                                         }
                                     }
                                     "park" => {

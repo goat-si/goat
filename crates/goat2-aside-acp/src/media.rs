@@ -1,5 +1,6 @@
 //! Images on their way through the bridge: decoding, checks and limits.
 
+use std::borrow::Borrow;
 use std::fmt;
 
 use goat2_engine_api::tool_media;
@@ -86,6 +87,16 @@ pub(crate) struct ImageBudget {
 }
 
 impl ImageBudget {
+    /// The image of an inline block. Once full, no further one is decoded.
+    pub(crate) fn take(&mut self, block: &Value) -> Result<Image, ImageError> {
+        if self.images >= MAX_IMAGES {
+            return Err(ImageError::TooMany);
+        }
+        let image = Image::from_block(block)?;
+        self.admit(image.bytes.len())?;
+        Ok(image)
+    }
+
     pub(crate) fn admit(&mut self, bytes: usize) -> Result<(), ImageError> {
         if self.images >= MAX_IMAGES || self.bytes.saturating_add(bytes) > MAX_TOTAL_BYTES {
             return Err(ImageError::TooMany);
@@ -97,7 +108,7 @@ impl ImageBudget {
 }
 
 /// The content of an ACP tool call: its text, then its images.
-pub(crate) fn tool_content(text: &str, images: &[Image]) -> Vec<Value> {
+pub(crate) fn tool_content(text: &str, images: &[impl Borrow<Image>]) -> Vec<Value> {
     let mut content = Vec::new();
     if !text.is_empty() || images.is_empty() {
         content.push(json!({ "type": "content", "content": { "type": "text", "text": text } }));
@@ -105,7 +116,7 @@ pub(crate) fn tool_content(text: &str, images: &[Image]) -> Vec<Value> {
     content.extend(
         images
             .iter()
-            .map(|image| json!({ "type": "content", "content": image.block() })),
+            .map(|image| json!({ "type": "content", "content": image.borrow().block() })),
     );
     content
 }

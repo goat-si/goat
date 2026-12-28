@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_engine_api::tool_media::{is_plain_name, raster_mime};
@@ -19,6 +20,8 @@ use crate::media::{Image, ImageBudget, MAX_IMAGES, tool_content};
 pub(crate) const MEDIA_WAIT: Duration = Duration::from_secs(10);
 
 const MAX_REF_BYTES: usize = 512;
+/// Most tool calls held back for a named image. Later ones are reported without theirs.
+const MAX_HELD: usize = 8;
 
 pub(crate) struct TurnMedia {
     updates: mpsc::UnboundedSender<Value>,
@@ -27,12 +30,14 @@ pub(crate) struct TurnMedia {
     waiting: HashMap<String, Instant>,
     asked: usize,
     fetched: ImageBudget,
-    reports: Vec<Report>,
+    /// Tool calls with an image still on its way.
+    held: Vec<Report>,
     /// Hashes of the names and bytes of images already in a tool call.
     seen: HashSet<u64>,
 }
 
 /// A tool call to be reported with its images.
+#[derive(Default)]
 struct Report {
     tool_call_id: String,
     failed: bool,
@@ -40,12 +45,14 @@ struct Report {
     images_only: bool,
     text: String,
     images: Vec<Slot>,
+    budget: ImageBudget,
+    /// Images left out.
+    missing: usize,
 }
 
 enum Slot {
-    Ready(Image),
+    Ready(Arc<Image>),
     Waiting(String),
-    Missing,
 }
 
 impl TurnMedia {
@@ -56,7 +63,7 @@ impl TurnMedia {
             waiting: HashMap::new(),
             asked: 0,
             fetched: ImageBudget::default(),
-            reports: Vec::new(),
+            held: Vec::new(),
             seen: HashSet::new(),
         }
     }
@@ -69,54 +76,44 @@ impl TurnMedia {
         text: String,
         message: &Value,
     ) -> Vec<String> {
+        // GOAT keeps the first final update of a tool call, so the older of two is dropped here.
+        self.held.retain(|report| report.tool_call_id != id);
         let mut requests = Vec::new();
-        let images = image_blocks(message)
-            .map(|block| self.slot(block, &mut requests))
-            .collect();
-        self.reports.push(Report {
+        let mut report = Report {
             tool_call_id: id.to_owned(),
             failed,
-            images_only: false,
             text,
-            images,
-        });
-        self.report_complete();
+            ..Report::default()
+        };
+        for block in image_blocks(message) {
+            self.add(&mut report, block, false, &mut requests);
+        }
+        self.report(report);
         requests
     }
 
     /// Shows the images of a reply that no tool call showed, as a tool call of their own.
     pub(crate) fn assistant_message(&mut self, message: &Value) -> Vec<String> {
         let mut requests = Vec::new();
-        let mut images = Vec::new();
+        let mut report = Report {
+            tool_call_id: format!("aside-image-{}", uuid::Uuid::new_v4().simple()),
+            images_only: true,
+            ..Report::default()
+        };
         for block in image_blocks(message) {
-            let known = match named(block) {
-                Some(name) => self.seen.contains(&hash(name.as_bytes())),
-                None => Image::from_block(block)
-                    .is_ok_and(|image| self.seen.contains(&hash(&image.bytes))),
-            };
-            if !known {
-                images.push(self.slot(block, &mut requests));
-            }
+            self.add(&mut report, block, true, &mut requests);
         }
-        if images.is_empty() {
+        if report.images.is_empty() && report.missing == 0 {
             return requests;
         }
-        let id = format!("aside-image-{}", uuid::Uuid::new_v4().simple());
         let _ = self.updates.send(json!({
             "sessionUpdate": "tool_call",
-            "toolCallId": id,
+            "toolCallId": report.tool_call_id,
             "title": "Image",
             "kind": "other",
             "status": "in_progress"
         }));
-        self.reports.push(Report {
-            tool_call_id: id,
-            failed: false,
-            images_only: true,
-            text: String::new(),
-            images,
-        });
-        self.report_complete();
+        self.report(report);
         requests
     }
 
@@ -130,11 +127,12 @@ impl TurnMedia {
         }
         let image = Image::from_base64(frame.get("data").and_then(Value::as_str))
             .and_then(|image| self.fetched.admit(image.bytes.len()).map(|()| image))
-            .ok();
+            .ok()
+            .map(Arc::new);
         if let Some(image) = &image {
             self.seen.insert(hash(&image.bytes));
         }
-        self.settle(name, image);
+        self.settle(name, image.as_ref());
         let deadline = Instant::now() + self.wait;
         self.waiting.values_mut().for_each(|at| *at = deadline);
         self.report_complete();
@@ -176,54 +174,87 @@ impl TurnMedia {
         self.report_complete();
     }
 
-    fn slot(&mut self, block: &Value, requests: &mut Vec<String>) -> Slot {
+    /// Adds the image of a block to a report. With only_new, one already in a tool call is passed over.
+    fn add(
+        &mut self,
+        report: &mut Report,
+        block: &Value,
+        only_new: bool,
+        requests: &mut Vec<String>,
+    ) {
         let Some(name) = named(block) else {
-            return match Image::from_block(block) {
+            match report.budget.take(block) {
                 Ok(image) => {
-                    self.seen.insert(hash(&image.bytes));
-                    Slot::Ready(image)
+                    if self.seen.insert(hash(&image.bytes)) || !only_new {
+                        report.images.push(Slot::Ready(Arc::new(image)));
+                    }
                 }
-                Err(_) => Slot::Missing,
-            };
-        };
-        let mime = block.get("mimeType").and_then(Value::as_str);
-        if !is_media_name(name) || mime.is_some_and(|mime| raster_mime(mime).is_none()) {
-            return Slot::Missing;
-        }
-        if !self.waiting.contains_key(name) {
-            if self.asked >= MAX_IMAGES {
-                return Slot::Missing;
+                Err(_) => report.missing += 1,
             }
-            self.asked += 1;
-            self.waiting
-                .insert(name.to_owned(), Instant::now() + self.wait);
-            requests.push(name.to_owned());
+            return;
+        };
+        if only_new && self.seen.contains(&hash(name.as_bytes())) {
+            return;
+        }
+        let mime = block.get("mimeType").and_then(Value::as_str);
+        let usable = is_media_name(name)
+            && mime.is_none_or(|mime| raster_mime(mime).is_some())
+            && report.images.len() < MAX_IMAGES
+            && self.held.len() < MAX_HELD;
+        if !usable || !self.ask(name, requests) {
+            report.missing += 1;
+            return;
         }
         self.seen.insert(hash(name.as_bytes()));
-        Slot::Waiting(name.to_owned())
+        report.images.push(Slot::Waiting(name.to_owned()));
     }
 
-    fn settle(&mut self, name: &str, image: Option<Image>) {
-        for slot in self
-            .reports
-            .iter_mut()
-            .flat_map(|report| &mut report.images)
-        {
-            if matches!(slot, Slot::Waiting(waiting) if waiting == name) {
-                *slot = image.clone().map_or(Slot::Missing, Slot::Ready);
-            }
+    /// Whether the named image is on its way, asked for now if need be.
+    fn ask(&mut self, name: &str, requests: &mut Vec<String>) -> bool {
+        if self.waiting.contains_key(name) {
+            return true;
         }
+        if self.asked >= MAX_IMAGES {
+            return false;
+        }
+        self.asked += 1;
+        let deadline = Instant::now() + self.wait;
+        self.waiting.insert(name.to_owned(), deadline);
+        requests.push(name.to_owned());
+        true
+    }
+
+    fn settle(&mut self, name: &str, image: Option<&Arc<Image>>) {
+        for report in &mut self.held {
+            let Report {
+                images,
+                budget,
+                missing,
+                ..
+            } = report;
+            images.retain_mut(|slot| {
+                if !matches!(slot, Slot::Waiting(waiting) if waiting == name) {
+                    return true;
+                }
+                match image.filter(|image| budget.admit(image.bytes.len()).is_ok()) {
+                    Some(image) => *slot = Slot::Ready(Arc::clone(image)),
+                    None => *missing += 1,
+                }
+                matches!(slot, Slot::Ready(_))
+            });
+        }
+    }
+
+    fn report(&mut self, report: Report) {
+        self.held.push(report);
+        self.report_complete();
     }
 
     fn report_complete(&mut self) {
-        let is_waiting = |report: &Report| {
-            let mut slots = report.images.iter();
-            slots.any(|slot| matches!(slot, Slot::Waiting(_)))
-        };
-        let (waiting, complete) = std::mem::take(&mut self.reports)
+        let (held, complete) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(is_waiting);
-        self.reports = waiting;
+            .partition(Report::is_waiting);
+        self.held = held;
         for report in complete {
             let _ = self.updates.send(report.update());
         }
@@ -231,33 +262,47 @@ impl TurnMedia {
 }
 
 impl Report {
+    fn is_waiting(&self) -> bool {
+        let mut images = self.images.iter();
+        images.any(|slot| matches!(slot, Slot::Waiting(_)))
+    }
+
     fn update(self) -> Value {
-        let total = self.images.len();
-        let images = self.images.into_iter().filter_map(|slot| match slot {
-            Slot::Ready(image) => Some(image),
-            Slot::Waiting(_) | Slot::Missing => None,
-        });
-        let images = within_budget(images);
+        let images: Vec<Arc<Image>> = self
+            .images
+            .into_iter()
+            .filter_map(|slot| match slot {
+                Slot::Ready(image) => Some(image),
+                Slot::Waiting(_) => None,
+            })
+            .collect();
         let mut text = self.text;
-        note_missing(&mut text, total - images.len());
+        if self.missing > 0 {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "[{} of the images could not be shown]",
+                self.missing
+            ));
+        }
         let failed = self.failed || (self.images_only && images.is_empty());
-        tool_update(
-            &self.tool_call_id,
-            if failed { "failed" } else { "completed" },
-            &text,
-            &images,
-        )
+        let status = if failed { "failed" } else { "completed" };
+        tool_update(&self.tool_call_id, status, &text, &images)
     }
 }
 
 /// The update of a tool call that is still running: its text and the images already in it.
 pub(crate) fn running_update(id: &str, text: &str, value: &Value) -> Option<Value> {
-    let images =
-        within_budget(image_blocks(value).filter_map(|block| Image::from_block(block).ok()));
+    let mut budget = ImageBudget::default();
+    let images: Vec<Arc<Image>> = image_blocks(value)
+        .filter_map(|block| budget.take(block).ok())
+        .map(Arc::new)
+        .collect();
     (!text.is_empty() || !images.is_empty()).then(|| tool_update(id, "in_progress", text, &images))
 }
 
-fn tool_update(id: &str, status: &str, text: &str, images: &[Image]) -> Value {
+fn tool_update(id: &str, status: &str, text: &str, images: &[Arc<Image>]) -> Value {
     let mut update = json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": id,
@@ -270,22 +315,6 @@ fn tool_update(id: &str, status: &str, text: &str, images: &[Image]) -> Value {
         update["kind"] = json!("other");
     }
     update
-}
-
-fn within_budget(images: impl Iterator<Item = Image>) -> Vec<Image> {
-    let mut budget = ImageBudget::default();
-    images
-        .filter(|image| budget.admit(image.bytes.len()).is_ok())
-        .collect()
-}
-
-fn note_missing(text: &mut String, missing: usize) {
-    if missing > 0 {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("[{missing} of the images could not be shown]"));
-    }
 }
 
 fn image_blocks(message: &Value) -> impl Iterator<Item = &Value> {
@@ -378,6 +407,43 @@ mod tests {
         let first = media.tool_result("a", false, String::new(), &result(&names[..6]));
         let second = media.tool_result("b", false, String::new(), &result(&names[6..]));
         assert_eq!((first.len(), second.len()), (6, 2));
+    }
+
+    #[test]
+    fn a_result_sent_again_replaces_the_one_still_waiting() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut media = TurnMedia::new(tx, MEDIA_WAIT);
+        let names = ["media/a.png".to_owned()];
+        media.tool_result("t", false, "first".to_owned(), &result(&names));
+        media.tool_result("t", false, "second".to_owned(), &result(&[]));
+        media.flush();
+        let update = rx.try_recv().expect("reported");
+        assert_eq!(update["content"][0]["content"]["text"], "second");
+        assert!(
+            rx.try_recv().is_err(),
+            "GOAT keeps the first final update only"
+        );
+    }
+
+    #[test]
+    fn results_that_name_one_image_again_and_again_are_not_all_held() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut media = TurnMedia::new(tx, MEDIA_WAIT);
+        let names = vec!["media/a.png".to_owned(); 100];
+        for id in 0..100 {
+            media.tool_result(&id.to_string(), false, String::new(), &result(&names));
+        }
+        let mut frame = Image::from_bytes(b"\x89PNG\r\n\x1a\nx".to_vec())
+            .expect("image")
+            .block();
+        frame["ref"] = json!("media/a.png");
+        media.reply(&frame);
+        let shown: Vec<usize> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|update| images(&update))
+            .collect();
+        assert_eq!(shown.len(), 100, "each result is reported");
+        assert_eq!(shown.iter().max(), Some(&MAX_IMAGES));
+        assert_eq!(shown.iter().filter(|count| **count > 0).count(), 8);
     }
 
     #[test]

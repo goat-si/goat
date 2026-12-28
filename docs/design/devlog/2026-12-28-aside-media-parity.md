@@ -23,10 +23,13 @@ Baseline `e6ee0462fe`, 2026-12-28. All findings below come from reading code at 
   lane brief suggested 5 s. A 10 MiB image needs longer than that on a 20 Mbit/s link.
 - Limits: 10 MiB an image, 8 images and 20 MiB for a message, a tool call and the named images of a turn. What does not fit is
   named in text.
-- The CLI takes text only. The path notes GOAT writes stay as they are. An image without a saved file of its size is written to a
+- The CLI takes text only. The path notes GOAT writes stay as they are. An image that no noted file holds is written to a
   private temporary folder that is removed with the turn.
 - After a CLI turn, only `u/<account>/sessions/<session>/artifacts/` is read, without following links. New or changed images are
-  shown, videos are named by path.
+  shown, videos are named by path. The folder is listed and read through one descriptor. In a session without a list from
+  before the turn, the change time of a file tells whether it is new.
+- At most eight tool calls wait for named images at once, and their images are shared, so memory stays bounded.
+- Writes to the socket have their own task, so a slow peer holds up neither reading nor a cancel.
 - `base64` is no dependency of this crate and `Cargo.lock` was out of scope, so decoding is a small function with its own test.
   `tempfile` moved from the dev dependencies, which leaves the lock file unchanged.
 
@@ -38,6 +41,10 @@ Baseline `e6ee0462fe`, 2026-12-28. All findings below come from reading code at 
 ## Verification Proofs
 - The nine tests first written in `tests/remote_media.rs` and `tests/cli_media.rs` failed on the baseline and pass now.
 - Without the wait branch in `remote_stream.rs`, `a_host_that_never_sends_an_image_does_not_hold_the_turn` fails.
+- Review round 1 (gpt-6.1-terra, xhigh, on 3dbb6b7d63) found four P1 and three P2. All seven are fixed, each with a test
+  that failed on that commit, except two: the listing through a link and the session without an earlier list have tests of
+  the new code only.
+- The two media test files passed 50 runs with every core busy.
 
 NOT RUN: a live Aside daemon or Remote Control relay on any system, a build or test on Windows or macOS, a visual check in the
 web, desktop or mobile client, the whole workspace's tests.

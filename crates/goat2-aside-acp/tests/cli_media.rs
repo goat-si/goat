@@ -153,6 +153,42 @@ async fn an_image_without_a_saved_file_is_lent_to_the_cli_for_the_turn() {
     assert_eq!(run.read("mode").trim(), "-rw-------");
     let folder = Path::new(&path).parent().expect("folder");
     assert!(!folder.exists(), "removed with the turn");
+
+    // A saved file of the same size is not that image.
+    let other = run.dir.path().join("other.png");
+    std::fs::write(&other, b"\x89PNG\r\n\x1a\nother").expect("other");
+    let note = format!(
+        "[Attached image \"other.png\" is saved at: {}]",
+        other.display()
+    );
+    let words = json!({ "type": "text", "text": note });
+    run.prompt(json!([words, image_block("image/png", PNG)]))
+        .await;
+    assert_eq!(run.read("paths").lines().count(), 2);
+    let copy = std::fs::read(run.dir.path().join("copy")).expect("copy");
+    assert_eq!(copy, PNG);
+    run.client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_artifact_is_found_among_thousands_of_old_ones() {
+    let mut run = Run::start().await;
+    let artifacts = run.artifacts();
+    run.prompt(json!([{ "type": "text", "text": "start" }]))
+        .await;
+    for number in 0..12_000 {
+        write(&artifacts, &format!("{number}.png"), PNG);
+    }
+    let script = format!(
+        "for n in 1 2 3 4 5 6 7 8; do printf 'GIF89asecond' > '{}'/new$n.gif; done",
+        artifacts.display()
+    );
+    std::fs::write(run.dir.path().join("work.sh"), script).expect("work");
+    let updates = run
+        .prompt(json!([{ "type": "text", "text": "draw" }]))
+        .await;
+    let new = json!({ "type": "content", "content": image_block("image/gif", GIF) });
+    assert_eq!(shown(&updates), vec![new; 8]);
     run.client.shutdown().await;
 }
 
@@ -197,11 +233,20 @@ async fn links_and_files_that_are_no_images_are_not_shown() {
     let outside = run.dir.path().join("outside");
     std::fs::create_dir(&outside).expect("outside");
     write(&outside, "secret.png", PNG);
-    symlink(outside.join("secret.png"), artifacts.join("link.png")).expect("link");
-    symlink(outside.join("secret.png"), artifacts.join("film.mp4")).expect("link");
-    write(&artifacts, "text.png", b"password");
-    write(&artifacts, "good.png", PNG);
-    std::fs::create_dir(artifacts.join("folder.png")).expect("folder");
+    let work = |folder: &Path, script: &str| {
+        let script = format!("cd '{}'\n{script}", folder.display());
+        std::fs::write(outside.with_file_name("work.sh"), script).expect("work");
+    };
+    let png = "printf '\\211PNG\\r\\n\\032\\nfirst'";
+    let secret = outside.join("secret.png");
+    work(
+        &artifacts,
+        &format!(
+            "ln -s '{0}' link.png; ln -s '{0}' film.mp4; ln '{0}' hard.png
+             printf password > text.png; mkdir folder.png; {png} > good.png",
+            secret.display()
+        ),
+    );
     let updates = run.prompt(json!([{ "type": "text", "text": "go" }])).await;
     let good = json!({ "type": "content", "content": image_block("image/png", PNG) });
     assert_eq!(shown(&updates), [good]);
@@ -209,8 +254,9 @@ async fn links_and_files_that_are_no_images_are_not_shown() {
     // The folder itself is a link out of the session.
     std::fs::rename(&artifacts, artifacts.with_file_name("old")).expect("rename");
     symlink(&outside, &artifacts).expect("link");
-    write(&outside, "new.png", PNG);
+    work(&outside, &format!("{png} > new.png"));
     let updates = run.prompt(json!([{ "type": "text", "text": "go" }])).await;
+    assert!(outside.join("new.png").exists());
     assert_eq!(shown(&updates), Vec::<Value>::new());
     run.client.shutdown().await;
 }

@@ -26,9 +26,12 @@ struct Host {
     frames: Vec<Value>,
     media: HashMap<String, Value>,
     hangs_up_when_asked: bool,
+    /// Sends its frames without reading the message, which then does not fit the socket.
+    never_reads: bool,
     submitted: Mutex<Vec<Value>>,
     requested: Mutex<Vec<String>>,
     asked: Notify,
+    released: Notify,
 }
 
 async fn trpc(Path((_, name)): Path<(String, String)>) -> Json<Value> {
@@ -47,6 +50,13 @@ async fn send(socket: &mut WebSocket, frame: &Value) {
 }
 
 async fn stream(mut socket: WebSocket, host: Arc<Host>) {
+    if host.never_reads {
+        for frame in &host.frames {
+            send(&mut socket, frame).await;
+        }
+        host.released.notified().await;
+        return;
+    }
     while let Some(Ok(Message::Text(raw))) = socket.recv().await {
         let frame: Value = serde_json::from_str(&raw).expect("client frame");
         match frame["op"].as_str() {
@@ -428,5 +438,37 @@ async fn a_socket_closed_after_the_end_of_a_turn_does_not_fail_it() {
     .await;
     let (reply, updates) = run.prompt(json!([{ "type": "text", "text": "go" }])).await;
     assert_finished_without_the_image(&reply, &updates);
+    run.finish().await;
+}
+
+#[tokio::test]
+async fn a_turn_is_followed_and_cancelled_while_its_images_are_still_being_sent() {
+    let mut run = Run::start(Host {
+        frames: vec![text_draft("already working")],
+        never_reads: true,
+        ..Host::default()
+    })
+    .await;
+    let mut large = PNG.to_vec();
+    large.resize(9 * 1024 * 1024, 0);
+    let image = image_block("image/png", &large);
+    let params = json!({ "sessionId": run.session, "prompt": [image, image] });
+    let prompt = run.client.send_request("session/prompt", params).await;
+    loop {
+        let message = run.client.read_msg().await;
+        if message["params"]["update"]["content"]["text"] == "already working" {
+            break;
+        }
+    }
+    let cancel = json!({ "sessionId": run.session });
+    run.client.send_request("session/cancel", cancel).await;
+    let reply = loop {
+        let message = run.client.read_msg().await;
+        if message["id"] == prompt {
+            break message;
+        }
+    };
+    assert_eq!(reply["result"]["stopReason"], "cancelled", "{reply}");
+    run.host.released.notify_one();
     run.finish().await;
 }

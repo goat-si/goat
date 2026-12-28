@@ -1,5 +1,6 @@
 //! What a session/prompt carries, and how each transport takes its images.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -46,9 +47,7 @@ impl ExtractedPrompt {
                 }
                 Some("image") => {
                     number += 1;
-                    let image = Image::from_block(block)
-                        .and_then(|image| budget.admit(image.bytes.len()).map(|()| image));
-                    match image {
+                    match budget.take(block) {
                         Ok(image) => images.push(image),
                         Err(error) => refused.push(format!(
                             "[Image {number} of this message was not passed on: {error}.]"
@@ -127,23 +126,14 @@ impl ExtractedPrompt {
         Ok(CliPrompt { text, _lent: lent })
     }
 
-    /// Images without a note of a file of the same size. GOAT writes such a note for each image it sends.
+    /// Images without a note of a file that holds them. GOAT writes such a note for each image it sends.
     fn images_without_a_file(&self) -> Vec<&Image> {
-        let mut saved: Vec<u64> = self
-            .text
-            .lines()
-            .filter_map(noted_path)
-            .filter_map(|path| std::fs::metadata(path).ok())
-            .filter(std::fs::Metadata::is_file)
-            .map(|file| file.len())
-            .collect();
+        let mut noted: Vec<&Path> = self.text.lines().filter_map(noted_path).collect();
         self.images
             .iter()
             .filter(|image| {
-                let found = saved
-                    .iter()
-                    .position(|size| *size == image.bytes.len() as u64);
-                found.map(|index| saved.swap_remove(index)).is_none()
+                let found = noted.iter().position(|path| holds(path, &image.bytes));
+                found.map(|index| noted.swap_remove(index)).is_none()
             })
             .collect()
     }
@@ -174,6 +164,19 @@ fn noted_path(line: &str) -> Option<&Path> {
     }
     let (_, path) = note.rsplit_once("\" is saved at: ")?;
     Some(Path::new(path))
+}
+
+fn holds(path: &Path, bytes: &[u8]) -> bool {
+    let size = bytes.len() as u64;
+    let same_size = |file: std::fs::Metadata| file.is_file() && file.len() == size;
+    if !std::fs::metadata(path).is_ok_and(same_size) {
+        return false;
+    }
+    let mut saved = Vec::with_capacity(bytes.len());
+    std::fs::File::open(path)
+        .and_then(|file| file.take(size + 1).read_to_end(&mut saved))
+        .is_ok()
+        && saved == bytes
 }
 
 fn only_notes(text: &str) -> bool {

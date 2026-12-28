@@ -531,7 +531,12 @@ async fn run_cli_turn(
         recorded_sid
     });
 
-    let artifacts = ArtifactWatch::start(&ctx.config, resume_id.as_deref());
+    let (config, resumed) = (ctx.config.clone(), resume_id.clone());
+    let artifacts =
+        tokio::task::spawn_blocking(move || ArtifactWatch::start(&config, resumed.as_deref()))
+            .await
+            .ok()
+            .flatten();
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let result = cli::run_streaming_turn(
         &ctx.config,
