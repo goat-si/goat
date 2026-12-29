@@ -33,12 +33,12 @@ use guards::{
 use peer_ops::{
     filtered_value, peer_device_relay, peer_fleet_routing, run_filtered, scope_peer_request_id,
 };
+#[cfg(all(test, unix))]
+use peer_ops::PEER_KEY_SALT_FILE;
 #[cfg(test)]
 use {
     goat2_contracts::{HostSettings, McpServerConfig, ProviderCodeMode, ProviderInstanceId},
-    peer_ops::{
-        PEER_KEY_SALT_FILE, peer_key_salt, peer_scoped_provider_request_id, remote_sign_in_method,
-    },
+    peer_ops::{peer_key_salt, peer_scoped_provider_request_id, remote_sign_in_method},
 };
 
 /// Extracts the mutable `client_request_id` for peer settings frames whose write keys are scoped
