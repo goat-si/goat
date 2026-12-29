@@ -72,7 +72,18 @@ if (rules.RATCHET_IDS.includes('test-files-total')) {
     if (measured[id].reduce((n, item) => n + (item.weight ?? 1), 0) > limit) throw Error('growth against base: ' + id);
   }
 }
+const liftedBase = baseline(root, 'lifted-v1-package-files.json').files ?? {};
+const liftedNext = baseline('.', 'lifted-v1-package-files.json').files ?? {};
+const liftedBaseSet = new Set(Object.entries(liftedBase).flatMap(([d, list]) => list.map(f => d + f)));
+for (const [d, list] of Object.entries(liftedNext)) {
+  if (!Array.isArray(list)) throw Error('invalid lifted-v1-package-files.json');
+  for (const f of list) {
+    if (!liftedBaseSet.has(d + f)) throw Error('lifted-v1-package-files.json gained entry: ' + d + f);
+    if (!files.includes(d + f)) throw Error('base checker failed: lifted-v1-package-stale-files: ' + d + f);
+  }
+}
 for (const item of rules.evaluateRatchets(measured, base)) {
+  if (item.id === 'lifted-v1-package-stale-files') continue;
   if (item.current > candidate.ratchets[item.id].max) throw Error('base checker failed: ' + item.id + ' at ' + item.current);
 }
 JS
