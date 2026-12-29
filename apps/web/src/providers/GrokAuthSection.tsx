@@ -4,22 +4,13 @@
 import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import type { ServerProviderEntry } from "./wire.ts";
+import { baseWireInstance } from "./baseWireInstance.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { Button, DotMark, ErrorLine, FAINT, INK, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 
 export const GROK_UNIFIED_OAUTH_METHOD_ID = "grok-unified-oauth";
 export const GROK_LEGACY_SUB_OAUTH_METHOD_ID = "grok-legacy-sub-oauth";
-
-function baseWireInstance(e: ServerProviderEntry) {
-  return {
-    instanceId: e.instanceId,
-    driver: e.driver,
-    enabled: e.enabled,
-    ...(e.displayName ? { displayName: e.displayName } : {}),
-    ...(e.acpAgentId ? { acpAgentId: e.acpAgentId } : {}),
-  };
-}
 
 export function GrokAuthSection({
   e,

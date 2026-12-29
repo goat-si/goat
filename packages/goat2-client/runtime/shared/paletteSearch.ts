@@ -2,8 +2,6 @@ import { isJsWhitespace, leadingRunEnd, trailingRunStart, type LinearScanMeter }
 
 /** Shared ranking keeps command palettes and MCP thread search consistent across surfaces. */
 
-
-
 const ALPHANUMERIC = /[\p{L}\p{N}]/u;
 const LOWERCASE = /\p{Ll}/u;
 const UPPERCASE = /\p{Lu}/u;
@@ -530,18 +528,6 @@ export function messagePhrase(query: string): RegExp | null {
 // A message token shorter than this must start a word: "fts" is not in "drafts".
 const MESSAGE_WORD_START_LENGTH = 4;
 export const MESSAGE_PREFIX = 0.8;
-
-export interface MessageMatch {
-  /**
-   * 1 when every searched word is a whole word, MESSAGE_PREFIX when one only
-   * starts a word ("mode" in "model"), MID_WORD when one only appears inside
-   * words, plus MESSAGE_PHRASE_BONUS when the words are written together as
-   * typed, else MESSAGE_NEAR_BONUS when they sit within a row's width.
-   */
-  readonly quality: number;
-  /** Where a snippet should start to show the match. */
-  readonly offset: number;
-}
 
 /**
  * Ranges of `text` that contain a long message search token, for message

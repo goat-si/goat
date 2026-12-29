@@ -6,18 +6,7 @@ import {
   type UsageSummaryInput,
 } from "@goat2/contracts";
 
-import type { UsageContractMismatch } from "./usageMerge.ts";
-
 import { sourceIdentity } from "./usageMerge.ts";
-
-const CURRENCY = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-const INTEGER = new Intl.NumberFormat("en-US");
 
 export function formatMalformedUsageWarning(count: number): string {
   return `${count} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`;
@@ -58,14 +47,6 @@ export function usageSourceMessages(sources: readonly UsageSource[]): readonly s
   return [...messages];
 }
 
-export function formatUsd(value: number): string {
-  return CURRENCY.format(value);
-}
-
-export function formatCount(value: number): string {
-  return INTEGER.format(Math.round(value));
-}
-
 export function formatPercent(share: number, digits = 1): string {
   const percent = share * 100;
   const smallest = 10 ** -digits;
@@ -74,15 +55,6 @@ export function formatPercent(share: number, digits = 1): string {
   const largest = 100 - smallest;
   if (percent < 100 && percent > largest) return `>${largest.toFixed(digits)}%`;
   return `${percent.toFixed(digits)}%`;
-}
-
-export function formatUsageContractMismatch(
-  environmentLabel: string,
-  mismatch: Pick<UsageContractMismatch, "direction">,
-): string {
-  return mismatch.direction === "serverBehind"
-    ? `${environmentLabel} runs an older server version and is excluded from totals.`
-    : `This client is older than the server on ${environmentLabel}; its usage is excluded from totals.`;
 }
 
 export function formatDayShort(day: string): string {
@@ -105,18 +77,6 @@ export function formatDayShort(day: string): string {
   return `${MONTHS[month - 1] ?? ""} ${dayOfMonth}`;
 }
 
-export function enumerateDays(sinceDay: string, untilDay: string): readonly string[] {
-  const days: string[] = [];
-  const start = Date.parse(`${sinceDay}T00:00:00Z`);
-  const end = Date.parse(`${untilDay}T00:00:00Z`);
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return days;
-
-  for (let cursor = start; cursor <= end; cursor += 86_400_000) {
-    days.push(new Date(cursor).toISOString().slice(0, 10));
-  }
-  return days;
-}
-
 const HOUR_MS = 60 * 60 * 1000;
 
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -134,18 +94,6 @@ function dateTimeFormatter(
     dateTimeFormatters.set(key, formatter);
   }
   return formatter;
-}
-
-export function enumerateHourStarts(sinceTime: string, untilTime: string): readonly string[] {
-  const starts: string[] = [];
-  const start = Date.parse(sinceTime);
-  const end = Date.parse(untilTime);
-  if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return starts;
-
-  for (let cursor = start; cursor < end; cursor += HOUR_MS) {
-    starts.push(new Date(cursor).toISOString());
-  }
-  return starts;
 }
 
 function hourOptions(hour12: boolean): Intl.DateTimeFormatOptions {
@@ -215,34 +163,6 @@ export function formatDateTimeShort(
     ...hourOptions(hour12),
   });
   return formatHour(dateHourFormat, date, hour12);
-}
-
-export function formatRelativeHourShort(
-  hourStart: string,
-  relativeTo: string,
-  timeZone?: string,
-  hour12 = true,
-): string {
-  const instant = new Date(hourStart);
-  const reference = new Date(relativeTo);
-  if (Number.isNaN(instant.getTime()) || Number.isNaN(reference.getTime())) {
-    return formatDateTimeShort(hourStart, timeZone, hour12);
-  }
-
-  const dayFormat = dateTimeFormatter("en-CA", {
-    ...(timeZone === undefined ? {} : { timeZone }),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const instantDay = Date.parse(`${dayFormat.format(instant)}T00:00:00Z`);
-  const referenceDay = Date.parse(`${dayFormat.format(reference)}T00:00:00Z`);
-  const calendarDaysAgo = Math.round((referenceDay - instantDay) / (24 * HOUR_MS));
-  const hour = formatHourShort(hourStart, timeZone, hour12);
-
-  if (calendarDaysAgo === 0) return `${hour} today`;
-  if (calendarDaysAgo === 1) return `${hour} yesterday`;
-  return formatDateTimeShort(hourStart, timeZone, hour12);
 }
 
 export function makeWindow(

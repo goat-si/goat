@@ -14,7 +14,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from "~/components/solar";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -22,6 +22,7 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
 import { ElapsedDuration } from "./ElapsedDuration";
+import { ActivityShimmerOverlay } from "./TimelineRowParts";
 import { WorkLogRow } from "./WorkLog";
 import "../../i18n/groups/threadView.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
@@ -66,19 +67,6 @@ export function stageRowClassName(status: WorktreeSetupStage["status"]): string 
   }
 }
 
-export function ShimmerOverlay({ children }: { children: ReactNode }) {
-  return (
-    <span
-      aria-hidden
-      className="live-activity-focus pointer-events-none absolute inset-y-0 select-none"
-    >
-      <span className="live-activity-focus-counter block">
-        <span className="live-activity-focus-aligned block text-foreground">{children}</span>
-      </span>
-    </span>
-  );
-}
-
 function headerLabel(snapshot: WorktreeSetupSnapshot): string {
   switch (snapshot.phase) {
     case "running":
@@ -118,7 +106,7 @@ function SetupHeaderRow({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
           className="relative min-w-0 shrink overflow-hidden whitespace-nowrap"
         >
           <span className="block truncate">{text}</span>
-          {running ? <ShimmerOverlay>{text}</ShimmerOverlay> : null}
+          {running ? <ActivityShimmerOverlay>{text}</ActivityShimmerOverlay> : null}
         </span>
         <ElapsedDuration
           startedAt={snapshot.startedAt}
@@ -168,7 +156,7 @@ function StageRow({
           className={cn("relative block truncate", stageRowClassName(stage.status))}
         >
           {label}
-          {running ? <ShimmerOverlay>{label}</ShimmerOverlay> : null}
+          {running ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
         </span>
       }
       trailing={

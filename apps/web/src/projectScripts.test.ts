@@ -1,20 +1,12 @@
 import { shortcutLabelForCommand } from "./keybindings";
 import { describe, expect, it } from "vitest";
-import { ProjectId } from "@goat2/contracts";
-import { DEFAULT_UNIFIED_SETTINGS } from "@goat2/contracts/settings";
-import {
-  projectScriptRuntimeEnv,
-  projectScriptMenuLabel,
-  settleProjectScript,
-  setupProjectScript,
-} from "@goat2/shared/projectScripts";
+import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
 
 import {
   buildProjectScript,
   commandForProjectScript,
   nextProjectScriptId,
   primaryProjectScript,
-  projectScriptIdsInEnvironment,
   releaseClaimedRoles,
 } from "./projectScripts";
 
@@ -52,30 +44,7 @@ describe("projectScripts helpers", () => {
     expect(nextProjectScriptId("!!!", [])).toBe("script");
   });
 
-  it("avoids script ids another project in the environment uses", () => {
-    const script = (id: string) => ({
-      id,
-      name: id,
-      command: id,
-      icon: "test" as const,
-      runOnWorktreeCreate: false,
-    });
-    const settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      projectSettingsFolded: false,
-      defaultProjectScripts: [script("lint")],
-      projectSettingsOverrides: {
-        [ProjectId.make("a")]: { defaultProjectScripts: [script("test")] },
-      },
-    };
-    const ids = projectScriptIdsInEnvironment(settings, [
-      { id: ProjectId.make("b"), scripts: [script("build")] },
-    ]);
-    expect(new Set(ids)).toEqual(new Set(["lint", "test", "build"]));
-    expect(nextProjectScriptId("Test", ids)).toBe("test-2");
-  });
-
-  it("resolves primary, setup, and settle scripts", () => {
+  it("resolves the primary script past setup and settle scripts", () => {
     const scripts = [
       {
         id: "setup",
@@ -102,8 +71,6 @@ describe("projectScripts helpers", () => {
     ];
 
     expect(primaryProjectScript(scripts)?.id).toBe("test");
-    expect(setupProjectScript(scripts)?.id).toBe("setup");
-    expect(settleProjectScript(scripts)?.id).toBe("clean");
     expect(primaryProjectScript(scripts.filter((script) => script.id === "clean"))).toBeNull();
   });
 
@@ -165,20 +132,5 @@ describe("projectScripts helpers", () => {
       runAsCheck: false,
       checkInSharedCheckout: false,
     });
-  });
-
-  it("allows overriding runtime env values", () => {
-    const env = projectScriptRuntimeEnv({
-      project: { cwd: "/repo" },
-      extraEnv: {
-        GOAT_PROJECT_ROOT: "/custom-root",
-        CUSTOM_FLAG: "1",
-      },
-    });
-
-    expect(env.GOAT_PROJECT_ROOT).toBe("/custom-root");
-    expect(env.CUSTOM_FLAG).toBe("1");
-    expect(env.GOAT_WORKTREE_PATH).toBeUndefined();
-    expect(Object.keys(env).sort()).toEqual(["CUSTOM_FLAG", "GOAT_PROJECT_ROOT"]);
   });
 });

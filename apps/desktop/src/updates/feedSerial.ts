@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { getErrnoCode } from "./errnoCode.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { normalizeUpdateChannelName } from "./updateIntegrity.ts";
 
@@ -80,12 +81,6 @@ export function assertManifestSerialMonotonic(params: {
     throw new UpdateDiagnostic("updateFeedSerialRollback");
   }
   return parsed;
-}
-
-function getErrnoCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : undefined;
 }
 
 function isSqliteBusyError(error: unknown): boolean {

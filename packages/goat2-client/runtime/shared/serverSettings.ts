@@ -21,13 +21,6 @@ import {
   resolveBackgroundActivitySettings,
 } from "./backgroundActivitySettings.ts";
 
-
-export interface PersistedServerObservabilitySettings {
-  readonly otlpTracesUrl: string | undefined;
-  readonly otlpMetricsUrl: string | undefined;
-  readonly otlpLogsUrl: string | undefined;
-}
-
 function shouldReplaceTextGenerationModelSelection(
   patch: ServerSettingsPatch["textGenerationModelSelection"] | undefined,
 ): boolean {
@@ -606,4 +599,3 @@ export function resolveModelPreferences(
       settings.providerModelPreferences ?? legacy.providerModelPreferences ?? {},
   };
 }
-

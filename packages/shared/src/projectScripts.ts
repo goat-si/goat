@@ -1,4 +1,4 @@
-import type { GoatProjectFile, ProjectId, ProjectScript, ServerSettings } from "@goat2/contracts";
+import type { ProjectId, ProjectScript, ServerSettings } from "@goat2/contracts";
 
 type ProjectScriptSettings = Pick<
   ServerSettings,
@@ -37,32 +37,6 @@ export function resolveProjectScriptConfiguration(
   } as const;
 }
 
-/** The setup fallback is separate from persisted actions so edits never import repository commands. */
-export function resolveProjectSetupScriptConfiguration(
-  configuration: ReturnType<typeof resolveProjectScriptConfiguration>,
-  file: GoatProjectFile | null,
-) {
-  if (configuration.source !== "unconfigured") return configuration;
-  const declared = file?.scripts?.find((script) => script.runOnWorktreeCreate);
-  if (declared === undefined) return configuration;
-  let id = "goat-file-setup";
-  for (let suffix = 2; configuration.scripts.some((script) => script.id === id); suffix++) {
-    id = `goat-file-setup-${suffix}`;
-  }
-  return {
-    source: "project-file",
-    scripts: [
-      ...configuration.scripts,
-      {
-        ...declared,
-        id,
-        icon: declared.icon ?? "play",
-        runOnWorktreeCreate: true,
-      } satisfies ProjectScript,
-    ],
-  } as const;
-}
-
 export function projectScriptsInheritDefaults(
   settings: ProjectScriptSettings,
   project: { id: ProjectId; scripts: readonly ProjectScript[] },
@@ -75,39 +49,6 @@ export function projectScriptsInheritDefaults(
   return legacy === null || (legacy === undefined && project.scripts.length === 0);
 }
 
-interface ProjectScriptRuntimeEnvInput {
-  project: {
-    cwd: string;
-  };
-  worktreePath?: string | null;
-  extraEnv?: Record<string, string>;
-}
-
-export function projectScriptCwd(input: {
-  project: {
-    cwd: string;
-  };
-  worktreePath?: string | null;
-}): string {
-  return input.worktreePath ?? input.project.cwd;
-}
-
-export function projectScriptRuntimeEnv(
-  input: ProjectScriptRuntimeEnvInput,
-): Record<string, string> {
-  const env: Record<string, string> = {
-    GOAT_PROJECT_ROOT: input.project.cwd,
-  };
-  if (input.worktreePath) {
-    env.GOAT_WORKTREE_PATH = input.worktreePath;
-  }
-  return input.extraEnv ? { ...env, ...input.extraEnv } : env;
-}
-
-export function setupProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {
-  return scripts.find((script) => script.runOnWorktreeCreate) ?? null;
-}
-
 export function projectScriptMenuLabel(script: ProjectScript): string {
   const roles = [
     ...(script.runOnWorktreeCreate ? ["setup"] : []),
@@ -115,21 +56,4 @@ export function projectScriptMenuLabel(script: ProjectScript): string {
     ...(script.runAsCheck ? ["check"] : []),
   ];
   return roles.length === 0 ? script.name : `${script.name} (${roles.join(", ")})`;
-}
-
-export function settleProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {
-  return scripts.find((script) => script.runOnSettle === true) ?? null;
-}
-
-/**
- * Leading spaces omit scripts from Bash history with ignorespace/ignoreboth,
- * zsh with HIST_IGNORE_SPACE, and fish. Only the first line is prefixed, so later
- * entries from multiline input may still enter history. PowerShell/PSReadLine history is not suppressed.
- */
-export function projectScriptTerminalInput(command: string): string {
-  return ` ${command}\r`;
-}
-
-export function checkProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {
-  return scripts.find((script) => script.runAsCheck === true) ?? null;
 }

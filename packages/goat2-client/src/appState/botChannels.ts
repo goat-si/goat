@@ -98,12 +98,6 @@ export function toMessengerBotChannelResult(result: ContractBotChannelResult): B
   }
 }
 
-export type Goat2BotChannelsAvailability = "available" | "disabled" | "unsupported";
-
-export type Goat2BotChannelOpResult =
-  | { readonly ok: true; readonly result: BotChannelResult }
-  | { readonly ok: false; readonly message: string; readonly reason: string };
-
 const DISCORD_TOKEN_RE = /\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}\b/g;
 const TELEGRAM_TOKEN_RE = /\b\d{6,12}:[A-Za-z0-9_-]{25,}\b/g;
 const HANDOFF_KV_RE = /(handoff_?code|handoff|bot_?token|app_?token|signing_?secret|public_?key)=([^\s&"']+)/gi;

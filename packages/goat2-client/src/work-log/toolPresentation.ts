@@ -1,3 +1,5 @@
+import { recordOrUndefined as asRecord } from "../shared/records.ts";
+
 export type ToolActivitySurface = "browser" | "computer";
 export type ToolActivityNativeAppReference =
   | { readonly _tag: "app-id"; readonly appId: string }
@@ -19,12 +21,6 @@ export interface ExtractedToolActivityPresentation {
   readonly toolSurface?: ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;
   readonly toolSource?: ToolActivitySource;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 export function trimmedString(value: unknown, maxLength: number): string | undefined {

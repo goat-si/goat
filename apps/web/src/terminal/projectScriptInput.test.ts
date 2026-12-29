@@ -1,5 +1,3 @@
-// projectScriptInput.ts against GOAT 1's projectScriptTerminalInput (packages/shared/src/projectScripts.ts).
-import * as v1 from "@goat2/shared/projectScripts";
 import { describe, expect, it } from "vitest";
 import { projectScriptTerminalInput } from "./projectScriptInput";
 
@@ -8,9 +6,5 @@ describe("projectScriptTerminalInput", () => {
     expect(projectScriptTerminalInput("pnpm dev")).toBe(" pnpm dev\r");
     expect(projectScriptTerminalInput("")).toBe(" \r");
     expect(projectScriptTerminalInput("a\nb")).toBe(" a\nb\r");
-  });
-
-  it.each(["pnpm dev", "", " already spaced", "echo $HOME && ls\n", "line1\r\nline2", "한글 ✓"])("matches GOAT 1 for %j", (command) => {
-    expect(projectScriptTerminalInput(command)).toBe(v1.projectScriptTerminalInput(command));
   });
 });

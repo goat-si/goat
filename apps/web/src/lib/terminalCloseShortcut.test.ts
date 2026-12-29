@@ -2,11 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ResolvedKeybindingsConfig } from "@goat2/contracts";
 
-import {
-  preventRepeatedTerminalCloseShortcut,
-  preventTerminalCloseShortcut,
-  type TerminalCloseShortcutEvent,
-} from "./terminalCloseShortcut";
+import { preventTerminalCloseShortcut, type TerminalCloseShortcutEvent } from "./terminalCloseShortcut";
 
 const keybindings = [
   {
@@ -53,34 +49,13 @@ function keyboardEvent(
 }
 
 describe("terminal close shortcut guards", () => {
-  it("keeps held close repeats from closing the browser after the last terminal unmounts", () => {
+  it("claims the terminal close shortcut and leaves other keys alone", () => {
     const firstPress = keyboardEvent();
     expect(preventTerminalCloseShortcut(firstPress, keybindings, "Linux x86_64")).toBe(true);
+    expect(firstPress.defaultPrevented).toBe(true);
 
-    let browserCloseCount = 0;
-    for (const repeat of [true, true, true]) {
-      const event = keyboardEvent({ repeat });
-      preventRepeatedTerminalCloseShortcut(event, keybindings, "Linux x86_64");
-      if (!event.defaultPrevented) browserCloseCount += 1;
-    }
-
-    expect(browserCloseCount).toBe(0);
-    expect(preventRepeatedTerminalCloseShortcut(keyboardEvent(), keybindings, "Linux x86_64")).toBe(
-      false,
-    );
-  });
-
-  it("leaves a non-repeated window close and unrelated repeats alone", () => {
-    const deliberateWindowClose = keyboardEvent({ repeat: false });
-    const unrelatedRepeat = keyboardEvent({ key: "q", code: "KeyQ", repeat: true });
-
-    expect(
-      preventRepeatedTerminalCloseShortcut(deliberateWindowClose, keybindings, "Linux x86_64"),
-    ).toBe(false);
-    expect(deliberateWindowClose.defaultPrevented).toBe(false);
-    expect(preventRepeatedTerminalCloseShortcut(unrelatedRepeat, keybindings, "Linux x86_64")).toBe(
-      false,
-    );
-    expect(unrelatedRepeat.defaultPrevented).toBe(false);
+    const unrelated = keyboardEvent({ key: "q", code: "KeyQ" });
+    expect(preventTerminalCloseShortcut(unrelated, keybindings, "Linux x86_64")).toBe(false);
+    expect(unrelated.defaultPrevented).toBe(false);
   });
 });

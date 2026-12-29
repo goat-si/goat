@@ -10,7 +10,7 @@
 // - #7315: the Codex app's own link, `codex://threads/<session uuid>`, labelled or bare. It names the thread an import made.
 // Pure local text helpers only, safe for Hermes and the web alike.
 
-import { isJsWhitespace, NextCharIndex, trimEndChars, type LinearScanMeter } from "./linearText.ts";
+import { isJsWhitespace, NextCharIndex, skipWhitespace, trimEndChars, type LinearScanMeter } from "./linearText.ts";
 
 export interface PastedThreadLink {
   readonly start: number;
@@ -85,16 +85,6 @@ function protocolEnd(text: string, start: number): number {
   if (text.startsWith(GOAT_PROTOCOL, start)) return start + GOAT_PROTOCOL.length;
   if (text.startsWith(T3_PROTOCOL, start)) return start + T3_PROTOCOL.length;
   return -1;
-}
-
-function skipWhitespace(text: string, from: number, meter?: LinearScanMeter): number {
-  let end = from;
-  while (end < text.length) {
-    if (meter) meter.steps += 1;
-    if (!isJsWhitespace(text.charAt(end))) break;
-    end += 1;
-  }
-  return end;
 }
 
 /**

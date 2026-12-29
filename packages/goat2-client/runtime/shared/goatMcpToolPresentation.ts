@@ -42,11 +42,6 @@ const GOAT_CODE_RUN_PRESENTATION: v1.GoatMcpToolPresentation = {
   logo: "goat2",
 };
 
-export const GOAT_MCP_CANONICAL_TOOL_ALIASES: Readonly<Record<string, string>> = {
-  ...v1.GOAT_MCP_CANONICAL_TOOL_ALIASES,
-  ...CODE_RUN_CANONICAL_ALIASES,
-};
-
 export const GOAT_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...v1.GOAT_MCP_TOOL_NAMES,
   ...CODE_RUN_TOOL_IDS,
