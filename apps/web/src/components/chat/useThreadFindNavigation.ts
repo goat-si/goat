@@ -216,6 +216,7 @@ export function useThreadFindNavigation({
         readonly hasMoreHistory: boolean;
         readonly loading: boolean;
         readonly error: string | null;
+        readonly progressKey?: string | null;
         readonly onLoadEarlier: (throughEntryId?: string) => void;
       }
     | undefined;
@@ -273,7 +274,7 @@ export function useThreadFindNavigation({
       return;
     if (!historyControls?.hasMoreHistory || historyControls.loading || historyControls.error)
       return;
-    const cursor = entries[0]?.id ?? "first";
+    const cursor = historyControls.progressKey ?? entries[0]?.id ?? "first";
     if (requestedPagesRef.current.pages.has(cursor)) return;
     requestedPagesRef.current.pages.add(cursor);
 

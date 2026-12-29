@@ -45,10 +45,23 @@ pub(super) fn local_page(
     } else if let Some(page_bytes) = page_bytes {
         page_budget::own_lines(store, id, before, limit, page_bytes)?
     } else {
-        let (mut lines, more) = store
-            .read_page(id, before, limit as usize)
-            .map_err(|e| e.to_string())?;
+        // Skip all-unknown pages transparently so desktop `read_page` (without `maxBytes`)
+        // never returns `lines: [], hasMore: true` and stalls clients on `childStuck`.
+        let mut cursor = before;
+        let (mut lines, mut more) = loop {
+            let (page_lines, page_more, first) = store
+                .read_page_cursor(id, cursor, limit as usize)
+                .map_err(|e| e.to_string())?;
+            if !page_lines.is_empty() || !page_more {
+                break (page_lines, page_more);
+            }
+            match first {
+                Some(first) if first < cursor => cursor = first,
+                _ => break (page_lines, false),
+            }
+        };
         goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut lines);
+        more = more && lines.first().is_none_or(|l| l.seq > 1);
         (lines, more)
     };
     let mut inherited = if include_inherited == Some(true) {
@@ -359,8 +372,10 @@ pub(super) fn native_agents_at_seq(
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
 /// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]); 3: branch-aware fresh
 /// tail so switching back to an older sibling never omits active-branch ancestors; 4: a folded fresh
-/// tail charges its byte budget only for the lines it sends, so it may start at an older turn.
-pub(super) const REPLAY_RULE: u32 = 4;
+/// tail charges its byte budget only for the lines it sends, so it may start at an older turn; 5:
+/// bot-chat fresh tail skips counting hidden internal-only runs toward `max_turns` and folds a
+/// settled hidden latest bot turn so recent visible bot conversation stays in the initial window.
+pub(super) const REPLAY_RULE: u32 = 5;
 
 /// How far back [scan_fresh_tail] reads for the latest turn, in log seqs (unknown event types count
 /// too): a latest turn longer than this (items, inputs and requests, not text deltas) opens at its
@@ -376,6 +391,14 @@ pub(super) const FRESH_MAX_BYTES: usize = limits::REPLAY_MAX_BYTES;
 /// (kept and left out together), so turns made mostly of tool output cannot make an open read
 /// without bound.
 pub(super) const FOLD_SCAN_FACTOR: usize = 4;
+/// Extended raw-scan multiplier for bot threads that have not yet found a single visible turn,
+/// still bounded so giant hidden logs cannot scan without bound.
+const BOT_EMPTY_SCAN_FACTOR: usize = 16;
+/// Keep bot fresh replays below Web's 1500-line (`MAX_LIVE_THREAD_LINES`) and Mobile's 600-line
+/// (`DEFAULT_LINE_WINDOW`) in-memory eviction caps so clients never trim away the visible bot turn
+/// just delivered (mirroring `replay_branch.rs`).
+const DESKTOP_BOT_MAX_KEPT_LINES: usize = 1_200;
+const COMPACT_BOT_MAX_KEPT_LINES: usize = 500;
 pub(super) const COMPACT_FRESH_TURNS: usize = limits::COMPACT_REPLAY_MAX_TURNS;
 pub(super) const COMPACT_FRESH_MAX_BYTES: usize = limits::COMPACT_REPLAY_MAX_BYTES;
 pub(super) const MAX_REQUESTED_TURNS: usize = 50;
@@ -393,11 +416,12 @@ pub(super) use super::replay_gap::TailBudget;
 /// - In compact mobile mode (`budget.compact`), enforces BOTH `budget.max_turns` (default 3) AND
 ///   `budget.max_bytes` (default 128 KiB) across all lines including the latest turn, always
 ///   admitting at least one line so cursors never deadlock.
-pub(super) fn scan_fresh_tail(
+pub(super) fn scan_fresh_tail_for(
     store: &dyn ThreadStore,
     id: &ThreadId,
     last: u64,
     budget: TailBudget,
+    is_bot: bool,
 ) -> Result<Vec<(LogLine, usize)>, StoreError> {
     const DESKTOP_PAGE: usize = 256;
     const COMPACT_PAGE: usize = 64;
@@ -412,6 +436,8 @@ pub(super) fn scan_fresh_tail(
     let mut before = last.saturating_add(1);
     let mut rev_lines: Vec<(LogLine, usize)> = Vec::new();
     let mut runs = 0usize;
+    let mut visible_turns = 0usize;
+    let mut current_turn_visible = false;
     // Inputs of the runs met so far whose input.accepted is not met yet.
     let mut waiting: HashSet<goat2_contracts::InputId> = HashSet::new();
     // Length of `rev_lines` at the newest complete-turn checkpoint boundary.
@@ -426,9 +452,15 @@ pub(super) fn scan_fresh_tail(
                 if line.seq > last {
                     continue;
                 }
-                if !rev_lines.is_empty() && total_bytes + line_bytes > budget.max_bytes {
+                if !rev_lines.is_empty()
+                    && (total_bytes + line_bytes > budget.max_bytes
+                        || (is_bot && rev_lines.len() >= COMPACT_BOT_MAX_KEPT_LINES))
+                {
                     stopped_by_budget = true;
                     break;
+                }
+                if is_bot && super::replay_fold::is_bot_visible_line(&line) {
+                    current_turn_visible = true;
                 }
                 let is_checkpoint = match &line.event {
                     goat2_contracts::LogEvent::RunStarted(started) => {
@@ -446,8 +478,18 @@ pub(super) fn scan_fresh_tail(
                 total_bytes += line_bytes;
                 rev_lines.push((line, line_bytes));
                 if is_checkpoint && runs > 0 && waiting.is_empty() {
+                    if current_turn_visible {
+                        visible_turns += 1;
+                        current_turn_visible = false;
+                    }
                     best_len = Some(rev_lines.len());
-                    if runs >= budget.max_turns {
+                    let reached_turn_cap = if is_bot {
+                        visible_turns >= budget.max_turns
+                            || runs >= super::replay_fold::MAX_FOLDED_TURNS
+                    } else {
+                        runs >= budget.max_turns
+                    };
+                    if reached_turn_cap {
                         stopped_by_budget = true;
                         break;
                     }
@@ -476,6 +518,8 @@ pub(super) fn scan_fresh_tail(
 
     let mut older_bytes = 0usize;
     let mut latest_checkpoint_len: Option<usize> = None;
+    let mut latest_turn_finished = false;
+    let mut kept_lines_est = 0usize;
     let mut stopped_by_budget = false;
     let mut hit_scan_limit = false;
     // With folding on, the older turns' tool work is left out of the replay, so it does not use
@@ -483,7 +527,8 @@ pub(super) fn scan_fresh_tail(
     // past the budget the scan may read for lines it then leaves out.
     let mut fold_charge: Option<super::replay_fold::FoldCharge> = None;
     let mut scanned_older = 0usize;
-    let scan_cap = budget.max_bytes.saturating_mul(FOLD_SCAN_FACTOR);
+    let base_scan_cap = budget.max_bytes.saturating_mul(FOLD_SCAN_FACTOR);
+    let bot_empty_scan_cap = budget.max_bytes.saturating_mul(BOT_EMPTY_SCAN_FACTOR);
     loop {
         let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
         for (line, line_bytes) in lines.into_iter().rev() {
@@ -491,20 +536,41 @@ pub(super) fn scan_fresh_tail(
                 continue;
             }
             if best_len.is_some() {
-                older_bytes += match fold_charge.as_mut() {
+                let charged = match fold_charge.as_mut() {
                     Some(charge) => charge.charge(&line, line_bytes),
                     None => line_bytes,
                 };
+                older_bytes += charged;
                 scanned_older += line_bytes;
-                if older_bytes > budget.max_bytes || scanned_older > scan_cap {
+                if charged > 0 {
+                    kept_lines_est += 1;
+                }
+                let scan_cap = if is_bot && visible_turns == 0 {
+                    bot_empty_scan_cap
+                } else {
+                    base_scan_cap
+                };
+                if older_bytes > budget.max_bytes
+                    || scanned_older > scan_cap
+                    || (is_bot && kept_lines_est > DESKTOP_BOT_MAX_KEPT_LINES)
+                {
                     stopped_by_budget = true;
                     break;
                 }
+            }
+            if is_bot && super::replay_fold::is_bot_visible_line(&line) {
+                current_turn_visible = true;
             }
             let is_checkpoint = match &line.event {
                 goat2_contracts::LogEvent::RunStarted(started) => {
                     runs += 1;
                     waiting.extend(started.input_ids.iter().cloned());
+                    false
+                }
+                goat2_contracts::LogEvent::RunFinished(_) => {
+                    if best_len.is_none() && latest_checkpoint_len.is_some() {
+                        latest_turn_finished = true;
+                    }
                     false
                 }
                 goat2_contracts::LogEvent::InputAccepted(accepted) => {
@@ -520,13 +586,33 @@ pub(super) fn scan_fresh_tail(
                     latest_checkpoint_len = Some(rev_lines.len());
                 }
                 if runs > 0 && waiting.is_empty() {
+                    let turn_was_visible = current_turn_visible;
                     if best_len.is_none() {
                         // The lines from here to the head count against the budget for the
-                        // turns before (the latest turn itself is always sent whole).
+                        // turns before (the latest turn itself is always sent whole, except a
+                        // settled hidden bot turn when folding is enabled).
                         older_bytes = 0;
                         fold_charge = budget
                             .fold_settled
-                            .then(super::replay_fold::FoldCharge::after_checkpoint);
+                            .then(|| super::replay_fold::FoldCharge::after_checkpoint_for(is_bot));
+                        kept_lines_est = if is_bot
+                            && budget.fold_settled
+                            && latest_turn_finished
+                            && !turn_was_visible
+                        {
+                            rev_lines
+                                .iter()
+                                .filter(|(l, _)| {
+                                    !matches!(
+                                        &l.event,
+                                        goat2_contracts::LogEvent::ItemCompleted(c)
+                                            if super::replay_fold::is_intermediate(&c.item.body)
+                                    )
+                                })
+                                .count()
+                        } else {
+                            rev_lines.len()
+                        };
                     } else if fold_charge.as_ref().is_some_and(|charge| {
                         older_bytes + charge.pending_bytes() > budget.max_bytes
                     }) {
@@ -535,8 +621,18 @@ pub(super) fn scan_fresh_tail(
                         stopped_by_budget = true;
                         break;
                     }
+                    if turn_was_visible {
+                        visible_turns += 1;
+                    }
+                    current_turn_visible = false;
                     best_len = Some(rev_lines.len());
-                    if runs >= budget.max_turns {
+                    let reached_turn_cap = if is_bot {
+                        visible_turns >= budget.max_turns
+                            || runs >= super::replay_fold::MAX_FOLDED_TURNS
+                    } else {
+                        runs >= budget.max_turns
+                    };
+                    if reached_turn_cap {
                         stopped_by_budget = true;
                         break;
                     }
@@ -730,10 +826,13 @@ pub(super) fn replay_once(
             }
         }
     }
+    let is_bot = card_fold
+        .as_ref()
+        .is_some_and(|(card, _)| card.kind == goat2_contracts::ThreadKind::Bot);
     let (mut lines, sparse_branch) = if is_branched {
         super::replay_branch::scan_branched_fresh_tail(store, id, last, budget)?
     } else {
-        (scan_fresh_tail(store, id, last, budget)?, false)
+        (scan_fresh_tail_for(store, id, last, budget, is_bot)?, false)
     };
     let replay_gap = if !is_branched && !sparse_branch && reset == Some(ResetReason::TooFarBehind) {
         lines = super::replay_gap::trim_to_latest_budget(lines, budget.max_bytes);
@@ -779,7 +878,7 @@ pub(super) fn replay_once(
     // Folding runs after the native agents and the base line were read from the whole tail.
     // Disabled on branched threads so active-branch ancestors and branch points stay intact.
     let (lines, folded) = if budget.fold_settled && !is_branched {
-        fold_settled_turns(lines)
+        super::replay_fold::fold_settled_turns_for(lines, is_bot)
     } else {
         (lines, Vec::new())
     };

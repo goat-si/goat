@@ -14,6 +14,8 @@ export interface EarlierHistoryGate {
   readonly failed: boolean;
   /** The oldest loaded entry; a page that lands changes it. */
   readonly oldestEntryId: string | null;
+  /** Raw pagination progress cursor (e.g. oldest loaded seq + inherited cursor) so bare pages with 0 visible entries still re-arm. */
+  readonly progressKey?: string | null;
 }
 
 export interface EarlierHistoryScroll {
@@ -89,6 +91,7 @@ export function attachEarlierHistoryPrefetch(
   const node = viewport.scrollNode;
   let armed = true;
   let askedFor: string | null = null;
+  let askedProgressKey: string | null | undefined = undefined;
   let startFrame: number | null = null;
   const cancelStartCheck = () => {
     if (startFrame !== null) cancelAnimationFrame(startFrame);
@@ -96,7 +99,11 @@ export function attachEarlierHistoryPrefetch(
   };
   const rearm = (gate: EarlierHistoryGate) => {
     if (armed) return;
-    if (gate.oldestEntryId !== askedFor || node.scrollTop > EARLIER_HISTORY_REARM_PX) {
+    if (
+      gate.oldestEntryId !== askedFor ||
+      gate.progressKey !== askedProgressKey ||
+      node.scrollTop > EARLIER_HISTORY_REARM_PX
+    ) {
       armed = true;
       cancelStartCheck();
     }
@@ -108,6 +115,7 @@ export function attachEarlierHistoryPrefetch(
     if (!shouldPrefetchEarlierHistory(gate, node, armed)) return;
     armed = false;
     askedFor = gate.oldestEntryId;
+    askedProgressKey = gate.progressKey;
     options.load();
     // A request that never started (refused before it was sent) must not hold the next upward scroll back.
     let checks = 0;
@@ -120,7 +128,15 @@ export function attachEarlierHistoryPrefetch(
         return;
       }
       startFrame = null;
-      if (!sawLoading && now && !now.loading && now.oldestEntryId === askedFor) armed = true;
+      if (
+        !sawLoading &&
+        now &&
+        !now.loading &&
+        now.oldestEntryId === askedFor &&
+        now.progressKey === askedProgressKey
+      ) {
+        armed = true;
+      }
     };
     startFrame = requestAnimationFrame(check);
   };

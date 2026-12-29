@@ -268,3 +268,208 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
         "{older_sent} bytes sent for older turns"
     );
 }
+
+fn bot_created() -> ThreadCreated {
+    let mut c = created();
+    c.kind = ThreadKind::Bot;
+    c.bot_id = Some("main".into());
+    c
+}
+
+fn input_accepted(input_id: &str, from: Value, text: &str, cr_id: &str) -> LogEvent {
+    LogEvent::InputAccepted(
+        serde_json::from_value(json!({
+            "inputId": input_id,
+            "from": from,
+            "mode": "followup",
+            "text": text,
+            "clientRequestId": cr_id,
+        }))
+        .unwrap(),
+    )
+}
+
+fn append_visible_bot_turn(
+    store: &LaneAStore,
+    id: &ThreadId,
+    run: &str,
+    user_text: &str,
+    reply_text: &str,
+) {
+    let input_id = format!("in_{run}");
+    let events = vec![
+        input_accepted(
+            &input_id,
+            json!({"kind": "user"}),
+            user_text,
+            &format!("cr_{run}"),
+        ),
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: run.into(),
+            input_ids: vec![input_id.as_str().into()],
+            generation: 1,
+            engine_ref: None,
+        }),
+        item(
+            run,
+            &format!("{run}_u"),
+            json!({"type": "user_message", "messageId": format!("msg_{run}_u"), "text": user_text, "createdBy": "user", "creationSource": "web", "inputIntent": "turn_start", "attachments": []}),
+        ),
+        item(
+            run,
+            &format!("{run}_a"),
+            json!({"type": "assistant_message", "messageId": format!("msg_{run}_a"), "text": reply_text, "streaming": false, "phase": "final_answer"}),
+        ),
+        LogEvent::RunFinished(goat2_contracts::RunFinished {
+            stopped_by: None,
+            run_id: run.into(),
+            outcome: goat2_contracts::RunOutcome::Completed,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        }),
+    ];
+    store.append(id, events).unwrap();
+}
+
+fn append_hidden_bot_audit_turn(store: &LaneAStore, id: &ThreadId, run: &str, tool_steps: usize) {
+    let input_id = format!("in_{run}");
+    let mut events = vec![
+        input_accepted(
+            &input_id,
+            json!({"kind": "system"}),
+            "[GOAT watchdog: BACKUP_AUDIT] verify internal state",
+            &format!("sys_{run}"),
+        ),
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: run.into(),
+            input_ids: vec![input_id.as_str().into()],
+            generation: 1,
+            engine_ref: None,
+        }),
+        item(
+            run,
+            &format!("{run}_u"),
+            json!({"type": "user_message", "messageId": format!("msg_{run}_u"), "text": "[GOAT watchdog: BACKUP_AUDIT] verify internal state", "createdBy": "system", "creationSource": "server", "inputIntent": "turn_start", "attachments": []}),
+        ),
+    ];
+    for step in 0..tool_steps {
+        events.push(item(
+            run,
+            &format!("{run}_r{step}"),
+            json!({"type": "reasoning", "text": format!("Internal audit step {step} checking backup log."), "streaming": false}),
+        ));
+        events.push(item(
+            run,
+            &format!("{run}_c{step}"),
+            json!({"type": "command_execution", "input": format!("audit-check --step {step}"), "exitCode": 0}),
+        ));
+    }
+    events.push(item(
+        run,
+        &format!("{run}_a"),
+        json!({"type": "assistant_message", "messageId": format!("msg_{run}_a"), "text": "NO_REPLY", "streaming": false}),
+    ));
+    events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
+        stopped_by: None,
+        run_id: run.into(),
+        outcome: goat2_contracts::RunOutcome::Completed,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    }));
+    store.append(id, events).unwrap();
+}
+
+#[test]
+fn bot_chat_fresh_replay_includes_visible_messages_behind_15_hidden_watchdog_and_tool_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LaneAStore::open(dir.path()).unwrap().0;
+    let id = ThreadId::from("t");
+    store.create(&id, bot_created()).unwrap();
+    append_visible_bot_turn(
+        &store,
+        &id,
+        "run_visible_1916",
+        "19:16 보고 내용 확인해줘",
+        "19:16 보고 내용: 백업과 감사 준비가 완료되었습니다.",
+    );
+    // 15 hidden audit/watchdog turns totaling >600 raw log lines after the visible 19:16 report.
+    for n in 1..=15 {
+        append_hidden_bot_audit_turn(&store, &id, &format!("run_hidden_{n}"), 20);
+    }
+
+    let budget = super::super::TailBudget::default().with_fold_settled(Some(true));
+    let replayed = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let has_1916 = replayed.lines.iter().any(|(line, _)| {
+        matches!(
+            &line.event,
+            LogEvent::ItemCompleted(c)
+                if matches!(
+                    &c.item.body,
+                    goat2_contracts::TurnItemBody::AssistantMessage { text, .. }
+                        if text.contains("19:16 보고 내용")
+                )
+        )
+    });
+    assert!(
+        has_1916,
+        "Bot chat fresh replay must include the visible 19:16 reply behind 15 hidden audit runs (got {} lines starting at seq {:?})",
+        replayed.lines.len(),
+        replayed.lines.first().map(|(l, _)| l.seq)
+    );
+    assert!(
+        replayed.lines.len() <= 1_200,
+        "Kept lines ({}) must stay below client live-window trim cap",
+        replayed.lines.len()
+    );
+    assert!(
+        replayed.folded.len() <= 50,
+        "Folded digests ({}) must stay within schema cap (50)",
+        replayed.folded.len()
+    );
+}
+
+#[test]
+fn bot_chat_fresh_replay_folds_giant_settled_hidden_latest_turn_and_keeps_visible_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LaneAStore::open(dir.path()).unwrap().0;
+    let id = ThreadId::from("t");
+    store.create(&id, bot_created()).unwrap();
+    append_visible_bot_turn(
+        &store,
+        &id,
+        "run_visible_1916",
+        "19:16 보고 내용 확인해줘",
+        "19:16 보고 내용: 백업과 감사 준비가 완료되었습니다.",
+    );
+    // Single giant settled hidden audit turn of 600+ tool/reasoning lines right after the visible turn.
+    append_hidden_bot_audit_turn(&store, &id, "run_giant_audit", 320);
+
+    let budget = super::super::TailBudget::default().with_fold_settled(Some(true));
+    let replayed = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
+    let has_1916 = replayed.lines.iter().any(|(line, _)| {
+        matches!(
+            &line.event,
+            LogEvent::ItemCompleted(c)
+                if matches!(
+                    &c.item.body,
+                    goat2_contracts::TurnItemBody::AssistantMessage { text, .. }
+                        if text.contains("19:16 보고 내용")
+                )
+        )
+    });
+    assert!(has_1916, "Visible 19:16 reply must stay in replay");
+    assert!(
+        replayed.lines.len() <= 200,
+        "Giant settled hidden latest bot turn must be folded (got {} lines)",
+        replayed.lines.len()
+    );
+    assert!(
+        replayed
+            .folded
+            .iter()
+            .any(|d| d.run_id.as_str() == "run_giant_audit"),
+        "Giant settled hidden latest bot turn should emit a FoldedTurnDigest so Thread View can still expand it"
+    );
+}

@@ -181,6 +181,7 @@ export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
   readonly error: string | null;
+  readonly progressKey?: string | null;
   readonly onLoadEarlier: (throughEntryId?: string) => void;
 }
 interface MessagesTimelineProps {
@@ -739,6 +740,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...display,
   });
   const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);
+  if (!findListReady && openingStart > 0 && filteredRows.length === 0) {
+    setOpeningFirstEntryId(allTimelineEntries[0]?.id ?? null);
+  }
   const rows = useStableRows(filteredRows, listIdentityKey);
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);

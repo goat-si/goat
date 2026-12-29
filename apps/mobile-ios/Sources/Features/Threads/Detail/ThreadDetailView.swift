@@ -746,7 +746,7 @@ public struct ThreadDetailView: View {
                 olderHistory: ConversationFindOlderHistory(hasMore: viewModel.hasMoreHistory, isLoading: viewModel.isLoadingOlderHistory),
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
                 onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal(match) },
-                onLoadOlder: { Task { _ = await viewModel.loadOlderHistory() } },
+                onLoadOlder: { Task { _ = await viewModel.loadOlderHistory(limit: 500) } },
                 onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
             )

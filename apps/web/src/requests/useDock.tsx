@@ -131,11 +131,19 @@ export function useComposerDock(input: {
       return r.ok ? null : (r.error?.message ?? webT("dock.error.hostRefused"));
     },
   });
+  const pageProgress = useHostSelector((s) => {
+    const tv = key ? s.state.threads[key] : undefined;
+    const inh = tv?.inherited?.nextCursor;
+    return tv ? `${tv.pageReqId ?? ""}:${tv.pageError ?? ""}:${tv.lines[0]?.seq ?? "n"}:${inh ? `${inh.segment}:${inh.through}` : ""}` : "";
+  }, Object.is);
   // A request's waiting item may sit in an older page: load pages until it is here (the dock fails closed meanwhile).
   // ratchet-allow react-effect-hooks -- Loads older thread pages while an open request's waiting item is not yet in memory.
   useEffect(() => {
-    if (dock.missingItems && hasOlder && key) client.readOlder(key); // the store key: a remote thread's bare id finds nothing
-  }, [dock.missingItems, hasOlder, key, client, input.requestItems]);
+    if (!dock.missingItems || !hasOlder || !key || !live) return;
+    const tv = client.getSnapshot().state.threads[key];
+    if (!tv || tv.pageReqId !== null || tv.pageError) return;
+    client.readOlder(key, 250); // the store key: a remote thread's bare id finds nothing
+  }, [dock.missingItems, hasOlder, key, client, live, pageProgress, input.requestItems]);
   const approvalOf = (requestId: string) => dockRequests(input.openRequests, requestItems).approvals.find((approval) => approval.requestId === requestId);
   // The hint for a typed "yes". It goes when the message changes, when the request is another one or when all of it is there.
   const [yesHint, setYesHint] = useState<{ readonly requestId: string; readonly draft: string; readonly incomplete: boolean } | null>(null);

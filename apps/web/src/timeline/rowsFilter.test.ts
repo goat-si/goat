@@ -82,7 +82,8 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ? stableRetryWorkspacePreparation : null,", "    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,");
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
-  s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
+  s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  if (!findListReady && openingStart > 0 && filteredRows.length === 0) {\n    setOpeningFirstEntryId(allTimelineEntries[0]?.id ?? null);\n  }\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
+  s = cut(s, "  readonly error: string | null;\n  readonly progressKey?: string | null;\n  readonly onLoadEarlier: (throughEntryId?: string) => void;\n", "  readonly error: string | null;\n  readonly onLoadEarlier: (throughEntryId?: string) => void;\n");
   s = cut(s, 'import { UserMessageTurnMemory, TurnMemoryViewContext, timelineMemoryKey, createTurnMemoryViewScheduler, selectTimelineMemoryKeys, useOptionalHostClient, useTimelineThreadId } from "./TurnMemoryDetails";\n', "");
   s = cut(s, `  const memoryClient = useOptionalHostClient();
   const memoryThreadId = useTimelineThreadId();

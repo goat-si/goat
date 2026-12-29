@@ -5,7 +5,7 @@ extension GoatBotChatView {
     /// Where the reader is says it, as in a thread. The row at the top is built once and says nothing about a later scroll.
     func loadOlderHistoryIfAtTop(isDrag: Bool = false) {
         guard !staticLayout, viewModel.hasOlderHistory, viewModel.olderHistoryError == nil, scrollTracker.older.task == nil,
-              scrollTracker.wantsOlderHistory(isDrag: isDrag, isLoading: viewModel.isLoadingOlderHistory, now: Date()) else { return }
+              scrollTracker.wantsOlderHistory(isDrag: isDrag, isLoading: viewModel.isLoadingOlderHistory, isEmpty: viewModel.rows.isEmpty, now: Date()) else { return }
         loadOlderHistoryKeepingPlace()
     }
 
@@ -56,9 +56,9 @@ extension GoatBotFeedScrollTracker {
 
     /// The reader is at the top and wants to go on: scrolled there, or touches the chat there. A chat that hardly scrolls is at its end
     /// all the time, so there only the touch says it.
-    func wantsOlderHistory(isDrag: Bool, isLoading: Bool, now: Date) -> Bool {
-        guard older.isNearTop || contentFits, !isLoading, !anchor.isProgrammaticJumpSettling, !anchor.isDisclosureSettling else { return false }
+    func wantsOlderHistory(isDrag: Bool, isLoading: Bool, isEmpty: Bool = false, now: Date) -> Bool {
+        guard older.isNearTop || contentFits || isEmpty, !isLoading, !anchor.isProgrammaticJumpSettling, !anchor.isDisclosureSettling else { return false }
         if let ended = older.endedAt, now.timeIntervalSince(ended) < GoatBotOlderHistoryTrigger.cooldownSeconds { return false }
-        return isDrag || (!contentFits && !anchor.isFollowingBottom)
+        return isDrag || isEmpty || (!contentFits && !anchor.isFollowingBottom)
     }
 }
