@@ -13,10 +13,7 @@
 //! OpenCode) has no uninstaller to run and is never removed here. An install and a removal of one
 //! driver's CLI are admitted one at a time, and an install is refused while a removal runs.
 
-use super::auth::{
-    auth_running, auth_terminal, bounded, clean_auth, install_running,
-    recycles_sessions_on_auth_change,
-};
+use super::auth::{FlowAnswer, auth_running, install_running};
 use super::*;
 use goat2_contracts::{ClientFrame, CommandValue, ProviderInstallSource};
 
@@ -424,67 +421,14 @@ impl Providers {
                 "Paste the whole address the browser shows after you sign in.".into(),
             ));
         }
-        let target = self
-            .target_of(&instance)
-            .map_err(ProviderRefusal::Internal)?;
-        // Mirror `auth_respond` (P1-5): acquire the flow-owned session admission barrier before
-        // handing credentials to a driver that recycles sessions on auth change.
-        let recycles = recycles_sessions_on_auth_change(&instance.driver);
-        let acquired_here = if recycles {
-            self.acquire_flow_auth_barrier(host, instance_id, flow_id)
-                .await?
-        } else {
-            false
-        };
-        let state = match bounded(factory.auth_complete(&target, flow_id, callback_url)).await {
-            Ok(state) => clean_auth(instance_id, state),
-            Err(err) => {
-                if acquired_here {
-                    let _ = self
-                        .release_flow_auth_barrier(host, instance_id, Some(flow_id))
-                        .await;
-                }
-                return Err(err);
-            }
-        };
-        if state.flow_id.as_deref() != Some(flow_id) {
-            if acquired_here {
-                let _ = self
-                    .release_flow_auth_barrier(host, instance_id, Some(flow_id))
-                    .await;
-            }
-            return Err(ProviderRefusal::Internal(
-                "the driver answered for another sign-in flow".into(),
-            ));
-        }
-        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
-            current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
-        })?;
-        // A check owns the flow's barrier and its re-probe from here.
-        if let Some(checking) = recorded.checking {
-            return Ok(checking);
-        }
-        let stored = recorded.stored;
-        if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
-            let _ = self
-                .release_flow_auth_barrier(host, instance_id, Some(flow_id))
-                .await;
-        }
-        if stored && state.phase == ProviderAuthPhase::Succeeded {
-            invalidate_probes(
-                &mut self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-                instance_id,
-            );
-            self.reprobe_after_sign_in(host, instance_id);
-        }
-        Ok(if stored {
-            state
-        } else {
-            self.end_shown(instance_id, state)
-        })
+        self.finish_flow_answer(
+            host,
+            &instance,
+            &*factory,
+            flow_id,
+            FlowAnswer::Complete { callback_url },
+        )
+        .await
     }
 
     /// Run a provider setup command (sign-in start, answer, pasted address, cancel; install, cancel,

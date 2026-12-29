@@ -254,24 +254,12 @@ impl Providers {
             if !row_stays {
                 restart_row(&mut state, &next.instance_id, &changed);
             }
-            if next.driver == ACP_REGISTRY
-                && let Some(registry) = self.registry.get()
-            {
-                registry.sync_instance(&next);
-            }
-            if next.driver == crate::engine::acp::ANTIGRAVITY {
-                crate::engine::acp::update_antigravity_auth(
-                    &self.data_dir,
-                    &next.instance_id,
-                    &full_config,
-                );
-            } else if next.driver == crate::engine::acp::GROK {
-                crate::engine::acp::update_grok_config(
-                    &self.data_dir,
-                    &next.instance_id,
-                    &full_config,
-                );
-            }
+            sync_driver_config(
+                &self.data_dir,
+                self.registry.get().map(Arc::as_ref),
+                &next,
+                &full_config,
+            );
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
@@ -382,24 +370,12 @@ impl Providers {
             let mut state = self.locked();
             let changed = self.apply_settings(&mut state, version, instances, secrets);
             restart_row(&mut state, &next.instance_id, &changed);
-            if next.driver == ACP_REGISTRY
-                && let Some(registry) = self.registry.get()
-            {
-                registry.sync_instance(&next);
-            }
-            if next.driver == crate::engine::acp::ANTIGRAVITY {
-                crate::engine::acp::update_antigravity_auth(
-                    &self.data_dir,
-                    &next.instance_id,
-                    &full_config,
-                );
-            } else if next.driver == crate::engine::acp::GROK {
-                crate::engine::acp::update_grok_config(
-                    &self.data_dir,
-                    &next.instance_id,
-                    &full_config,
-                );
-            }
+            sync_driver_config(
+                &self.data_dir,
+                self.registry.get().map(Arc::as_ref),
+                &next,
+                &full_config,
+            );
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
@@ -533,24 +509,12 @@ impl Providers {
             let changed = self.apply_settings(&mut state, version, next_instances.clone(), secrets);
             for instance in &next_instances {
                 restart_row(&mut state, &instance.instance_id, &changed);
-                if instance.driver == ACP_REGISTRY
-                    && let Some(registry) = self.registry.get()
-                {
-                    registry.sync_instance(instance);
-                }
-                if instance.driver == crate::engine::acp::ANTIGRAVITY {
-                    crate::engine::acp::update_antigravity_auth(
-                        &self.data_dir,
-                        &instance.instance_id,
-                        &instance.config,
-                    );
-                } else if instance.driver == crate::engine::acp::GROK {
-                    crate::engine::acp::update_grok_config(
-                        &self.data_dir,
-                        &instance.instance_id,
-                        &instance.config,
-                    );
-                }
+                sync_driver_config(
+                    &self.data_dir,
+                    self.registry.get().map(Arc::as_ref),
+                    instance,
+                    &instance.config,
+                );
                 if !instance.enabled {
                     state.probes.insert(
                         instance.instance_id.clone(),
@@ -839,6 +803,24 @@ fn restart_row(state: &mut State, instance_id: &str, sign_in_may_change: &[Strin
         invalidate_probes(state, instance_id);
     } else {
         refresh::invalidate_row(state, instance_id);
+    }
+}
+
+pub(super) fn sync_driver_config(
+    data_dir: &Path,
+    registry: Option<&dyn RegistryAgents>,
+    instance: &ProviderInstance,
+    config: &BTreeMap<String, String>,
+) {
+    if instance.driver == ACP_REGISTRY
+        && let Some(registry) = registry
+    {
+        registry.sync_instance(instance);
+    }
+    if instance.driver == crate::engine::acp::ANTIGRAVITY {
+        crate::engine::acp::update_antigravity_auth(data_dir, &instance.instance_id, config);
+    } else if instance.driver == crate::engine::acp::GROK {
+        crate::engine::acp::update_grok_config(data_dir, &instance.instance_id, config);
     }
 }
 
