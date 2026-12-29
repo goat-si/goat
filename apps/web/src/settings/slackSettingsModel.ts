@@ -1,3 +1,4 @@
+import { SLACK_BOT_BINDING_LIMIT } from "@goat2/contracts";
 import type {
   RuntimeMode,
   SlackAuthMode,
@@ -28,7 +29,7 @@ export type {
 };
 
 export const SETTINGS_SLACK_PATH = "/settings/slack";
-export const SLACK_BOT_BINDING_LIMIT = 100;
+export { SLACK_BOT_BINDING_LIMIT };
 export const DEFAULT_SLACK_AUTH_MODE: SlackAuthMode = "linked";
 export const DEFAULT_SLACK_UNLINKED_RUNTIME_MODE: RuntimeMode = "full-access";
 

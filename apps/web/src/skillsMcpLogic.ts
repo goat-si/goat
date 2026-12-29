@@ -1,3 +1,11 @@
+import {
+  EnvKey,
+  GOAT_MCP_SERVER_SUPPORT as CONTRACT_GOAT_MCP_SERVER_SUPPORT,
+  HeaderName,
+  McpServerName,
+  McpServerUrl,
+  goatMcpProviderName,
+} from "@goat2/contracts";
 import type {
   AgentToolListing,
   BuiltInSkillName,
@@ -5,7 +13,10 @@ import type {
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
+import * as Schema from "effect/Schema";
 import { webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
+
+export { goatMcpProviderName };
 
 /** Matches crates/goat2-contracts/src/skills_mcp.rs SECRET_REDACTED (six U+2022 bullets). */
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
@@ -20,12 +31,11 @@ export const RESERVED_MCP_SERVER_NAME_ERROR = webT(
   "en",
 );
 
-const MCP_SERVER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MCP_ENV_KEY_MAX_LEN = 128;
-const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
-const LOOPBACK_IPV4_RE = /^127(?:\.\d{1,3}){3}$/;
-const RAW_USERINFO_AT_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i;
+const isContractMcpServerName = Schema.is(McpServerName);
+const isContractEnvKey = Schema.is(EnvKey);
+const isContractHeaderName = Schema.is(HeaderName);
+const isContractMcpServerUrl = Schema.is(McpServerUrl);
 // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII/C1 control characters in MCP names and headers
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 
@@ -36,17 +46,12 @@ export function hasControlOrOuterWhitespace(value: string): boolean {
 export const GOAT_MCP_SERVER_SUPPORT: Readonly<
   Record<string, ReadonlyArray<McpServerConfig["transport"]>>
 > = {
-  codex: ["stdio", "http"],
-  claudeAgent: ["stdio", "http"],
+  ...CONTRACT_GOAT_MCP_SERVER_SUPPORT,
   opencode: ["stdio", "http"],
   muse: ["stdio", "http"],
   pi: ["stdio", "http"],
   omo: ["stdio", "http"],
   mhc: ["stdio", "http"],
-  grok: ["stdio"],
-  antigravity: ["stdio"],
-  acpRegistry: ["stdio"],
-  fx: ["stdio"],
 };
 
 export type McpSdkBadgeId =
@@ -140,16 +145,12 @@ export function getBuiltInSkillItems(locale?: WebLocale): ReadonlyArray<BuiltInS
 
 export const BUILTIN_SKILL_ITEMS: ReadonlyArray<BuiltInSkillMeta> = getBuiltInSkillItems("en");
 
-export function goatMcpProviderName(name: string): string {
-  return `${name}_goat`;
-}
-
 export function isReservedMcpServerName(name: string): boolean {
   return name.toLowerCase() === RESERVED_MCP_SERVER_NAME;
 }
 
 export function isValidMcpServerName(name: string): boolean {
-  return MCP_SERVER_NAME_RE.test(name);
+  return isContractMcpServerName(name);
 }
 
 export function validateMcpServerName(name: string, locale?: WebLocale): string | null {
@@ -163,34 +164,15 @@ export function validateMcpServerName(name: string, locale?: WebLocale): string 
 }
 
 export function isValidEnvKey(key: string): boolean {
-  return key.length <= MCP_ENV_KEY_MAX_LEN && ENV_KEY_RE.test(key);
+  return key.length <= MCP_ENV_KEY_MAX_LEN && isContractEnvKey(key);
 }
 
 export function isValidHeaderName(name: string): boolean {
-  return HEADER_NAME_RE.test(name);
+  return isContractHeaderName(name);
 }
 
 export function isValidMcpServerUrl(raw: string): boolean {
-  if (hasControlOrOuterWhitespace(raw)) return false;
-  try {
-    const parsed = new URL(raw);
-    const loopback =
-      parsed.hostname === "localhost" ||
-      parsed.hostname === "[::1]" ||
-      (LOOPBACK_IPV4_RE.test(parsed.hostname) &&
-        parsed.hostname.split(".").every((octet) => Number(octet) <= 255));
-    const normalized = raw.trim().replace(/[\t\n\r]/g, "").replaceAll("\\", "/");
-    return (
-      (parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback)) &&
-      !RAW_USERINFO_AT_RE.test(normalized) &&
-      !parsed.username &&
-      !parsed.password &&
-      !raw.includes("?") &&
-      !raw.includes("#")
-    );
-  } catch {
-    return false;
-  }
+  return !hasControlOrOuterWhitespace(raw) && isContractMcpServerUrl(raw);
 }
 
 export function safeUrlOrigin(raw: string): string {

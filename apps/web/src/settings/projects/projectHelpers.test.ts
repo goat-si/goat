@@ -1,5 +1,14 @@
 import { expect, it } from "vitest";
-import { parseCloneRepositoryInput } from "./projectHelpers.ts";
+import { inferProjectTitleFromPath, parseCloneRepositoryInput } from "./projectHelpers.ts";
+
+it("aligns inferProjectTitleFromPath with @goat2/client/project-paths while keeping blank/slash-only paths empty", () => {
+  const cases = [
+    ["/Users/alex/Developer/goat/", "goat"], ["C:\\Users\\alex\\Projects\\dashboard\\", "dashboard"],
+    ["\\\\server\\share\\repo\\", "repo"], ["\\\\srv\\share", "\\\\srv\\share"], ["C:\\", "C:\\"],
+    ["/home/a\\b", "a\\b"], ["", ""], ["/", ""], ["///", ""], ["\\\\", ""],
+  ] as const;
+  for (const [input, expected] of cases) expect(inferProjectTitleFromPath(input)).toBe(expected);
+});
 
 it.each(["git", "https", "http"])("keeps credentials out of the %s clone command and request", (scheme) => {
   const result = parseCloneRepositoryInput({
