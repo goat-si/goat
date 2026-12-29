@@ -90,10 +90,15 @@ extension UniFFINativeClientBridge {
             autoreleasepool {
                 guard let bridge else { return }
                 PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
+                let path = switch event.path {
+                case .direct: "DIRECT"
+                case .relay: "RELAY"
+                case .unknown: "UNKNOWN"
+                }
                 ObservedSocketOpenPathAssociation.tracker(for: bridge).record(
                     environmentID: event.environmentId,
                     socketID: event.socketId,
-                    path: event.path
+                    path: path
                 )
                 bridge.ffiLifecycleLock.withLock {
                     bridge.recordAttachmentEpoch(
