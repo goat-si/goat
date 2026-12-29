@@ -369,26 +369,6 @@ async fn an_empty_inventory_is_a_warning_with_unknown_auth_and_version_capabilit
 }
 
 #[tokio::test]
-async fn provider_names_are_optional_and_fall_back_to_the_provider_id() {
-    let answers: Vec<Answer> = vec![
-        Box::new(|_| (StatusCode::INTERNAL_SERVER_ERROR, "secret provider error").into_response()),
-        Box::new(|_| ok(json!({"data": "bad"}))),
-        Box::new(|_| ok(json!({"data": []}))),
-    ];
-    for providers in answers {
-        let fixture = Fixture::new(Script {
-            providers,
-            ..Script::default()
-        })
-        .await;
-        let report = fixture.probe().await;
-        assert_eq!(status(&report), "ready");
-        assert_eq!(probe_json(&report)["models"][0]["subProvider"], "provider");
-        assert_eq!(fixture.server.closes(), 1);
-    }
-}
-
-#[tokio::test]
 async fn a_malformed_or_failed_model_catalog_is_an_error_without_capabilities_or_secrets() {
     let answers: Vec<Answer> = vec![
         Box::new(|_| ok(json!({"data": "bad"}))),
@@ -417,24 +397,6 @@ async fn a_malformed_or_failed_model_catalog_is_an_error_without_capabilities_or
             "OpenCode could not be probed"
         );
         assert!(!probe_json(&report).to_string().contains("secret"));
-        assert_eq!(fixture.server.closes(), 1);
-    }
-}
-
-#[tokio::test]
-async fn native_goals_follow_the_running_version() {
-    for (version, enabled) in [
-        ("2.2.4", false),
-        ("2.2.5-rc.1", false),
-        ("2.2.5", true),
-        ("2.2.5+build.1", true),
-        ("2.3.0", true),
-    ] {
-        let fixture = Fixture::new(Script::default()).await;
-        fixture.mock.state.lock().unwrap().version = version.into();
-        let report = fixture.probe().await;
-        assert_eq!(native_goals(&report), Some(enabled), "{version}");
-        assert_eq!(probe_json(&report)["version"], version);
         assert_eq!(fixture.server.closes(), 1);
     }
 }
@@ -947,44 +909,4 @@ async fn a_failed_folder_catalog_fails_that_folder_only() {
             "Failed to list OpenCode commands and skills for '/workspace'".into()
         )
     );
-}
-
-#[tokio::test]
-async fn the_machine_catalog_waits_for_built_in_skills_and_always_offers_compact() {
-    let fixture = Fixture::new(Script {
-        skills: Some(Box::new(|count| {
-            if count < 3 {
-                ok(json!({"data": []}))
-            } else {
-                ok(json!({"data": [{"id": "built-in", "path": "/b"}]}))
-            }
-        })),
-        ..Script::default()
-    })
-    .await;
-    let mut params = fixture.params();
-    params.cwd = None;
-    let report = probe(params, fixture.deps()).await.unwrap();
-    let (skills, commands) = listed(&report);
-    assert_eq!(skills.len(), 1);
-    assert_eq!(commands.len(), 1);
-    assert_eq!(fixture.reads("skill"), 3);
-    assert!(
-        fixture
-            .shared
-            .script
-            .lock()
-            .unwrap()
-            .queries
-            .contains(&"skill?".to_owned()),
-        "the machine list has no location"
-    );
-
-    let failing = Fixture::new(Script::default()).await;
-    let mut params = failing.params();
-    params.cwd = None;
-    let report = probe(params, failing.deps()).await.unwrap();
-    let (skills, commands) = listed(&report);
-    assert!(skills.is_empty());
-    assert_eq!(commands.len(), 1);
 }

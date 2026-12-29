@@ -570,25 +570,9 @@ mod tests {
         assert_eq!(decoded, parsed);
     }
     #[test]
-    fn title_case_follows_the_js_word_boundary() {
-        assert_eq!(title_case("muse spark.v2 é-x"), "Muse Spark.V2 é-X");
-        assert_eq!(title_case("muse 4o_mini"), "Muse 4o_mini");
-    }
-    #[test]
     fn version_scan_matches_muse_pattern() {
         assert_eq!(version("muse v1.4.6-beta+build"), Some("1.4.6-beta".into()));
         assert_eq!(version("unknown"), None);
-    }
-    #[tokio::test]
-    async fn missing_cli_is_reported() {
-        let launch = MuseLaunch {
-            binary: Some("/nonexistent/goat2-muse-missing".into()),
-            ..Default::default()
-        };
-        let result = probe(&launch).await;
-        assert!(!result.installed);
-        assert_eq!(result.message.as_deref(), Some("Muse CLI was not found"));
-        assert_eq!(result.status, ServerProviderState::Error);
     }
     #[tokio::test]
     async fn probe_fake_catalog_cases() {

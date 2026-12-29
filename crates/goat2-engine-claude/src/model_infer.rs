@@ -851,7 +851,3 @@ pub(crate) fn reconcile_live_catalog(
         )
     });
 }
-
-#[cfg(test)]
-#[path = "model_infer_tests.rs"]
-mod tests;

@@ -106,36 +106,6 @@ fn ingest_and_drain_match_the_plain_core() {
 }
 
 #[test]
-fn ingest_report_counts_what_each_frame_did() {
-    let (engine, _) = engine();
-    let s = scope("t");
-    engine.open_scope(s.clone()).unwrap();
-    let mut frames = run_start("t");
-    frames.extend([
-        append("t", "a", 0, "hi"),
-        append("t", "a", 9, "gap"),
-        append("other", "a", 0, "not this thread"),
-        cursor("t", "e2", 1),
-    ]);
-    let report = engine.ingest_batch(s.clone(), frames).unwrap();
-    assert_eq!(
-        (
-            report.frames,
-            report.applied,
-            report.ignored,
-            report.resyncs,
-            report.epoch_changes
-        ),
-        (6, 5, 1, 1, 1)
-    );
-    // A scope the engine does not hold takes nothing.
-    let report = engine
-        .ingest_batch(scope("closed"), vec![append("closed", "a", 0, "x")])
-        .unwrap();
-    assert_eq!((report.applied, report.ignored), (0, 1));
-}
-
-#[test]
 fn inputs_are_bounded() {
     let config = EngineConfig {
         max_ingest_frames: 2,

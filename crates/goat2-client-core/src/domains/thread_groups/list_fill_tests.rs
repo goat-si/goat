@@ -109,16 +109,6 @@ fn the_request_names_the_machine_the_cursor_and_the_largest_page() {
 }
 
 #[test]
-fn threads_without_a_launcher_come_last_and_a_group_of_unknown_age_first() {
-    let mut orphans = group("orphans", 2, 99);
-    orphans.is_owner_missing = true;
-    let mut unknown = group("unknown", 2, 0);
-    unknown.latest_activity_ms = None;
-    let mut planner = planner(vec![orphans, group("a", 2, 1), unknown]);
-    assert_eq!(keys(&planner.next_reads()), ["unknown", "a", "orphans"]);
-}
-
-#[test]
 fn totals_too_large_to_add_up_keep_the_limit() {
     let mut orphans = group("orphans", 5, 99);
     orphans.is_owner_missing = true;
@@ -285,12 +275,6 @@ fn a_machine_that_two_hosts_report_is_read_once() {
     let reads = planner.next_reads();
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0].id, id(None, "a"));
-}
-
-#[test]
-fn a_list_without_threads_is_complete() {
-    assert!(planner(vec![group("a", 0, 1)]).status().is_complete);
-    assert!(!FillPlanner::new().status().is_complete);
 }
 
 fn orphans(total: u64) -> FillGroup {

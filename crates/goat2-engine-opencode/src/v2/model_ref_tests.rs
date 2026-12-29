@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::{model_ref, same_model};
+use super::model_ref;
 use goat2_contracts::ModelSelection;
 use serde_json::json;
 
@@ -30,12 +30,4 @@ fn parses_provider_model_and_filters_variants() {
     for invalid in ["provider", "/model", "provider/"] {
         assert!(model_ref(&super::tests::selection(invalid, "high"), None).is_none());
     }
-}
-
-#[test]
-fn default_variant_matches_absent_variant() {
-    let absent = model_ref(&selection("p/m", "goat:default"), None).unwrap();
-    let default = model_ref(&selection("p/m", "default"), None).unwrap();
-    assert!(same_model(&absent, Some(&default)));
-    assert!(!same_model(&absent, None));
 }

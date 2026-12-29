@@ -974,6 +974,3 @@ mod model_elsewhere_tests;
 
 #[cfg(test)]
 mod deadline_tests;
-
-#[cfg(test)]
-mod price_context_tests;

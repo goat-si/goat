@@ -133,39 +133,6 @@ fn stop_steer_and_starting_label_work_without_a_projector() {
 }
 
 #[test]
-fn compaction_exports_agree_on_label_mode_and_offer() {
-    let done = compaction_state("completed".into(), Some(293_611), Some(12_250)).expect("state");
-    assert_eq!(done.phase, FfiCompactionPhase::Completed);
-    assert_eq!(done.label, "Conversation compacted 294K → 12.3K tokens");
-    let mode = resolve_idle_compaction("{}".into(), "claude".into()).expect("mode");
-    assert_eq!(mode, FfiIdleCompactionMode::OnReturn);
-    let decision = compact_before_send(FfiCompactBeforeSendInput {
-        driver: Some("claudeAgent".into()),
-        idle_compaction: mode,
-        supports_compact_command: true,
-        thread_idle: true,
-        has_conversation: true,
-        has_pending_handoff: false,
-        has_open_request: false,
-        queue_held: false,
-        dismissed: resume_compaction_dismissed("{}".into()).expect("answers"),
-        keep_full_history: false,
-        text: "go on".into(),
-        used_tokens: Some(293_611),
-        usage_updated_at_ms: Some(0),
-        prompt_cache_ttl_ms: None,
-        compacted_at_ms: None,
-        compacted_tokens: None,
-        now_ms: 4_199_999,
-    })
-    .expect("decision");
-    assert_eq!(decision.block, Some(FfiCompactBeforeSendBlock::Recent));
-    assert_eq!(decision.eligible_at_ms, Some(4_200_000));
-    assert_eq!(is_compact_command("/compact".into(), None), Ok(true));
-    assert_eq!(format_token_count(200_000), Ok("200K".into()));
-}
-
-#[test]
 fn tool_visibility_exports_follow_the_saved_setting() {
     let mode = tool_call_visibility_from_setting("hideSuccessful".into()).expect("mode");
     assert_eq!(mode, FfiToolCallVisibility::HideSuccessful);

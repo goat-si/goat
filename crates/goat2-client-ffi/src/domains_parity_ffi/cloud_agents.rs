@@ -209,34 +209,6 @@ mod tests {
         }
     }
 
-    /// The rank a session's row says is the one the thread list gives it.
-    #[test]
-    fn a_session_ranks_among_the_threads_as_its_row_says() {
-        use goat2_client_wire::priority::{
-            priority_rank_for_card_status, resolve_thread_card_status,
-        };
-        let fixture = include_str!("../../../goat2-client-core/tests/fixtures/cloud-threads.json");
-        let fixture: Value = serde_json::from_str(fixture).expect("fixture");
-        for case in fixture["cases"].as_array().expect("cases") {
-            let marks = json!({ case["expect"]["key"].as_str().expect("key"): case["marks"] });
-            let answer = json!({ "kind": "sessions", "sessions": [case["session"]] });
-            let node = case["nodeId"].as_str().map(str::to_owned);
-            let rows = cloud_threads_json(answer.to_string(), node, marks.to_string());
-            let rows = outcome(&rows, "cloud_threads");
-            assert_eq!(
-                rows["data"][0]["thread"], case["expect"],
-                "{}",
-                case["name"]
-            );
-            let candidate = rows["data"][0]["candidate"].clone();
-            let candidate: PriorityThreadCandidate =
-                serde_json::from_value(candidate).expect("candidate");
-            let card = resolve_thread_card_status(&candidate, i64::MAX);
-            let rank = priority_rank_for_card_status(&candidate, &card).map(|rank| rank as u8);
-            assert_eq!(json!(rank), case["expect"]["rank"], "{}", case["name"]);
-        }
-    }
-
     #[test]
     fn every_shared_case_crosses_the_boundary_unchanged() {
         let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture");

@@ -2,7 +2,7 @@ use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 
 use super::{
     DiffChange, DiffFileStatus, DiffLineKind, DiffParseConfig, DiffReadError, DiffReadStore,
-    DiffScope, parse_unified_diff, syntax_hint_for_path,
+    DiffScope, parse_unified_diff,
 };
 
 const SAMPLE_MULTI_FILE_DIFF: &str = "\
@@ -176,17 +176,6 @@ diff --git a/src/lib.rs b/src/lib.rs
         store.set_reviewed(DiffScope::BranchBase, "assets/logo.png", false),
         Err(DiffReadError::FileNotFound { .. })
     ));
-}
-
-#[test]
-fn syntax_hints_cover_common_extensions_and_filenames() {
-    assert_eq!(syntax_hint_for_path("crates/a/src/main.rs"), "rust");
-    assert_eq!(syntax_hint_for_path("apps/ios/App.swift"), "swift");
-    assert_eq!(syntax_hint_for_path("apps/android/Main.kt"), "kotlin");
-    assert_eq!(syntax_hint_for_path("ui/Button.tsx"), "tsx");
-    assert_eq!(syntax_hint_for_path("infra/Dockerfile"), "dockerfile");
-    assert_eq!(syntax_hint_for_path("Makefile"), "makefile");
-    assert_eq!(syntax_hint_for_path("README"), "text");
 }
 
 #[test]

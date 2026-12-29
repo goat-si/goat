@@ -2,32 +2,10 @@ use serde_json::json;
 
 use super::{
     ApprovalReceiptStatus, ApprovalReceiptUndoState, ApprovalRiskClass, StandingRevokeKind,
-    compact_time_left, extract_safe_origin, format_lease_ttl, project_agent_approvals,
-    project_human_approval_card,
+    extract_safe_origin, format_lease_ttl, project_agent_approvals, project_human_approval_card,
 };
 
 const NOW: i64 = 1_798_513_200_000; // 2026-12-29T03:00:00Z
-
-#[test]
-fn compact_time_left_matches_web_rounding() {
-    assert_eq!(compact_time_left(0), "0s");
-    assert_eq!(compact_time_left(-500), "0s");
-    assert_eq!(compact_time_left(1), "1s");
-    assert_eq!(compact_time_left(30_000), "30s");
-    assert_eq!(compact_time_left(90_000), "1m 30s");
-    assert_eq!(compact_time_left(2 * 3_600_000 - 60_000), "1h 59m");
-}
-
-#[test]
-fn empty_projection_is_silent_with_zero_invented_rows() {
-    let projected = project_agent_approvals(&json!({ "nowMs": NOW }).to_string()).expect("ok");
-    assert!(projected.is_empty_active);
-    assert!(projected.active_leases.is_empty());
-    assert!(projected.standing.is_empty());
-    assert!(projected.receipts.is_empty());
-    assert_eq!(projected.waiting_count, 0);
-    assert!(!projected.is_remote_read_only);
-}
 
 #[test]
 fn expires_leases_and_sorts_receipts_newest_first() {

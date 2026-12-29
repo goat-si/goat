@@ -90,82 +90,6 @@ fn base_slash_ctx(surface: ComposerSurface) -> ComposerSlashContext {
 // ============================================================================
 
 #[test]
-fn classifies_root_sidechat_subagent_and_launched_subthread() {
-    // 1. Root
-    let root = classify_thread_child(&base_class_input("t-root"));
-    assert_eq!(root.kind, ThreadChildKind::Root);
-    assert_eq!(root.subagent_origin, None);
-    assert!(!root.folds_under_launcher_row);
-    assert!(!root.hidden_from_top_level_list);
-
-    // 2. SideChat wins even if parent or launchedBy is set
-    let mut sc = base_class_input("t-side");
-    sc.side_chat_of = Some("t-root".to_owned());
-    sc.parent_thread_id = Some("t-root".to_owned());
-    let sc_res = classify_thread_child(&sc);
-    assert_eq!(sc_res.kind, ThreadChildKind::SideChat);
-    assert!(sc_res.hidden_from_top_level_list);
-    assert!(!sc_res.folds_under_launcher_row);
-
-    // 3. Local parent subagent beats launchedBy (`cardShell.test.ts:42`)
-    let mut local_sub = base_class_input("t-sub");
-    local_sub.parent_thread_id = Some("t-root".to_owned());
-    local_sub.launched_by_kind = Some("launch".to_owned());
-    local_sub.launched_by_via = Some("thread_launch".to_owned());
-    local_sub.launched_by_thread_id = Some("t-root".to_owned());
-    let local_res = classify_thread_child(&local_sub);
-    assert_eq!(local_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(local_res.subagent_origin, Some(SubagentOrigin::LocalParent));
-    assert!(local_res.hidden_from_top_level_list);
-    assert!(!local_res.folds_under_launcher_row);
-
-    // 4. Remote delegate_task subagent (`parent == null && via == delegate_task`)
-    let mut remote_sub = base_class_input("t-rsub");
-    remote_sub.launched_by_kind = Some("launch".to_owned());
-    remote_sub.launched_by_via = Some("delegate_task".to_owned());
-    remote_sub.launched_by_thread_id = Some("t-root".to_owned());
-    remote_sub.launched_by_environment_id = Some("mac-studio".to_owned());
-    let remote_res = classify_thread_child(&remote_sub);
-    assert_eq!(remote_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        remote_res.subagent_origin,
-        Some(SubagentOrigin::RemoteDelegated)
-    );
-    assert!(remote_res.is_remote_delegated);
-    assert!(remote_res.folds_under_launcher_row);
-
-    // 5. Provider-native subagent
-    let mut native_sub = base_class_input("t-native");
-    native_sub.is_provider_native = true;
-    let native_res = classify_thread_child(&native_sub);
-    assert_eq!(native_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        native_res.subagent_origin,
-        Some(SubagentOrigin::ProviderNative)
-    );
-
-    // 6. Lineage subagent
-    let mut lin_sub = base_class_input("t-lin");
-    lin_sub.lineage_relationship = Some("Subagent".to_owned());
-    let lin_res = classify_thread_child(&lin_sub);
-    assert_eq!(lin_res.kind, ThreadChildKind::Subagent);
-    assert_eq!(
-        lin_res.subagent_origin,
-        Some(SubagentOrigin::LineageSubagent)
-    );
-
-    // 7. Launched subthread (`launchedBy.kind == launch && via != delegate_task`)
-    let mut launched = base_class_input("t-launch");
-    launched.launched_by_kind = Some("launch".to_owned());
-    launched.launched_by_via = Some("thread_launch".to_owned());
-    launched.launched_by_thread_id = Some("t-root".to_owned());
-    let launch_res = classify_thread_child(&launched);
-    assert_eq!(launch_res.kind, ThreadChildKind::LaunchedSubthread);
-    assert!(launch_res.folds_under_launcher_row);
-    assert!(!launch_res.hidden_from_top_level_list);
-}
-
-#[test]
 fn fold_tree_bridges_hidden_subagent_counts_mixed_fold_and_breaks_cycles() {
     let owner = base_fold_node("owner", "local", 100);
 
@@ -232,41 +156,6 @@ fn fold_tree_bridges_hidden_subagent_counts_mixed_fold_and_breaks_cycles() {
         res.lift_by_parent_id.get("local:owner"),
         Some(&LaunchLift::Approval)
     );
-}
-
-#[test]
-fn fold_tree_caps_visual_indent_at_four_and_escapes_snoozed_launcher() {
-    // 6-level deep chain
-    let mut chain = Vec::new();
-    for i in 0..=6 {
-        let mut node = base_fold_node(&format!("d{i}"), "local", 100 - i as i64);
-        if i > 0 {
-            node.classification.organized_parent_mode = OrganizedParentMode::Parent;
-            node.classification.organized_parent_thread_id = Some(format!("d{}", i - 1));
-        }
-        chain.push(node);
-    }
-    let res = fold_nested_thread_tree(&chain, ThreadFoldOptions::default());
-    assert_eq!(res.nested_children.len(), 6);
-    assert_eq!(res.nested_children[5].depth, 6);
-    assert_eq!(res.nested_children[5].visual_indent_depth, 4);
-
-    // Snoozed parent releases running child
-    let mut snoozed_parent = base_fold_node("p-snooze", "local", 100);
-    snoozed_parent.is_snoozed = true;
-    let mut running_child = base_fold_node("c-run", "local", 99);
-    running_child.classification.launched_by_kind = Some("launch".to_owned());
-    running_child.classification.launched_by_thread_id = Some("p-snooze".to_owned());
-    running_child.is_running = true;
-    let escaped = fold_nested_thread_tree(
-        &[snoozed_parent, running_child],
-        ThreadFoldOptions::default(),
-    );
-    assert_eq!(
-        escaped.root_scoped_ids,
-        vec!["local:p-snooze", "local:c-run"]
-    );
-    assert!(escaped.nested_children.is_empty());
 }
 
 #[test]

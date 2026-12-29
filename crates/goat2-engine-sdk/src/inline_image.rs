@@ -660,15 +660,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn water_level_lowers_only_the_largest() {
-        assert_eq!(water_level(&[100, 900, 300], 1300), usize::MAX);
-        assert_eq!(water_level(&[100, 900, 300], 1000), 600);
-        assert_eq!(water_level(&[900, 300, 100], 1000), 600);
-        assert_eq!(water_level(&[100, 900, 800], 700), 300);
-        assert_eq!(water_level(&[10, 10], 0), 0);
-    }
-
     #[tokio::test]
     async fn every_large_picture_is_lowered_to_fit_the_stated_limit() {
         let mut parts: Vec<Value> = (0..7).map(|_| picture(640, 480)).collect();

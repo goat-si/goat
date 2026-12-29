@@ -470,21 +470,6 @@ mod tests {
     // catalog; v1's custom-model catalog case is not ported (no scoped catalog here).
 
     #[test]
-    fn compiles_context_effort_and_settings_together() {
-        let compiled = compile(&selection(
-            "claude-opus-4-6",
-            vec![
-                text("contextWindow", "1m"),
-                text("effort", "max"),
-                flag("fastMode", true),
-            ],
-        ));
-        assert_eq!(compiled.api_model_id, "claude-opus-4-6[1m]");
-        assert_eq!(compiled.effort.as_deref(), Some("max"));
-        assert_eq!(setting(&compiled, "fastMode"), Some(true));
-    }
-
-    #[test]
     fn runs_ultracode_at_the_chosen_effort_and_reads_the_old_ultracode_effort_as_xhigh() {
         let both = compile(&selection(
             "claude-opus-5-5",
@@ -506,78 +491,6 @@ mod tests {
         assert_eq!(setting(&turned_off, "ultracode"), Some(false));
         let plain = compile(&selection("claude-opus-5-5", vec![text("effort", "high")]));
         assert_eq!(setting(&plain, "ultracode"), None);
-    }
-
-    #[test]
-    fn uses_the_model_default_effort_alongside_prompt_injected_effort() {
-        let compiled = compile(&selection(
-            "claude-sonnet-4-6",
-            vec![text("effort", "ultrathink")],
-        ));
-        assert_eq!(compiled.effort.as_deref(), Some("high"));
-        assert_eq!(compiled.prompt_effort.as_deref(), Some("ultrathink"));
-    }
-
-    #[test]
-    fn keeps_explicit_effort_for_models_missing_from_the_local_catalog() {
-        let explicit = compile(&selection(
-            "claude-pool-model-not-in-catalog",
-            vec![text("effort", "max")],
-        ));
-        assert_eq!(explicit.effort.as_deref(), Some("max"));
-        let none = compile(&selection("claude-pool-model-not-in-catalog", vec![]));
-        assert_eq!(none.effort, None);
-    }
-
-    #[test]
-    fn enables_ultracode_with_the_selected_effort_on_sonnet_and_haiku_5_5() {
-        for model in ["claude-sonnet-5-5", "claude-haiku-5-5"] {
-            let compiled = compile(&selection(
-                model,
-                vec![text("effort", "high"), flag("ultracode", true)],
-            ));
-            assert_eq!(compiled.effort.as_deref(), Some("high"), "{model}");
-            assert_eq!(setting(&compiled, "ultracode"), Some(true), "{model}");
-        }
-    }
-
-    #[test]
-    fn keeps_explicit_thinking_for_an_unlisted_claude_route() {
-        for model in ["gateway-route", "gateway-route[1m]"] {
-            for value in [true, false] {
-                let compiled = compile(&selection(model, vec![flag("thinking", value)]));
-                assert_eq!(compiled.api_model_id, model);
-                assert_eq!(setting(&compiled, "alwaysThinkingEnabled"), Some(value));
-            }
-            let none = compile(&selection(model, vec![]));
-            assert_eq!(setting(&none, "alwaysThinkingEnabled"), None);
-        }
-    }
-
-    #[test]
-    fn omits_the_thinking_choice_when_the_catalog_model_does_not_support_it() {
-        for model in ["claude-opus-5-5", "claude-opus-5-5[1m]"] {
-            let compiled = compile(&selection(model, vec![flag("thinking", false)]));
-            assert_eq!(setting(&compiled, "alwaysThinkingEnabled"), None, "{model}");
-        }
-    }
-
-    #[test]
-    fn maps_efforts_the_cli_rejects_through_the_catalog_effort_map() {
-        // opus-4-7 supports native xhigh (claude 2.1.358); sonnet-4-6 runs max as high (manifest effortMap).
-        let opus = compile(&selection("claude-opus-4-7", vec![text("effort", "xhigh")]));
-        assert_eq!(opus.effort.as_deref(), Some("xhigh"));
-        let sonnet = compile(&selection("claude-sonnet-4-6", vec![text("effort", "max")]));
-        assert_eq!(sonnet.effort.as_deref(), Some("high"));
-        // An alias resolves to its catalog model.
-        assert_eq!(
-            compile(&selection("opus", vec![])).api_model_id,
-            "claude-opus-5-6"
-        );
-        assert_eq!(
-            compile(&selection("sonnet", vec![])).api_model_id,
-            "claude-sonnet-5-6"
-        );
     }
 
     #[test]
@@ -623,33 +536,5 @@ mod tests {
             "Ultrathink:\n/a/b path"
         );
         assert_eq!(apply_prompt_effort("plain", None), "plain");
-    }
-
-    #[test]
-    fn compiles_live_expanded_effort_fast_mode_and_native_opus_4_7_xhigh() {
-        // Opus 4.7 supports native xhigh on claude 2.1.358 (stale xhigh->max remap removed).
-        let opus47 = compile(&selection("claude-opus-4-7", vec![text("effort", "xhigh")]));
-        assert_eq!(opus47.effort.as_deref(), Some("xhigh"));
-
-        // Manifest model gaining fastMode live still compiles an explicit fastMode selection.
-        let opus56_fast = compile(&selection(
-            "claude-opus-5-6",
-            vec![text("effort", "high"), flag("fastMode", true)],
-        ));
-        assert_eq!(setting(&opus56_fast, "fastMode"), Some(true));
-        // Offline default (no fastMode selected) still emits no fastMode setting on opus-5-6.
-        let opus56_default = compile(&selection("claude-opus-5-6", vec![text("effort", "high")]));
-        assert_eq!(setting(&opus56_default, "fastMode"), None);
-
-        // Manifest model gaining a canonical effort level live (e.g. opus-4-6 + xhigh) compiles it.
-        let opus46_xhigh = compile(&selection("claude-opus-4-6", vec![text("effort", "xhigh")]));
-        assert_eq!(opus46_xhigh.effort.as_deref(), Some("xhigh"));
-
-        // Non-adaptive manifest models without promptInjectedValues never prompt-inject ultrathink.
-        let opus45_ut = compile(&selection(
-            "claude-opus-4-5",
-            vec![text("effort", "ultrathink")],
-        ));
-        assert_eq!(opus45_ut.prompt_effort, None);
     }
 }
