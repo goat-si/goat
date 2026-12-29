@@ -22,8 +22,7 @@ async fn rotation(control: bool, cancel: bool) {
         ],
         ..Default::default()
     };
-    install_fake_cli(
-        &options.binary,
+    let script = format!(
         r#"#!/usr/bin/env python3
 import os, socket, sys
 from pathlib import Path
@@ -34,8 +33,12 @@ home = Path(os.environ["CLAUDE_CONFIG_DIR"])
 if sys.argv[1:] == ["auth", "logout"]:
     (home / "logged-out").touch()
     sys.exit()
+if not {control_py} and sys.argv[1:] != ["auth", "status"]:
+    # Let probe_with_usage's speculative initialize exit quickly so only `auth status`
+    # (which starts after `--version` completes) holds the rotation lock and signals `ready`.
+    sys.exit(1)
 if (home / "started").exists():
-    print('{"loggedIn":true}' if (home / "saved").exists() else '{"loggedIn":false}')
+    print('{{"loggedIn":true}}' if (home / "saved").exists() else '{{"loggedIn":false}}')
     sys.exit()
 (home / "started").touch()
 with socket.socket(socket.AF_UNIX) as s:
@@ -45,7 +48,9 @@ with socket.socket(socket.AF_UNIX) as s:
         (home / "saved").touch()
         s.sendall(b's')
 "#,
+        control_py = if control { "True" } else { "False" },
     );
+    install_fake_cli(&options.binary, &script);
     let first = options.clone();
     let task = tokio::spawn(async move {
         if control {
