@@ -384,10 +384,10 @@ def verify_tamper_free_forward(
     return ok
 
 
-def run_matches_pr(run: dict[str, Any], *, pr_number: int, base_branch: str, require_non_empty: bool) -> bool:
+def run_matches_pr(run: dict[str, Any], *, pr_number: int, base_branch: str) -> bool:
     prs = run.get("pull_requests")
     if not isinstance(prs, list) or not prs:
-        return not require_non_empty
+        return False
     for pr in prs:
         if not isinstance(pr, dict):
             continue
@@ -478,7 +478,7 @@ def verify_retroactive_slice(
 
     Returns (reusable, short_fingerprint_or_None).
     """
-    if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch, require_non_empty=True):
+    if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch):
         return False, None
 
     # P1-1: For host-it-* when rust_full=true, require pr-rust-clippy to have been non-skipped in prior run.
@@ -840,7 +840,7 @@ def resolve_reuse(
             created = parse_iso_utc(str(run.get("created_at") or ""))
             if created is None or created < cutoff or not re.fullmatch("[0-9a-f]{40}", str(run.get("head_sha", ""))):
                 continue
-            if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch, require_non_empty=False):
+            if not run_matches_pr(run, pr_number=pr_number, base_branch=base_branch):
                 continue
             candidates.append(run)
 

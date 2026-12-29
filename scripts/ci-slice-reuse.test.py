@@ -232,6 +232,9 @@ class SliceReuseTests(unittest.TestCase):
                 self.assertTrue(before["fp_" + key])
                 self.assertTrue(after["reused_" + key])
                 self.assertEqual(after["fp_" + key], "")
+            api.runs = [mk_run(500, shas["p1"], include_pr=False)]
+            unbound = self._resolve(root, shas["p2"], api, **opts)
+            self.assertFalse(unbound["reused_fast_rust"] or unbound["reused_wire_budget"])
 
     def test_matrix_requires_every_latest_proof_from_one_run(self) -> None:
         with tempfile.TemporaryDirectory() as td:

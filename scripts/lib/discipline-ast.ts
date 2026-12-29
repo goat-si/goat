@@ -148,7 +148,7 @@ function sourcePath(value: ts.Expression | undefined, scope: Scope): boolean {
   if (!value) return false;
   const expr = unwrap(value);
   if (ts.isIdentifier(expr)) return scope.sources.has(expr.text);
-  if (ts.isStringLiteralLike(expr)) return sourceExt.test(expr.text);
+  if (ts.isStringLiteralLike(expr)) return sourceExt.test(expr.text) || /(?:^|\/)src\/[^.]+$/.test(expr.text);
   if (ts.isTemplateExpression(expr)) return sourceExt.test(expr.templateSpans.at(-1)?.literal.text ?? "");
   if (ts.isNewExpression(expr) && reference(expr.expression) === "URL") return sourcePath(expr.arguments?.[0], scope);
   if (ts.isPropertyAccessExpression(expr) && expr.name.text === "pathname") return sourcePath(expr.expression, scope);

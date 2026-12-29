@@ -13,7 +13,7 @@ import {
 import {
   TEST_BLOAT_DESCRIPTIONS,
   TEST_BLOAT_RATCHET_IDS,
-  checkDownwardOnlyCeilings,
+  checkDownwardOnlyCeilings, loadBaseRatchetConfig,
   countCommentLines,
   inlineTestLines,
   isAuthoredCodeFile,
@@ -654,6 +654,11 @@ test('test-bloat & comment-diet ratchets classify authored tests, count comments
   const badNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 11, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 1, description: '' }, 'comment-lines-total': { max: 51, description: '' } } } as never;
   assert.deepEqual(checkDownwardOnlyCeilings(base, okNext), []);
   assert.equal(checkDownwardOnlyCeilings(base, badNext).length, 2);
+  for (const max of [undefined, null, -1, 1.5, '5', NaN, Infinity]) {
+    const invalid = {ratchets: {...base.ratchets, 'test-lines-total': {max}}} as never;
+    assert.equal(checkDownwardOnlyCeilings(invalid, okNext).length, 1);
+    assert.equal(checkDownwardOnlyCeilings(base, invalid).length, 1);
+  }
   const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
     ratchets: Record<string, { max: number; description: string }>;
@@ -729,6 +734,15 @@ test('tree measurements use Git blob byte lengths and count only test lines in m
     blob('route_test.go', 'package p // two'),
     blob('x.generated.rs', '// ignored\n#[test] fn t() {}'),
   ].join(''));
+  assert.throws(() => loadBaseRatchetConfig(repo, 'not-a-ref'));
+  const config = (body: string) => {
+    const scripts = git(['mktree', '-z'], blob('ratchets.json', body) + blob('lib.ts', ''));
+    const tree = git(['mktree'], `040000 tree ${scripts}\tscripts\n`);
+    return git(['-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit-tree', tree, '-m', 'policy']);
+  };
+  for (const invalid of ['{', '{}', '{"baselineCommit":"abc","ratchets":{"fake":{"max":"0"}}}']) {
+    assert.throws(() => loadBaseRatchetConfig(repo, config(invalid)));
+  }
   const results = measureTestBloatRatchets(repo, ref);
   assert.deepEqual(TEST_BLOAT_RATCHET_IDS.map(id => results[id].reduce((sum, f) => sum + (f.weight ?? 1), 0)), [3, 1007, 1, 2]);
   assert.deepEqual(results['test-files-over-1000'].map(f => f.file), ['tests.rs']);
