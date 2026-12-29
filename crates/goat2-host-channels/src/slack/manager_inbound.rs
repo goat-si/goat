@@ -2,8 +2,10 @@
 //! accepted GOAT input.
 
 // discipline-allow: suppression-reason split out of slack/mod.rs, it shares that module's imports and private items
+use super::auth::SlackAuthDenyReason;
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use goat2_contracts::ReplyAddress;
 
 impl SlackChannelManager {
     /// Authorizes an app-event-only message or reaction without consuming chat dedup keys or a

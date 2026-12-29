@@ -3,6 +3,7 @@
 //! socket credentials.
 
 // discipline-allow: suppression-reason split out of slack/mod.rs, it shares that module's imports and private items
+use super::lease::LeaseError;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::slack_oauth::{SlackOAuthTokenBundle, SlackOAuthTokenStore};

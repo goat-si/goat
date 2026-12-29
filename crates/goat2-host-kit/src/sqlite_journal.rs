@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use goat2_thread_store::sqlite_space::exit_wal_for_rollback;
 use rusqlite::{Connection, OpenFlags};
@@ -512,6 +513,88 @@ pub mod testing {
         let mut wal = db.as_os_str().to_owned();
         wal.push("-wal");
         Ok((mode, Path::new(&wal).exists()))
+    }
+}
+
+/// Default `busy_timeout` (ms) restored after non-blocking `PRAGMA wal_checkpoint(TRUNCATE)`.
+pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
+
+/// Options for [`maintain_sqlite_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqliteMaintenanceConfig {
+    /// Maximum freelist pages to reclaim via `PRAGMA incremental_vacuum(N)`.
+    ///
+    /// `0` skips incremental vacuuming (`PRAGMA incremental_vacuum(0)` in SQLite means
+    /// unbounded vacuum of ALL freelist pages).
+    pub vacuum_pages: u32,
+    /// Force a non-blocking `PRAGMA wal_checkpoint(TRUNCATE)` even when `PASSIVE` did not
+    /// observe uncheckpointed frames.
+    pub truncate: bool,
+}
+
+impl Default for SqliteMaintenanceConfig {
+    fn default() -> Self {
+        Self {
+            vacuum_pages: 256,
+            truncate: false,
+        }
+    }
+}
+
+/// Best-effort SQLite hygiene: bounded `PRAGMA incremental_vacuum(N)` followed by a non-blocking
+/// `PRAGMA wal_checkpoint(PASSIVE)` (and non-blocking `TRUNCATE` when idle or `truncate == true`).
+///
+/// Never fails callers and restores the connection's prior `busy_timeout` (or
+/// [`DEFAULT_SQLITE_BUSY_TIMEOUT_MS`] if unreadable) after the zero-timeout `TRUNCATE` probe.
+pub fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    maintain_sqlite_with(
+        conn,
+        SqliteMaintenanceConfig {
+            vacuum_pages,
+            truncate,
+        },
+    );
+}
+
+/// Structured variant of [`maintain_sqlite`].
+pub fn maintain_sqlite_with(conn: &Connection, config: SqliteMaintenanceConfig) {
+    // PRAGMA incremental_vacuum(0) in SQLite performs an unbounded vacuum of ALL freelist
+    // pages, so guard vacuum_pages > 0. It yields one row per freed page; step through all rows
+    // so up to `config.vacuum_pages` pages are reclaimed rather than stopping after 1 page.
+    if config.vacuum_pages > 0
+        && let Ok(mut stmt) = conn.prepare(&format!(
+            "PRAGMA incremental_vacuum({});",
+            config.vacuum_pages
+        ))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => {
+            config.truncate || (busy == 0 && log > 0 && checkpointed == log)
+        }
+        Err(_) => false,
+    };
+    if can_truncate {
+        let prev_timeout_ms = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get::<_, i64>(0))
+            .ok()
+            .and_then(|ms| u64::try_from(ms).ok())
+            .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(prev_timeout_ms));
     }
 }
 
