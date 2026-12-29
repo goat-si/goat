@@ -1,6 +1,6 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { VisualDialogLayout } from "./VisualDialogLayout";
+import { VisualDialogLayout } from "~/VisualDialogLayout";
 import { dispatchLiveVisualPatch, stripExternalChartScripts } from "~/lib/liveVisual/liveVisualPatch";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {

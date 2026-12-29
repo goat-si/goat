@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useWebT } from "~/i18n/index.ts";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
-import { VisualDialogLayout } from "./VisualDialogLayout";
+import { VisualDialogLayout } from "~/VisualDialogLayout";
 
 async function fetchHtmlRenderPage(src: string): Promise<string> {
   if (!src) throw new Error("The page is not available.");
