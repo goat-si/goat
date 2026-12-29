@@ -77,7 +77,7 @@ describe("readLanConnections", () => {
       const stop = vi.fn();
       const client = { watchHostStatus(next: (s: Record<string, unknown>) => void) { next(replay); return stop; } } as unknown as HostClient;
       const res = await readLanConnections(client, 1000);
-      expect(stop).toHaveBeenCalled();
+      expect(stop).toHaveBeenCalledTimes(1);
       return res;
     };
     expect(await readWith({ lanConnections: { enabled: true, mode: "tailnet", extra: 1 } })).toEqual({ kind: "known", lan: { enabled: true, mode: "tailnet" } });
