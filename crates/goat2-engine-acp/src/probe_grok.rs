@@ -296,63 +296,33 @@ pub async fn acp_initialize_only(
     cwd: Option<&Path>,
     params: Value,
 ) -> Result<Value, String> {
-    // Resolved against the child's PATH so std keeps posix_spawn (crate::process module docs).
-    // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
     goat2_engine_api::vault_fence::refuse_unasked().map_err(|e| format!("spawn: {e}"))?;
-    let (resolved, lead_args) = crate::process::resolve_launch(
-        program,
-        &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
-        cwd,
-    )
-    .map_err(|e| format!("spawn: {e}"))?;
-    // No Node inspector in the child, in its argv or its environment (goat2_engine_api::node_inspector).
-    let env_set: Vec<(std::ffi::OsString, std::ffi::OsString)> =
-        env.iter().map(|(k, v)| (k.into(), v.into())).collect();
-    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-    let (argv, _) = goat2_engine_api::node_inspector::strip_inspector_args(
-        if lead_args.is_empty() {
-            resolved.as_os_str()
-        } else {
-            program.as_os_str()
-        },
-        &argv,
-        &env_set,
-        false,
-        cwd,
-    );
-    let mut command = tokio::process::Command::new(resolved);
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+    let mut command = super::support::exec::prepare_child_command(program, args, env, cwd)
+        .map_err(|e| format!("spawn: {e}"))?;
     command
-        .args(lead_args)
-        .args(argv)
-        .env_clear()
-        .envs(env)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), false);
-    let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
-        &mut command,
-        crate::process::spawn_retrying_text_busy,
-    )
-    .map_err(|e| format!("spawn: {e}"))?;
-    let mut group = crate::probe::support::GroupGuard::new(child.id());
+        .stderr(std::process::Stdio::null());
+    let mut guarded = super::support::exec::spawn_guarded_child(&mut command)
+        .map_err(|e| format!("spawn: {e}"))?;
     #[cfg(all(test, unix))]
     if tests::HOLD_WRITE_UNTIL_EXIT
         .try_with(|hold| *hold)
         .unwrap_or(false)
     {
-        tests::wait_for_exit_without_reaping(child.id()).await;
+        tests::wait_for_exit_without_reaping(guarded.id()).await;
     }
     let init_result = async {
-        let mut stdin = child.stdin.take().ok_or_else(|| "no stdin".to_owned())?;
-        let stdout = child.stdout.take().ok_or_else(|| "no stdout".to_owned())?;
+        let mut stdin = guarded
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| "no stdin".to_owned())?;
+        let stdout = guarded
+            .child
+            .stdout
+            .take()
+            .ok_or_else(|| "no stdout".to_owned())?;
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params});
         let written = async {
             stdin.write_all(format!("{request}\n").as_bytes()).await?;
@@ -393,30 +363,32 @@ pub async fn acp_initialize_only(
     .await;
     match init_result {
         Ok(Some(result)) => {
-            group.kill_now();
-            tree.kill(&mut child);
-            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            guarded
+                .kill_and_reap_within(Duration::from_millis(500))
+                .await;
             Ok(result)
         }
         Err(error) => {
-            group.kill_now();
-            tree.kill(&mut child);
-            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+            guarded
+                .kill_and_reap_within(Duration::from_millis(500))
+                .await;
             Err(error)
         }
         Ok(None) => {
-            let exit_detail = match tokio::time::timeout(Duration::from_millis(500), child.wait())
-                .await
+            let exit_detail = match tokio::time::timeout(
+                Duration::from_millis(500),
+                guarded.child.wait(),
+            )
+            .await
             {
                 Ok(Ok(status)) => {
-                    tree.close();
-                    group.disarm();
+                    guarded.finish_reaped();
                     Some(status.to_string())
                 }
                 _ => {
-                    group.kill_now();
-                    tree.kill(&mut child);
-                    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                    guarded
+                        .kill_and_reap_within(Duration::from_millis(500))
+                        .await;
                     None
                 }
             };
@@ -662,19 +634,7 @@ pub async fn check_grok_provider_status(
             cli_models = recheck;
         }
     }
-    let active_slot = command
-        .env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == crate::agents::grok_slots::GROK_SLOT_NAMESPACE_ENV)
-        .map(|(_, v)| {
-            if v == crate::agents::grok_slots::GROK_LEGACY_SUB_KEYCHAIN_NAMESPACE {
-                crate::agents::grok_slots::GrokAuthSlot::LegacySub
-            } else {
-                crate::agents::grok_slots::GrokAuthSlot::Unified
-            }
-        })
-        .unwrap_or_default();
+    let active_slot = super::support::exec::active_slot_from_env(&command.env);
     let active_slot_status = factory.flavor().grok_auth().map(|grok_auth| {
         let instance_id = config.instance_id.as_deref().unwrap_or("grok");
         grok_auth.slot_status(active_slot, instance_id)

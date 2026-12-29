@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use goat2_engine_api::process::StderrTail;
 use goat2_engine_api::terminal_text::strip_ansi;
 use goat2_secret_redaction::{
-    is_secret_name, redact_diagnostic, redact_exact_needles, replacement,
+    is_secret_name, redact_diagnostic, redact_exact_needles, redact_url_userinfo, replacement,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -147,7 +147,7 @@ fn readable(raw: &str, cut: bool, secrets: &[String], home: Option<&str>) -> Str
     drop_cut_private_key(&mut lines, cut);
     let text = lines.join("\n");
     let text = redact_exact_needles(&text, secrets, replacement());
-    let text = redact_url_user(&redact_npm_auth(&redact_diagnostic(&text)));
+    let text = redact_url_userinfo(&redact_npm_auth(&redact_diagnostic(&text)));
     match home.filter(|home| home.len() > 3) {
         Some(home) => text.replace(home, "~"),
         None => text,
@@ -209,31 +209,6 @@ fn redact_npm_auth(text: &str) -> String {
         done = start + len;
     }
     out.push_str(&text[done..]);
-    out
-}
-
-/// `https://<token>@host`: a user name alone can be the credential. `git@` is only SSH's account name.
-fn redact_url_user(text: &str) -> String {
-    const SCHEME: &str = "://";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(SCHEME) {
-        let (before, after) = rest.split_at(at + SCHEME.len());
-        out.push_str(before);
-        rest = after;
-        let authority = after
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
-            })
-            .map_or(after, |end| &after[..end]);
-        if let Some(user) = authority.rfind('@')
-            && &authority[..user] != "git"
-        {
-            out.push_str(replacement());
-            rest = &after[user..];
-        }
-    }
-    out.push_str(rest);
     out
 }
 

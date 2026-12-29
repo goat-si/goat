@@ -10,14 +10,6 @@ use crate::flavor::{BackgroundMutation, BackgroundStatus};
 
 use super::str_at;
 
-pub(super) fn is_mcp_tool(tool: &crate::items::ToolState) -> bool {
-    tool.meta
-        .as_ref()
-        .and_then(|m| m.get("is_mcp_tool_call"))
-        .and_then(Value::as_bool)
-        == Some(true)
-}
-
 pub(super) fn matches_native_tool_name(tool: &crate::items::ToolState, name: &str) -> bool {
     if tool
         .name
@@ -55,7 +47,7 @@ pub(super) static TASK_FINISHED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// cron is active, and leaves the `schedule` tool call `in_progress` until the timer fires
 /// (v1 `AntigravityProtocol.ts:70`, `AntigravityScheduledWake.test.ts:9`).
 pub fn is_native_schedule_tool(tool: &crate::items::ToolState) -> bool {
-    if is_mcp_tool(tool)
+    if tool.is_mcp_tool_call()
         || tool.kind.as_deref() == Some("execute")
         || tool.status.as_deref() == Some("failed")
     {
@@ -127,7 +119,7 @@ pub(super) fn all_tool_text(tool: &crate::items::ToolState) -> String {
 /// The non-daemon native command call whose output says it went on as a background task, with
 /// the task id it names (if any).
 pub(super) fn background_ack(tool: &crate::items::ToolState) -> Option<Option<String>> {
-    if is_mcp_tool(tool) {
+    if tool.is_mcp_tool_call() {
         return None;
     }
     let is_command =
@@ -170,7 +162,7 @@ pub(super) fn background_ack(tool: &crate::items::ToolState) -> Option<Option<St
 /// v1 #3823 `extractAntigravityBackgroundTaskCompletion`: a finished command call that reports
 /// on native background tasks (`Task id "<id>" finished with result:` / `failed with error:`).
 pub fn background_task_completions(tool: &crate::items::ToolState) -> Vec<BackgroundMutation> {
-    if is_mcp_tool(tool) || !tool.is_terminal() {
+    if tool.is_mcp_tool_call() || !tool.is_terminal() {
         return Vec::new();
     }
     let mut seen = std::collections::HashSet::new();
@@ -187,7 +179,7 @@ pub fn background_task_completions(tool: &crate::items::ToolState) -> Vec<Backgr
 
 /// Task id when a completed native `manage_task` call killed a specific background task.
 pub fn cleared_background_command_task_id(tool: &crate::items::ToolState) -> Option<String> {
-    if is_mcp_tool(tool) || tool.status.as_deref() != Some("completed") {
+    if tool.is_mcp_tool_call() || tool.status.as_deref() != Some("completed") {
         return None;
     }
     if !matches_native_tool_name(tool, "manage_task") {

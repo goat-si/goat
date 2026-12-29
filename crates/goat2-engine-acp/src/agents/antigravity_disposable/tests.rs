@@ -217,10 +217,18 @@ fn a_temp_entry_a_process_has_open_stays() {
 
 #[test]
 fn lsof_output_names_the_open_paths() {
+    use goat2_engine_api::open_paths::each_listed;
+    let collect = |out: &str, pid: u32| -> Option<OpenPaths> {
+        let mut open = OpenPaths::new();
+        each_listed(out, pid, &mut |_, path| {
+            open.insert(path);
+        })?;
+        Some(open)
+    };
     let out = "p7\nfcwd\nn/tmp/a\np42\nf3\nn/tmp/b/c\nnTCP *:80\n";
-    let open = parse_lsof(out, 42).unwrap();
+    let open = collect(out, 42).unwrap();
     assert!(holds(&open, Path::new("/tmp/a")));
     assert!(holds(&open, Path::new("/tmp/b")));
     assert!(!holds(&open, Path::new("/tmp/bb")));
-    assert_eq!(parse_lsof(out, 43), None);
+    assert_eq!(collect(out, 43), None);
 }

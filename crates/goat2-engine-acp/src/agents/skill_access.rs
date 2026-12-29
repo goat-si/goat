@@ -50,6 +50,28 @@ impl std::fmt::Debug for WorkspaceTrust {
     }
 }
 
+/// Reads `name` from `launch_env` (last entry wins; case-insensitive on Windows), falling back
+/// to the host process environment.
+pub(crate) fn launch_env_var(launch_env: &[(String, String)], name: &str) -> Option<String> {
+    launch_env_var_with(launch_env, name, cfg!(windows), |key| {
+        std::env::var(key).ok()
+    })
+}
+
+fn launch_env_var_with(
+    launch_env: &[(String, String)],
+    name: &str,
+    windows: bool,
+    host: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    launch_env
+        .iter()
+        .rev()
+        .find(|(key, _)| crate::process::same_env_name(key.as_ref(), name, windows))
+        .map(|(_, value)| value.clone())
+        .or_else(|| host(name))
+}
+
 /// The home folder of an agent launched with `launch_env` over the host's own environment.
 pub(crate) fn launch_home(launch_env: &BTreeMap<String, String>) -> Option<String> {
     home_from(launch_env, |name| std::env::var(name).ok())
@@ -98,6 +120,38 @@ mod tests {
         );
         assert_eq!(home_from(&env("HOME", " "), windows), None);
         assert_eq!(home_from(&none, |_| None), None);
+    }
+
+    #[test]
+    fn launch_env_var_respects_case_rules_last_entry_and_host_fallback() {
+        let env = vec![
+            ("UserProfile".to_owned(), r"C:\Users\first".to_owned()),
+            ("userprofile".to_owned(), r"C:\Users\last".to_owned()),
+            ("grok_home".to_owned(), r"C:\Grok".to_owned()),
+        ];
+        let host = |name: &str| (name == "HOME").then(|| "/host/home".to_owned());
+
+        // Windows: case-insensitive, last entry wins, falls back to host when absent.
+        assert_eq!(
+            launch_env_var_with(&env, "USERPROFILE", true, host).as_deref(),
+            Some(r"C:\Users\last")
+        );
+        assert_eq!(
+            launch_env_var_with(&env, "GROK_HOME", true, host).as_deref(),
+            Some(r"C:\Grok")
+        );
+        assert_eq!(
+            launch_env_var_with(&env, "HOME", true, host).as_deref(),
+            Some("/host/home")
+        );
+
+        // Unix: case-sensitive, so lowercase keys do not match uppercase lookup.
+        assert_eq!(launch_env_var_with(&env, "USERPROFILE", false, host), None);
+        assert_eq!(launch_env_var_with(&env, "GROK_HOME", false, host), None);
+        assert_eq!(
+            launch_env_var_with(&env, "grok_home", false, host).as_deref(),
+            Some(r"C:\Grok")
+        );
     }
 
     #[test]

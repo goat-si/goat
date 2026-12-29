@@ -319,11 +319,18 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
                 .map(|e| ("effort".to_string(), Raw::Text(e.clone())))
                 .collect();
             let effort_only = with_legacy_ultracode(descriptors, effort_only);
-            select_value(descriptors, &effort_only, "effort").and_then(|effort| {
-                match entry.effort_map.get(&effort) {
-                    Some(mapped) => mapped.as_str().map(str::to_owned),
-                    None => Some(effort),
-                }
+            let selected = if descriptors.iter().any(|d| is_select(d, "effort")) {
+                let live_canonical = raw(&effort_only, "effort").and_then(|v| match v {
+                    Raw::Text(t) if CLAUDE_EFFORT_LEVELS.contains(&t.as_str()) => Some(t.clone()),
+                    _ => None,
+                });
+                live_canonical.or_else(|| select_value(descriptors, &effort_only, "effort"))
+            } else {
+                None
+            };
+            selected.and_then(|effort| match entry.effort_map.get(&effort) {
+                Some(mapped) => mapped.as_str().map(str::to_owned),
+                None => Some(effort),
             })
         }
     };
@@ -348,10 +355,9 @@ pub fn compile(selection: &ModelSelection) -> Compiled {
             _ => false,
         };
         settings.push(("fastMode".to_string(), value));
-    } else if entry.is_none()
-        && let Some(Raw::Flag(value)) = raw(&original, "fastMode")
-    {
-        // An unlisted model keeps an explicit choice, as the driver did before.
+    } else if let Some(Raw::Flag(value)) = raw(&original, "fastMode") {
+        // Preserve an explicit fastMode choice even when the static manifest lacks a fastMode
+        // descriptor (an unlisted model, or a manifest model that gained supportsFastMode live).
         settings.push(("fastMode".to_string(), *value));
     }
     if let Some(value) = flag_value(descriptors, &selections, "ultracode") {
@@ -558,9 +564,9 @@ mod tests {
 
     #[test]
     fn maps_efforts_the_cli_rejects_through_the_catalog_effort_map() {
-        // opus-4-7 runs xhigh as max; sonnet-4-6 runs max as high (manifest effortMap).
+        // opus-4-7 supports native xhigh (claude 2.1.358); sonnet-4-6 runs max as high (manifest effortMap).
         let opus = compile(&selection("claude-opus-4-7", vec![text("effort", "xhigh")]));
-        assert_eq!(opus.effort.as_deref(), Some("max"));
+        assert_eq!(opus.effort.as_deref(), Some("xhigh"));
         let sonnet = compile(&selection("claude-sonnet-4-6", vec![text("effort", "max")]));
         assert_eq!(sonnet.effort.as_deref(), Some("high"));
         // An alias resolves to its catalog model.
@@ -617,5 +623,33 @@ mod tests {
             "Ultrathink:\n/a/b path"
         );
         assert_eq!(apply_prompt_effort("plain", None), "plain");
+    }
+
+    #[test]
+    fn compiles_live_expanded_effort_fast_mode_and_native_opus_4_7_xhigh() {
+        // Opus 4.7 supports native xhigh on claude 2.1.358 (stale xhigh->max remap removed).
+        let opus47 = compile(&selection("claude-opus-4-7", vec![text("effort", "xhigh")]));
+        assert_eq!(opus47.effort.as_deref(), Some("xhigh"));
+
+        // Manifest model gaining fastMode live still compiles an explicit fastMode selection.
+        let opus56_fast = compile(&selection(
+            "claude-opus-5-6",
+            vec![text("effort", "high"), flag("fastMode", true)],
+        ));
+        assert_eq!(setting(&opus56_fast, "fastMode"), Some(true));
+        // Offline default (no fastMode selected) still emits no fastMode setting on opus-5-6.
+        let opus56_default = compile(&selection("claude-opus-5-6", vec![text("effort", "high")]));
+        assert_eq!(setting(&opus56_default, "fastMode"), None);
+
+        // Manifest model gaining a canonical effort level live (e.g. opus-4-6 + xhigh) compiles it.
+        let opus46_xhigh = compile(&selection("claude-opus-4-6", vec![text("effort", "xhigh")]));
+        assert_eq!(opus46_xhigh.effort.as_deref(), Some("xhigh"));
+
+        // Non-adaptive manifest models without promptInjectedValues never prompt-inject ultrathink.
+        let opus45_ut = compile(&selection(
+            "claude-opus-4-5",
+            vec![text("effort", "ultrathink")],
+        ));
+        assert_eq!(opus45_ut.prompt_effort, None);
     }
 }

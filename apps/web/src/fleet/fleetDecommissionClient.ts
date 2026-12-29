@@ -6,6 +6,7 @@ import type {
   MachineDecommissionState,
 } from "@goat2/contracts-rs";
 import type { FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { asNonEmptyString, asRecord, isRecord } from "../lib/records.ts";
 
 type FetchLike = typeof fetch;
 
@@ -47,21 +48,22 @@ function headers(token: string, json = false): Record<string, string> {
 }
 
 function errorOf(body: unknown, status: number): string {
-  if (body !== null && typeof body === "object") {
-    const err = (body as Record<string, unknown>).error;
-    if (err !== null && typeof err === "object") {
-      const e = err as Record<string, unknown>;
-      if (typeof e.message === "string" && e.message.trim().length > 0) return e.message.trim();
-      if (typeof e.reason === "string") return e.reason;
-    }
+  const err = asRecord(asRecord(body)?.error);
+  if (err) {
+    const message = asNonEmptyString(err.message);
+    if (message) return message;
+    if (typeof err.reason === "string") return err.reason;
   }
   return `HTTP ${status}`;
 }
 
-function isRecord(value: unknown): value is MachineDecommissionRecord {
-  if (value === null || typeof value !== "object") return false;
-  const r = value as Record<string, unknown>;
-  return typeof r.nodeId === "string" && typeof r.state === "string" && Array.isArray(r.stages);
+function isDecommissionRecord(value: unknown): value is MachineDecommissionRecord {
+  return (
+    isRecord(value) &&
+    typeof value.nodeId === "string" &&
+    typeof value.state === "string" &&
+    Array.isArray(value.stages)
+  );
 }
 
 /** Every decommission the host keeps, by device id; null when the host is not reachable. */
@@ -77,7 +79,7 @@ export async function fetchDecommissions(
     const list: unknown[] = Array.isArray(body.value?.decommissions) ? body.value.decommissions : [];
     const out: Record<string, MachineDecommissionRecord> = {};
     for (const item of list) {
-      if (isRecord(item)) out[item.nodeId] = item;
+      if (isDecommissionRecord(item)) out[item.nodeId] = item;
     }
     return out;
   } catch {
@@ -112,7 +114,7 @@ export async function requestDecommission(
     body = null;
   }
   const record = (body as { value?: { record?: unknown } } | null)?.value?.record;
-  if (!res.ok || !isRecord(record)) throw new Error(errorOf(body, res.status));
+  if (!res.ok || !isDecommissionRecord(record)) throw new Error(errorOf(body, res.status));
   return record;
 }
 

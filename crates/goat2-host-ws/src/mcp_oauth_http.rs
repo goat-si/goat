@@ -27,16 +27,19 @@ use goat2_contracts::{
     McpOAuthErrorBody, McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthRevokeRequest,
 };
 use goat2_host_ports::mcp_oauth::{McpOAuthApi, McpOAuthCallback};
-use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::{attach_no_store_headers, json_response};
 use crate::connectors_http::transfer::login_failure;
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, check_bearer_auth, ok_json, preflight,
+    read_bounded_json,
+};
 use crate::http_guard::HttpGuard;
 use crate::mcp_oauth_loopback::LoopbackListeners;
 use crate::mcp_oauth_relay::McpOAuthRelay;
+
+/// The names the relay of another machine's sign-ins ([crate::mcp_oauth_relay]) uses.
+pub(crate) use crate::http_common::{finish_no_store as finish, unauthorized};
 
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
 
@@ -49,6 +52,16 @@ pub(crate) struct McpOAuthHttpState {
     pub(crate) relay: Option<Arc<dyn McpOAuthRelay>>,
     /// The loopback listeners of the sign-ins relayed for other machines.
     pub(crate) listeners: Arc<LoopbackListeners>,
+}
+
+impl HttpSurfaceGuard for McpOAuthHttpState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Flat;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.http_guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 /// The `/api/mcp/oauth/*` router; with a `relay`, also the `/api/mcp/oauth/remote/*` routes.
@@ -86,41 +99,14 @@ pub(crate) async fn preflight_get(
     State(s): State<McpOAuthHttpState>,
     headers: HeaderMap,
 ) -> Response {
-    cors_preflight_response(
-        &s.http_guard,
-        &headers,
-        "GET, OPTIONS",
-        "Authorization, Content-Type",
-    )
+    preflight(&s, &headers, "GET, OPTIONS", "Authorization, Content-Type")
 }
 
 pub(crate) async fn preflight_post(
     State(s): State<McpOAuthHttpState>,
     headers: HeaderMap,
 ) -> Response {
-    cors_preflight_response(
-        &s.http_guard,
-        &headers,
-        "POST, OPTIONS",
-        "Authorization, Content-Type",
-    )
-}
-
-pub(crate) fn finish(s: &McpOAuthHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
-    attach_no_store_headers(&mut resp);
-    attach_origin_cors(&s.http_guard, headers, &mut resp);
-    resp
-}
-
-pub(crate) fn unauthorized(s: &McpOAuthHttpState, headers: &HeaderMap) -> Response {
-    finish(
-        s,
-        headers,
-        json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({"code": "unauthorized", "message": "Missing or invalid host UI bearer token."}),
-        ),
-    )
+    preflight(&s, &headers, "POST, OPTIONS", "Authorization, Content-Type")
 }
 
 pub(crate) fn status_for(code: McpOAuthErrorCode) -> StatusCode {
@@ -166,18 +152,16 @@ pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<T, Response> {
-    let bytes = read_bounded_body(headers, body, MAX_BODY_BYTES)
-        .await
-        .map_err(|resp| finish(s, headers, *resp))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| oauth_error(s, headers, McpOAuthErrorCode::InvalidRequest))
+    read_bounded_json(s, headers, body, MAX_BODY_BYTES, |_| {
+        oauth_error(s, headers, McpOAuthErrorCode::InvalidRequest)
+    })
+    .await
+    .map_err(|refused| *refused)
 }
 
-async fn get_status(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -> Response {
-    if !auth_ok(&headers, &s.ui_token) {
-        return unauthorized(&s, &headers);
-    }
-    finish(&s, &headers, json_response(StatusCode::OK, s.api.status()))
+async fn get_status(State(s): State<McpOAuthHttpState>, headers: HeaderMap) -> HttpAnswer {
+    check_bearer_auth(&s, &headers)?;
+    Ok(ok_json(&s, &headers, s.api.status()))
 }
 
 /// The loopback redirect URI for this host (RFC 8252 section 7.3: IP literal, the bound port).
@@ -190,47 +174,38 @@ async fn post_login(
     State(s): State<McpOAuthHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &s.ui_token) {
-        return unauthorized(&s, &headers);
-    }
-    let req: McpOAuthLoginRequest = match read_json(&s, &headers, body).await {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&s, &headers)?;
+    let req: McpOAuthLoginRequest = read_json(&s, &headers, body).await?;
     let Some(redirect) = redirect_uri(&s) else {
-        return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
+        return Ok(oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest));
     };
     let server = req.server.clone();
-    match s.api.begin_login(req, &redirect).await {
-        Ok(started) => finish(&s, &headers, json_response(StatusCode::OK, started)),
+    Ok(match s.api.begin_login(req, &redirect).await {
+        Ok(started) => ok_json(&s, &headers, started),
         Err(code) => login_error(&s, &headers, &server, code),
-    }
+    })
 }
 
 async fn post_revoke(
     State(s): State<McpOAuthHttpState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if !auth_ok(&headers, &s.ui_token) {
-        return unauthorized(&s, &headers);
-    }
-    let req: McpOAuthRevokeRequest = match read_json(&s, &headers, body).await {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&s, &headers)?;
+    let req: McpOAuthRevokeRequest = read_json(&s, &headers, body).await?;
     if !goat2_contracts::is_valid_mcp_server_name(&req.server) {
-        return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
+        return Ok(oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest));
     }
-    match s
+    let answer = match s
         .api
         .revoke_account(&req.server, req.account_id.as_deref())
         .await
     {
-        Ok(()) => finish(&s, &headers, json_response(StatusCode::OK, s.api.status())),
+        Ok(()) => ok_json(&s, &headers, s.api.status()),
         Err(code) => oauth_error(&s, &headers, code),
-    }
+    };
+    Ok(answer)
 }
 
 fn escape_html(s: &str) -> String {

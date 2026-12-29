@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
 use serde::Deserialize;
 
 pub const DEFAULT_ASIDE_API_URL: &str = "https://api.aside.com";
@@ -154,10 +155,11 @@ impl AsideAcpConfig {
     /// text without the token in use, which the CLI or the API can repeat in an error. Patterns alone miss a
     /// token of an unknown form.
     pub fn without_token(&self, text: &str) -> String {
-        match self.active_token() {
-            Some(token) => text.replace(token, "[REDACTED]"),
+        let scrubbed = match self.active_token() {
+            Some(token) => redact_exact_needles(text, &[token], replacement()),
             None => text.to_owned(),
-        }
+        };
+        redact_diagnostic(&scrubbed)
     }
 
     /// The account the CLI is told to use. None beside a token, which names its own account: the CLI
@@ -327,6 +329,34 @@ speeds = ["standard", "fast", "ultrafast"]
         assert_eq!(
             parsed.models[0].speeds,
             vec!["standard", "fast", "ultrafast"]
+        );
+    }
+
+    #[test]
+    fn without_token_scrubs_opaque_token_and_diagnostic_patterns() {
+        let cfg = AsideAcpConfig {
+            aside_bin: PathBuf::from("aside"),
+            api_token: Some("opaque_aside_tok_8877".to_owned()),
+            api_url: DEFAULT_ASIDE_API_URL.to_owned(),
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: PathBuf::from("/tmp/state"),
+            models_config_path: PathBuf::from("/tmp/models.toml"),
+            aside_home: None,
+        };
+        let scrubbed =
+            cfg.without_token("failed with opaque_aside_tok_8877 and Bearer abcdefgh12345678");
+        assert_eq!(scrubbed, "failed with [REDACTED] and Bearer [REDACTED]");
+
+        let no_token = AsideAcpConfig {
+            api_token: Some("   ".to_owned()),
+            ..cfg
+        };
+        assert_eq!(
+            no_token.without_token("err token=tok_live_12345"),
+            "err token=[REDACTED]"
         );
     }
 }

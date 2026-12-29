@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_SCOPE, SkillSource};
+use goat2_engine_api::aside_skills::{is_aside_hidden_frontmatter, selected_account_id};
+use goat2_engine_api::private_fs::is_real_dir_no_follow;
 use serde_json::Value;
 
-use super::frontmatter::extract_frontmatter;
 use super::plugins::is_valid_plugin_component;
 use super::read_entries_lenient;
 use super::roots::DiscoveredSkillRoot;
@@ -36,7 +37,7 @@ pub(super) fn roots(aside_home: &Path, configured: &ConfiguredAccount) -> Vec<Di
     let mut folders: Vec<(PathBuf, Option<String>)> =
         vec![(account.join("skills").join("user"), None)];
     let agents_dir = account.join("agents");
-    if is_real_dir(&agents_dir) {
+    if is_real_dir_no_follow(&agents_dir) {
         let mut agents = read_entries_lenient(&agents_dir);
         agents.sort();
         let agents = agents.into_iter().filter(|slug| is_plain_component(slug));
@@ -66,20 +67,16 @@ pub(super) fn roots(aside_home: &Path, configured: &ConfiguredAccount) -> Vec<Di
         .collect()
 }
 
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir())
-}
-
 /// Ensures `aside_home/u/<id>` has no symlink components along `u` or `<id>` and resolves to
 /// exactly `canonicalize(aside_home)/u/<id>` so intra-home symlinks cannot cross account folders.
 fn confined_account_dir(aside_home: &Path, id: &str) -> Option<(PathBuf, PathBuf)> {
     let real_home = fs::canonicalize(aside_home).ok()?;
     let u_dir = aside_home.join("u");
-    if !is_real_dir(&u_dir) {
+    if !is_real_dir_no_follow(&u_dir) {
         return None;
     }
     let account = u_dir.join(id);
-    if !is_real_dir(&account) {
+    if !is_real_dir_no_follow(&account) {
         return None;
     }
     let real_account = fs::canonicalize(&account).ok()?;
@@ -159,15 +156,6 @@ fn resolve_account(aside_home: &Path, configured: &ConfiguredAccount) -> Option<
     }
 }
 
-/// Parses an Aside account selector such as `"u2"`, `"u2:profile"`, or `"2"`.
-fn selected_account_id(selector: &str) -> Option<u64> {
-    let account = selector.split_once(':').map_or(selector, |(id, _)| id);
-    let digits = account.strip_prefix('u').unwrap_or(account);
-    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| digits.parse().ok())
-        .flatten()
-}
-
 fn current_account(aside_home: &Path) -> Option<u64> {
     let file = aside_home.join("accounts.json");
     let parsed = read_user_config(&file, |text| serde_json::from_str::<Value>(text).ok()).ok()?;
@@ -184,50 +172,5 @@ fn current_account(aside_home: &Path) -> Option<u64> {
 /// Whether Aside itself keeps this skill off its list: switched off, for one site, hidden, or
 /// internal. Unfinished frontmatter counts as hidden, since the reason may be in the missing part.
 pub(super) fn is_hidden(contents: &str) -> bool {
-    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
-    let Some(block) = extract_frontmatter(contents) else {
-        return contents.starts_with("---");
-    };
-    let mut in_metadata = false;
-    block.lines().any(|line| {
-        if line.trim_start().starts_with('#') {
-            return false;
-        }
-        let nested = line.starts_with([' ', '\t']);
-        let Some((key, value)) = line.split_once(':') else {
-            return false;
-        };
-        let (key, value) = (unquoted(key), value.trim());
-        if !nested {
-            in_metadata = key == "metadata";
-        }
-        match key {
-            "disabled" | "siteSpecific" | "hidden" => is_true(value),
-            "internal" => (!nested || in_metadata) && is_true(value),
-            "metadata" if !nested => value
-                .trim_matches(['{', '}'])
-                .split(',')
-                .filter_map(|pair| pair.split_once(':'))
-                .any(|(key, value)| {
-                    matches!(
-                        unquoted(key),
-                        "internal" | "disabled" | "siteSpecific" | "hidden"
-                    ) && is_true(value)
-                }),
-            _ => false,
-        }
-    })
-}
-
-fn unquoted(text: &str) -> &str {
-    text.trim().trim_matches(['"', '\''])
-}
-
-fn is_true(value: &str) -> bool {
-    let value = value.split(" #").next().unwrap_or(value);
-    let value = value.trim().trim_end_matches('}');
-    matches!(
-        unquoted(value).to_ascii_lowercase().as_str(),
-        "true" | "yes" | "on"
-    )
+    is_aside_hidden_frontmatter(contents)
 }

@@ -12,14 +12,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::WsHost;
 use crate::diagnostics::{
     BotAutonomyDiagnostics, MAX_PROBLEM_REPORT_BODY_BYTES, SUPPORT_SHARE_ZIP_CONTENT_TYPE,
     SupportShareError, SupportShareRequest, build_support_share, support_share_zip_file_name,
+};
+use crate::http_common::{
+    ErrorEnvelope, HttpSurfaceGuard, check_bearer_auth, finish_no_store, preflight,
+    read_bounded_json,
 };
 use crate::http_guard::HttpGuard;
 
@@ -33,6 +34,16 @@ struct SupportShareState {
     host: Arc<dyn WsHost>,
     ui_token: String,
     guard: HttpGuard,
+}
+
+impl HttpSurfaceGuard for SupportShareState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::StatusOnly;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 pub(crate) fn router(host: Arc<dyn WsHost>, ui_token: String, guard: HttpGuard) -> Router {
@@ -53,8 +64,8 @@ pub(crate) fn router(host: Arc<dyn WsHost>, ui_token: String, guard: HttpGuard) 
 }
 
 async fn handle_preflight(State(state): State<SupportShareState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.guard,
+    preflight(
+        &state,
         &headers,
         "POST, OPTIONS",
         "authorization, content-type",
@@ -66,10 +77,12 @@ async fn handle_json(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let mut response = build_response(&state, &headers, body, false).await;
-    attach_no_store_headers(&mut response);
-    attach_origin_cors(&state.guard, &headers, &mut response);
-    response
+    let response = build_response(&state, &headers, body, false).await;
+    finish_no_store(
+        &state,
+        &headers,
+        response.unwrap_or_else(|refused| *refused),
+    )
 }
 
 async fn handle_zip(
@@ -77,10 +90,12 @@ async fn handle_zip(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let mut response = build_response(&state, &headers, body, true).await;
-    attach_no_store_headers(&mut response);
-    attach_origin_cors(&state.guard, &headers, &mut response);
-    response
+    let response = build_response(&state, &headers, body, true).await;
+    finish_no_store(
+        &state,
+        &headers,
+        response.unwrap_or_else(|refused| *refused),
+    )
 }
 
 async fn build_response(
@@ -88,35 +103,29 @@ async fn build_response(
     headers: &HeaderMap,
     body: Body,
     as_zip: bool,
-) -> Response {
-    if !auth_ok(headers, &state.ui_token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let bytes = match read_bounded_body(headers, body, MAX_PROBLEM_REPORT_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(refused) => return *refused,
-    };
-    let request: SupportShareRequest = match serde_json::from_slice(&bytes) {
-        Ok(req) => req,
-        Err(err) => {
-            return json_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                json!({ "error": err.to_string() }),
-            );
-        }
-    };
+) -> Result<Response, Box<Response>> {
+    check_bearer_auth(state, headers)?;
+    let request: SupportShareRequest =
+        read_bounded_json(state, headers, body, MAX_PROBLEM_REPORT_BODY_BYTES, |err| {
+            let why = json!({ "error": err.to_string() });
+            json_response(StatusCode::UNPROCESSABLE_ENTITY, why)
+        })
+        .await?;
     if let Err(err) = request.validate() {
-        return json_response(StatusCode::BAD_REQUEST, json!({ "error": err.to_string() }));
+        return Ok(json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": err.to_string() }),
+        ));
     }
     let Some(report) = state.host.build_problem_report(request.report).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
     };
     let autonomy = request
         .include_autonomy_summary
         .then(BotAutonomyDiagnostics::default);
     let forbidden_needles = vec![state.ui_token.clone()];
     let host = Arc::clone(&state.host);
-    match build_support_share(report, autonomy, &forbidden_needles, |s| {
+    let answer = match build_support_share(report, autonomy, &forbidden_needles, |s| {
         host.redact_dynamic_secrets(s)
     }) {
         Ok((bundle, zip_bytes)) => {
@@ -154,7 +163,8 @@ async fn build_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "support share archive build failed" }),
         ),
-    }
+    };
+    Ok(answer)
 }
 
 #[cfg(test)]

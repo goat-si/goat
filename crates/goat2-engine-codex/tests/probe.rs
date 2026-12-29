@@ -2354,3 +2354,197 @@ async fn the_probe_names_a_route_away_from_openai_as_the_model_route() {
         "OpenAI's own route is not a model route to check"
     );
 }
+
+#[tokio::test]
+async fn probe_falls_back_to_models_cache_context_limits_and_priority_fast_mode() {
+    let dir = fresh_dir("models-cache-limits");
+    let cache = dir.join("models_cache.json");
+    let max_safe = goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
+    std::fs::write(
+        &cache,
+        json!({
+            "fetched_at": "2100-01-01T00:00:00Z",
+            "models": [
+                {
+                    "slug": "gpt-6.2-sol",
+                    "context_window": 872_000,
+                    "auto_compact_token_limit": 784_800
+                },
+                {
+                    "slug": "compact-only-model",
+                    "context_window": null,
+                    "auto_compact_token_limit": 244_800
+                },
+                {
+                    "slug": "explicit-wire-model",
+                    "context_window": 999_000,
+                    "auto_compact_token_limit": 800_000
+                },
+                {
+                    "slug": "zero-and-overflow-model",
+                    "context_window": 0,
+                    "auto_compact_token_limit": max_safe + 1
+                },
+                {
+                    "slug": "max-safe-model",
+                    "context_window": max_safe
+                },
+                "corrupt-non-object-entry",
+                {
+                    "slug": "negative-ctx-valid-compact",
+                    "context_window": -100,
+                    "auto_compact_token_limit": 180_000
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 1. ChatGPT login: model/list omits contextWindow (codex 0.180.0) and pairs priority + fast.
+    let catalog = json!([
+        model(
+            "gpt-6.2-sol",
+            true,
+            json!({
+                "additionalSpeedTiers": ["fast"],
+                "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed"}]
+            })
+        ),
+        model("compact-only-model", false, json!({})),
+        model(
+            "explicit-wire-model",
+            false,
+            json!({"contextWindow": 512_000})
+        ),
+        model("zero-and-overflow-model", false, json!({})),
+        model("max-safe-model", false, json!({})),
+        model("negative-ctx-valid-compact", false, json!({})),
+        model("uncached-model", false, json!({}))
+    ]);
+    let mut e = handshake(Some(dir.to_str().unwrap()));
+    e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    e.push(emit(json!({
+        "id": 2,
+        "result": {"account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"}, "requiresOpenaiAuth": true}
+    })));
+    e.push(expect(
+        json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+    ));
+    e.push(emit(
+        json!({"id": 3, "error": {"code": -32603, "message": "no config"}}),
+    ));
+    e.push(expect(
+        json!({"id": 4, "method": "model/list", "params": {}}),
+    ));
+    e.push(emit(json!({"id": 4, "result": {"data": catalog.clone()}})));
+    e.push(expect(
+        json!({"id": 5, "method": "model/list", "params": {}}),
+    ));
+    e.push(emit(json!({"id": 5, "result": {"data": catalog}})));
+
+    let p = factory(e).probe().await.unwrap();
+    assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
+    let caps_of = |slug: &str| {
+        p.models
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap_or_else(|| panic!("missing model {slug}"))
+            .capabilities
+            .as_ref()
+            .expect("capabilities")
+    };
+    assert_eq!(caps_of("gpt-6.2-sol").context_window_tokens, Some(872_000));
+    assert_eq!(caps_of("gpt-6.2-sol").supports_fast_mode, Some(true));
+    assert_eq!(
+        caps_of("compact-only-model").context_window_tokens,
+        Some(244_800)
+    );
+    assert_eq!(caps_of("compact-only-model").supports_fast_mode, None);
+    assert_eq!(
+        caps_of("explicit-wire-model").context_window_tokens,
+        Some(512_000),
+        "model/list contextWindow takes precedence over models_cache.json"
+    );
+    assert_eq!(
+        caps_of("zero-and-overflow-model").context_window_tokens,
+        None
+    );
+    assert_eq!(
+        caps_of("max-safe-model").context_window_tokens,
+        Some(max_safe)
+    );
+    assert_eq!(
+        caps_of("negative-ctx-valid-compact").context_window_tokens,
+        Some(180_000)
+    );
+    assert_eq!(caps_of("uncached-model").context_window_tokens, None);
+
+    // 2. API key login also falls back to models_cache.json in codex_home.
+    let mut api_e = handshake(Some(dir.to_str().unwrap()));
+    api_e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    api_e.push(emit(json!({
+        "id": 2,
+        "result": {"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}
+    })));
+    api_e.push(expect(
+        json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+    ));
+    api_e.push(emit(
+        json!({"id": 3, "result": {"config": {}, "origins": {}}}),
+    ));
+    api_e.push(expect(
+        json!({"id": 4, "method": "model/list", "params": {}}),
+    ));
+    api_e.push(emit(
+        json!({"id": 4, "result": {"data": [model("gpt-6.2-sol", true, json!({}))]}}),
+    ));
+    let api_p = factory(api_e).probe().await.unwrap();
+    assert_eq!(
+        api_p.models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        Some(872_000)
+    );
+
+    // 3. Corrupt models_cache.json falls back gracefully without failing the probe.
+    std::fs::write(&cache, "{not-valid-json").unwrap();
+    let mut corrupt_e = handshake(Some(dir.to_str().unwrap()));
+    corrupt_e.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    corrupt_e.push(emit(json!({
+        "id": 2,
+        "result": {"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}
+    })));
+    corrupt_e.push(expect(
+        json!({"id": 3, "method": "config/read", "params": {"includeLayers": false}}),
+    ));
+    corrupt_e.push(emit(
+        json!({"id": 3, "result": {"config": {}, "origins": {}}}),
+    ));
+    corrupt_e.push(expect(
+        json!({"id": 4, "method": "model/list", "params": {}}),
+    ));
+    corrupt_e.push(emit(
+        json!({"id": 4, "result": {"data": [model("gpt-6.2-sol", true, json!({}))]}}),
+    ));
+    let corrupt_p = factory(corrupt_e).probe().await.unwrap();
+    assert_eq!(corrupt_p.status, ServerProviderState::Ready);
+    assert_eq!(
+        corrupt_p.models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
+        None
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

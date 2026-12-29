@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod agent_memory_limit;
+pub mod aside_skills;
 pub mod audio;
 pub mod brain_deadline;
 pub mod cli;
@@ -25,6 +26,7 @@ pub mod install_lock;
 pub mod loopback_callback;
 pub mod native_work;
 pub mod node_inspector;
+pub mod open_paths;
 pub mod output_cap;
 pub mod owned_groups;
 #[cfg(windows)]

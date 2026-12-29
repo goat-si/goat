@@ -480,4 +480,21 @@ describe("SnapShot copy in another language", () => {
     expect(formatSnapShotErrorMessage("CAPTURE_BUSY")).toBe("다른 스냅샷을 찍고 있어요. 먼저 끝내거나 취소해 주세요.");
     expect(formatSnapShotErrorMessage("CAPTURE_FAILED", "boom")).toBe("스냅샷을 찍지 못했어요: boom");
   });
+
+  it("keeps translated snapshot size units and decimal precision in French", async () => {
+    setWebLocaleForTest("fr");
+    await loadWebLocale("fr");
+    handleIncomingSnapShotEvent({
+      type: "captured",
+      source: "composer",
+      result: sampleCapture({ byteLength: Math.round(1.5 * 1024 * 1024) }),
+    });
+    expect(getSnapShotUiState().feedbackMessage).toContain("1,50 Mo");
+    handleIncomingSnapShotEvent({
+      type: "captured",
+      source: "composer",
+      result: sampleCapture({ byteLength: 2048 }),
+    });
+    expect(getSnapShotUiState().feedbackMessage).toContain("2,0 Ko");
+  });
 });

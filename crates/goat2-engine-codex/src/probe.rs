@@ -537,7 +537,10 @@ pub(crate) use models::{
     CODEX_AUDIO_MIME_TYPES, CODEX_MAX_AUDIO_ATTACHMENT_BYTES, CODEX_MAX_INLINE_AUDIO_URL_BYTES,
     model_turn_capabilities, supports_audio_input,
 };
-use models::{chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models};
+use models::{
+    apply_cached_model_limits, cache_model_limits, chatgpt_models, configured_cyber_access,
+    configured_service_tier, deadline_models,
+};
 pub use models::{format_model_name, model_from_codex};
 use skills::machine_skills;
 pub(crate) use skills::own_skills;
@@ -683,10 +686,32 @@ async fn discover(
         model_list,
         machine_skills(conn, cwd, discovery_deadline, redact),
     );
-    let (models, hidden_models) = match models? {
+    let (mut models, hidden_models) = match models? {
         Some(listed) => (Some(listed.models), listed.hidden_slugs),
         None => (None, std::collections::HashSet::new()),
     };
+    // Best-effort fallback: codex 0.180.0 omits `contextWindow` from `model/list`, so fill
+    // missing per-slug limits from `<codex_home>/models_cache.json` within the discovery deadline.
+    if let Some(models) = models.as_mut()
+        && !init.codex_home.trim().is_empty()
+        && models.iter().any(|m| {
+            m.capabilities
+                .as_ref()
+                .and_then(|c| c.context_window_tokens)
+                .is_none()
+        })
+    {
+        let cache_path = Path::new(&init.codex_home).join("models_cache.json");
+        let limits = timeout_at(
+            discovery_deadline,
+            tokio::task::spawn_blocking(move || cache_model_limits(&cache_path)),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        apply_cached_model_limits(models, &limits);
+    }
     Ok(Snapshot {
         version,
         account,

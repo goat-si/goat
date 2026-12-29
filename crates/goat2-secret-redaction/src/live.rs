@@ -91,30 +91,48 @@ impl std::fmt::Debug for LiveSecretGroup {
     }
 }
 
-/// Registers 3 forms of `value` simultaneously (raw, JSON-escaped, and URL-encoded) when
-/// `value.len() >= MIN_LIVE_SECRET_BYTES`. Duplicate encoded forms are deduplicated.
+const RFC3986_UNRESERVED: &[u8] = b"-._~";
+const URI_COMPONENT_UNRESERVED: &[u8] = b"-_.!~*'()";
+
+/// Returns the deduplicated forms a child process or agent may echo `value` in, sorted
+/// longest-first: raw, JSON-escaped, and percent-encoded (RFC 3986 unreserved and JavaScript
+/// `encodeURIComponent`, upper- and lower-case hex). Returns an empty `Vec` for an empty input.
+pub fn secret_echo_forms(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let mut forms = Vec::with_capacity(6);
+    forms.push(value.to_owned());
+    forms.push(percent_encode_uri_component(value));
+    forms.push(percent_encode(value, URI_COMPONENT_UNRESERVED, false));
+    forms.push(percent_encode(value, RFC3986_UNRESERVED, true));
+    forms.push(percent_encode(value, RFC3986_UNRESERVED, false));
+    if let Ok(json_lit) = serde_json::to_string(value)
+        && json_lit.len() >= 2
+    {
+        forms.push(json_lit[1..json_lit.len() - 1].to_owned());
+    }
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    forms.dedup();
+    forms
+}
+
+/// Registers the echo forms of `value` simultaneously (raw, JSON-escaped, and percent-encoded
+/// variants from [secret_echo_forms]) when `value.len() >= MIN_LIVE_SECRET_BYTES`. Duplicate
+/// encoded forms are deduplicated.
 pub fn register_live_secret_variants(value: &str) -> Option<LiveSecretGroup> {
     if value.len() < MIN_LIVE_SECRET_BYTES {
         return None;
     }
-    let mut forms: Vec<String> = Vec::with_capacity(3);
-    forms.push(value.to_owned());
-    if let Ok(json_lit) = serde_json::to_string(value)
-        && json_lit.len() >= 2
-    {
-        let escaped = &json_lit[1..json_lit.len() - 1];
-        if escaped.len() >= MIN_LIVE_SECRET_BYTES && !forms.iter().any(|f| f == escaped) {
-            forms.push(escaped.to_owned());
-        }
-    }
-    let url_encoded = percent_encode_uri_component(value);
-    if url_encoded.len() >= MIN_LIVE_SECRET_BYTES && !forms.iter().any(|f| f == &url_encoded) {
-        forms.push(url_encoded);
-    }
+    let forms = secret_echo_forms(value);
     let guards: Vec<LiveSecret> = forms
         .iter()
-        .filter_map(|f| register_live_secret(f))
+        .filter_map(|form| register_live_secret(form))
         .collect();
+    for form in forms {
+        let mut bytes = form.into_bytes();
+        zero(&mut bytes);
+    }
     if guards.is_empty() {
         None
     } else {
@@ -122,21 +140,22 @@ pub fn register_live_secret_variants(value: &str) -> Option<LiveSecretGroup> {
     }
 }
 
-fn percent_encode_uri_component(input: &str) -> String {
+fn percent_encode(input: &str, keep: &[u8], upper: bool) -> String {
     let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if unreserved {
-            out.push(*byte as char);
-        } else {
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || keep.contains(&byte) {
+            out.push(byte as char);
+        } else if upper {
             out.push_str(&format!("%{byte:02X}"));
+        } else {
+            out.push_str(&format!("%{byte:02x}"));
         }
     }
     out
+}
+
+fn percent_encode_uri_component(input: &str) -> String {
+    percent_encode(input, URI_COMPONENT_UNRESERVED, true)
 }
 
 /// Length in bytes of the longest currently registered live secret (0 when none registered).
@@ -315,12 +334,14 @@ mod tests {
         drop(guard);
         assert_eq!(live_secret_count(), before);
 
-        // 3-form variant registration (raw, JSON-escaped, URL-encoded) + chunk-boundary streaming!
-        let special = "tok_9f/a+b\"c=1234";
+        // Echo-form variant registration (raw, JSON-escaped, upper/lower RFC3986 + URI-component
+        // percent-encoded) + chunk-boundary streaming!
+        let special = "tok_9f/a+b\"c!1234";
         let group = register_live_secret_variants(special).unwrap();
         let json_form = &serde_json::to_string(special).unwrap();
         let json_inner = &json_form[1..json_form.len() - 1];
         let url_form = percent_encode_uri_component(special);
+        let rfc_lower = percent_encode(special, RFC3986_UNRESERVED, false);
         assert_eq!(
             crate::redact_text(&format!("raw={special}")),
             "raw=[REDACTED]"
@@ -332,6 +353,10 @@ mod tests {
         assert_eq!(
             crate::redact_text(&format!("url={url_form}")),
             "url=[REDACTED]"
+        );
+        assert_eq!(
+            crate::redact_text(&format!("rfc={rfc_lower}")),
+            "rfc=[REDACTED]"
         );
 
         let mut streamer = StreamingRedactor::new(32);

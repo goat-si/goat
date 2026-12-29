@@ -125,6 +125,96 @@ describe("providerManifest", () => {
     });
   });
 
+  it("recognizes priority serviceTier and additionalSpeedTiers fast/ultrafast in summarizeModelCapabilities", () => {
+    // Live codex 0.180.0 advertises serviceTier option id "priority" (even without explicit supportsFastMode).
+    const priorityTierModel: ServerProviderModel = {
+      slug: "gpt-6.2-sol",
+      name: "GPT-6.2-Sol",
+      isCustom: false,
+      capabilities: {
+        contextWindowTokens: 872_000,
+        optionDescriptors: [
+          {
+            type: "select",
+            id: "serviceTier",
+            label: "Service Tier",
+            options: [
+              { id: "default", label: "Standard", isDefault: true },
+              { id: "priority", label: "Fast", description: "2x speed, increased usage" },
+            ],
+          },
+        ],
+      },
+    };
+    expect(summarizeModelCapabilities(priorityTierModel).hasFast).toBe(true);
+    expect(summarizeModelCapabilities(priorityTierModel).contextLabel).toBe("872K");
+
+    // Case-insensitive priority serviceTier option.
+    expect(
+      summarizeModelCapabilities({
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select",
+              id: "serviceTier",
+              label: "Service Tier",
+              options: [{ id: "Priority", label: "Fast" }],
+            },
+          ],
+        },
+      }).hasFast,
+    ).toBe(true);
+
+    // additionalSpeedTiers containing "fast" or "ultrafast" (on model, capabilities, or descriptor).
+    expect(
+      summarizeModelCapabilities({
+        capabilities: null,
+        additionalSpeedTiers: ["fast"],
+      }).hasFast,
+    ).toBe(true);
+    expect(
+      summarizeModelCapabilities({
+        capabilities: {
+          additionalSpeedTiers: ["Ultrafast"],
+        },
+      }).hasFast,
+    ).toBe(true);
+    expect(
+      summarizeModelCapabilities({
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select",
+              id: "additionalSpeedTiers",
+              label: "Speed",
+              options: [{ id: "fast", label: "Fast" }],
+            },
+          ],
+        },
+      }).hasFast,
+    ).toBe(true);
+
+    // Non-fast tiers do not falsely report fast mode.
+    expect(
+      summarizeModelCapabilities({
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select",
+              id: "serviceTier",
+              label: "Service Tier",
+              options: [
+                { id: "default", label: "Standard", isDefault: true },
+                { id: "flex", label: "Flex" },
+              ],
+            },
+          ],
+        },
+        additionalSpeedTiers: ["standard"],
+      }).hasFast,
+    ).toBe(false);
+  });
+
   it("sanitizes new auth, freshness, model capability, and manifest fields", () => {
     const dropped: string[] = [];
     const auth = sanitizeProviderAuthFields(

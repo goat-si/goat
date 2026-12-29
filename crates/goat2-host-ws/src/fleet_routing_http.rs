@@ -19,7 +19,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use goat2_fleet::naming::{TailscaleRead, read_tailscale};
 pub use goat2_host_kit::fleet_routing::{
@@ -31,11 +31,12 @@ pub use goat2_host_kit::fleet_routing::{
 use goat2_host_kit::settings::SettingsStore;
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::WsHost;
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, check_bearer_auth, finish_no_store, ok_json,
+    preflight, read_bounded_json,
+};
 use crate::http_guard::HttpGuard;
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -61,6 +62,16 @@ struct FleetRoutingState {
     probe: Arc<dyn TailscaleProbe>,
     ui_token: String,
     http_guard: HttpGuard,
+}
+
+impl HttpSurfaceGuard for FleetRoutingState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::StatusOnly;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        Some(&self.http_guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        Some(&self.ui_token)
+    }
 }
 
 /// Mount `GET /api/fleet/runtime-status` and `POST /api/fleet/routing-settings`.
@@ -106,8 +117,8 @@ pub fn router_with_probe(
 }
 
 async fn preflight_get(State(state): State<FleetRoutingState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.http_guard,
+    preflight(
+        &state,
         &headers,
         "GET, OPTIONS",
         "authorization, content-type",
@@ -115,8 +126,8 @@ async fn preflight_get(State(state): State<FleetRoutingState>, headers: HeaderMa
 }
 
 async fn preflight_post(State(state): State<FleetRoutingState>, headers: HeaderMap) -> Response {
-    cors_preflight_response(
-        &state.http_guard,
+    preflight(
+        &state,
         &headers,
         "POST, OPTIONS",
         "authorization, content-type",
@@ -146,64 +157,42 @@ async fn read_tailscale_async(probe: Arc<dyn TailscaleProbe>) -> TailscaleRead {
 async fn get_runtime_status(
     State(state): State<FleetRoutingState>,
     headers: HeaderMap,
-) -> Response {
-    let mut resp = if !auth_ok(&headers, &state.ui_token) {
-        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
-        attach_no_store_headers(&mut unauth);
-        unauth
-    } else {
-        let settings = state.settings.get();
-        let tailscale = read_tailscale_async(state.probe.clone()).await;
-        let payload = build_runtime_status(
-            &open_codex_inputs(state.host.as_ref()),
-            &settings,
-            &tailscale,
-        );
-        json_response(StatusCode::OK, payload)
-    };
-    attach_origin_cors(&state.http_guard, &headers, &mut resp);
-    resp
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let settings = state.settings.get();
+    let tailscale = read_tailscale_async(state.probe.clone()).await;
+    let inputs = open_codex_inputs(state.host.as_ref());
+    let status = build_runtime_status(&inputs, &settings, &tailscale);
+    Ok(ok_json(&state, &headers, status))
 }
 
 async fn post_routing_settings(
     State(state): State<FleetRoutingState>,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    let mut resp = if !auth_ok(&headers, &state.ui_token) {
-        let mut unauth = StatusCode::UNAUTHORIZED.into_response();
-        attach_no_store_headers(&mut unauth);
-        unauth
-    } else {
-        match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
-            Err(r) => *r,
-            Ok(bytes) => match serde_json::from_slice::<UpdateRoutingSettingsBody>(&bytes) {
-                Err(_) => json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
-                ),
-                Ok(patch) => {
-                    let tailscale = read_tailscale_async(state.probe.clone()).await;
-                    match apply_routing_update(&state.settings, patch, &tailscale) {
-                        Ok(saved) => json_response(
-                            StatusCode::OK,
-                            build_runtime_status(
-                                &open_codex_inputs(state.host.as_ref()),
-                                &saved,
-                                &tailscale,
-                            ),
-                        ),
-                        Err(err) => json_response(
-                            StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST),
-                            json!({ "error": err.error, "message": err.message }),
-                        ),
-                    }
-                }
-            },
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let patch: UpdateRoutingSettingsBody =
+        read_bounded_json(&state, &headers, body, MAX_BODY_BYTES, |_| {
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_json", "message": "request body must be valid JSON" }),
+            )
+        })
+        .await?;
+    let tailscale = read_tailscale_async(state.probe.clone()).await;
+    let response = match apply_routing_update(&state.settings, patch, &tailscale) {
+        Ok(saved) => {
+            let inputs = open_codex_inputs(state.host.as_ref());
+            let status = build_runtime_status(&inputs, &saved, &tailscale);
+            json_response(StatusCode::OK, status)
         }
+        Err(err) => json_response(
+            StatusCode::from_u16(err.status).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "error": err.error, "message": err.message }),
+        ),
     };
-    attach_origin_cors(&state.http_guard, &headers, &mut resp);
-    resp
+    Ok(finish_no_store(&state, &headers, response))
 }
 
 #[cfg(test)]

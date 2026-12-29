@@ -6,6 +6,7 @@ import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
+import { createScopedStore } from "../lib/scopedStore.ts";
 
 export interface AsideConfigDiagnostics {
   readonly apiUrl: string;
@@ -86,49 +87,16 @@ const INITIAL_SNAPSHOT: AsideDiagnosticsSnapshot = {
   revokeError: null,
 };
 
-interface ScopeEntry {
+interface AsideScopeMeta {
   readonly instanceId: string;
   readonly remoteMachineId: string | null;
-  snapshot: AsideDiagnosticsSnapshot;
-  listeners: Set<() => void>;
-  controller: AbortController | null;
-  generation: number;
 }
 
-const entries = new Map<string, ScopeEntry>();
-const subscribeCache = new Map<string, (listener: () => void) => () => void>();
-const snapshotCache = new Map<string, () => AsideDiagnosticsSnapshot>();
+const store = createScopedStore<AsideDiagnosticsSnapshot, AsideScopeMeta>({
+  initialSnapshot: INITIAL_SNAPSHOT,
+});
+const { entries, emit, getOrCreateEntry, noopSnapshot, noopSubscribe } = store;
 const demoRevokedPaths = new Map<string, Set<string>>();
-
-const noopSubscribe = () => () => {};
-const noopSnapshot = () => INITIAL_SNAPSHOT;
-
-function getOrCreateEntry(
-  key: string,
-  instanceId: string,
-  remoteMachineId: string | null,
-): ScopeEntry {
-  let entry = entries.get(key);
-  if (!entry) {
-    entry = {
-      instanceId,
-      remoteMachineId,
-      snapshot: INITIAL_SNAPSHOT,
-      listeners: new Set(),
-      controller: null,
-      generation: 0,
-    };
-    entries.set(key, entry);
-  }
-  return entry;
-}
-
-function emit(entry: ScopeEntry, next: AsideDiagnosticsSnapshot) {
-  entry.snapshot = next;
-  for (const listener of [...entry.listeners]) {
-    listener();
-  }
-}
 
 interface ResolvedEndpoint {
   readonly base: string;
@@ -232,12 +200,12 @@ function asideDiagnosticsKey(
 /** Drop stale cached entries for `instanceId` and refresh any open panel after a config write. */
 export function invalidateAsideDiagnostics(instanceId: string): void {
   for (const [key, entry] of [...entries]) {
-    if (entry.instanceId !== instanceId) continue;
+    if (entry.meta.instanceId !== instanceId) continue;
     if (entry.listeners.size === 0) {
       entry.controller?.abort();
       entries.delete(key);
     } else {
-      void refreshAsideDiagnostics(key, entry.instanceId, entry.remoteMachineId);
+      void refreshAsideDiagnostics(key, entry.meta.instanceId, entry.meta.remoteMachineId);
     }
   }
 }
@@ -247,7 +215,7 @@ export async function refreshAsideDiagnostics(
   instanceId: string,
   remoteMachineId: string | null,
 ): Promise<void> {
-  const entry = getOrCreateEntry(key, instanceId, remoteMachineId);
+  const entry = getOrCreateEntry(key, { instanceId, remoteMachineId });
   entry.controller?.abort();
 
   if (isDemoAsideScene()) {
@@ -332,7 +300,7 @@ export async function revokeAsideFolderGrant(
   grant: AsideFolderGrant,
   hostId?: string,
 ): Promise<boolean> {
-  const entry = getOrCreateEntry(key, instanceId, remoteMachineId);
+  const entry = getOrCreateEntry(key, { instanceId, remoteMachineId });
   if (isDemoAsideScene()) {
     let set = demoRevokedPaths.get(instanceId);
     if (!set) {
@@ -412,66 +380,6 @@ export async function revokeAsideFolderGrant(
   }
 }
 
-function getStableSubscribe(
-  key: string,
-  instanceId: string,
-  remoteMachineId: string | null,
-): (listener: () => void) => () => void {
-  let fn = subscribeCache.get(key);
-  if (!fn) {
-    if (subscribeCache.size >= 64) {
-      for (const cachedKey of subscribeCache.keys()) {
-        if (!entries.has(cachedKey)) subscribeCache.delete(cachedKey);
-      }
-    }
-    const subscribe = (onStoreChange: () => void) => {
-      // Re-pin so React <StrictMode> mount -> cleanup -> remount keeps the exact same subscribe ref.
-      subscribeCache.set(key, subscribe);
-      const entry = getOrCreateEntry(key, instanceId, remoteMachineId);
-      entry.listeners.add(onStoreChange);
-      if (entry.snapshot.status === "idle") {
-        void refreshAsideDiagnostics(key, instanceId, remoteMachineId);
-      }
-      const stopDesktop = subscribeDesktopHostEndpoint(() => {
-        if (entry.listeners.size > 0 && resolveEndpoint() !== null) {
-          void refreshAsideDiagnostics(key, instanceId, remoteMachineId);
-        }
-      });
-      return () => {
-        stopDesktop();
-        entry.listeners.delete(onStoreChange);
-        if (entry.listeners.size === 0) {
-          entry.controller?.abort();
-          entry.controller = null;
-          if (entries.get(key) === entry) {
-            entries.delete(key);
-          }
-          if (subscribeCache.get(key) === subscribe) {
-            subscribeCache.delete(key);
-          }
-        }
-      };
-    };
-    fn = subscribe;
-    subscribeCache.set(key, fn);
-  }
-  return fn;
-}
-
-function getStableSnapshot(key: string): () => AsideDiagnosticsSnapshot {
-  let fn = snapshotCache.get(key);
-  if (!fn) {
-    if (snapshotCache.size >= 64) {
-      for (const cachedKey of snapshotCache.keys()) {
-        if (!entries.has(cachedKey)) snapshotCache.delete(cachedKey);
-      }
-    }
-    fn = () => entries.get(key)?.snapshot ?? INITIAL_SNAPSHOT;
-    snapshotCache.set(key, fn);
-  }
-  return fn;
-}
-
 export function useAsideDiagnostics(
   instanceId: string,
   remoteMachineId: string | null,
@@ -479,8 +387,19 @@ export function useAsideDiagnostics(
   enabled: boolean,
 ): { readonly key: string; readonly snapshot: AsideDiagnosticsSnapshot } {
   const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
-  const subscribe = enabled ? getStableSubscribe(key, instanceId, remoteMachineId) : noopSubscribe;
-  const getSnapshot = enabled ? getStableSnapshot(key) : noopSnapshot;
+  const subscribe = enabled
+    ? store.getStableSubscribe(key, { instanceId, remoteMachineId }, (entry) => {
+        if (entry.snapshot.status === "idle") {
+          void refreshAsideDiagnostics(key, instanceId, remoteMachineId);
+        }
+        return subscribeDesktopHostEndpoint(() => {
+          if (entry.listeners.size > 0 && resolveEndpoint() !== null) {
+            void refreshAsideDiagnostics(key, instanceId, remoteMachineId);
+          }
+        });
+      })
+    : noopSubscribe;
+  const getSnapshot = enabled ? store.getStableSnapshot(key) : noopSnapshot;
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, noopSnapshot);
   return { key, snapshot };
 }

@@ -482,19 +482,12 @@ impl AntigravityProfile {
         self
     }
 
-    /// v1 `prepareAntigravityProfile` (:471-495): the private directories (0700) and `settings.json`.
+    /// v1 `prepareAntigravityProfile` (:471-495): the private directories (0700 on Unix,
+    /// owner-only DACL on Windows) and `settings.json`.
     pub fn prepare(&self, auth: &AntigravityAuthConfig) -> Result<(), &'static str> {
         for directory in [&self.gemini_home, &self.acp_directory, &self.temp_directory] {
-            std::fs::create_dir_all(directory)
+            goat2_engine_api::private_fs::create_private_dir_all(directory)
                 .map_err(|_| "The Antigravity profile directory could not be created.")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-                    .map_err(
-                        |_| "The Antigravity profile directory permissions could not be set.",
-                    )?;
-            }
         }
         std::fs::write(
             self.acp_directory.join("settings.json"),

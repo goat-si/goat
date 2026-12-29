@@ -20,11 +20,12 @@ use goat2_host_media_gen::library::MediaLibrary;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::{json_response, read_bounded_body};
 use crate::api::WsHost;
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, PeerPolicy, allow_origin, check_bearer_auth,
+    error_json, finish_no_store, preflight, read_bounded, relay_peer_json,
+};
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine, proxy_peer_http};
 
@@ -38,6 +39,17 @@ struct BotAvatarHttpState {
     data_dir: PathBuf,
     ui_token: Option<String>,
     http_guard: Option<HttpGuard>,
+}
+
+impl HttpSurfaceGuard for BotAvatarHttpState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Nested;
+    const UNAUTHORIZED: &'static str = "Invalid or missing authorization token.";
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        self.http_guard.as_ref()
+    }
+    fn ui_token(&self) -> Option<&str> {
+        self.ui_token.as_deref()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,56 +160,8 @@ fn build_routes(state: BotAvatarHttpState) -> Router {
 }
 
 async fn handle_preflight(State(state): State<BotAvatarHttpState>, headers: HeaderMap) -> Response {
-    match &state.http_guard {
-        Some(guard) => cors_preflight_response(
-            guard,
-            &headers,
-            "GET, POST, OPTIONS",
-            "authorization, content-type",
-        ),
-        None => Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty())),
-    }
-}
-
-fn finish(state: &BotAvatarHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
-    attach_no_store_headers(&mut resp);
-    if let Some(guard) = &state.http_guard {
-        attach_origin_cors(guard, headers, &mut resp);
-    }
-    resp
-}
-
-fn check_auth(state: &BotAvatarHttpState, headers: &HeaderMap) -> Result<(), Box<Response>> {
-    if let Some(token) = &state.ui_token
-        && !auth_ok(headers, token)
-    {
-        return Err(Box::new(finish(
-            state,
-            headers,
-            json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({"error": {"code": "unauthorized", "message": "Invalid or missing authorization token."}}),
-            ),
-        )));
-    }
-    Ok(())
-}
-
-fn err_resp(
-    state: &BotAvatarHttpState,
-    headers: &HeaderMap,
-    status: StatusCode,
-    code: &str,
-    message: &str,
-) -> Response {
-    finish(
-        state,
-        headers,
-        json_response(status, json!({"error": {"code": code, "message": message}})),
-    )
+    let methods = "GET, POST, OPTIONS";
+    preflight(&state, &headers, methods, "authorization, content-type")
 }
 
 fn ext_for_mime(mime: &str) -> Option<&'static str> {
@@ -277,39 +241,38 @@ fn persist_avatar_bytes(
     Ok((format!("/api/bots/avatars/{filename}"), mime, bytes.len()))
 }
 
-fn finish_peer_json(
+/// The other machine the query names. A peer router has no host, so it never asks a second machine.
+fn remote_machine(
     state: &BotAvatarHttpState,
     headers: &HeaderMap,
-    resp: crate::peer_http_proxy::PeerHttpResponse,
-    outdated_msg: &str,
-) -> Response {
-    if resp.status == StatusCode::NOT_FOUND
-        && !resp
-            .content_type
-            .as_deref()
-            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"))
-    {
-        return err_resp(
-            state,
-            headers,
-            StatusCode::NOT_IMPLEMENTED,
-            "remote_outdated",
-            outdated_msg,
-        );
-    }
-    let parsed: serde_json::Value = match serde_json::from_slice(&resp.body) {
-        Ok(v) => v,
-        Err(_) => {
-            return err_resp(
+    query: Option<&str>,
+) -> Result<Option<String>, Box<Response>> {
+    let Some(host) = state.host.as_deref() else {
+        return Ok(None);
+    };
+    match extract_remote_machine(host, query) {
+        Ok(remote) => Ok(remote.map(|(machine_id, _)| machine_id)),
+        Err(message) => {
+            let status = StatusCode::BAD_REQUEST;
+            Err(Box::new(error_json(
                 state,
                 headers,
-                StatusCode::BAD_GATEWAY,
-                "remote_error",
-                "The remote machine returned an invalid response.",
-            );
+                status,
+                "invalid_request",
+                message,
+            )))
         }
-    };
-    finish(state, headers, json_response(resp.status, parsed))
+    }
+}
+
+fn saved_json(
+    state: &BotAvatarHttpState,
+    headers: &HeaderMap,
+    (avatar_path, mime_type, size_bytes): (String, &'static str, usize),
+) -> Response {
+    let saved =
+        json!({ "avatarPath": avatar_path, "mimeType": mime_type, "sizeBytes": size_bytes });
+    finish_no_store(state, headers, json_response(StatusCode::OK, saved))
 }
 
 async fn handle_upload(
@@ -317,28 +280,9 @@ async fn handle_upload(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if let Err(r) = check_auth(&state, &headers) {
-        return *r;
-    }
-    let remote_machine = match state
-        .host
-        .as_deref()
-        .map(|h| extract_remote_machine(h, query.as_deref()))
-        .transpose()
-    {
-        Ok(Some(Some((machine_id, _)))) => Some(machine_id),
-        Ok(_) => None,
-        Err(msg) => {
-            return err_resp(
-                &state,
-                &headers,
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                msg,
-            );
-        }
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let remote_machine = remote_machine(&state, &headers, query.as_deref())?;
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -352,37 +296,42 @@ async fn handle_upload(
         content_type.as_str(),
         "image/png" | "image/jpeg" | "image/webp" | "image/gif"
     ) {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Unsupported content type; expected PNG, JPEG, WebP, or GIF.",
-        );
+        ));
     }
     let bytes = match read_bounded_body(&headers, body, MAX_BOT_AVATAR_BYTES).await {
         Ok(b) => b,
         Err(_) => {
-            return err_resp(
+            return Ok(error_json(
                 &state,
                 &headers,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 "Avatar image exceeds 5 MiB limit.",
-            );
+            ));
         }
     };
     if goat2_host_media_gen::inputs::sniff_image_mime(&bytes) != Some(content_type.as_str()) {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Image bytes do not match declared content type.",
-        );
+        ));
     }
     if let (Some(host), Some(machine_id)) = (state.host.as_deref(), remote_machine) {
-        return match proxy_peer_http(
+        let policy = PeerPolicy::pass_json(
+            "Update GOAT 2 on that machine to upload custom bot avatars remotely.",
+        );
+        return Ok(relay_peer_json(
+            &state,
+            &headers,
             host,
             &machine_id,
             PeerHttpRequest {
@@ -393,47 +342,30 @@ async fn handle_upload(
                 max_response_bytes: MAX_JSON_BODY_BYTES,
                 timeout: PEER_PROXY_TIMEOUT,
             },
+            &policy,
         )
-        .await
-        {
-            Ok(resp) => finish_peer_json(
-                &state,
-                &headers,
-                resp,
-                "Update GOAT 2 on that machine to upload custom bot avatars remotely.",
-            ),
-            Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-        };
+        .await);
     }
     let data = state.data_dir.clone();
-    match tokio::task::spawn_blocking(move || persist_avatar_bytes(&data, &bytes)).await {
-        Ok(Ok((avatar_path, mime_type, size_bytes))) => finish(
-            &state,
-            &headers,
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "avatarPath": avatar_path,
-                    "mimeType": mime_type,
-                    "sizeBytes": size_bytes,
-                }),
+    let answer =
+        match tokio::task::spawn_blocking(move || persist_avatar_bytes(&data, &bytes)).await {
+            Ok(Ok(saved)) => saved_json(&state, &headers, saved),
+            Ok(Err(msg)) => error_json(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &msg,
             ),
-        ),
-        Ok(Err(msg)) => err_resp(
-            &state,
-            &headers,
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            &msg,
-        ),
-        Err(_) => err_resp(
-            &state,
-            &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_failed",
-            "Failed to persist bot avatar.",
-        ),
-    }
+            Err(_) => error_json(
+                &state,
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_failed",
+                "Failed to persist bot avatar.",
+            ),
+        };
+    Ok(answer)
 }
 
 async fn handle_from_media(
@@ -441,42 +373,20 @@ async fn handle_from_media(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if let Err(r) = check_auth(&state, &headers) {
-        return *r;
-    }
-    let remote_machine = match state
-        .host
-        .as_deref()
-        .map(|h| extract_remote_machine(h, query.as_deref()))
-        .transpose()
-    {
-        Ok(Some(Some((machine_id, _)))) => Some(machine_id),
-        Ok(_) => None,
-        Err(msg) => {
-            return err_resp(
-                &state,
-                &headers,
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                msg,
-            );
-        }
-    };
-    let bytes = match read_bounded_body(&headers, body, MAX_JSON_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(r) => return finish(&state, &headers, *r),
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let remote_machine = remote_machine(&state, &headers, query.as_deref())?;
+    let bytes = read_bounded(&state, &headers, body, MAX_JSON_BODY_BYTES).await?;
     let parsed: FromMediaBody = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(_) => {
-            return err_resp(
+            return Ok(error_json(
                 &state,
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "Invalid JSON body; expected libraryItemId.",
-            );
+            ));
         }
     };
     let id = parsed.library_item_id.trim().to_owned();
@@ -486,17 +396,22 @@ async fn handle_from_media(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Invalid libraryItemId.",
-        );
+        ));
     }
     if let (Some(host), Some(machine_id)) = (state.host.as_deref(), remote_machine) {
         let payload = json!({ "libraryItemId": id }).to_string();
-        return match proxy_peer_http(
+        let policy = PeerPolicy::pass_json(
+            "Update GOAT 2 on that machine to adopt generated bot avatars remotely.",
+        );
+        return Ok(relay_peer_json(
+            &state,
+            &headers,
             host,
             &machine_id,
             PeerHttpRequest {
@@ -507,17 +422,9 @@ async fn handle_from_media(
                 max_response_bytes: MAX_JSON_BODY_BYTES,
                 timeout: PEER_PROXY_TIMEOUT,
             },
+            &policy,
         )
-        .await
-        {
-            Ok(resp) => finish_peer_json(
-                &state,
-                &headers,
-                resp,
-                "Update GOAT 2 on that machine to adopt generated bot avatars remotely.",
-            ),
-            Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-        };
+        .await);
     }
     let data = state.data_dir.clone();
     let result = tokio::task::spawn_blocking(
@@ -548,28 +455,17 @@ async fn handle_from_media(
         },
     )
     .await;
-    match result {
-        Ok(Ok((avatar_path, mime_type, size_bytes))) => finish(
-            &state,
-            &headers,
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "avatarPath": avatar_path,
-                    "mimeType": mime_type,
-                    "sizeBytes": size_bytes,
-                }),
-            ),
-        ),
-        Ok(Err((status, msg))) => err_resp(&state, &headers, status, "invalid_request", &msg),
-        Err(_) => err_resp(
+    Ok(match result {
+        Ok(Ok(saved)) => saved_json(&state, &headers, saved),
+        Ok(Err((status, msg))) => error_json(&state, &headers, status, "invalid_request", &msg),
+        Err(_) => error_json(
             &state,
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "storage_failed",
             "Failed to adopt media image as bot avatar.",
         ),
-    }
+    })
 }
 
 async fn handle_get(
@@ -577,43 +473,26 @@ async fn handle_get(
     AxumPath(filename): AxumPath<String>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-) -> Response {
+) -> HttpAnswer {
     if !is_valid_bot_avatar_filename(&filename) {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::NOT_FOUND,
             "not_found",
             "Avatar not found.",
-        );
+        ));
     }
     let Some(mime) = mime_for_filename(&filename) else {
-        return err_resp(
+        return Ok(error_json(
             &state,
             &headers,
             StatusCode::NOT_FOUND,
             "not_found",
             "Avatar not found.",
-        );
+        ));
     };
-    let remote_machine = match state
-        .host
-        .as_deref()
-        .map(|h| extract_remote_machine(h, query.as_deref()))
-        .transpose()
-    {
-        Ok(Some(Some((machine_id, _)))) => Some(machine_id),
-        Ok(_) => None,
-        Err(msg) => {
-            return err_resp(
-                &state,
-                &headers,
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                msg,
-            );
-        }
-    };
+    let remote_machine = remote_machine(&state, &headers, query.as_deref())?;
     let bytes = if let (Some(host), Some(machine_id)) = (state.host.as_deref(), remote_machine) {
         let remote_path = format!("/api/bots/avatars/{filename}");
         match proxy_peer_http(
@@ -633,36 +512,42 @@ async fn handle_get(
             Ok(resp) if resp.status == StatusCode::OK => {
                 // Defense-in-depth: sniff actual image bytes from peer and match expected raster MIME.
                 if goat2_host_media_gen::inputs::sniff_image_mime(&resp.body) != Some(mime) {
-                    return err_resp(
+                    return Ok(error_json(
                         &state,
                         &headers,
                         StatusCode::BAD_GATEWAY,
                         "remote_error",
                         "Remote avatar bytes failed image validation.",
-                    );
+                    ));
                 }
                 resp.body
             }
             Ok(resp) if resp.status == StatusCode::NOT_FOUND => {
-                return err_resp(
+                return Ok(error_json(
                     &state,
                     &headers,
                     StatusCode::NOT_FOUND,
                     "not_found",
                     "Avatar not found.",
-                );
+                ));
             }
             Ok(_) => {
-                return err_resp(
+                return Ok(error_json(
                     &state,
                     &headers,
                     StatusCode::BAD_GATEWAY,
                     "remote_error",
                     "Failed to load remote avatar.",
-                );
+                ));
             }
             Err(err) => {
-                return err_resp(&state, &headers, err.status(), err.code(), err.message());
+                return Ok(error_json(
+                    &state,
+                    &headers,
+                    err.status(),
+                    err.code(),
+                    err.message(),
+                ));
             }
         }
     } else {
@@ -686,13 +571,13 @@ async fn handle_get(
         })
         .await;
         let Ok(Some(bytes)) = read else {
-            return err_resp(
+            return Ok(error_json(
                 &state,
                 &headers,
                 StatusCode::NOT_FOUND,
                 "not_found",
                 "Avatar not found.",
-            );
+            ));
         };
         bytes
     };
@@ -715,10 +600,8 @@ async fn handle_get(
         )
         .body(Body::from(bytes))
         .unwrap_or_else(|_| Response::new(Body::empty()));
-    if let Some(guard) = &state.http_guard {
-        attach_origin_cors(guard, &headers, &mut response);
-    }
-    response
+    allow_origin(&state, &headers, &mut response);
+    Ok(response)
 }
 
 #[cfg(test)]

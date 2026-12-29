@@ -30,15 +30,14 @@ use goat2_host_engines::providers::aside_config::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::WsHost;
-use crate::http_guard::HttpGuard;
-use crate::peer_http_proxy::{
-    PeerHttpRequest, PeerHttpResponse, extract_remote_machine, proxy_peer_http,
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Outdated, PeerBody, PeerPolicy, check_bearer_auth,
+    error_json, finish_no_store, preflight, read_bounded, relay_peer_json,
 };
+use crate::http_guard::HttpGuard;
+use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine};
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -58,6 +57,16 @@ struct AsideHttpState {
     ui_token: Option<String>,
     http_guard: Option<HttpGuard>,
     is_peer: bool,
+}
+
+impl HttpSurfaceGuard for AsideHttpState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Nested;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        self.http_guard.as_ref()
+    }
+    fn ui_token(&self) -> Option<&str> {
+        self.ui_token.as_deref()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,134 +122,70 @@ fn build_router(state: AsideHttpState) -> Router {
 }
 
 async fn preflight_get(State(state): State<AsideHttpState>, headers: HeaderMap) -> Response {
-    preflight(&state, &headers, "GET, OPTIONS")
-}
-
-async fn preflight_post(State(state): State<AsideHttpState>, headers: HeaderMap) -> Response {
-    preflight(&state, &headers, "POST, OPTIONS")
-}
-
-fn preflight(state: &AsideHttpState, headers: &HeaderMap, methods: &'static str) -> Response {
-    let mut resp = match &state.http_guard {
-        Some(guard) => {
-            cors_preflight_response(guard, headers, methods, "Authorization, Content-Type")
-        }
-        None => Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(Body::empty())
-            .unwrap_or_else(|_| json_response(StatusCode::NO_CONTENT, json!({}))),
-    };
-    attach_no_store_headers(&mut resp);
-    resp
-}
-
-fn finish(state: &AsideHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
-    attach_no_store_headers(&mut resp);
-    if let Some(guard) = &state.http_guard {
-        attach_origin_cors(guard, headers, &mut resp);
-    }
-    resp
-}
-
-fn err_resp(
-    state: &AsideHttpState,
-    headers: &HeaderMap,
-    status: StatusCode,
-    code: &str,
-    message: &str,
-) -> Response {
-    finish(
-        state,
-        headers,
-        json_response(
-            status,
-            json!({
-                "error": {
-                    "code": code,
-                    "message": message
-                }
-            }),
-        ),
+    preflight(
+        &state,
+        &headers,
+        "GET, OPTIONS",
+        "Authorization, Content-Type",
     )
 }
 
-fn check_auth(state: &AsideHttpState, headers: &HeaderMap) -> Result<(), Box<Response>> {
-    if let Some(ref token) = state.ui_token
-        && !auth_ok(headers, token)
-    {
-        return Err(Box::new(err_resp(
-            state,
-            headers,
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "Missing or invalid host UI bearer token.",
-        )));
-    }
-    Ok(())
+async fn preflight_post(State(state): State<AsideHttpState>, headers: HeaderMap) -> Response {
+    preflight(
+        &state,
+        &headers,
+        "POST, OPTIONS",
+        "Authorization, Content-Type",
+    )
 }
 
-fn translate_peer_response(
+const PEER_POLICY: PeerPolicy<'static> = PeerPolicy {
+    forbidden: Some("This machine does not have permission to manage Aside settings on that host."),
+    outdated: Outdated::MissingRouteWithoutCode,
+    outdated_message: "Update GOAT 2 on that machine to inspect Aside diagnostics and folder grants.",
+    body: PeerBody::AsSent,
+};
+
+/// The answer of the machine the query names, or None when that is this one. A peer never asks a second machine.
+async fn relayed(
     state: &AsideHttpState,
     headers: &HeaderMap,
-    peer_resp: PeerHttpResponse,
-) -> Response {
-    if peer_resp.status == StatusCode::FORBIDDEN {
-        return err_resp(
-            state,
-            headers,
-            StatusCode::FORBIDDEN,
-            "remote_forbidden",
-            "This machine does not have permission to manage Aside settings on that host.",
-        );
-    }
-    let peer_has_structured_not_found = peer_resp.status == StatusCode::NOT_FOUND
-        && serde_json::from_slice::<serde_json::Value>(&peer_resp.body)
-            .ok()
-            .and_then(|v| {
-                v.pointer("/error/code")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .is_some();
-    if !peer_has_structured_not_found
-        && matches!(
-            peer_resp.status,
-            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
-        )
-    {
-        return err_resp(
-            state,
-            headers,
-            StatusCode::NOT_IMPLEMENTED,
-            "remote_outdated",
-            "Update GOAT 2 on that machine to inspect Aside diagnostics and folder grants.",
-        );
-    }
-    let content_type = peer_resp
-        .content_type
-        .as_deref()
-        .unwrap_or("application/json");
-    let resp = Response::builder()
-        .status(peer_resp.status)
-        .header(axum::http::header::CONTENT_TYPE, content_type)
-        .body(Body::from(peer_resp.body))
-        .unwrap_or_else(|_| {
-            json_response(
-                StatusCode::BAD_GATEWAY,
-                json!({ "error": { "code": "remote_error", "message": "Invalid remote response." } }),
-            )
-        });
-    finish(state, headers, resp)
-}
-
-fn maybe_remote(
-    state: &AsideHttpState,
     raw_query: Option<&str>,
-) -> Result<Option<(String, String)>, &'static str> {
+    request: PeerHttpRequest<'_>,
+) -> Result<Option<Response>, Box<Response>> {
     if state.is_peer {
         return Ok(None);
     }
-    extract_remote_machine(&*state.host, raw_query)
+    let remote = extract_remote_machine(&*state.host, raw_query).map_err(|message| {
+        let status = StatusCode::BAD_REQUEST;
+        Box::new(error_json(
+            state,
+            headers,
+            status,
+            "invalid_machine",
+            message,
+        ))
+    })?;
+    let Some((machine_id, rest_query)) = remote else {
+        return Ok(None);
+    };
+    let target = match rest_query.as_str() {
+        "" => request.path_and_query.to_owned(),
+        rest => format!("{}?{rest}", request.path_and_query),
+    };
+    let request = PeerHttpRequest {
+        path_and_query: &target,
+        ..request
+    };
+    let answer = relay_peer_json(
+        state,
+        headers,
+        &*state.host,
+        &machine_id,
+        request,
+        &PEER_POLICY,
+    );
+    Ok(Some(answer.await))
 }
 
 fn query_instance_id(raw_query: Option<&str>) -> String {
@@ -316,45 +261,18 @@ async fn get_diagnostics(
     State(state): State<AsideHttpState>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
-        return *resp;
-    }
-    match maybe_remote(&state, raw_query.as_deref()) {
-        Err(msg) => {
-            return err_resp(
-                &state,
-                &headers,
-                StatusCode::BAD_REQUEST,
-                "invalid_machine",
-                msg,
-            );
-        }
-        Ok(Some((machine_id, rest_query))) => {
-            let target = if rest_query.is_empty() {
-                PATH_DIAGNOSTICS.to_owned()
-            } else {
-                format!("{PATH_DIAGNOSTICS}?{rest_query}")
-            };
-            return match proxy_peer_http(
-                &*state.host,
-                &machine_id,
-                PeerHttpRequest {
-                    method: "GET",
-                    path_and_query: &target,
-                    content_type: None,
-                    body: &[],
-                    max_response_bytes: MAX_RESPONSE_BYTES,
-                    timeout: PEER_PROXY_TIMEOUT,
-                },
-            )
-            .await
-            {
-                Ok(resp) => translate_peer_response(&state, &headers, resp),
-                Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-            };
-        }
-        Ok(None) => {}
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let request = PeerHttpRequest {
+        method: "GET",
+        path_and_query: PATH_DIAGNOSTICS,
+        content_type: None,
+        body: &[],
+        max_response_bytes: MAX_RESPONSE_BYTES,
+        timeout: PEER_PROXY_TIMEOUT,
+    };
+    if let Some(answer) = relayed(&state, &headers, raw_query.as_deref(), request).await? {
+        return Ok(answer);
     }
 
     let instance_id = query_instance_id(raw_query.as_deref());
@@ -362,12 +280,12 @@ async fn get_diagnostics(
         Ok(r) => r,
         Err(err) => {
             let (status, code, msg) = map_config_err(err);
-            return err_resp(&state, &headers, status, code, &msg);
+            return Ok(error_json(&state, &headers, status, code, &msg));
         }
     };
     let cfg = to_aside_config(&resolved);
     let report = ext::collect_diagnostics(&cfg).await;
-    finish(
+    Ok(finish_no_store(
         &state,
         &headers,
         json_response(
@@ -377,7 +295,7 @@ async fn get_diagnostics(
                 "diagnostics": report
             }),
         ),
-    )
+    ))
 }
 
 async fn post_revoke_grant(
@@ -385,62 +303,32 @@ async fn post_revoke_grant(
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
-        return *resp;
-    }
-    let bytes = match read_bounded_body(&headers, body, MAX_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(resp) => return finish(&state, &headers, *resp),
-    };
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let bytes = read_bounded(&state, &headers, body, MAX_BODY_BYTES).await?;
 
-    match maybe_remote(&state, raw_query.as_deref()) {
-        Err(msg) => {
-            return err_resp(
-                &state,
-                &headers,
-                StatusCode::BAD_REQUEST,
-                "invalid_machine",
-                msg,
-            );
-        }
-        Ok(Some((machine_id, rest_query))) => {
-            let target = if rest_query.is_empty() {
-                PATH_REVOKE_GRANT.to_owned()
-            } else {
-                format!("{PATH_REVOKE_GRANT}?{rest_query}")
-            };
-            return match proxy_peer_http(
-                &*state.host,
-                &machine_id,
-                PeerHttpRequest {
-                    method: "POST",
-                    path_and_query: &target,
-                    content_type: Some("application/json"),
-                    body: &bytes,
-                    max_response_bytes: MAX_RESPONSE_BYTES,
-                    timeout: PEER_PROXY_TIMEOUT,
-                },
-            )
-            .await
-            {
-                Ok(resp) => translate_peer_response(&state, &headers, resp),
-                Err(err) => err_resp(&state, &headers, err.status(), err.code(), err.message()),
-            };
-        }
-        Ok(None) => {}
+    let request = PeerHttpRequest {
+        method: "POST",
+        path_and_query: PATH_REVOKE_GRANT,
+        content_type: Some("application/json"),
+        body: &bytes,
+        max_response_bytes: MAX_RESPONSE_BYTES,
+        timeout: PEER_PROXY_TIMEOUT,
+    };
+    if let Some(answer) = relayed(&state, &headers, raw_query.as_deref(), request).await? {
+        return Ok(answer);
     }
 
     let req: RevokeBody = match serde_json::from_slice(&bytes) {
         Ok(parsed) => parsed,
         Err(_) => {
-            return err_resp(
+            return Ok(error_json(
                 &state,
                 &headers,
                 StatusCode::BAD_REQUEST,
                 "invalid_json",
                 "Invalid JSON body for folder grant revocation.",
-            );
+            ));
         }
     };
 
@@ -456,7 +344,7 @@ async fn post_revoke_grant(
         Ok(r) => r,
         Err(err) => {
             let (status, code, msg) = map_config_err(err);
-            return err_resp(&state, &headers, status, code, &msg);
+            return Ok(error_json(&state, &headers, status, code, &msg));
         }
     };
     let cfg = to_aside_config(&resolved);
@@ -471,11 +359,11 @@ async fn post_revoke_grant(
         ext::revoke_folder_grant(&cfg, &revoke_req).await
     })
     .await;
-    match outcome {
-        Ok(Ok(res)) => finish(&state, &headers, json_response(StatusCode::OK, json!(res))),
+    Ok(match outcome {
+        Ok(Ok(res)) => finish_no_store(&state, &headers, json_response(StatusCode::OK, json!(res))),
         Ok(Err(err)) => {
             let (status, code) = map_aside_err(&err);
-            err_resp(
+            error_json(
                 &state,
                 &headers,
                 status,
@@ -483,14 +371,14 @@ async fn post_revoke_grant(
                 &cfg.without_token(&err.to_string()),
             )
         }
-        Err(_) => err_resp(
+        Err(_) => error_json(
             &state,
             &headers,
             StatusCode::GATEWAY_TIMEOUT,
             "revoke_timeout",
             "Folder grant revocation timed out before completing.",
         ),
-    }
+    })
 }
 
 #[cfg(test)]

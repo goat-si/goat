@@ -10,7 +10,7 @@ use crate::policy::{self, ChangedPaths, Disposition, RuntimePolicy, changed_path
 
 use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
 
-use super::{has_shell_command_input, is_mcp_tool, option_id, security_warning, str_at};
+use super::{has_shell_command_input, option_id, security_warning, str_at};
 
 pub(super) static GOAT_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Run mcp_goat_(?<tool>[A-Za-z0-9_]+)\??$").expect("title"));
@@ -166,7 +166,7 @@ pub(crate) fn shell_approval_matches(
             .name
             .as_deref()
             .is_some_and(|name| name != "run_command")
-        || is_mcp_tool(tool)
+        || tool.is_mcp_tool_call()
     {
         return false;
     }

@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::post;
 use goat2_contracts::{
     CONNECTORS_CLIENT_CAPABILITIES_PARAM, GOOGLE_DISCONNECT_PREVIEW_CAPABILITY,
@@ -18,13 +18,13 @@ use goat2_contracts::{
     GoogleDisconnectPurgeRequest,
 };
 use goat2_host_ports::google_disconnect::GoogleDisconnectApi;
-use serde_json::json;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::json_response;
 use crate::api::{Reason, Refusal, WsHost};
+use crate::http_common::{
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Refused, check_bearer_auth, error_json,
+    finish_no_store, preflight, read_bounded_json,
+};
 use crate::http_guard::HttpGuard;
 
 const MAX_BODY_BYTES: usize = 4 * 1024;
@@ -34,6 +34,16 @@ struct DisconnectState {
     host: Arc<dyn WsHost>,
     /// The local UI's token and origin guard. None on the phone router, whose gate ran before.
     local: Option<(String, HttpGuard)>,
+}
+
+impl HttpSurfaceGuard for DisconnectState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Flat;
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        self.local.as_ref().map(|(_, guard)| guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        self.local.as_ref().map(|(token, _)| token.as_str())
+    }
 }
 
 /// The local UI's routes.
@@ -51,24 +61,13 @@ pub fn phone_router(host: Arc<dyn WsHost>) -> Router {
 
 fn routes(state: DisconnectState) -> Router {
     Router::new()
-        .route(
-            GOOGLE_DISCONNECT_PREVIEW_PATH,
-            post(preview).options(preflight),
-        )
-        .route(GOOGLE_DISCONNECT_PURGE_PATH, post(purge).options(preflight))
+        .route(GOOGLE_DISCONNECT_PREVIEW_PATH, post(preview).options(allow))
+        .route(GOOGLE_DISCONNECT_PURGE_PATH, post(purge).options(allow))
         .with_state(state)
 }
 
-async fn preflight(State(s): State<DisconnectState>, headers: HeaderMap) -> Response {
-    match &s.local {
-        Some((_, guard)) => cors_preflight_response(
-            guard,
-            &headers,
-            "POST, OPTIONS",
-            "Authorization, Content-Type",
-        ),
-        None => StatusCode::NO_CONTENT.into_response(),
-    }
+async fn allow(State(s): State<DisconnectState>, headers: HeaderMap) -> Response {
+    preflight(&s, &headers, "POST, OPTIONS", "Authorization, Content-Type")
 }
 
 async fn preview(
@@ -76,14 +75,13 @@ async fn preview(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    let answer = async {
-        let (api, req) =
-            admit::<GoogleDisconnectPreviewRequest>(&s, query.as_deref(), &headers, body).await?;
-        let preview = api.preview(&req.connector_id).await.map_err(refused)?;
-        Ok(json_response(StatusCode::OK, json!(preview)))
-    };
-    finish(&s, &headers, answer.await)
+) -> HttpAnswer {
+    let (api, req) =
+        admit::<GoogleDisconnectPreviewRequest>(&s, query.as_deref(), &headers, body).await?;
+    let preview = api.preview(&req.connector_id).await;
+    let preview = preview.map_err(|refusal| refused(&s, &headers, &refusal))?;
+    let answer = json_response(StatusCode::OK, preview);
+    Ok(finish_no_store(&s, &headers, answer))
 }
 
 async fn purge(
@@ -91,21 +89,22 @@ async fn purge(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
-) -> Response {
-    let answer = async {
-        let (api, req) =
-            admit::<GoogleDisconnectPurgeRequest>(&s, query.as_deref(), &headers, body).await?;
-        if !req.confirm_purge {
-            return Err(error(
-                StatusCode::BAD_REQUEST,
-                "confirmation_required",
-                "Nothing was changed. Send confirmPurge: true after the person confirmed the preview.",
-            ));
-        }
-        let result = api.purge(&req.connector_id).await.map_err(refused)?;
-        Ok(json_response(StatusCode::OK, json!(result)))
-    };
-    finish(&s, &headers, answer.await)
+) -> HttpAnswer {
+    let (api, req) =
+        admit::<GoogleDisconnectPurgeRequest>(&s, query.as_deref(), &headers, body).await?;
+    if !req.confirm_purge {
+        return Ok(error_json(
+            &s,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "confirmation_required",
+            "Nothing was changed. Send confirmPurge: true after the person confirmed the preview.",
+        ));
+    }
+    let result = api.purge(&req.connector_id).await;
+    let result = result.map_err(|refusal| refused(&s, &headers, &refusal))?;
+    let answer = json_response(StatusCode::OK, result);
+    Ok(finish_no_store(&s, &headers, answer))
 }
 
 /// `googleDisconnectPurgeSupported` for the client that sent `query`. Native clients open new Google
@@ -132,7 +131,7 @@ fn shows_preview(query: Option<&str>) -> bool {
         })
 }
 
-type Admitted<T> = Result<(Arc<dyn GoogleDisconnectApi>, T), Box<Response>>;
+type Admitted<T> = Result<(Arc<dyn GoogleDisconnectApi>, T), Refused>;
 
 /// The checks both routes make before they touch anything: token, this machine, body, service.
 async fn admit<T: serde::de::DeserializeOwned>(
@@ -141,70 +140,38 @@ async fn admit<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: Body,
 ) -> Admitted<T> {
-    if let Some((token, _)) = &s.local
-        && !auth_ok(headers, token)
-    {
-        return Err(error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "Missing or invalid host UI bearer token.",
-        ));
-    }
+    check_bearer_auth(s, headers)?;
+    let error = |status, code, message| error_json(s, headers, status, code, message);
     let other_machine = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .filter(|(key, _)| key == "machine" || key == "scopeMachine")
         .any(|(_, id)| s.host.this_machine().is_none_or(|m| m.node_id != *id));
     if other_machine {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "local_machine_only",
-            "Disconnect this connector on the machine it is installed on.",
-        ));
+        let message = "Disconnect this connector on the machine it is installed on.";
+        return Err(error(StatusCode::FORBIDDEN, "local_machine_only", message).into());
     }
-    let bytes = read_bounded_body(headers, body, MAX_BODY_BYTES).await?;
-    let request = serde_json::from_slice(&bytes).map_err(|_| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "invalid_json",
-            "Invalid JSON request body.",
-        )
-    })?;
+    let request = read_bounded_json(s, headers, body, MAX_BODY_BYTES, |_| {
+        let message = "Invalid JSON request body.";
+        error(StatusCode::BAD_REQUEST, "invalid_json", message)
+    })
+    .await?;
     let api = s.host.google_disconnect_api().ok_or_else(|| {
+        let message = "Connector service unavailable.";
         error(
             StatusCode::SERVICE_UNAVAILABLE,
             "connectors_unavailable",
-            "Connector service unavailable.",
+            message,
         )
     })?;
     Ok((api, request))
 }
 
-fn error(status: StatusCode, code: &str, message: &str) -> Box<Response> {
-    Box::new(json_response(
-        status,
-        json!({ "code": code, "message": message }),
-    ))
-}
-
-fn refused(refusal: Refusal) -> Box<Response> {
+fn refused(s: &DisconnectState, headers: &HeaderMap, refusal: &Refusal) -> Response {
     let (status, code) = match refusal.code {
         Reason::InvalidRequest => (StatusCode::BAD_REQUEST, "not_a_google_connector"),
         Reason::NotAvailable => (StatusCode::CONFLICT, "disconnect_unfinished"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "disconnect_failed"),
     };
-    error(status, code, &refusal.message)
-}
-
-fn finish(
-    s: &DisconnectState,
-    headers: &HeaderMap,
-    answer: Result<Response, Box<Response>>,
-) -> Response {
-    let mut response = answer.unwrap_or_else(|response| *response);
-    attach_no_store_headers(&mut response);
-    if let Some((_, guard)) = &s.local {
-        attach_origin_cors(guard, headers, &mut response);
-    }
-    response
+    error_json(s, headers, status, code, &refusal.message)
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ import {
 import { forgetDeliveredSecret } from "../composer/composerSecretStore.ts";
 import type { HostClient } from "../host/client.ts";
 import type { CommandBody } from "../host/wire.ts";
+import { isRecord } from "../lib/records.ts";
 import { readConnectedHost, useConnectedHostName } from "../secrets/connectedHost.ts";
 
 /** What the host says it can do for a secret request. Null until its status arrives. */
@@ -33,10 +34,6 @@ interface SecretHostSupport {
 
 const NO_SUPPORT: SecretHostSupport = { intake: false, vault: false, remoteVault: false };
 const supportByClient = new WeakMap<object, SecretHostSupport | null>();
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function readSupport(status: unknown): SecretHostSupport | null {
   if (!isRecord(status)) return null;

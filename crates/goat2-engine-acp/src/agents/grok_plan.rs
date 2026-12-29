@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use super::skill_access::launch_env_var;
 use crate::items::ToolState;
 
 /// v1 `GrokPlanPathHost`.
@@ -27,16 +28,8 @@ impl GrokPlanPathHost {
     /// passes the environment captured when the session opened; its home is `HOME` or
     /// `USERPROFILE`, adapter.ts:452-460).
     pub fn for_session(launch_env: &[(String, String)]) -> Self {
-        let read = |name: &str| {
-            launch_env
-                .iter()
-                .rev()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
-                .or_else(|| std::env::var(name).ok())
-        };
-        let home = read("HOME");
-        let userprofile = read("USERPROFILE");
+        let home = launch_env_var(launch_env, "HOME");
+        let userprofile = launch_env_var(launch_env, "USERPROFILE");
         Self {
             windows: cfg!(windows),
             home_directory: home
@@ -45,7 +38,7 @@ impl GrokPlanPathHost {
                 .unwrap_or_default(),
             home,
             userprofile,
-            grok_home: read("GROK_HOME"),
+            grok_home: launch_env_var(launch_env, "GROK_HOME"),
         }
     }
 }

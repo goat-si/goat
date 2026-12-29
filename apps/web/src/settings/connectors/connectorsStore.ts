@@ -15,6 +15,7 @@ import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
 import { hostedHttp } from "../../hosted/hostedHttp.ts";
 import "../../i18n/groups/providerSetup.ts";
 import { webT } from "../../i18n/index.ts";
+import { createScopedStore } from "../../lib/scopedStore.ts";
 
 export type ConnectorsFetchState = "idle" | "loading" | "ready" | "error";
 
@@ -40,40 +41,13 @@ const INITIAL_SNAPSHOT: ConnectorsScopeSnapshot = {
   errorMessage: null,
 };
 
-interface ScopeEntry {
-  snapshot: ConnectorsScopeSnapshot;
-  listeners: Set<() => void>;
-  controller: AbortController | null;
-  generation: number;
-}
-
-const entries = new Map<string, ScopeEntry>();
-const subscribeCache = new Map<string, (listener: () => void) => () => void>();
-const snapshotCache = new Map<string, () => ConnectorsScopeSnapshot>();
+const store = createScopedStore<ConnectorsScopeSnapshot>({
+  initialSnapshot: INITIAL_SNAPSHOT,
+});
+const { emit, getOrCreateEntry, noopSnapshot, noopSubscribe } = store;
 
 export function connectorsScopeKey(remoteMachineId: string | null): string {
   return remoteMachineId ?? "local";
-}
-
-function getOrCreateEntry(key: string): ScopeEntry {
-  let entry = entries.get(key);
-  if (!entry) {
-    entry = {
-      snapshot: INITIAL_SNAPSHOT,
-      listeners: new Set(),
-      controller: null,
-      generation: 0,
-    };
-    entries.set(key, entry);
-  }
-  return entry;
-}
-
-function emit(entry: ScopeEntry, next: ConnectorsScopeSnapshot) {
-  entry.snapshot = next;
-  for (const listener of entry.listeners) {
-    listener();
-  }
 }
 
 interface ResolvedEndpoint {
@@ -509,61 +483,23 @@ export async function revokeConnectorOAuth(
   });
 }
 
-const noopSubscribe = () => () => undefined;
-const noopSnapshot = () => INITIAL_SNAPSHOT;
-
-function getStableSubscribe(
-  key: string,
-  remoteMachineId: string | null,
-): (listener: () => void) => () => void {
-  let fn = subscribeCache.get(key);
-  if (!fn) {
-    const subscribe = (listener: () => void) => {
-      subscribeCache.set(key, subscribe);
-      const entry = getOrCreateEntry(key);
-      entry.listeners.add(listener);
-      if (entry.snapshot.status === "idle") {
-        void refreshConnectors(remoteMachineId);
-      }
-      const unsubEndpoint = subscribeDesktopHostEndpoint(() => {
-        if (entry.listeners.size > 0 && resolveEndpoint() !== null) {
-          void refreshConnectors(remoteMachineId);
-        }
-      });
-      return () => {
-        unsubEndpoint();
-        entry.listeners.delete(listener);
-        if (entry.listeners.size === 0) {
-          entry.controller?.abort();
-          entry.controller = null;
-          entries.delete(key);
-          if (subscribeCache.get(key) === subscribe) {
-            subscribeCache.delete(key);
-          }
-        }
-      };
-    };
-    fn = subscribe;
-    subscribeCache.set(key, fn);
-  }
-  return fn;
-}
-
-function getStableSnapshot(key: string): () => ConnectorsScopeSnapshot {
-  let fn = snapshotCache.get(key);
-  if (!fn) {
-    fn = () => entries.get(key)?.snapshot ?? INITIAL_SNAPSHOT;
-    snapshotCache.set(key, fn);
-  }
-  return fn;
-}
-
 export function useConnectorsSnapshot(
   remoteMachineId: string | null,
   enabled: boolean,
 ): ConnectorsScopeSnapshot {
   const key = connectorsScopeKey(remoteMachineId);
-  const subscribe = enabled ? getStableSubscribe(key, remoteMachineId) : noopSubscribe;
-  const getSnapshot = enabled ? getStableSnapshot(key) : noopSnapshot;
+  const subscribe = enabled
+    ? store.getStableSubscribe(key, undefined, (entry) => {
+        if (entry.snapshot.status === "idle") {
+          void refreshConnectors(remoteMachineId);
+        }
+        return subscribeDesktopHostEndpoint(() => {
+          if (entry.listeners.size > 0 && resolveEndpoint() !== null) {
+            void refreshConnectors(remoteMachineId);
+          }
+        });
+      })
+    : noopSubscribe;
+  const getSnapshot = enabled ? store.getStableSnapshot(key) : noopSnapshot;
   return useSyncExternalStore(subscribe, getSnapshot, noopSnapshot);
 }

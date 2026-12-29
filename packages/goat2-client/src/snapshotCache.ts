@@ -7,6 +7,9 @@ import { isEndedCardStatus, sameCardValue } from "./cardSync.ts";
 import { parseAccessRefusal, type HostAccessRefusal } from "./connectionLifecycle.ts";
 import type { StoragePort, TimerPort } from "./ports.ts";
 import { foldedTurnsFrom } from "./threadSync.ts";
+import { utf8ByteLength } from "./utf8.ts";
+
+export { utf8ByteLength };
 
 /** Trailing debounce window for synchronous cache writes (avoids main-thread stalls on reconnect bursts). */
 export const SNAPSHOT_CACHE_DEBOUNCE_MS = 2_000;
@@ -22,28 +25,6 @@ export const CACHE_THREADS_MAX = 2;
 export const SNAPSHOT_CACHE_MAX_BYTES = 256 * 1024;
 /** Individual lines larger than this (e.g. heavy tool output / inline blob) are excluded from the cached suffix. */
 const SNAPSHOT_CACHE_MAX_LINE_BYTES = 32 * 1024;
-
-/** Exact UTF-8 byte length of `text` without allocating a Uint8Array (works in pure ES environments without DOM lib). */
-export function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 < text.length) {
-        const low = text.charCodeAt(i + 1);
-        if (low >= 0xdc00 && low <= 0xdfff) {
-          bytes += 4;
-          i += 1;
-          continue;
-        }
-      }
-      bytes += 3;
-    } else bytes += 3;
-  }
-  return bytes;
-}
 
 /** Compact fingerprint of serialized JSON text for dirty-skip without retaining the full payload string in memory. */
 function digestCacheText(text: string): string {

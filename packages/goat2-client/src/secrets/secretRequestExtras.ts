@@ -3,6 +3,8 @@
  * does not understand must never look safer than it is.
  */
 
+import { asRecord, isRecord, nonEmptyString } from "../shared/records.ts";
+
 export interface SecretVaultChoice {
   readonly id: string;
   readonly name: string;
@@ -63,16 +65,6 @@ const PREVIEW_PREFIXES = [
   "data:image/webp;base64,",
 ] as const;
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function text(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 function flag(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
@@ -96,12 +88,12 @@ function readPreview(value: unknown): string | null {
 
 function readChoice(value: unknown): SecretVaultChoice | null {
   if (!isRecord(value)) return null;
-  const id = text(value.id);
-  const name = text(value.name);
+  const id = nonEmptyString(value.id);
+  const name = nonEmptyString(value.name);
   if (!id || !name) return null;
-  const origin = text(value.origin);
-  const username = text(value.username);
-  const provider = text(value.provider);
+  const origin = nonEmptyString(value.origin);
+  const username = nonEmptyString(value.username);
+  const provider = nonEmptyString(value.provider);
   // Only these fields are copied, so a host mistake cannot carry a value into the page.
   return {
     id,
@@ -113,7 +105,7 @@ function readChoice(value: unknown): SecretVaultChoice | null {
 }
 
 export function readSecretRequestExtras(value: unknown): SecretRequestExtras {
-  const source = isRecord(value) ? value : {};
+  const source = asRecord(value) ?? {};
   const choices: SecretVaultChoice[] = [];
   if (Array.isArray(source.vaultChoices)) {
     for (const raw of source.vaultChoices) {
@@ -141,11 +133,11 @@ export function readSecretRouteTrust(value: unknown, fallbackMachine: string): S
   const penLockRequired = flag(value.penLockRequired);
   const penLockEnabled = flag(value.penLockEnabled);
   const pqNegotiated = flag(value.pqNegotiated);
-  const hubName = text(value.hubName);
+  const hubName = nonEmptyString(value.hubName);
   const ttl = value.fileTtlSeconds;
   return {
     kind: SECRET_ROUTE_KINDS.find((kind) => kind === value.kind) ?? "unverified",
-    targetMachine: text(value.targetMachine) ?? fallbackMachine,
+    targetMachine: nonEmptyString(value.targetMachine) ?? fallbackMachine,
     ...(penLockRequired !== undefined ? { penLockRequired } : {}),
     ...(penLockEnabled !== undefined ? { penLockEnabled } : {}),
     ...(pqNegotiated !== undefined ? { pqNegotiated } : {}),

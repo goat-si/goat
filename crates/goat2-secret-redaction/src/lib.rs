@@ -30,7 +30,7 @@ pub mod live;
 pub use live::{
     LiveSecret, LiveSecretGroup, MIN_LIVE_SECRET_BYTES, StreamingRedactor,
     find_first_live_secret_offset, live_secret_count, max_live_secret_len, redact_live_values,
-    register_live_secret, register_live_secret_variants,
+    register_live_secret, register_live_secret_variants, secret_echo_forms,
 };
 /// Child `argv` scrubbing before persisting shell traces, audit records, or spill files.
 pub mod argv;
@@ -217,6 +217,90 @@ pub fn redact_exact_needles<S: AsRef<str>>(text: &str, needles: &[S], replacemen
         out.push(c);
         rest = &rest[c.len_utf8()..];
     }
+    out
+}
+
+/// How [redact_url_userinfo_with_mode] handles the username part of `scheme://user:pass@host`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlUserinfoMode {
+    /// Replaces the entire userinfo (`https://[REDACTED]@host`), protecting tokens passed as
+    /// usernames (such as `https://<token>:x-oauth-basic@host`) while preserving bare `git@`.
+    RedactWhole,
+    /// Preserves the username when a non-empty password is present
+    /// (`https://alice:[REDACTED]@host`), while redacting `token@`, `token:@`, and multi-`@`
+    /// userinfo, and preserving bare `git@`.
+    PreserveUsernameWithPassword,
+}
+
+/// Masks URL userinfo credentials (`scheme://user:pass@host`, `scheme://token:@host`, and
+/// `scheme://token@host`) embedded anywhere in `text` with [replacement].
+///
+/// Redacts the entire userinfo (protecting tokens passed as usernames such as
+/// `https://<token>:x-oauth-basic@host`) while preserving bare `git@` SSH userinfo
+/// (`git+ssh://git@host/...`, `ssh://git@host/...`) and empty userinfo (`https://@host`,
+/// `https://:@host`).
+pub fn redact_url_userinfo(text: &str) -> String {
+    redact_url_userinfo_with_mode(text, replacement(), UrlUserinfoMode::RedactWhole)
+}
+
+/// Like [redact_url_userinfo], writing `replacement` with the chosen [UrlUserinfoMode].
+pub fn redact_url_userinfo_with_mode(
+    text: &str,
+    replacement: &str,
+    mode: UrlUserinfoMode,
+) -> String {
+    const SCHEME: &str = "://";
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(SCHEME) {
+        let scheme_end = cursor + rel;
+        let auth_start = scheme_end + SCHEME.len();
+        let rest = &text[auth_start..];
+        let angle_bracketed = text[..scheme_end]
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+            .ends_with('<');
+        let auth_end_rel = rest
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '\'')
+                    || (angle_bracketed && c == '>')
+            })
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end_rel];
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if !userinfo.is_empty() && userinfo != "git" && userinfo != ":" {
+                out.push_str(&text[cursor..auth_start]);
+                match mode {
+                    UrlUserinfoMode::RedactWhole => {
+                        out.push_str(replacement);
+                    }
+                    UrlUserinfoMode::PreserveUsernameWithPassword => {
+                        if let Some((user, pass)) = userinfo.split_once(':') {
+                            if user.contains('@') {
+                                out.push_str(replacement);
+                            } else if pass.is_empty() {
+                                out.push_str(replacement);
+                                out.push(':');
+                            } else {
+                                out.push_str(user);
+                                out.push(':');
+                                out.push_str(replacement);
+                            }
+                        } else {
+                            out.push_str(replacement);
+                        }
+                    }
+                }
+                out.push('@');
+                cursor = auth_start + at_pos + 1;
+                continue;
+            }
+        }
+        out.push_str(&text[cursor..auth_start]);
+        cursor = auth_start;
+    }
+    out.push_str(&text[cursor..]);
     out
 }
 

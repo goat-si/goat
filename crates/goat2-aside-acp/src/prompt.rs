@@ -1,6 +1,6 @@
 //! What a session/prompt carries, and how each transport takes its images.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -203,17 +203,23 @@ fn lend(images: &[&Image]) -> std::io::Result<(TempDir, Vec<PathBuf>)> {
     for (index, image) in images.iter().enumerate() {
         let name = format!("image-{}.{}", index + 1, image.extension());
         let path = folder.path().join(name);
-        write_private(&path, &image.bytes)?;
+        goat2_engine_api::private_fs::create_private_file(&path)?.write_all(&image.bytes)?;
         paths.push(path);
     }
     Ok((folder, paths))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(bytes)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lend_writes_owner_only_private_image_files() {
+        let png = b"\x89PNG\r\n\x1a\n0000IHDR".to_vec();
+        let image = Image::from_bytes(png.clone()).unwrap();
+        let (_folder, paths) = lend(&[&image]).unwrap();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), png);
+        assert!(goat2_engine_api::private_fs::is_private(&paths[0]).unwrap());
+    }
 }

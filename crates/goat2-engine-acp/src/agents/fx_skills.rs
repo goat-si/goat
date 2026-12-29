@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use goat2_engine_api::private_fs::is_link_or_reparse_point;
+
 use super::skill_access::WorkspaceTrust;
 
 const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
@@ -313,10 +315,6 @@ fn skill_roots(cwd: &Path, home: &Path, trusted: bool) -> Vec<Root> {
     roots
 }
 
-fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-}
-
 /// v1 `discoverSkillsInRoot` (:274-336).
 fn discover_in_root(root: &Root, trust: &WorkspaceTrust) -> Vec<(FxSkill, PathBuf)> {
     // The managed root has no read authority through links (HOME is a real path here).
@@ -337,7 +335,9 @@ fn discover_in_root(root: &Root, trust: &WorkspaceTrust) -> Vec<(FxSkill, PathBu
     let mut skills = Vec::new();
     for entry in names {
         let folder = root.directory.join(&entry);
-        if !root.follows_links && is_link(&folder) {
+        if !root.follows_links
+            && std::fs::symlink_metadata(&folder).is_ok_and(|m| is_link_or_reparse_point(&m))
+        {
             continue;
         }
         // A stray file is no skill folder.
@@ -345,7 +345,9 @@ fn discover_in_root(root: &Root, trust: &WorkspaceTrust) -> Vec<(FxSkill, PathBu
             continue;
         }
         let skill_path = folder.join("SKILL.md");
-        if !root.follows_links && is_link(&skill_path) {
+        if !root.follows_links
+            && std::fs::symlink_metadata(&skill_path).is_ok_and(|m| is_link_or_reparse_point(&m))
+        {
             continue;
         }
         if !std::fs::metadata(&skill_path).is_ok_and(|m| m.is_file()) {
@@ -540,5 +542,31 @@ mod tests {
         );
         let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["mine"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_root_refuses_linked_folders_and_skill_files() {
+        let home = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(home.path()).unwrap();
+        let target = root.join("outside/linked");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("SKILL.md"), "---\nname: linked\n---\n").unwrap();
+
+        let managed = root.join(".fx/skills");
+        std::fs::create_dir_all(managed.join("real")).unwrap();
+        std::fs::write(managed.join("real/SKILL.md"), "---\nname: real\n---\n").unwrap();
+        std::os::unix::fs::symlink(&target, managed.join("linked_dir")).unwrap();
+        std::fs::create_dir_all(managed.join("linked_file")).unwrap();
+        std::os::unix::fs::symlink(
+            target.join("SKILL.md"),
+            managed.join("linked_file/SKILL.md"),
+        )
+        .unwrap();
+
+        let trusted = WorkspaceTrust::new(|_| true);
+        let skills = discover_fx_skills(&root, Some(&root.to_string_lossy()), &trusted);
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["real"]);
     }
 }

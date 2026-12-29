@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use goat2_contracts::TurnItemStatus;
 
+use super::is_hyphenated_uuid as is_uuid;
 use crate::flavor::{BackgroundMutation, BackgroundStatus, SubagentEndNotice, SubagentUpdate};
 use crate::items::ToolState;
 
@@ -36,7 +37,6 @@ macro_rules! lazy_re {
     };
 }
 
-lazy_re!(UUID_ONLY, format!("(?i)^{UUID}$"));
 lazy_re!(
     AGENT_ID,
     format!(r"(?i)(?:^|\n)\s*Agent ID:\s*({UUID})(?-u:\b)")
@@ -133,10 +133,6 @@ fn lower(value: Option<String>) -> Option<String> {
 /// v1 `titleKey`.
 fn title_key(tool: &ToolState) -> String {
     tool.title.as_deref().unwrap_or("").trim().to_lowercase()
-}
-
-fn is_uuid(value: &str) -> bool {
-    UUID_ONLY.is_match(value)
 }
 
 /// `Uint8Array.from(numbers)` then `TextDecoder.decode` (invalid UTF-8 becomes U+FFFD).

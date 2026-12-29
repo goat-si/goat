@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::sync::{Arc, Weak};
 
+use goat2_engine_api::aside_skills::{
+    is_aside_falsy, is_aside_hidden_frontmatter, is_aside_truthy,
+};
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
@@ -151,12 +154,12 @@ fn visible(entries: impl IntoIterator<Item = Value>) -> Vec<AsideSkill> {
 fn hidden(entry: &Value) -> bool {
     let set = |value: Option<&Value>| match value {
         Some(Value::Bool(set)) => *set,
-        Some(Value::String(text)) => is_true(text),
+        Some(Value::String(text)) => is_aside_truthy(text),
         _ => false,
     };
     let explicit_false = |value: Option<&Value>| match value {
         Some(Value::Bool(set)) => !*set,
-        Some(Value::String(text)) => is_false(text),
+        Some(Value::String(text)) => is_aside_falsy(text),
         _ => false,
     };
     set(entry.get("disabled"))
@@ -172,18 +175,6 @@ fn hidden(entry: &Value) -> bool {
             .get("name")
             .and_then(Value::as_str)
             .is_some_and(|name| name.trim().eq_ignore_ascii_case(WRAPPER_SKILL))
-}
-
-fn is_true(text: &str) -> bool {
-    ["true", "yes", "on"]
-        .iter()
-        .any(|word| text.trim().eq_ignore_ascii_case(word))
-}
-
-fn is_false(text: &str) -> bool {
-    ["false", "no", "off"]
-        .iter()
-        .any(|word| text.trim().eq_ignore_ascii_case(word))
 }
 
 /// Whether `$name` is one word of a message.
@@ -258,7 +249,11 @@ fn builtin_headers(config: &AsideAcpConfig) -> Vec<Value> {
             }
             let mut head = Vec::new();
             file.take(MAX_HEADER_BYTES).read_to_end(&mut head).ok()?;
-            let mut header = header(&String::from_utf8_lossy(&head))?;
+            let text = String::from_utf8_lossy(&head);
+            if is_aside_hidden_frontmatter(&text) {
+                return None;
+            }
+            let mut header = header(&text)?;
             if header
                 .get("name")
                 .and_then(Value::as_str)
@@ -272,8 +267,8 @@ fn builtin_headers(config: &AsideAcpConfig) -> Vec<Value> {
         .collect()
 }
 
-/// The fields [hidden] and [visible] read from the YAML between the `---` lines of a SKILL.md: text and
-/// flags of the top level, and the flags of `metadata`. None without a closed header.
+/// Top-level fields of a closed `SKILL.md` YAML frontmatter block (`---` ... `---`).
+/// Hidden/disabled/internal/siteSpecific filtering is handled by [is_aside_hidden_frontmatter].
 fn header(text: &str) -> Option<Map<String, Value>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
@@ -281,7 +276,6 @@ fn header(text: &str) -> Option<Map<String, Value>> {
         return None;
     }
     let mut fields = Map::new();
-    let mut meta_flags = MetadataFlags::default();
     let mut open: Option<(String, Vec<String>)> = None;
     let mut closed = false;
     for line in lines {
@@ -293,12 +287,10 @@ fn header(text: &str) -> Option<Map<String, Value>> {
             continue;
         }
         if line.starts_with([' ', '\t']) {
-            if let Some((key, parts)) = open.as_mut() {
-                if key == "metadata" {
-                    meta_flags.record(line);
-                } else {
-                    parts.push(line.trim().to_owned());
-                }
+            if let Some((key, parts)) = open.as_mut()
+                && key != "metadata"
+            {
+                parts.push(line.trim().to_owned());
             }
             continue;
         }
@@ -308,58 +300,12 @@ fn header(text: &str) -> Option<Map<String, Value>> {
         };
         let key = raw_key.trim().trim_matches(['"', '\'']);
         let value = value.trim();
-        if key == "metadata" {
-            let without_comment = value.split_once(" #").map_or(value, |(v, _)| v).trim();
-            let inline = without_comment
-                .trim_start_matches('{')
-                .trim_end_matches('}');
-            for pair in inline.split(',') {
-                meta_flags.record(pair);
-            }
-        }
         let block = value.starts_with(['>', '|']);
         let first = (!block && !value.is_empty()).then(|| value.to_owned());
         open = Some((key.to_owned(), first.into_iter().collect()));
     }
     close(&mut fields, open);
-    fields.insert(
-        "metadata".to_owned(),
-        json!({
-            "internal": meta_flags.internal,
-            "hidden": meta_flags.hidden,
-            "disabled": meta_flags.disabled,
-            "siteSpecific": meta_flags.site_specific,
-        }),
-    );
     closed.then_some(fields)
-}
-
-#[derive(Default)]
-struct MetadataFlags {
-    internal: bool,
-    hidden: bool,
-    disabled: bool,
-    site_specific: bool,
-}
-
-impl MetadataFlags {
-    fn record(&mut self, field: &str) {
-        let Some((key, value)) = field.split_once(':') else {
-            return;
-        };
-        let cleaned = scalar(value);
-        let cleaned = cleaned.trim().trim_end_matches('}').trim();
-        if !is_true(cleaned) {
-            return;
-        }
-        match key.trim().trim_matches(['"', '\'']) {
-            "internal" => self.internal = true,
-            "hidden" => self.hidden = true,
-            "disabled" => self.disabled = true,
-            "siteSpecific" => self.site_specific = true,
-            _ => {}
-        }
-    }
 }
 
 fn close(fields: &mut Map<String, Value>, open: Option<(String, Vec<String>)>) {

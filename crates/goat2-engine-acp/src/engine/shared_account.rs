@@ -38,7 +38,6 @@ impl Shared {
     pub(super) fn read_account_failure(&self, error: &PromptError) -> AccountFailure {
         const UNAUTHORIZED: i32 = 401;
         const TOO_MANY_REQUESTS: i32 = 429;
-        const MAX_DATA_NODES: usize = 64;
         let mut read = AccountFailure {
             sign_in: self.flavor.is_prompt_auth_error(error),
             refused: false,
@@ -52,10 +51,7 @@ impl Shared {
             read.refused = true;
             return read;
         }
-        let mut texts = vec![error.message.clone()];
-        if let Some(data) = &error.data {
-            crate::usage_limit::collect_json_strings(data, 0, &mut { MAX_DATA_NODES }, &mut texts);
-        }
+        let texts = crate::usage_limit::collect_prompt_error_texts(error);
         let quoted = quotes_a_tool(&texts.join("\n").to_ascii_lowercase());
         if error.code == TOO_MANY_REQUESTS || !quoted {
             let agent = match self.flavor.engine_driver() {
