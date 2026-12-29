@@ -1,7 +1,7 @@
 // Quiet non-modal browser prompt dock for person-owned `window.prompt()` dialogs (R3-A-P0-1).
 // Uses a ref-counted external store + useSyncExternalStore (0 useEffect hooks) so subscribing to
 // previewBridge.prompts.onRequest signals prompt-dock readiness to Electron main at app lifetime.
-import { useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { MessageSquareIcon, XIcon } from "../components/solar/index.tsx";
 import { Button } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
@@ -11,7 +11,10 @@ import {
   type Goat2PreviewPromptResponse,
   type Goat2PreviewPromptsBridge,
 } from "../components/preview/previewBridge";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { useWebT } from "../i18n/index";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const EMPTY_PENDING: ReadonlyArray<Goat2PreviewPromptRequest> = [];
@@ -166,7 +169,26 @@ function BrowserPromptCard(props: {
 }) {
   const imeForm = useImeSafeFormProps();
   const t = useWebT();
+  const sectionRef = useRef<HTMLElement | null>(null);
   const [value, setValue] = useState(props.request.defaultPromptText);
+
+  useEscapeLayer({
+    tier: "overlayPanel",
+    enabled: true,
+    claims: (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+      const section = sectionRef.current;
+      if (!section) return false;
+      const target = event.target instanceof Node ? event.target : null;
+      const inside =
+        (target !== null && section.contains(target)) ||
+        (typeof document !== "undefined" && document.activeElement !== null && section.contains(document.activeElement));
+      return inside && !escapeOwnedAbove(event.target);
+    },
+    onEscape: () => {
+      props.onRespond({ accepted: false });
+    },
+  });
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -174,14 +196,20 @@ function BrowserPromptCard(props: {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    if (isImeComposingEvent(event) || event.key === "Process" || event.nativeEvent?.key === "Process") return;
     if (event.key !== "Escape") return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (escapeOwnedAbove(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
+    event.nativeEvent?.stopImmediatePropagation?.();
     props.onRespond({ accepted: false });
   };
 
   return (
     <section
+      ref={sectionRef}
       role="region"
       aria-label={t("browser.prompt.dockAria")}
       data-browser-prompt-dock=""

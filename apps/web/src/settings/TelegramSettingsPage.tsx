@@ -187,11 +187,13 @@ export function TelegramSettingsPage({
   };
 
   const activeHandle = pendingLink?.deepLinkBotHandle || DEFAULT_TELEGRAM_BOT_HANDLE;
+  const hasUnsavedDraft = botToken.trim().length > 0;
 
   return (
     <div
       data-settings-page="telegram"
       data-channel-settings-surface=""
+      data-settings-unsaved-draft={hasUnsavedDraft ? "true" : undefined}
       style={{
         display: "flex",
         flex: "1 1 0%",

@@ -29,6 +29,22 @@ describe("forwardedPreviewShortcuts hard reload claim", () => {
     });
   });
 
+  it("forwards Command Palette (Cmd/Ctrl+K), File Picker, and Project Search out of a focused page (#10)", () => {
+    const forwarded = forwardedPreviewShortcuts([], getResolvedKeybindings(), false, "MacIntel");
+    expect(forwarded).toContainEqual({
+      command: "commandPalette.toggle",
+      shortcut: expect.objectContaining({ key: "k", modKey: true, shiftKey: false, altKey: false }),
+    });
+    expect(forwarded).toContainEqual({
+      command: "filePicker.toggle",
+      shortcut: expect.objectContaining({ modKey: true }),
+    });
+    expect(forwarded).toContainEqual({
+      command: "projectSearch.toggle",
+      shortcut: expect.objectContaining({ modKey: true }),
+    });
+  });
+
   it("keeps forwarding Cmd/Ctrl+W and Cmd/Ctrl+Shift+T to the right panel while the bot chat holds focus (#6310)", () => {
     document.body.innerHTML = '<div data-bot-chat-column><textarea id="composer"></textarea></div>';
     document.getElementById("composer")!.focus();

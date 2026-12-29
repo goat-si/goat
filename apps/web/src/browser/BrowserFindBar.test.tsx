@@ -64,4 +64,67 @@ describe("BrowserFindBar IME Escape guard (PR-023)", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("guards Process IME Escape/Enter and stops plain Escape from leaking to parent window/split handlers (#9b)", () => {
+    const onClose = vi.fn();
+    const parentWindowEscape = vi.fn();
+    const parentBubbleEscape = vi.fn();
+    window.addEventListener("keydown", parentBubbleEscape);
+    container.addEventListener("keydown", parentWindowEscape);
+    try {
+      renderFindBar(onClose);
+      const input = container.querySelector<HTMLInputElement>("input[data-browser-find-input]")!;
+
+      // IME key === "Process" (code: "Escape" or "Enter") must not close or step.
+      act(() => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Process", code: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Plain Escape closes find bar and stops propagation so neither parent nor window bubble sees it.
+      parentWindowEscape.mockClear();
+      parentBubbleEscape.mockClear();
+      const esc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+      act(() => {
+        input.dispatchEvent(esc);
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(esc.defaultPrevented).toBe(true);
+      expect(parentWindowEscape).not.toHaveBeenCalled();
+      expect(parentBubbleEscape).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", parentBubbleEscape);
+      container.removeEventListener("keydown", parentWindowEscape);
+    }
+  });
+
+  it("yields Escape when a higher-tier overlay owns it and ignores modified Escape chords (R1 P1)", () => {
+    const onClose = vi.fn();
+    renderFindBar(onClose);
+    const input = container.querySelector<HTMLInputElement>("input[data-browser-find-input]")!;
+
+    // Modified Escape chords (Shift+Escape, Cmd+Shift+Escape) must not close the find bar.
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", shiftKey: true, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Higher-tier dialog open above: BrowserFindBar must yield Escape (both capture layer and React onKeyDown).
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      const esc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+      act(() => {
+        input.dispatchEvent(esc);
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(esc.defaultPrevented).toBe(false);
+    } finally {
+      dialog.remove();
+    }
+  });
 });

@@ -17,6 +17,9 @@ import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybind
 /** v1 PREVIEW_FORWARDED_LAYOUT_COMMANDS that GOAT 2 handles (rightPanel.new: useRightPanelNewShortcut; the rest:
  * ui-state/v1ShortcutsDispatch.ts dispatchForwardedCommand). */
 export const FORWARDED_LAYOUT_COMMANDS = [
+  "commandPalette.toggle",
+  "filePicker.toggle",
+  "projectSearch.toggle",
   "sidebar.toggle",
   "sidebar.toggleActivity",
   "sidebar.toggleSections",
