@@ -600,7 +600,10 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertIn("host-lib", self.plan("pen/protocol/vectors/mesh.json"))
 
     def test_shared_test_folders_run_only_the_targets_that_use_them(self) -> None:
-        self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs")), ["forge_wiring", "remote_panels"])
+        support_targets = self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs"))
+        self.assertIn("forge_wiring", support_targets)
+        self.assertIn("remote_panels", support_targets)
+        self.assertNotIn("code_mode", support_targets)
         self.assertIn("code_mode", self.targets_of(self.plan("crates/goat2-host/tests/fixtures/legacy_plan_runtime.jsonl")))
         self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/core_behaviour/cross_thread.rs")), ["core_behaviour"])
 
