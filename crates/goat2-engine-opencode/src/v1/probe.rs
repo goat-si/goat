@@ -1,11 +1,12 @@
 //! OpenCode 1 provider inventory probe.
 use crate::{
+    common::catalog::{input_modalities, positive_safe_token_count},
     runtime::http::Request,
     seam::{ProbeParams, ProbeReport, UsageReport},
 };
 use goat2_contracts::{
-    ModelCapabilities, ModelInputModalities, ProviderOptionChoice, ProviderOptionDescriptor,
-    ProviderOptionRole, ProviderProbeResult, limits::MAX_SAFE_WIRE_INTEGER,
+    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole,
+    ProviderProbeResult,
 };
 use goat2_engine_api::{EngineError, agent_memory_limit::MemoryLimit};
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
@@ -15,42 +16,6 @@ use std::path::PathBuf;
 /// The server answers, but no model can run.
 const CONNECT_PROVIDER: &str = "OpenCode has no connected provider with models. Run `opencode auth login` to connect one, then check again.";
 const CONNECT_PROVIDER_EXTERNAL: &str = "The configured OpenCode server has no connected provider with models. Run `opencode auth login` on its machine to connect one, then check again.";
-
-fn positive_safe_token_count(value: Option<&Value>) -> Option<u64> {
-    let value = value?;
-    if let Some(number) = value.as_u64() {
-        return (number > 0 && number <= MAX_SAFE_WIRE_INTEGER).then_some(number);
-    }
-    let float = value.as_f64()?;
-    (float.is_finite()
-        && float >= 1.0
-        && float <= MAX_SAFE_WIRE_INTEGER as f64
-        && float.fract() == 0.0)
-        .then_some(float as u64)
-}
-
-fn input_modalities(capabilities: Option<&Value>) -> Option<ModelInputModalities> {
-    let input = capabilities?.get("input")?;
-    let mut modalities = ModelInputModalities::default();
-    if let Some(obj) = input.as_object() {
-        let flag = |key: &str| obj.get(key).and_then(Value::as_bool).filter(|&v| v);
-        modalities.image = flag("image");
-        modalities.audio = flag("audio");
-        modalities.video = flag("video");
-        modalities.pdf = flag("pdf");
-    } else if let Some(items) = input.as_array() {
-        for item in items.iter().filter_map(Value::as_str) {
-            match item.to_ascii_lowercase().as_str() {
-                "image" | "images" => modalities.image = Some(true),
-                "audio" => modalities.audio = Some(true),
-                "video" => modalities.video = Some(true),
-                "pdf" | "document" => modalities.pdf = Some(true),
-                _ => {}
-            }
-        }
-    }
-    (!modalities.is_empty()).then_some(modalities)
-}
 
 /// Port of `apps/engine-helper/src/engines/opencode/variant.ts:3-13`.
 pub(crate) fn variant_capabilities(

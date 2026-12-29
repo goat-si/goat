@@ -299,13 +299,6 @@ impl McpOAuthBroker {
         )?))
     }
 
-    /// The endpoint policy fixed at sign-in for `server` (also used for the gateway's upstream).
-    // discipline-allow: suppression-reason retained crate-level helper matching endpoint_policy_for_account
-    #[allow(dead_code)]
-    pub(crate) fn endpoint_policy(&self, server: &str) -> Result<EndpointPolicy, TokenFailure> {
-        self.endpoint_policy_for_account(server, None, true)
-    }
-
     /// Whether any account of the server is still signed in here.
     pub(in crate::oauth) fn has_sign_in(&self, server: &str) -> Result<bool, McpOAuthErrorCode> {
         let accounts = format!("{server}#account-");
