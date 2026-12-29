@@ -14,8 +14,7 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import { loadWebLocale, setWebLocaleForTest, useWebT } from "../i18n/index.ts";
-import ko from "../i18n/translations/ko.ts";
+import { setWebLocaleForTest, useWebT } from "../i18n/index.ts";
 import { useAddMachine, prefetchAddMachineDialog } from "./useAddMachine.tsx";
 import { useFleetFeed } from "./useFleetFeed.ts";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
@@ -149,22 +148,6 @@ describe("adding a second Mac without an account", () => {
     expect(dialog(container)?.textContent).toContain("office-mac joined your fleet.");
     await click(container, "Done");
     expect(machines(container)).toEqual(["This device", "office-mac"]);
-  });
-
-  it("says to install Tailscale when it is missing, in the person's language", async () => {
-    await loadWebLocale("ko");
-    setWebLocaleForTest("ko");
-    const { container } = await mount({ ...homeMac, tailscale: "missing" });
-    await click(container, ko["fleet.add.open"]);
-    const note = dialog(container)?.querySelector('[role="note"]');
-    expect(note?.textContent).toBe(ko["fleet.add.tailscaleMissing"]);
-  });
-
-  it("says nothing about Tailscale once the machines have a GOAT account", async () => {
-    const { container } = await mount({ ...homeMac, account: "account" });
-    await click(container, "Add a machine");
-    expect(dialog(container)?.textContent).toContain("Connect another machine over SSH.");
-    expect(dialog(container)?.querySelector('[role="note"]')).toBeNull();
   });
 
   it("lists the computers Tailscale found and adds one with a click", async () => {

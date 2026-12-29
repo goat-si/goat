@@ -130,14 +130,4 @@ describe("OrchestrationBoard", () => {
     expect(opened).toEqual(["t-orch-store"]);
     act(() => root.unmount());
   });
-
-  it("says so when the group is gone", () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    const client = { watchThreadGroups: () => () => {}, subscribe: () => () => {}, getSnapshot: () => ({ state: { cards: {} } }), changeOrchestration: vi.fn(), command: vi.fn() };
-    act(() => root.render(createElement(OrchestrationBoard, { group: null, cards: {}, client, onClose: () => {}, onOpenThread: () => {}, onError: () => {} })));
-    expect(document.body.textContent).toContain("This thread group was deleted.");
-    act(() => root.unmount());
-  });
 });

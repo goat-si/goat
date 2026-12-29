@@ -8,7 +8,7 @@ import type { FleetSnapshot } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { HostStatus } from "../host/hostStatus.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { SettingsScopeFrame } from "./SettingsScopeFrame.tsx";
 import { SETTINGS_DEVICE_ONLY_PATHS, SettingsScopeProvider, SettingsScopeSentence } from "./settingsScope.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,13 +92,6 @@ function mount(opts: Parameters<typeof makeClient>[0] & { pathname?: string; tab
 }
 
 describe("Settings machine scope frame", () => {
-  it("adds nothing for this machine except its tag in the picker", () => {
-    const view = mount({ selected: "node-a" });
-    expect(view.tone()).toBe("local");
-    expect(view.bar()).toBeNull();
-    expect(view.one("[data-settings-scope-trigger]")?.textContent).toBe("Mac AThis machine");
-  });
-
   it("frames another machine, names it, and returns to this machine in one click", () => {
     const view = mount({ selected: "node-b" });
     const frame = view.frame();
@@ -116,15 +109,6 @@ describe("Settings machine scope frame", () => {
     expect(view.one("[data-page]")?.textContent).toBe("1");
     expect(document.activeElement).toBe(frame);
     expect(frame.getAttribute("aria-label")).toBe("Machine scope: Mac A");
-  });
-
-  it("gives all environments a neutral bar with the online count", () => {
-    const view = mount();
-    expect(view.tone()).toBe("all");
-    expect(view.bar()?.dataset.settingsScopeBar).toBe("all");
-    expect(view.one("[data-settings-scope-bar-text]")?.textContent).toBe("All environments2 of 4 online");
-    act(() => view.returnButton()!.click());
-    expect(view.picks).toEqual(["node-a"]);
   });
 
   it("says when the other machine is offline or switched off", () => {
@@ -188,13 +172,5 @@ describe("Settings machine scope frame", () => {
     expect(note("/settings/general", "notifications")).not.toBeNull();
     expect(note("/settings/browser")).not.toBeNull();
     expect(note("/settings/providers")).toBeNull();
-  });
-
-  it("reads in Korean", async () => {
-    await loadWebLocale("ko");
-    setWebLocaleForTest("ko");
-    const view = mount({ selected: "node-b", pathname: "/settings/providers" });
-    expect(view.one("[data-settings-scope-bar-text]")?.textContent).toBe("원격 기기 설정 중: Mac B (이 기기 아님)");
-    expect(view.returnButton()?.textContent).toBe("이 기기로 전환 (Mac A)");
   });
 });

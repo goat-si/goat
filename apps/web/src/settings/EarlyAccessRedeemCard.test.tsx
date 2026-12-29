@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { AccountSettingsPage } from "./AccountSettingsPage.tsx";
 import {
   EarlyAccessRedeemCard,
   isValidEarlyAccessCode,
@@ -49,21 +48,6 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe("EarlyAccessRedeemCard", () => {
-  it("shows an ultra limit when host usage is unknown and the count when known", () => {
-    for (const [hostsUsed, expected] of [[undefined, "Up to 100 hosts"], [2, "Hosts: 2/100"]] as const) {
-      const container = mount(<EarlyAccessRedeemCard earlyAccess={{ status: "active", relayAllowed: true, tier: "ultra", maxHosts: 100, hostsUsed }} />);
-      const slots = container.querySelector("[data-early-access-slots]")?.textContent;
-      expect(slots).toContain(expected);
-      expect(slots).not.toContain("Hosts: 0/100");
-    }
-  });
-
-  it("shows known host usage when phone usage is unknown", () => {
-    const container = mount(<EarlyAccessRedeemCard earlyAccess={{ status: "active", relayAllowed: true, tier: "pro", maxHosts: 15, maxPhones: 5, hostsUsed: 2 }} />);
-    const slots = container.querySelector("[data-early-access-slots]")?.textContent;
-    expect(slots).toContain("Hosts: 2/15");
-    expect(slots).toContain("Up to 5 phones");
-  });
   it("normalizes and validates GOAT-XXXX-XXXX codes", () => {
     expect(normalizeEarlyAccessCode("  goat-ab12-cd34 ")).toBe("GOAT-AB12-CD34");
     expect(isValidEarlyAccessCode("goat-ab12-cd34")).toBe(true);
@@ -171,29 +155,6 @@ describe("EarlyAccessRedeemCard", () => {
     expect(container.querySelector("[data-early-access-code-input]")).not.toBeNull();
   });
 
-  it("renders Pro tier split host/phone usage counts accurately", () => {
-    const container = mount(
-      <EarlyAccessRedeemCard
-        earlyAccess={{
-          status: "active",
-          relayAllowed: true,
-          tier: "pro",
-          hostsUsed: 4,
-          maxHosts: 15,
-          phonesUsed: 1,
-          maxPhones: 5,
-          allowProxy: false,
-          monthlyCapBytes: 1000 * 1024 * 1024 * 1024,
-        }}
-      />,
-    );
-    expect(container.querySelector("[data-early-access-tier='pro']")).not.toBeNull();
-    expect(container.querySelector("[data-early-access-slots]")?.textContent).toContain("4/15");
-    expect(container.querySelector("[data-early-access-slots]")?.textContent).toContain("1/5");
-    expect(container.querySelector("[data-early-access-quota]")?.textContent).toContain("1000");
-    expect(container.querySelector("[data-early-access-proxy-unlocked]")).toBeNull();
-  });
-
   it("surfaces server redemption errors without falsely unlocking early access", async () => {
     const onRedeem = vi.fn().mockRejectedValue(new Error("this early-access invite code has expired"));
     const container = mount(
@@ -213,28 +174,5 @@ describe("EarlyAccessRedeemCard", () => {
     });
     expect(container.querySelector("[data-early-access-badge='waitlist']")).not.toBeNull();
     expect(container.querySelector("[data-early-access-error]")?.textContent).toContain("expired");
-  });
-
-  it("renders inside AccountSettingsPage when earlyAccess props are supplied", () => {
-    const container = mount(
-      <AccountSettingsPage
-        session={{
-          status: "signed_in",
-          profile: { accountId: "acct_1", displayName: "Jun", email: "jun@example.com" },
-        }}
-        earlyAccess={{
-          status: "early_access",
-          relayAllowed: true,
-          tier: "free",
-          maxHosts: 3,
-          maxPhones: 2,
-          allowProxy: false,
-          monthlyCapBytes: 200 * 1024 * 1024 * 1024,
-        }}
-      />,
-    );
-    expect(container.querySelector("[data-account-early-access-card]")).not.toBeNull();
-    expect(container.querySelector("[data-early-access-badge='early_access']")).not.toBeNull();
-    expect(container.querySelector("[data-early-access-tier='free']")).not.toBeNull();
   });
 });

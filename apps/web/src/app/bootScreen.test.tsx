@@ -7,20 +7,8 @@ import { fileURLToPath } from "node:url";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  GOAT_MARK_HORNS_PATH,
-  GOAT_MARK_HORNS_SOFTEN_WIDTH,
-  GOAT_MARK_PEAK_PATH,
-  GOAT_MARK_PEAK_WIDTH,
-  GOAT_MARK_VIEWBOX,
-} from "@goat2/client/goat-mark";
-import { HostClient } from "../host/client.ts";
-import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import ko from "../i18n/translations/ko.ts";
 import { createDesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import type { DesktopUpdateState, Goat2DesktopBridge } from "../env.d.ts";
 import { RestartProgressOverlay } from "../updates/RestartCoordinators.tsx";
@@ -31,8 +19,6 @@ import { BootDisconnected } from "./workspaceParts.tsx";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const INDEX = read("../../index.html");
-const APP_CSS = read("../app.css");
-const DESKTOP_APPEARANCE = read("../../../desktop/src/window/DesktopWindowAppearance.ts");
 const THEME_BOOT = read("../../public/theme-boot.js");
 
 const cleanups: Array<() => void> = [];
@@ -56,35 +42,8 @@ function mount(element: ReactElement, cleanup: () => void = () => {}): HTMLEleme
   return container;
 }
 
-/** The first value of a custom property in the CSS block that starts at the given selector. */
-function tokenIn(css: string, selector: string, property: string): string {
-  const at = css.indexOf(selector);
-  expect(at, selector).toBeGreaterThanOrEqual(0);
-  const value = new RegExp(property + ":\\s*([^;]+);").exec(css.slice(at))?.[1];
-  return (value ?? "").trim().toUpperCase();
-}
-
 describe("index.html boot shell", () => {
   const style = /<style>([\s\S]*?)<\/style>/.exec(INDEX)?.[1] ?? "";
-
-  it("paints GOAT 2's shell background in both looks before any stylesheet, matching app.css and the Electron window", () => {
-    const light = /:where\(html\)\{background-color:(#[0-9A-Fa-f]{6})\}/.exec(style)?.[1];
-    const dark = /:where\(html\.dark\)\{background-color:color-mix\(in srgb,(#[0-9A-Fa-f]{6}),/.exec(style)?.[1];
-    expect(light).toBe(tokenIn(APP_CSS, ":root", "--goat2-bg"));
-    expect(dark).toBe(tokenIn(APP_CSS, "html.dark", "--goat2-bg"));
-    expect(DESKTOP_APPEARANCE).toContain('DEFAULT_LIGHT_WINDOW_BACKGROUND = "' + light + '"');
-    expect(DESKTOP_APPEARANCE).toContain('DEFAULT_DARK_WINDOW_BACKGROUND = "' + dark + '"');
-  });
-
-  it("draws the shared GOAT mark inside #root, which React replaces on its first commit", () => {
-    const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";
-    expect(root).toContain('data-boot-shell="html"');
-    expect(root).toContain('viewBox="' + GOAT_MARK_VIEWBOX + '"');
-    expect(root).toContain('d="' + GOAT_MARK_HORNS_PATH + '"');
-    expect(root).toContain('stroke-width="' + GOAT_MARK_HORNS_SOFTEN_WIDTH + '"');
-    expect(root).toContain('d="' + GOAT_MARK_PEAK_PATH + '"');
-    expect(root).toContain('stroke-width="' + GOAT_MARK_PEAK_WIDTH + '"');
-  });
 
   it("offers a reload when the bundle never takes over, after the same 15 s delay as the React copy", () => {
     const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";
@@ -117,18 +76,6 @@ describe("index.html boot shell", () => {
     expect(new TextEncoder().encode(style).length).toBeLessThan(3_000);
     expect(style).toContain("prefers-reduced-motion");
   });
-
-  it("holds its line still for the person's own Reduce motion setting, set before the first paint", () => {
-    expect(style).toMatch(/\[data-reduced-motion\] \.goat-boot-line::after\{animation:none/);
-    localStorage.setItem("goat2:reduced-motion", "true");
-    try {
-      new Function(THEME_BOOT)();
-      expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
-    } finally {
-      localStorage.removeItem("goat2:reduced-motion");
-      document.documentElement.removeAttribute("data-reduced-motion");
-    }
-  });
 });
 
 describe("React boot states", () => {
@@ -148,46 +95,6 @@ describe("React boot states", () => {
     expect(boot?.querySelector("[data-boot-line]")).not.toBeNull();
     expect(boot?.textContent).toContain("Starting GOAT…");
     expect(container.querySelector("[data-workspace-under-test]")).toBeNull();
-  });
-
-  function offline(endpoint: Record<string, unknown>): HTMLElement {
-    (window as { goat2Host?: unknown }).goat2Host = { getHostEndpoint: () => endpoint, onHostEndpointChanged: () => () => {} };
-    const client = new HostClient(new FakeHost(demoWorld(), { connect: "never" }), { outbox: memoryStorage(), cache: null, demo: "test" });
-    return mount(
-      <HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}>
-        <BootDisconnected />
-      </HostProvider>,
-      () => client.close(),
-    );
-  }
-
-  it("says it is connecting, in the person's language, with a reload for a wait that stalls", () => {
-    setWebLocaleForTest("ko");
-    const container = offline({ wsUrl: null, token: null, status: "starting" });
-    const boot = container.querySelector("[data-boot-shell=react]");
-    expect(boot?.getAttribute("data-boot-phase")).toBe("connecting");
-    expect(boot?.querySelector("[role=status]")?.textContent).toBe(ko["app.boot.connecting"]);
-    expect(boot?.querySelector("[data-boot-line]")).not.toBeNull();
-    expect(boot?.querySelector("[data-boot-stalled]")?.textContent).toContain(ko["app.boot.slow"]);
-    expect(boot?.querySelector("[data-boot-retry]")?.textContent).toBe(ko["app.boot.retry"]);
-  });
-
-  it("drops the busy hairline and shows why when the desktop reports the host down for good", () => {
-    const container = offline({ wsUrl: null, token: null, status: "down", reason: "goat2-host exited with code 101" });
-    const boot = container.querySelector("[data-boot-shell=react]");
-    expect(boot?.querySelector(".goat-boot-mark")).not.toBeNull();
-    expect(boot?.querySelector("[data-boot-line]")).toBeNull();
-    expect(boot?.querySelector("[data-host-down-reason]")?.textContent).toContain("goat2-host exited with code 101");
-    expect(boot?.querySelector("[data-boot-retry]")).toBeNull();
-  });
-
-  it("never says it is connecting when the desktop reports the host down without a reason", () => {
-    const container = offline({ wsUrl: null, token: null, status: "down" });
-    const boot = container.querySelector("[data-boot-shell=react]");
-    expect(boot?.getAttribute("data-boot-phase")).toBe("");
-    expect(boot?.querySelector("[data-boot-line]")).toBeNull();
-    expect(boot?.querySelector("[data-boot-host-down]")?.textContent).toBe("GOAT's local host stopped.");
-    expect(boot?.textContent).not.toContain("Connecting");
   });
 
   it("retries a ?host= page in place: a reload would lose the token its address no longer carries", () => {

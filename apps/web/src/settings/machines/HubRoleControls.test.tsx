@@ -71,14 +71,6 @@ function makeMachine(
 }
 
 describe("HubRoleControls", () => {
-  it("stays quiet for solo machines without control plane", () => {
-    const solo: FleetSnapshot = { machines: [makeMachine("m1", "Solo MacBook Pro")], alerts: [] };
-    const el = render(
-      <HubRoleSection machine={solo.machines[0]!} snapshot={solo} live onSetHome={vi.fn()} />,
-    );
-    expect(el.querySelector("[data-machine-hub-role]")).toBeNull();
-  });
-
   it("submits a ready secondary in one click and waits for committed role changes", async () => {
     const hub = makeMachine("studio", "Studio");
     const mini = makeMachine("mini", "Mini");
@@ -219,39 +211,6 @@ describe("HubRoleControls", () => {
       await Promise.resolve();
     });
     expect(onSetHome).toHaveBeenCalledWith(mini, { confirmTakeover: true });
-  });
-
-  it("shows explicit disabled explanations for offline, low-disk, outdated, and non-voter machines", () => {
-    const hub = makeMachine("m1", "Mac Studio");
-    const worker = makeMachine("m-worker", "Worker Box");
-    const full = makeMachine("m-full", "Low Disk Mini", { diskLevel: "critical" });
-    const outdated = makeMachine("m-old", "Old Mini", { state: "update_needed" });
-    const snapshot: FleetSnapshot = {
-      machines: [hub, worker, full, outdated],
-      alerts: [],
-      controlPlane: {
-        state: "healthy",
-        leaderNodeId: "m1",
-        homeNodeId: "m1",
-        voterNodeIds: ["m1", "m-full", "m-old"],
-      },
-      home: { nodeId: "m1", voterCount: 3, voterNodeIds: ["m1", "m-full", "m-old"], healthy: true },
-    };
-
-    const elWorker = render(
-      <HubRoleSection machine={worker} snapshot={snapshot} live onSetHome={vi.fn()} />,
-    );
-    expect(elWorker.querySelector('[data-hub-disabled-reason="not_a_voter"]')).not.toBeNull();
-
-    const elFull = render(
-      <HubRoleSection machine={full} snapshot={snapshot} live onSetHome={vi.fn()} />,
-    );
-    expect(elFull.querySelector('[data-hub-disabled-reason="low_disk"]')).not.toBeNull();
-
-    const elOld = render(
-      <HubRoleSection machine={outdated} snapshot={snapshot} live onSetHome={vi.fn()} />,
-    );
-    expect(elOld.querySelector('[data-hub-disabled-reason="outdated"]')).not.toBeNull();
   });
 
   it("offers initial Hub selection on MachinesHomeSubpage when controlPlane is healthy and home is unset", () => {

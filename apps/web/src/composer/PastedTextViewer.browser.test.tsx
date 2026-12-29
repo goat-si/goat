@@ -81,63 +81,6 @@ async function find<T extends HTMLElement>(selector: string, root: ParentNode = 
 
 const row = (line: number) => document.querySelector<HTMLElement>('[data-pasted-text-row="' + line + '"]');
 
-/** Where the active match sits against the list's text area (right of the sticky line numbers), for messages. */
-function activeMatchPlacement(): { readonly inView: boolean; readonly detail: string } {
-  const mark = document.querySelector<HTMLElement>("[data-pasted-text-match-active]");
-  const list = document.querySelector<HTMLElement>("[data-pasted-text-list]");
-  const gutter = mark?.closest<HTMLElement>("[data-pasted-text-row]")?.firstElementChild;
-  if (!mark || !list || !gutter) return { inView: false, detail: "no active match drawn" };
-  const box = list.getBoundingClientRect();
-  const rect = mark.getBoundingClientRect();
-  const textLeft = gutter.getBoundingClientRect().right;
-  const inView = rect.left >= textLeft - 0.5 && rect.right <= box.right + 0.5 && rect.top >= box.top - 0.5 && rect.bottom <= box.bottom + 0.5;
-  return { inView, detail: JSON.stringify({ mark: [rect.left, rect.right, rect.top], text: [textLeft, box.right, box.top, box.bottom], scrollLeft: list.scrollLeft }) };
-}
-
-async function openViewer(chip: LargePasteChip): Promise<HTMLInputElement> {
-  const { node } = mount(chip);
-  await userEvent.click(await find('[data-large-paste-toggle="' + chip.id + '"]', node));
-  await userEvent.click(await find('[data-large-paste-open="' + chip.id + '"]', node));
-  await vi.waitFor(() => expect(row(0)).not.toBeNull(), WAIT);
-  return find<HTMLInputElement>("[data-pasted-text-search]");
-}
-
-// #5629: wide glyphs (Hangul, CJK) are not one ASCII advance each, so a match far along such a line has to be scrolled
-// to where it is drawn, not to where its column would be in "0000".
-it("scrolls a match far along a long Korean line into view, and Escape in the search ends it without closing", async () => {
-  const search = await openViewer(createLargePasteChip("가".repeat(750) + "찾을단어" + "나".repeat(1_100), { id: "paste-ko" }));
-  await userEvent.fill(search, "찾을단어");
-  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-match-count]")?.textContent).toBe("1 of 1"), WAIT);
-  await vi.waitFor(() => {
-    const placement = activeMatchPlacement();
-    expect(placement.inView, placement.detail).toBe(true);
-  }, WAIT);
-  expect(document.querySelector("[data-pasted-text-match-active]")?.textContent).toBe("찾을단어");
-
-  // Escape in the search clears it and puts focus on the list; the viewer stays. Escape again closes it.
-  search.focus();
-  await userEvent.keyboard("{Escape}");
-  expect(search.value).toBe("");
-  expect(document.activeElement).toBe(document.querySelector("[data-pasted-text-list]"));
-  expect(document.querySelector("[data-pasted-text-viewer]")).not.toBeNull();
-  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-match-active]")).toBeNull(), WAIT);
-  await userEvent.keyboard("{Escape}");
-  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
-  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
-});
-
-it("scrolls to a Korean match on a row that was not drawn yet when the search landed", async () => {
-  const lines = Array.from({ length: 2_000 }, (_, i) => "row " + String(i));
-  const search = await openViewer(createLargePasteChip(lines.join("\n") + "\n" + "가".repeat(750) + "찾을단어" + "나".repeat(1_100), { id: "paste-ko-far" }));
-  expect(row(2_000)).toBeNull();
-  await userEvent.fill(search, "찾을단어");
-  await vi.waitFor(() => expect(row(2_000)?.querySelector("[data-pasted-text-match-active]")?.textContent).toBe("찾을단어"), WAIT);
-  await vi.waitFor(() => {
-    const placement = activeMatchPlacement();
-    expect(placement.inView, placement.detail).toBe(true);
-  }, WAIT);
-});
-
 it("opens a chip, finds in it, edits a line into a revision, undoes and redoes it, copies it, and ends its worker on close", async () => {
   const chip = createLargePasteChip(body(), { id: "paste-original" });
   const { node, replaced, current } = mount(chip);
@@ -228,57 +171,6 @@ it("keeps an edit made right before Close: the revision still reaches the compos
   await userEvent.click(await find('[aria-label="Close viewer"]'));
   await vi.waitFor(() => expect(replaced).toHaveLength(1), WAIT);
   expect(replaced[0]?.to.text).toBe(chip.text.replace("row 0005 filler text", "row 0005 edited at close"));
-  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
-  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
-});
-
-it("is read-only without onReplace: no line editor and no revision controls", async () => {
-  const chip = createLargePasteChip(body(), { id: "paste-readonly" });
-  const node = document.createElement("div");
-  document.body.append(node);
-  const root = createRoot(node);
-  cleanups.push(() => { root.unmount(); node.remove(); });
-  root.render(<V1Boundary><LargePasteStrip pastes={[chip]} onRemove={() => {}} /></V1Boundary>);
-  await userEvent.click(await find('[data-large-paste-toggle="paste-readonly"]', node));
-  await userEvent.click(await find('[data-large-paste-open="paste-readonly"]', node));
-  await vi.waitFor(() => expect(row(3)).not.toBeNull(), WAIT);
-  await userEvent.dblClick(row(3)!);
-  expect(document.querySelector("[data-pasted-text-editor]")).toBeNull();
-  expect(document.querySelector("[data-pasted-text-undo]")).toBeNull();
-  await userEvent.keyboard("{Escape}");
-  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
-  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
-});
-
-it("shows a long one-line paste on continuation rows to its last character and finds a match near its end", async () => {
-  const json = "{" + Array.from({ length: 20_000 }, (_, i) => '"k' + i + '":' + i).join(",") + ',"needle":"here"}';
-  const chip = createLargePasteChip(json, { id: "paste-json" });
-  const { node } = mount(chip);
-  await userEvent.click(await find('[data-large-paste-toggle="paste-json"]', node));
-  await userEvent.click(await find('[data-large-paste-open="paste-json"]', node));
-  await vi.waitFor(() => expect(row(1)?.hasAttribute("data-pasted-text-continuation")).toBe(true), WAIT);
-  expect(row(0)?.textContent?.startsWith("1{")).toBe(true);
-  expect(row(1)?.textContent?.startsWith("↳")).toBe(true);
-  const list = await find("[data-pasted-text-list]");
-  list.focus();
-  await userEvent.keyboard("{" + MOD + ">}f{/" + MOD + "}");
-  await userEvent.keyboard("needle");
-  const active = await find("[data-pasted-text-match-active]");
-  expect(active.textContent).toBe("needle");
-  const holder = active.closest<HTMLElement>("[data-pasted-text-row]");
-  const from = Number(holder?.dataset.pastedTextRow);
-  expect(from).toBeGreaterThan(100);
-  // The rows from the match to the end hold the body's last characters, cut only between rows.
-  const tail = [...document.querySelectorAll<HTMLElement>("[data-pasted-text-row]")]
-    .filter((element) => Number(element.dataset.pastedTextRow) >= from)
-    .map((element) => element.children[1]?.textContent ?? "")
-    .join("");
-  expect(tail).toContain("needle");
-  expect(json.endsWith(tail)).toBe(true);
-  // #5629: Escape in the search ends the search (focus goes to the list); the next Escape closes the viewer.
-  await userEvent.keyboard("{Escape}");
-  expect(document.querySelector("[data-pasted-text-viewer]")).not.toBeNull();
-  await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
   await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
 });

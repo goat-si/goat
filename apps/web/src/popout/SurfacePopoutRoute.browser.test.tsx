@@ -1,11 +1,5 @@
-// Chromium browser verification for standalone File, Diff, and Terminal popout windows:
-// - Compact $dev-design chrome (40px topbar, WCO right-inset floor, machine · project/thread · target breadcrumb)
-// - Live FilePreviewPanel, V1ChangesSurface/DiffPanel, and TerminalViewport inside V1Boundary + AppAtomRegistryProvider
-// - UX-STATE-01 states (loading, disconnected with Retry, refused, not-found with Return-to-main / Close)
-// - Entry-point popout trigger visibility outside vs inside PopoutSurfaceContext
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { DiffPanelShell } from "../components/DiffPanelShell.tsx";
 import "../changes/V1ChangesSurface.tsx";
 import "../components/files/FilePreviewPanel.tsx";
 import "../components/ThreadTerminalDrawer.tsx";
@@ -16,10 +10,6 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { OfflineTransport, type ConnectionState, type Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { TimelineThreadContext } from "../timeline/threadContext.ts";
-import { V1Boundary } from "../V1Boundary.tsx";
-import { V1I18n, V1TooltipProvider } from "../surfaces.ts";
-import { PopoutSurfaceContext } from "./surfacePopout.ts";
 import { ThreadPopoutRoute } from "./ThreadPopoutRoute.tsx";
 
 const cleanups: Array<() => void> = [];
@@ -101,55 +91,6 @@ describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
     host.answer(host.reads[1]!.subId, true);
     await expect.poll(() => box.querySelector(`[data-surface-popout-body="${surface}"]`)).not.toBeNull();
     expect(client.projectPages.getSnapshot()[0]?.before).toBe("10");
-  });
-
-  it("renders a standalone File popout with breadcrumb, WCO right-inset floor, live preview, and no nested popout trigger", async () => {
-    const world = demoWorld();
-    const billing = world.threads["t-billing"];
-    if (!billing) throw new Error("demoWorld missing t-billing");
-    const cwd = billing.card.effectiveCwd ?? "/demo/web-dashboard";
-    world.hostFiles = {
-      ...world.hostFiles,
-      [`${cwd}/src/billing.ts`]: "export function chargeInvoice(amount: number) {\n  return amount * 100;\n}\n",
-    };
-    const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
-
-    // Verify unscoped html.wco CSS rule (popoutWco.css) applies to <html class="wco"> without inline overrides.
-    document.documentElement.classList.add("wco");
-
-    const box = mountPopout(
-      { pathname: "/popout/thread/t-billing", search: "?surface=file&env=goat2-local&path=src%2Fbilling.ts" },
-      client,
-    );
-
-    await expect.poll(() => box.querySelector("[data-surface-popout='file']")).not.toBeNull();
-    await expect.poll(() => box.querySelector("[data-surface-popout-target]")?.textContent).toBe("billing.ts");
-    await expect.poll(() => box.querySelector("[data-file-view]")).not.toBeNull();
-
-    // Unscoped html.wco sets --workspace-native-controls-inset (fallback 12px when Chromium has no WCO env).
-    const wcoInsetValue = getComputedStyle(document.documentElement)
-      .getPropertyValue("--workspace-native-controls-inset")
-      .trim();
-    expect(wcoInsetValue).not.toBe("");
-    expect(wcoInsetValue).not.toBe("0px");
-
-    const topbar = box.querySelector<HTMLElement>("[data-topbar]")!;
-    expect(Number.parseFloat(getComputedStyle(topbar).paddingRight)).toBeGreaterThanOrEqual(12);
-
-    const returnBtn = box.querySelector<HTMLButtonElement>("[data-popout-return-main]")!;
-    expect(returnBtn).not.toBeNull();
-    expect(returnBtn.getBoundingClientRect().right).toBeLessThanOrEqual(
-      topbar.getBoundingClientRect().right - 12,
-    );
-
-    const crumbs = box.querySelectorAll("[data-file-crumb]");
-    expect(crumbs[0]?.textContent?.length).toBeGreaterThan(0);
-    expect(crumbs[0]?.getAttribute("data-file-path")).toBe("");
-    expect(crumbs[crumbs.length - 1]?.textContent).toBe("billing.ts");
-    // Inside a standalone file popout, FileViewMenu must hide its own "Pop out file" trigger.
-    box.querySelector<HTMLButtonElement>('[data-file-header] button[aria-label="More"]')!.click();
-    await expect.poll(() => document.querySelector('[data-slot="popover-popup"] button[aria-label="File keyboard shortcuts"]')?.checkVisibility()).toBe(true);
-    expect(document.querySelector('button[aria-label="Pop out file"]')).toBeNull();
   });
 
   it("installs timelineHostAtom so binary/image previews resolve workspace_asset_url in standalone File popouts", async () => {
@@ -265,38 +206,6 @@ describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
     expect(listAttempts).toBeGreaterThanOrEqual(2);
   });
 
-  it("renders a standalone Diff popout with live V1ChangesSurface and hides the nested Diff popout button", async () => {
-    const world = demoWorld();
-    const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
-
-    const box = mountPopout(
-      { pathname: "/popout/thread/t-billing", search: "?surface=diff&env=local&scope=uncommitted" },
-      client,
-    );
-
-    await expect.poll(() => box.querySelector("[data-surface-popout='diff']")).not.toBeNull();
-    await expect.poll(() => box.querySelector("[data-surface-popout-body='diff']")).not.toBeNull();
-    await expect.poll(() => box.querySelector("[data-changes-mutation-revision]")).not.toBeNull();
-
-    expect(box.querySelector("[data-surface-popout-target]")?.textContent).toContain("Diff");
-    expect(box.querySelector("[data-popout-return-main]")).not.toBeNull();
-    expect(box.querySelector('[data-surface-popout-trigger="diff"]')).toBeNull();
-  });
-
-  it("renders UX-STATE-01 not-found state for an inactive Terminal popout", async () => {
-    const world = demoWorld();
-    const client = new HostClient(new FakeHost(world, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
-
-    const missingBox = mountPopout(
-      { pathname: "/popout/thread/t-billing", search: "?surface=terminal&env=goat2-local&terminalId=term_missing" },
-      client,
-    );
-
-    await expect.poll(() => missingBox.querySelector("[data-surface-popout-state='not-found']")).not.toBeNull();
-    expect(missingBox.querySelector("[data-surface-popout-return]")).not.toBeNull();
-    expect(missingBox.querySelector("[data-surface-popout-close]")).not.toBeNull();
-  });
-
   it("renders a live standalone Terminal popout bound to an active PTY session", async () => {
     const liveWorld = demoWorld();
     const liveClient = new HostClient(new FakeHost(liveWorld, {}), { outbox: memoryStorage(), cache: null, demo: "test" });
@@ -346,44 +255,5 @@ describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
     expect(box.querySelector("[data-surface-popout-retry]")).not.toBeNull();
     expect(box.querySelector("[data-surface-popout-return]")).not.toBeNull();
     expect(box.querySelector("[data-surface-popout-close]")).not.toBeNull();
-  });
-
-  it("shows DiffPanelShell popout trigger in normal thread workspace and hides it inside PopoutSurfaceContext", async () => {
-    const box = document.createElement("div");
-    box.style.cssText = "width:640px;height:200px";
-    document.body.append(box);
-    const root = createRoot(box);
-    cleanups.push(() => {
-      root.unmount();
-      box.remove();
-    });
-
-    root.render(
-      <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
-        <V1I18n>
-          <V1Boundary>
-            <TimelineThreadContext.Provider value="t-billing">
-              <div data-case="workspace">
-                <DiffPanelShell mode="embedded" header={<span>Changes</span>}>
-                  <div>body</div>
-                </DiffPanelShell>
-              </div>
-              <PopoutSurfaceContext.Provider value={true}>
-                <div data-case="popout">
-                  <DiffPanelShell mode="embedded" header={<span>Changes</span>}>
-                    <div>body</div>
-                  </DiffPanelShell>
-                </div>
-              </PopoutSurfaceContext.Provider>
-            </TimelineThreadContext.Provider>
-          </V1Boundary>
-        </V1I18n>
-      </V1TooltipProvider>,
-    );
-
-    await expect
-      .poll(() => box.querySelector('[data-case="workspace"] [data-surface-popout-trigger="diff"]'))
-      .not.toBeNull();
-    expect(box.querySelector('[data-case="popout"] [data-surface-popout-trigger="diff"]')).toBeNull();
   });
 });

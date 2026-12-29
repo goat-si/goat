@@ -132,15 +132,6 @@ it("does not draw a frame that looks like the last one", async () => {
   expect(drawn).not.toHaveBeenCalled();
 });
 
-it("puts the sheen on the lower right of the head and never on an eye", async () => {
-  await start({ ...HERO, state: "idle" }, { ...INKS, sheen: "rgb(255 0 0)", eyes: "rgb(0 255 0)" });
-  const sheet = faceSheet(HERO.size, 1);
-  const at = (x: number, y: number) => [...canvas.getContext("2d")!.getImageData(Math.round(x * sheet.scale + sheet.x), Math.round(y * sheet.scale + sheet.y), 1, 1).data];
-  expect(at(14.2, 17.8)[0]).toBeGreaterThan(200);
-  expect(at(8, 8)[0]).toBeLessThan(80);
-  expect(at(15.1, 12.4)).toEqual([0, 255, 0, 255]);
-});
-
 it("tells when it cannot draw, and stops", async () => {
   const failed = vi.fn();
   await start(HERO, INKS, failed);

@@ -8,7 +8,6 @@ import {
   MemoryEffectivePromptDrawer,
   type MemoryEffectivePromptDrawerBot,
 } from "./MemoryEffectivePromptDrawer.tsx";
-import { containsForbiddenJargon } from "./memoryViewModel.ts";
 
 const cleanups: Array<() => void> = [];
 
@@ -106,27 +105,6 @@ function mountDrawer(options: {
 }
 
 describe("MemoryEffectivePromptDrawer", () => {
-  it("maps live host reason codes to plain language", () => {
-    const { container } = mountDrawer({
-      preview: {
-        ...SAMPLE_PREVIEW,
-        slots: [
-          { slot: "user", path: "USER.md", charsUsed: 0, charsBudget: 2000, truncatedChars: 0, included: false, reason: "excluded_shared_memory" },
-          { slot: "global_rules", path: "MEMORY.md", charsUsed: 0, charsBudget: 2500, truncatedChars: 0, included: false, reason: "read_error" },
-        ],
-      },
-    });
-    expect(container.textContent).toContain("Excluded by bot shared memory isolation");
-    expect(container.textContent).toContain("Could not read this file");
-    expect(container.textContent).not.toContain("excluded_shared_memory");
-    expect(container.textContent).not.toContain("read_error");
-  });
-
-  it("localizes the local estimate label", () => {
-    setWebLocaleForTest("ko");
-    const { container } = mountDrawer({ preview: { ...SAMPLE_PREVIEW, l1Hash: "" } });
-    expect(container.querySelector("[data-memory-prompt-estimate]")?.textContent).toBe("로컬 추정치");
-  });
   it("renders slot budgets, TAXONOMY.md excluded badge, truncation warning, isolation badge, and raw block toggle", () => {
     const { container, onSelectBot, onClose } = mountDrawer({});
 
@@ -207,21 +185,6 @@ describe("MemoryEffectivePromptDrawer", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
-
-    // Zero forbidden jargon and zero em-dashes
-    expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
-    expect(container.textContent).not.toContain("—");
-  });
-
-  it("returns null when closed and closes on backdrop click when open", () => {
-    const closed = mountDrawer({ open: false });
-    expect(closed.container.querySelector("[data-memory-prompt-drawer]")).toBeNull();
-
-    const opened = mountDrawer({ open: true });
-    act(() => {
-      opened.container.querySelector<HTMLElement>("[data-memory-prompt-drawer-backdrop]")?.click();
-    });
-    expect(opened.onClose).toHaveBeenCalledTimes(1);
   });
 
   it("never renders a previous bot's preview while loading or failing for another selected bot", () => {

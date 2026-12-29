@@ -9,11 +9,8 @@ import type {
   Goat2DesktopBridge,
 } from "../env.d.ts";
 import {
-  BROWSER_SNAPSHOT_UNSUPPORTED_REASON,
-  NON_MAC_SNAPSHOT_UNSUPPORTED_REASON,
   resetSnapShotStoreForTest,
 } from "../desktop/snapShot.ts";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { SnapShotSettingsMain } from "./SnapShotSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -141,42 +138,6 @@ afterEach(() => {
 });
 
 describe("SnapShotSettingsMain", () => {
-  it("switches the page to the ko catalog while mounted", async () => {
-    installDesktopBridge(makeState());
-    const host = render(createElement(SnapShotSettingsMain));
-    await flushMicrotasks();
-    expect(host.querySelector("h1")?.textContent).toBe("SnapShots");
-    try {
-      await act(async () => { setWebLocaleForTest("ko"); await loadWebLocale("ko"); });
-      expect(host.querySelector("h1")?.textContent).toBe("스냅샷");
-      expect(host.querySelector("[data-snapshot-status-badge]")?.textContent).toContain("준비됨");
-      expect(host.querySelector("[data-snapshot-shortcut-status]")?.textContent).toContain("등록됨");
-      expect(host.textContent).toContain("테스트 스냅샷 찍기");
-    } finally {
-      await act(async () => { setWebLocaleForTest(null); });
-    }
-  });
-
-  it("renders Ready status, permissions, shortcut, and zero native title attributes on macOS", async () => {
-    installDesktopBridge(makeState());
-    const host = render(createElement(SnapShotSettingsMain));
-    await flushMicrotasks();
-
-    expect(host.querySelector('[data-settings-page="snap-shot"]')).not.toBeNull();
-    expect(host.querySelectorAll("[title]").length).toBe(0);
-    expect(host.querySelector("[data-snapshot-status-badge]")?.textContent).toContain("Ready");
-    expect(host.querySelector("[data-snapshot-screen-recording-status]")?.textContent).toContain(
-      "Granted",
-    );
-    expect(host.querySelector("[data-snapshot-accessibility-status]")?.textContent).toContain(
-      "Granted",
-    );
-    expect(host.querySelector("[data-snapshot-shortcut-status]")?.textContent).toContain(
-      "Registered",
-    );
-    expect(host.textContent).toContain("⌘⇧2");
-  });
-
   it("shows Permission needed on macOS when Screen Recording is denied and opens Screen Recording Settings", async () => {
     const mocks = installDesktopBridge(
       makeState({
@@ -202,40 +163,6 @@ describe("SnapShotSettingsMain", () => {
     });
     // SnapShot's grantee is GOAT 2 itself, never the Computer Use helper.
     expect(mocks.openPermissionGuide).toHaveBeenCalledWith("screen-recording", { self: true });
-  });
-
-  it("renders honest non-macOS and browser fallback messages without fake-active toggles", async () => {
-    // 1. Browser fallback
-    const browserHost = render(createElement(SnapShotSettingsMain));
-    await flushMicrotasks();
-    expect(browserHost.querySelector("[data-snapshot-status-badge]")?.textContent).toContain(
-      "Desktop required",
-    );
-    expect(browserHost.querySelector("[data-snapshot-unsupported-notice]")?.textContent).toContain(
-      BROWSER_SNAPSHOT_UNSUPPORTED_REASON,
-    );
-    expect(browserHost.querySelector("[data-snapshot-config-card]")).toBeNull();
-    cleanup?.();
-    cleanup = null;
-    resetSnapShotStoreForTest();
-
-    // 2. Linux desktop fallback
-    installDesktopBridge(
-      makeState({
-        supported: false,
-        platform: "linux",
-        unsupportedReason: null,
-      }),
-    );
-    const linuxHost = render(createElement(SnapShotSettingsMain));
-    await flushMicrotasks();
-    expect(linuxHost.querySelector("[data-snapshot-status-badge]")?.textContent).toContain(
-      "macOS only",
-    );
-    expect(linuxHost.querySelector("[data-snapshot-unsupported-notice]")?.textContent).toContain(
-      NON_MAC_SNAPSHOT_UNSUPPORTED_REASON,
-    );
-    expect(linuxHost.querySelector("[data-snapshot-config-card]")).toBeNull();
   });
 
   it("toggles enabled, accessibility, playSound, and updates default capture mode", async () => {

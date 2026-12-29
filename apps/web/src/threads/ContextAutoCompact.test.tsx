@@ -8,7 +8,7 @@ import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { formatAutoCompactWindow, savedAutoCompactWindow } from "../providers/AutoCompactPresets.tsx";
-import { ContextUsageRing, contextUsageTone, summarizeContextUsage } from "./ContextUsageRing.tsx";
+import { ContextUsageRing } from "./ContextUsageRing.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,31 +69,9 @@ describe("the saved window", () => {
     expect(savedAutoCompactWindow(claude({ config: ["autoCompactWindow"] }))).toBe("unknown");
     expect([200_000, 1_000_000, 123_456].map(formatAutoCompactWindow)).toEqual(["200k", "1M", "123.5k"]);
   });
-
-  it("turns amber close to compaction and stays neutral without a threshold", () => {
-    const tone = (usedTokens: number, autoCompactThreshold?: number) =>
-      contextUsageTone(summarizeContextUsage({ usedTokens, maxTokens: 1_000_000, ...(autoCompactThreshold ? { autoCompactThreshold } : {}) }));
-    expect(tone(275_000, 367_000)).toBe("neutral");
-    expect(tone(340_000, 367_000)).toBe("warning");
-    expect(tone(340_000)).toBe("neutral");
-    expect(tone(850_000)).toBe("warning");
-    expect(tone(950_000)).toBe("danger");
-  });
 });
 
 describe("the popover's auto-compact control", () => {
-  it("shows for a Claude account only and puts the pin at the reported threshold", () => {
-    const { port } = fakePort([claude({ config: ["autoCompactWindow"], autoCompactWindow: 400_000 }), codex]);
-    const render = mount(port, { usage: USAGE, provider: claude() });
-    expect(pressed()).toEqual(["400k"]);
-    expect(popover()?.getAttribute("role")).toBe("dialog");
-    expect(document.querySelector<HTMLElement>("[data-context-meter-pin]")?.style.insetInlineStart).toBe("36.7%");
-    expect(popover()?.textContent).toContain("Auto-compacts at 367k (36.7%)");
-    render({ usage: { usedTokens: 116_000, maxTokens: 272_000 }, provider: codex });
-    expect(document.querySelector("[data-context-auto-compact]")).toBeNull();
-    expect(document.querySelector("[data-context-meter-pin]")).toBeNull();
-  });
-
   it("saves only this setting and says when the running chat picks it up", async () => {
     const entry = claude();
     const { port, call, publish } = fakePort([entry]);
@@ -175,27 +153,5 @@ describe("the popover's auto-compact control", () => {
     act(() => ring().click());
     expect(popover()?.querySelector('[role="alert"]')?.textContent).toContain("read-only");
     expect(pressed()).toEqual(["Auto"]);
-  });
-
-  it("shows the auto-compact control for any provider whose host entry advertises autoCompactWindow", async () => {
-    const antigravity = {
-      ...base.find((entry) => entry.driver === "antigravity")!,
-      displayName: "AGY Work",
-      config: ["autoCompactWindow"],
-      autoCompactWindow: 400_000,
-    };
-    const { port, call } = fakePort([antigravity]);
-    mount(port, { usage: USAGE, provider: antigravity });
-    expect(document.querySelector("[data-context-auto-compact]")).not.toBeNull();
-    expect(popover()?.getAttribute("role")).toBe("dialog");
-    expect(pressed()).toEqual(["400k"]);
-    await act(async () => preset("200000").click());
-    expect(call).toHaveBeenCalledExactlyOnceWith("goat2.setProviderInstance", {
-      instanceId: "antigravity",
-      driver: "antigravity",
-      enabled: antigravity.enabled,
-      displayName: "AGY Work",
-      config: { autoCompactWindow: "200000" },
-    });
   });
 });

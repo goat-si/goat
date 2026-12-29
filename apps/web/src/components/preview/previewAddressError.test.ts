@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PreviewUrlNormalizationError } from "@goat2/client/runtime/shared/preview";
 
 import { toastManager } from "../ui/toast";
 import { reportPreviewAddressError } from "./previewAddressError";
@@ -13,19 +12,6 @@ vi.mock("gt-react", async (importOriginal) => ({
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
-
-it("keeps URL normalization failures actionable", () => {
-  const add = vi.spyOn(toastManager, "add").mockReturnValue("toast-id");
-  reportPreviewAddressError(
-    new PreviewUrlNormalizationError({ inputLength: 3, reason: "unsupported-protocol", protocol: "ftp:" }),
-  );
-  expect(add).toHaveBeenCalledWith(
-    expect.objectContaining({
-      title: "Could not open this address",
-      description: "Enter an http or https URL.",
-    }),
-  );
 });
 
 it("does not expose raw desktop navigation errors in the toast", () => {

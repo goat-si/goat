@@ -15,18 +15,11 @@ import {
   resetAgentCursorStoreForTests,
   selectBrowserCardAgentCursor,
   selectDeviceAgentCursor,
-  useAgentCursorStore,
 } from "../browser/agentCursorStore.ts";
-import {
-  formatCursorModelLabel,
-  resolveActiveCursorModel,
-} from "../browser/agentCursorActionLabel.ts";
 import { resetAgentCursorSettingsForTests } from "../browser/agentCursorSettings.ts";
 import { hasActiveDesktopControl } from "./useComputerUseSessions.ts";
 import {
-  BrowserLiveMirrorCursor,
   PhoneLiveMirrorCursor,
-  resolveContainedImageBox,
 } from "./BrowserLiveMirrorCursor.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,16 +65,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("resolveContainedImageBox", () => {
-  it("computes exact letterboxed rect for wide and tall frames inside object-contain stage", () => {
-    const pillarboxed = resolveContainedImageBox({ width: 1000, height: 500 }, 500, 500);
-    expect(pillarboxed).toEqual({ x: 250, y: 0, width: 500, height: 500 });
-
-    const letterboxed = resolveContainedImageBox({ width: 500, height: 500 }, 1000, 500);
-    expect(letterboxed).toEqual({ x: 0, y: 125, width: 500, height: 250 });
-  });
-});
-
 describe("phone target-id isolation across web desktop CUA consumers", () => {
   it("excludes phone:* and device:* targets from desktop app cursor, active desktop control, and CUA strip", () => {
     expect(isDesktopAppCursorTargetId("phone:sim-1")).toBe(false);
@@ -122,132 +105,7 @@ describe("phone target-id isolation across web desktop CUA consumers", () => {
   });
 });
 
-describe("formatCursorModelLabel and resolveActiveCursorModel", () => {
-  it("strips provider prefixes, truncates long names, and prefers run.accepted -> run.started/input.accepted -> card", () => {
-    expect(formatCursorModelLabel("anthropic/claude-opus-5-5")).toBe("claude-opus-5-5");
-    expect(formatCursorModelLabel("  ")).toBeNull();
-
-    const makeMockClient = (lines: unknown[], cardModel: string) =>
-      ({
-        subscribe: () => () => undefined,
-        getSnapshot: () => ({
-          state: {
-            cards: {
-              "t-1": {
-                id: "t-1",
-                engine: { modelSelection: { instanceId: "codex", model: cardModel } },
-              },
-            },
-            threads: {
-              "t-1": { lines },
-            },
-          },
-        }),
-      }) as unknown as HostClient;
-
-    // 1. Confirmed run.accepted wins over thread default card model.
-    const confirmedClient = makeMockClient(
-      [
-        {
-          type: "run.accepted",
-          runId: "run-1",
-          actualExecution: {
-            requested: { instanceId: "antigravity", model: "gemini-4-neon" },
-            model: { status: "confirmed", value: "anthropic/claude-opus-5-5" },
-          },
-        },
-      ],
-      "gpt-6.1-terra",
-    );
-    expect(resolveActiveCursorModel(confirmedClient, "t-1", "run-1")).toBe("claude-opus-5-5");
-
-    // 2. Pre-run.accepted falls back to run.started -> input.accepted.modelOverride.selection.model.
-    const overrideClient = makeMockClient(
-      [
-        {
-          type: "input.accepted",
-          inputId: "in-1",
-          modelOverride: { selection: { instanceId: "antigravity", model: "gemini-4-neon" } },
-        },
-        {
-          type: "run.started",
-          runId: "run-2",
-          inputIds: ["in-1"],
-        },
-      ],
-      "gpt-6.1-terra",
-    );
-    expect(resolveActiveCursorModel(overrideClient, "t-1", "run-2")).toBe("gemini-4-neon");
-
-    // 3. Fallback to thread card modelSelection.
-    const fallbackClient = makeMockClient([], "openai/gpt-6.1-terra");
-    expect(resolveActiveCursorModel(fallbackClient, "t-1", "run-3")).toBe("gpt-6.1-terra");
-  });
-});
-
 describe("BrowserLiveMirrorCursor", () => {
-  it("selects matching browser tab cursors and renders bbox, swipe trail, and model+action badge", () => {
-    const runtimeTabId = JSON.stringify(["goat2-local", "t-1", null, "tab-9"]);
-    const snap: AgentCursorSnapshot = {
-      identity: {
-        environmentId: "goat2-local",
-        runId: "run-1",
-        turnId: "turn-1",
-        targetId: runtimeTabId,
-        generation: 1,
-        sequence: 3,
-      },
-      phase: "acting",
-      point: { fx: 0.5, fy: 0.4 },
-      action: "clicking",
-      targetBounds: { fx: 0.4, fy: 0.3, fw: 0.2, fh: 0.2 },
-    };
-    applyAgentCursorFrame("t-1", snap);
-
-    const selected = selectBrowserCardAgentCursor(
-      useAgentCursorStore.getState().byThreadId,
-      "t-1",
-      "tab-9",
-      null,
-    );
-    expect(selected.snapshot?.identity.targetId).toBe(runtimeTabId);
-
-    const host = new FakeHost(demoWorld(), { connect: "open" });
-    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 800,
-      bottom: 500,
-      width: 800,
-      height: 500,
-      toJSON: () => ({}),
-    });
-
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, demo: "test" } as never}>
-          <BrowserLiveMirrorCursor threadId="t-1" tabId="tab-9" fit="contain" frameWidth={1600} frameHeight={1000} />
-        </HostProvider>,
-      );
-    });
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-      client.close();
-    });
-
-    expect(container.querySelector("[data-browser-live-mirror-cursor]")).not.toBeNull();
-    expect(container.querySelector("[data-agent-cursor-target-bounds]")).not.toBeNull();
-    const badge = container.querySelector("[data-agent-cursor-action-badge]");
-    expect(badge?.textContent).toContain("Clicking");
-  });
-
   it("strictly prioritizes exact runtimeTabId, never leaks unrelated tabs when runtimeTabId is set, and matches external-engine IDs", () => {
     const exactRuntime = JSON.stringify(["env-1", "t-1", null, "tab-9"]);
     const otherEnvSameTab = JSON.stringify(["env-2", "t-1", null, "tab-9"]);

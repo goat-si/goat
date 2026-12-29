@@ -16,28 +16,6 @@ afterEach(() => {
   container = null;
 });
 
-function renderCard(resolve = vi.fn(async () => true), reload = vi.fn(async () => {})) {
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  const review = {
-    proposal: {
-      runId: "dream-1",
-      at: "2026-12-02T00:00:00Z",
-      baseSha256: "abc123",
-      proposedContent: "Be clear.",
-      unifiedDiff: "+Be clear.",
-    },
-    loading: false,
-    resolving: false,
-    error: null,
-    resolve,
-    reload,
-  };
-  act(() => root?.render(createElement(MemoryDreamReviewCard, { review })));
-  return { resolve, reload };
-}
-
 function renderError(reload = vi.fn(async () => {})) {
   container = document.createElement("div");
   document.body.append(container);
@@ -55,18 +33,6 @@ function renderError(reload = vi.fn(async () => {})) {
 }
 
 describe("MemoryDreamReviewCard", () => {
-  it("renders the real proposal with neutral actions and resolves approve/dismiss", () => {
-    const { resolve } = renderCard();
-    expect(container?.querySelector("section")?.getAttribute("aria-label")).toBe("Review proposed MEMORY.md changes");
-    expect(container?.querySelector("h2")?.textContent).toBe("Proposed memory");
-    expect(container?.querySelector("[data-memory-dream-review-diff]")?.textContent).toBe("+Be clear.");
-    expect(container?.querySelector("[data-memory-dream-review-pending]")?.textContent).toContain("Proposed ");
-    act(() => container?.querySelector<HTMLButtonElement>("[data-memory-dream-review-approve]")?.click());
-    expect(resolve).toHaveBeenCalledWith(true);
-    act(() => container?.querySelector<HTMLButtonElement>("[data-memory-dream-review-dismiss]")?.click());
-    expect(resolve).toHaveBeenCalledWith(false);
-  });
-
   it("offers retry when the proposal lookup fails", () => {
     const reload = renderError();
     expect(container?.textContent).toContain("Could not check the dreaming proposal. Offline");

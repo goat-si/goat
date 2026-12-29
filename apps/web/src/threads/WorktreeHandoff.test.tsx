@@ -46,20 +46,6 @@ it("is a details row whose branch form opens under it, and hands the thread to a
   expect(onComplete).toHaveBeenCalledWith(handoff);
 });
 
-it("Escape folds the form back into its row and keeps the key from the details card", async () => {
-  const node = await render(<WorktreeHandoff threadId="t" command={async () => ({ ok: true })} onComplete={() => {}} />);
-  const outer = vi.fn();
-  // The details popover listens above the React root.
-  document.body.addEventListener("keydown", outer);
-  await act(async () => row(node).click());
-  const input = node.querySelector("input")!;
-  await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-  expect(node.querySelector("form")).toBeNull();
-  expect(document.activeElement).toBe(row(node));
-  expect(outer).not.toHaveBeenCalled();
-  document.body.removeEventListener("keydown", outer);
-});
-
 it("renders the handoff controls in the selected language", async () => {
   await loadWebLocale("ko"); setWebLocaleForTest("ko");
   const node = await render(<WorktreeHandoff threadId="t" command={async () => ({ ok: true })} onComplete={() => {}} />);

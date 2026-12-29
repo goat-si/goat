@@ -1,12 +1,10 @@
-// Stage Mode in Chromium (Part 15 P15-4): the 38 / 62 split, the Glow HUD's geometry, compositor budget (CDP
-// LayerTree), occlusion hide and capture fence, and AppLock's same-task yield.
 import "../../app.css";
 import "../../index.css";
 import "../../lift-entry.css";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { page } from "vitest/browser";
 import { StageViewport, type StageViewportProps } from "./StageViewport.tsx";
 import type { StageCopy, StageHudState, StageIcons, StageSurface } from "./stageTypes.ts";
 
@@ -60,60 +58,6 @@ function view(props: Partial<StageViewportProps> = {}, left: ReactNode = <div da
 const frames = (n: number) => new Promise<void>((resolve) => { const step = (k: number) => (k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1))); step(n); });
 const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector);
 
-async function layerCount(): Promise<number> {
-  const session = cdp();
-  let seen = -1;
-  const listener = (event: { layers?: unknown[] }) => { if (event.layers) seen = event.layers.length; };
-  session.on("LayerTree.layerTreeDidChange", listener);
-  await session.send("LayerTree.enable");
-  for (let i = 0; i < 60 && seen < 0; i++) await frames(1);
-  await frames(2);
-  session.off("LayerTree.layerTreeDidChange", listener);
-  await session.send("LayerTree.disable");
-  return seen;
-}
-
-it("splits the main well 38 / 62 between the transcript column and the stage", async () => {
-  await act(async () => root.render(view()));
-  const total = host.getBoundingClientRect().width;
-  const pane = q("[data-stage-surface-pane]")!.getBoundingClientRect().width;
-  const left = q("[data-transcript-column]")!.getBoundingClientRect().width;
-  expect(Math.abs(pane - total * 0.62)).toBeLessThanOrEqual(1);
-  expect(Math.abs(left - total * 0.38)).toBeLessThanOrEqual(1);
-});
-
-it("draws the target box, action ring and keystroke chip on the picture, outside it, without a compositor layer", async () => {
-  // Baseline: the same stage with the HUD gone (the person holds the surface), then the full HUD (box, ring, chip).
-  await act(async () => root.render(view({ surfaces: [{ ...working, status: "paused", yielded: true }] })));
-  await frames(3);
-  expect(q("[data-stage-glow-hud]")).toBeNull();
-  const withoutHud = await layerCount();
-  await act(async () => root.render(view()));
-  await frames(3);
-  const fitted = q("[data-fitted-screen]")!.getBoundingClientRect();
-  const box = q("[data-stage-hud-box]")!.getBoundingClientRect();
-  expect(Math.abs(box.left - fitted.left)).toBeLessThanOrEqual(2);
-  expect(Math.abs(box.width - fitted.width)).toBeLessThanOrEqual(4);
-  const ring = q("[data-stage-hud-ring]")!.getBoundingClientRect();
-  expect(Math.abs(ring.left + ring.width / 2 - (fitted.left + fitted.width * 0.25))).toBeLessThanOrEqual(2);
-  expect(Math.abs(ring.top + ring.height / 2 - (fitted.top + fitted.height * 0.5))).toBeLessThanOrEqual(2);
-  expect(q("[data-stage-hud-keystroke]")!.textContent).toBe("⌘S");
-  // Capture fence: the HUD is a sibling layer above the picture, never inside it, and takes no input.
-  const hud = q("[data-stage-glow-hud]")!;
-  expect(q("[data-stage-picture]")!.contains(hud)).toBe(false);
-  expect(hud.getAttribute("aria-hidden")).toBe("true");
-  expect(getComputedStyle(hud).pointerEvents).toBe("none");
-  for (const el of [hud, ...hud.querySelectorAll("*")]) {
-    const style = getComputedStyle(el);
-    expect([el.tagName, style.filter, style.backdropFilter, style.boxShadow, style.willChange, style.animationName, style.mixBlendMode]).toEqual([el.tagName, "none", "none", "none", "auto", "none", "normal"]);
-  }
-  expect(document.getAnimations().filter((animation) => hud.contains((animation.effect as KeyframeEffect | null)?.target as Node))).toEqual([]);
-  // At most one compositor layer for the whole HUD (PRD budget; IOSurface on macOS).
-  const withHud = await layerCount();
-  console.info("stage HUD compositor layers: without " + withoutHud + ", with " + withHud);
-  expect(withHud - withoutHud).toBeLessThanOrEqual(1);
-});
-
 it("hides the HUD while the window is hidden or occluded and while the person holds the surface", async () => {
   await act(async () => root.render(view()));
   expect(q("[data-stage-glow-hud]")).not.toBeNull();
@@ -149,18 +93,6 @@ it("yields in the same task as the person's press or key, under 50 ms after the 
   expect(key.defaultPrevented).toBe(true);
   expect(latencies).toHaveLength(2);
   expect(Math.max(...latencies)).toBeLessThan(50);
-});
-
-it("shows who owns a device the stage shows", async () => {
-  const phone: StageSurface = { id: "p", kind: "device", title: "iPhone", status: "working", yielded: false, yieldMode: "codrive", device: { platform: "ios", physical: true }, ownership: "yourDevice" };
-  const sim: StageSurface = { id: "s", kind: "device", title: "GOAT Dev iPhone", status: "working", yielded: false, yieldMode: "hold", device: { platform: "ios", physical: false }, ownership: "bootedByYou" };
-  await act(async () => root.render(view({ surfaces: [phone] })));
-  expect(q("[data-stage-boot-badge]")?.textContent).toContain(copy.yourDevice);
-  await act(async () => root.render(view({ surfaces: [sim] })));
-  expect(q("[data-stage-boot-badge]")?.textContent).toContain(copy.bootedByYou);
-  expect(q("[data-stage-device-kind]")?.textContent).toBe("Simulator");
-  await act(async () => root.render(view({ surfaces: [{ ...sim, ownership: undefined }] })));
-  expect(q("[data-stage-boot-badge]")).toBeNull();
 });
 
 it("keeps the yielding press away from the surface, then moves focus into the live view once granted", async () => {

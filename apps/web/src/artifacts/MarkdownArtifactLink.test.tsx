@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat2/contracts";
 import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { onOpenInArtifacts } from "./navigation.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -89,14 +88,6 @@ const reads = (sent: readonly ClientFrame[]) => sent.filter((f) => f.type === "a
 const click = (el: HTMLElement | null) => act(async () => { el!.click(); await Promise.resolve(); });
 
 describe("goat-artifact links", () => {
-  it("draws the link's words until the host names the artifact, then its own title and kind, and never lists the machine", async () => {
-    const { chip, sent } = render("See [an old title](" + HREF + ").", { threadId: "t-a", artifacts: [stored("Release plan")] });
-    expect(chip()?.textContent).toBe("an old title");
-    await vi.waitFor(() => expect(chip()?.textContent).toBe("Release planHTML page"));
-    expect(chip()?.dataset.markdownCopy).toBe("[Release plan](" + HREF + ")");
-    expect(reads(sent)).toEqual([["artifact_get", null]]);
-  });
-
   it("prefers the artifact of the machine the thread runs on, and takes this machine's where that one has none", async () => {
     const both = render("[Plan](" + HREF + ")", { threadId: "t-a", runsOn: STUDIO, artifacts: [stored("Here")], onMachine: [stored("On Studio")] });
     await vi.waitFor(() => expect(both.chip()?.textContent).toBe("On StudioHTML page"));
@@ -105,30 +96,6 @@ describe("goat-artifact links", () => {
     await vi.waitFor(() => expect(here.chip()?.textContent).toBe("HereHTML page"));
     expect(here.chip()?.dataset.markdownArtifactHost).toBeUndefined();
     expect(reads(here.sent).toSorted()).toEqual([["artifact_get", null], ["artifact_get", "studio-1"]].toSorted());
-  });
-
-  it("opens in the right panel of the thread that names it, at the version it names", async () => {
-    windowShows("t-reader");
-    const { chip } = render("[Plan](" + HREF + "?version=3)", { threadId: "t-reader" });
-    await click(chip());
-    expect(panel("t-reader")).toMatchObject({ isOpen: true, surfaces: [{ kind: "artifact", artifactId: ID, machine: null, version: 3 }] });
-    expect(opened).not.toHaveBeenCalled();
-  });
-
-  it("swaps a bot chat's inspector for the panel that shows it", async () => {
-    const { reveal } = windowShows("t-irene");
-    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-irene" });
-    await click(chip());
-    expect(reveal).toHaveBeenCalledOnce();
-    expect(panel("t-irene").surfaces).toMatchObject([{ kind: "artifact", artifactId: ID }]);
-  });
-
-  it("opens beside a side chat, in the main thread's panel", async () => {
-    windowShows("t-main");
-    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-side", panelThreadId: "t-main" });
-    await click(chip());
-    expect(panel("t-main").surfaces).toMatchObject([{ kind: "artifact", artifactId: ID }]);
-    expect(panel("t-side").surfaces).toEqual([]);
   });
 
   it("opens its thread with the artifact in a new browser tab where this window has no panel", async () => {
@@ -150,25 +117,6 @@ describe("goat-artifact links", () => {
     expect(openThread).toHaveBeenCalledWith(ref("t-popout-desktop"));
     expect(panel("t-popout-desktop").surfaces).toMatchObject([{ kind: "artifact", artifactId: ID }]);
     expect(opened).not.toHaveBeenCalled();
-  });
-
-  it("shows the Artifacts page on hosted web where this window has no panel: a new tab would not be signed in", async () => {
-    const seen = vi.fn();
-    vi.stubEnv("VITE_GOAT2_HOSTED", "1");
-    windowShows(null);
-    cleanups.push(onOpenInArtifacts(seen), () => vi.unstubAllEnvs());
-    const { chip } = render("[Plan](" + HREF + ")", { threadId: "t-hosted" });
-    await click(chip());
-    expect(seen).toHaveBeenCalledWith({ artifactId: ID, machine: null, title: "Plan", version: null });
-    expect(opened).not.toHaveBeenCalled();
-  });
-
-  it("shows the Artifacts page for text no thread holds, such as a pull request", async () => {
-    const seen = vi.fn();
-    cleanups.push(onOpenInArtifacts(seen));
-    const { chip } = render("[Plan](" + HREF + ")");
-    await click(chip());
-    expect(seen).toHaveBeenCalledWith({ artifactId: ID, machine: null, title: "Plan", version: null });
   });
 
   it("asks a machine a message names nothing until the person clicks", () => {

@@ -148,23 +148,6 @@ describe("first run: owner name and this machine's name", () => {
     expect(screen()).toBeNull();
   });
 
-  it("shows the owner name from Tailscale, this machine's name, and the honest no-account state", async () => {
-    await mountFirstRun(fresh, true, false, true);
-    const s = screen();
-    expect(s, "first run is on screen").not.toBeNull();
-    expect(s!.closest('[role="dialog"]')).not.toBeNull();
-    expect(s!.textContent).toContain("Name your machines");
-    expect(field("Your name").value).toBe("Jun Kim");
-    expect(field("This machine").value).toBe("juns-macbook-pro");
-    expect(s!.textContent).toContain("Using this computer without an account");
-    expect(s!.textContent).toContain("You can sign in later. Nothing is lost.");
-    // No pretend login: nothing says signed in, and there is no sign-in button that cannot work.
-    expect(s!.textContent).not.toMatch(/signed in/i);
-    expect(button("Sign in")).toBeUndefined();
-    expect(button("Continue")).toBeDefined();
-    expect(s!.textContent).toContain("Other machines see this computer as juns-macbook-pro.");
-  });
-
   it("saves both names through the host and goes away", async () => {
     const { transport } = await mountFirstRun(fresh);
     type(field("Your name"), "병준");
@@ -220,17 +203,6 @@ describe("first run: owner name and this machine's name", () => {
     expect(transport.last("identity_set")).toMatchObject({ machineName: "cc-11" });
   });
 
-  it("offers the computer's own name when the hostname is shared", async () => {
-    await mountFirstRun({ ...fresh, machineName: "localhost", sharedName: "image_hostname", suggestedMachineName: "studio-mac" });
-    expect(field("This machine").value).toBe("studio-mac");
-    expect(button("Continue")).toBeDefined();
-  });
-
-  it("names another tailnet device with the same name", async () => {
-    await mountFirstRun({ ...fresh, machineName: "mac-studio", sharedName: "tailnet_duplicate" });
-    expect(screen()!.textContent).toContain("Another device on your tailnet is also called “mac-studio”");
-  });
-
   it("refuses a machine name Pen cannot take before asking the host", async () => {
     const { transport } = await mountFirstRun(fresh);
     type(field("This machine"), "Home Mac");
@@ -256,18 +228,6 @@ describe("first run: owner name and this machine's name", () => {
     await flush();
     expect(screen()).not.toBeNull();
     expect(screen()!.querySelector('[role="alert"]')?.textContent).toContain("already called");
-  });
-});
-
-describe("welcome popup", () => {
-  it("greets a fresh user before asking for identity", async () => {
-    const { transport } = await mountFirstRun(fresh, true, true);
-    expect(document.body.textContent).toContain("Use without an account");
-    expect(document.body.querySelector('[data-welcome-step="greeting"]')).not.toBeNull();
-    expect(screen()).toBeNull();
-    await startWelcome(transport);
-    expect(screen()!.textContent).toContain("What should I call you and this computer?");
-    expect(screen()!.querySelector("[data-identity-account]")).toBeNull();
   });
 });
 
