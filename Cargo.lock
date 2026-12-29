@@ -1767,6 +1767,7 @@ name = "goat2-aside-acp"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "goat2-engine-api",
  "goat2-secret-redaction",
