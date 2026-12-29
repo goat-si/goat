@@ -1,14 +1,7 @@
-//! Save-path validation and symlink-safe atomic file writing for generated media outputs.
-//!
-//! Security invariants:
-//! - Validated BEFORE invoking paid vendor APIs.
-//! - Relative paths must contain only plain segments (no `.`, `..`, NUL, control chars,
-//!   Windows reserved device names, `.git`, or secret file names).
-//! - Absolute paths are allowed ONLY when `allow_absolute == true` (`RuntimeMode::FullAccess`
-//!   and never from paired phone callers), and are always refused inside `data_dir`, `.git`,
-//!   or known credential directories.
-//! - Writes atomically via a sibling temp file + rename, refusing symlink parent dirs and
-//!   symlink targets. Directory `sync_all` is guarded by `#[cfg(unix)]` (`windows-readonly-sync`).
+//! Validate plain path segments before billing. Absolute paths require full access and
+//! exclude paired phones, the data directory, `.git` and credential directories.
+//! Reject symlink parents and targets. Rename a sibling temp file atomically and
+//! sync the directory only on Unix.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -31,7 +24,6 @@ const FORBIDDEN_SEGMENTS: &[&str] = &[
     "managed-secrets.json",
 ];
 
-/// Policy governing whether and where an `output_path` may be written.
 #[derive(Debug, Clone)]
 pub struct SavePathPolicy {
     pub workspace_root: Option<PathBuf>,
@@ -137,7 +129,6 @@ pub fn validate_output_path(
     Ok(resolved)
 }
 
-/// What a refusal of the Vault fence's guard is here.
 pub(crate) fn fence_error(refusal: &FolderRefusal, ordinary: &str) -> MediaGenError {
     MediaGenError::PathDenied(match FenceRule::of(refusal) {
         Some(rule) => rule.to_string(),
@@ -145,8 +136,7 @@ pub(crate) fn fence_error(refusal: &FolderRefusal, ordinary: &str) -> MediaGenEr
     })
 }
 
-/// [write_output_atomic] for any caller. For an agent behind the Vault fence the fence's guard opens the file, once, and
-/// looks again at where it lies before it gets its name.
+/// For fenced agents, the guard opens the file once and rechecks its location before naming it.
 pub fn write_output(
     dest: &Path,
     bytes: &[u8],
@@ -230,7 +220,6 @@ fn canonical_ancestor(path: &Path) -> PathBuf {
 }
 
 fn reject_symlinks_on_path(target: &Path, stop_at: Option<&Path>) -> Result<(), MediaGenError> {
-    // Check existing ancestors down from workspace root (or full path if absolute) for symlinks.
     let mut cursor = target.to_path_buf();
     let stop_canon = stop_at.and_then(|p| fs::canonicalize(p).ok());
     loop {
@@ -307,7 +296,6 @@ pub fn write_output_atomic(
         )));
     }
 
-    // Re-check destination is not a symlink right before rename.
     if let Ok(meta) = fs::symlink_metadata(dest)
         && (meta.file_type().is_symlink() || meta.is_dir())
     {

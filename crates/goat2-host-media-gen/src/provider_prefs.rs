@@ -1,12 +1,6 @@
-//! Persisted per-provider ON/OFF preferences (`<data_dir>/media-gen/provider-prefs.json`).
-//!
-//! Security & concurrency invariants:
-//! - Only hardcoded allowlisted media provider ids are accepted.
-//! - Read-modify-write updates are serialized per canonical `data_dir` via `PREFS_DIR_LOCKS` so
-//!   concurrent toggles or key saves can never lose an OFF preference.
-//! - Missing file (`NotFound`) defaults every provider to `enabled = true`.
-//! - Any existing unreadable or corrupt file **fails closed** (all providers treated as disabled)
-//!   so corruption can never silently re-enable an OFF paid BYOK provider.
+//! Serialize updates per canonical data directory so key saves cannot undo a provider
+//! opt-out. Accept only allowlisted IDs. A missing file enables all providers, while
+//! an unreadable or corrupt file disables them all.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -52,7 +46,6 @@ pub struct MediaProviderPrefs {
 }
 
 impl MediaProviderPrefs {
-    /// Fail-closed snapshot used when an existing preferences file is corrupt or unreadable.
     pub fn all_disabled() -> Self {
         let mut enabled = BTreeMap::new();
         for p in ALLOWLISTED_PROVIDERS {
@@ -108,8 +101,7 @@ fn read_prefs_strict(data_dir: &Path) -> Result<MediaProviderPrefs, MediaGenErro
     }
 }
 
-/// Load persisted provider preferences (defaults all-enabled only on `NotFound`; fails closed
-/// on any read error or corrupt JSON).
+/// Default to enabled only on `NotFound`. Other read or parse failures disable all providers.
 pub fn load_prefs(data_dir: &Path) -> MediaProviderPrefs {
     let lock = prefs_dir_lock(data_dir);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -119,8 +111,7 @@ pub fn load_prefs(data_dir: &Path) -> MediaProviderPrefs {
     })
 }
 
-/// Atomically serialize a read-modify-write update on provider preferences under the per-dir lock.
-/// Refuses to overwrite an existing unreadable/corrupt preferences file.
+/// Update under the directory lock without overwriting corrupt or unreadable preferences.
 pub fn update_prefs(
     data_dir: &Path,
     mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,

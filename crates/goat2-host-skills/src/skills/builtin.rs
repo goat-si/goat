@@ -1,20 +1,6 @@
-//! Built-in GOAT 2 skills (`goat-discipline`, `goat-docs`, `screen-code`, `browser`,
-//! `computer-use`, `code-mode`, `phone-use`), ported from GOAT v1
-//! `packages/provider-core/src/server/builtinSkills/*` and
-//! `apps/server/src/orchestration-v2/ScreenCodeSkillInstall.ts` @ `7514fe58d14` / `916b5ccc1b2`.
-//!
-//! Design invariants:
-//! - Capability skills (`screen-code`, `browser`, `computer-use`) are active ONLY when their
-//!   host capability is actually attached for the session AND they are not listed in
-//!   `HostSettings.disabled_built_in_skills`.
-//! - Named skills (`goat-discipline`, `goat-docs`) load on-demand when mentioned with `$` in a
-//!   non-slash message AND not disabled.
-//! - Built-in skill guides are installed folder by folder under `<dataDir>/builtin-skills/<name>/`
-//!   (`skill_tree.rs`: staged swap, crash recovery, a person's edits kept)
-//!   (never `<dataDir>/skills/`, which belongs to user-managed `GlobalSkills`).
-//! - Every instruction section stays under Codex's 4,000-byte entry cap (tested).
-//! - No currency-sigil skill token appears inside `GOAT_DISCIPLINE_SKILL` or `goat_docs_skill`
-//!   so downstream adapters never misread skill text as a skill mention.
+//! Built-ins install under `builtin-skills/`, separate from user-managed `skills/`.
+//! Disabled skills never activate. Named mentions exclude slash commands.
+//! Keep instruction entries within Codex's 4,000-byte cap and currency sigils out of named guides.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -45,7 +31,6 @@ pub use crate::skills::phone_use::{
     PHONE_USE_REFERENCE_MD, PHONE_USE_SKILL_MD, phone_use_skill_md, phone_use_skill_pointer,
 };
 
-/// Whether a built-in skill follows a host capability or loads on demand when named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltInSkillKind {
     /// Active when its host capability is attached for the session (and not disabled).
@@ -64,20 +49,18 @@ impl BuiltInSkillKind {
     }
 }
 
-/// One built-in skill in [BUILT_IN_SKILL_REGISTRY].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltInSkillEntry {
     /// Canonical kebab-case slug, the value stored in `HostSettings.disabled_built_in_skills`.
     pub slug: &'static str,
-    /// The contracts enum variant; its serde name equals [Self::slug] (tested).
+    /// Serializes to [Self::slug].
     pub skill: BuiltInSkillName,
     pub kind: BuiltInSkillKind,
     /// One-line description for `skill.list`.
     pub description: &'static str,
 }
 
-/// The single list of built-in skills GOAT 2 ships. Validation, scope inference, canonical names
-/// and `skill.list` all read it, so every built-in skill can be turned off and on the same way.
+/// Shared registry for listing, validation, scope checks and canonical names.
 pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
     BuiltInSkillEntry {
         slug: "computer-use",
@@ -129,10 +112,7 @@ pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
     },
 ];
 
-/// Additional named on-demand built-in skills outside the `BuiltInSkillName` wire enum.
-/// Registered across `canonical_built_in_skill_name`, `is_registered_built_in_skill_name`,
-/// `built_in_skill_names_for_display`, `list_unified`, `skill.list`, `skill.set_enabled`, and
-/// turn resolution (`read_for_turn_with_policy`).
+/// Named skills outside the wire enum still support listing, toggling and turn resolution.
 pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[
     (
         GENUI_SKILL_SLUG,
@@ -180,14 +160,12 @@ pub fn built_in_skill_names_for_display() -> String {
         .join(", ")
 }
 
-/// Returns true for every built-in skill slug in [BUILT_IN_SKILL_REGISTRY] or
-/// [EXTRA_NAMED_BUILT_IN_SKILLS] (exact match).
+/// Match an exact slug in either built-in registry.
 pub fn is_registered_built_in_skill_name(name: &str) -> bool {
     BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name) || is_extra_named_built_in_skill(name)
 }
 
-/// The provider Code Mode setting a session gets once the `code-mode` built-in skill is applied:
-/// `Off` while it is in `disabled` (`HostSettings.disabled_built_in_skills`), else `setting`.
+/// Disabling the Code Mode skill overrides the provider setting.
 pub fn effective_code_mode(setting: ProviderCodeMode, disabled: &[String]) -> ProviderCodeMode {
     let slug = built_in_skill_str(BuiltInSkillName::CodeMode);
     if disabled.iter().any(|s| s == slug) {
@@ -205,7 +183,6 @@ pub fn code_mode_off(setting: ProviderCodeMode, disabled: &[String]) -> bool {
 /// Directory name under `<dataDir>` for host-materialized built-in skills.
 pub const BUILTIN_SKILLS_DIR_NAME: &str = "builtin-skills";
 
-/// Canonical kebab-case name of a [BuiltInSkillName].
 pub fn built_in_skill_str(skill: BuiltInSkillName) -> &'static str {
     match skill {
         BuiltInSkillName::ComputerUse => "computer-use",
@@ -235,20 +212,17 @@ pub fn is_named_built_in_skill(skill: BuiltInSkillName) -> bool {
     )
 }
 
-/// Session capabilities controlling which capability-gated built-in skills may activate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BuiltInSkillCapabilities {
     /// True when the engine driver/session grant allows `goat_screen_run` (`screen.run` listed).
     pub screen_capable: bool,
-    /// True when `screen_capable` and browser tabs are ready (a desktop adapter attached to the
-    /// relay or the headless browser helper ready).
+    /// Screen access with tabs ready through the desktop relay or headless helper.
     pub browser_available: bool,
     /// True when `screen_capable` and the desktop app CUA engine is available on this host.
     pub computer_use_available: bool,
     /// True when Universal Code Mode (`goat_run` / `code.run`) is exposed for this session.
     pub code_mode_available: bool,
-    /// True when this host's default-on durable artifact store is open (`GOAT2_ARTIFACTS_STORE`, GOAT
-    /// Artifacts P1-B), which lists the `artifact.*` tools.
+    /// The artifact store is open and exposes `artifact.*` tools.
     pub artifacts_available: bool,
 }
 
@@ -257,20 +231,17 @@ pub struct BuiltInSkillCapabilities {
 pub struct SessionCapabilityMask {
     /// `screen-code` capability active (`screen.run` listed and skill not disabled).
     pub screen_capable: bool,
-    /// `browser` capability active (browser tabs ready through the desktop relay or the headless
-    /// helper, skill not disabled, agent browser access allowed).
+    /// Requires ready tabs, an enabled skill and agent browser access.
     pub browser_capable: bool,
     /// `computer-use` capability active (desktop app engine present, setting enabled, skill not disabled).
     pub computer_use_enabled: bool,
     /// `code-mode` capability active (`goat_run` listed for session and skill not disabled).
     pub code_mode_listed: bool,
-    /// `phone-use` capability active (`screen-code` active, device support and agent device
-    /// access on for the thread's project, skill not disabled).
+    /// Requires screen access, device support, project permission and an enabled skill.
     pub phone_use_enabled: bool,
 }
 
 impl SessionCapabilityMask {
-    /// Returns `true` when any capability bit transitioned from `false` in `prev` to `true` in `self`.
     pub fn has_expansion_from(self, prev: Self) -> bool {
         (self.screen_capable && !prev.screen_capable)
             || (self.browser_capable && !prev.browser_capable)
@@ -279,8 +250,7 @@ impl SessionCapabilityMask {
             || (self.phone_use_enabled && !prev.phone_use_enabled)
     }
 
-    /// Turns off each capability whose built-in skill `scope` (the owning bot's skill limits) does
-    /// not allow, so a live settings change never brings a denied skill into a session (B-14).
+    /// Reapply bot limits so live settings changes cannot enable denied skills.
     pub fn keep_to_scope(self, scope: &goat2_engine_api::SkillScope) -> Self {
         Self {
             screen_capable: self.screen_capable && scope.allows("screen-code"),
@@ -292,8 +262,7 @@ impl SessionCapabilityMask {
     }
 }
 
-/// Resolves which capability-gated built-in skills are active for a session
-/// (v1 `resolveBuiltInSkills` in `builtinSkills/registry.ts`).
+/// Resolve enabled skills for the attached session capabilities.
 pub fn resolve_capability_skills(
     caps: &BuiltInSkillCapabilities,
     disabled: &[String],
@@ -312,8 +281,7 @@ pub fn resolve_capability_skills(
     active
 }
 
-/// Resolves which named built-in skills (`goat-discipline`, `goat-docs`) are active for a turn
-/// given the deduplicated `$skill` names mentioned in the authored message text.
+/// Resolve enabled named skills from deduplicated mentions in authored text.
 pub fn resolve_named_built_in_skills(
     mentioned: &[String],
     disabled: &[String],
@@ -391,20 +359,15 @@ pub const CUA_PLAYBOOK_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Short resident pointer for `screen-code` (v1 `SCREEN_CODE_SKILL_CORE`, `screenCode.ts`).
-/// Holds the unified 4-surface routing ladder and cell-batching rules once so `<browser>`,
-/// `<computer_use>`, and `<phone_use>` do not repeat them.
+/// Shared routing and batching rules for all four surfaces.
 pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
 shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
 
-/// The phone sentence of [SCREEN_CODE_SKILL_CORE]: left out of a session's `<screen_code>` when its
-/// `<phone_use>` core (which carries the whole phone routing rule) is resident too (SB-07).
+/// Omit this sentence when the resident phone core already supplies the rule.
 pub const SCREEN_CODE_PHONE_RULE: &str = " Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback.";
 
-/// Compact resident pointer for `phone-use` (Codex caps each resident block at 4,000 B).
-/// Lives here so the prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts`) measures
-/// it with the other resident skill cores; `phone_use.rs` re-exports it.
+/// Keep this core here so the prompt budget check measures it with the others.
 pub const PHONE_USE_SKILL_CORE: &str = "<phone_use>\n\
 iPhone/iPad, iOS Simulator, Android emulator/device: drive all UI via `device.open` + `screen.phone()` in `goat_screen_run`, never raw `adb shell input/screencap/uiautomator` or `xcrun simctl io/ui`; those CLIs only for install, `adb reverse`, logcat, boot/shutdown, or a reported fallback after `screen.phone()` fails. `phone.claimControl()` (0 args) before input; `phone.type(target, text)` is target-first; re-observe after `taint_abort`; secrets only via `phone.fillSecret`.\n\
 </phone_use>";
@@ -414,8 +377,7 @@ pub const CODE_MODE_SKILL_CORE: &str = "<code_mode>\n\
 Default to `goat_run` for >=2 calls, `goat.parallel` (<=32 read-only) fan-outs, or read-filter-act (return compact JSON): `goat.call`, `goat.describe`, `goat.task`, `goat.store/load/delete`, `goat.notify`. Resume `needs_human` with `lineageId`.\n\
 </code_mode>";
 
-/// Formats `CODE_MODE_SKILL_CORE` and, when `skill_path` is a non-empty single-line path,
-/// appends a compact home-compressed pointer to `code-mode/SKILL.md` (read on demand or error).
+/// Append a compressed guide path only if it fits on one nonempty line.
 pub fn code_mode_skill_pointer(skill_path: Option<&Path>) -> String {
     let mut out = CODE_MODE_SKILL_CORE.to_owned();
     if let Some(path) = skill_path {
@@ -437,8 +399,7 @@ Use `screen.tab()` in `goat_screen_run` for all page renders (local HTML, dev se
         .to_owned()
 }
 
-/// Compact OS-neutral resident L0 computer-use core (`<= 1,200 bytes`).
-/// Prefer [computer_use_skill_core] / [computer_use_skill_core_for_current_os] for OS-tagged L0.
+/// OS-neutral core. Prefer [computer_use_skill_core] for the OS tag.
 pub const COMPUTER_USE_SKILL_CORE: &str = "<computer_use>\n\
 `screen.app()` (bg; web=`screen.tab()`). State app+purpose; bind `{bundleId,windowId}`; `observe()` before numeric refs (`observe({ query: {text|name|role|id} })`).\n\
 - OS/guard stops (ask person): permission denied, user_in_control, excluded/private/secret surface, confirm/plan guard, Windows UAC/UIPI/Session 0, Wayland portal, lock screen.\n\
@@ -446,10 +407,7 @@ pub const COMPUTER_USE_SKILL_CORE: &str = "<computer_use>\n\
 - `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
 </computer_use>";
 
-/// Renders the compact L0 `<computer_use>` core (`<= 1,200 bytes`, keeping composed Codex
-/// instruction entries under 4,000 B across all OS profiles) tailored to `profile` (OS +
-/// display-server context tag, modifier keys, 2-tier refusal pass-through rule, and readback
-/// honesty).
+/// Keep the OS-specific core within 1,200 bytes so composed entries fit Codex.
 pub fn computer_use_skill_core(profile: HostOsProfile) -> String {
     let (tag, os_ctx, tier1_os) = match profile {
         HostOsProfile::MacOs => ("macOS", "cmd/option", ""),
@@ -467,12 +425,10 @@ pub fn computer_use_skill_core(profile: HostOsProfile) -> String {
     )
 }
 
-/// Renders the L0 `<computer_use>` core for the current host OS and display server.
 pub fn computer_use_skill_core_for_current_os() -> String {
     computer_use_skill_core(HostOsProfile::current())
 }
 
-/// Returns the rendered body for a named built-in skill (`goat-discipline`, `goat-docs`).
 pub fn named_built_in_skill_body(
     skill: BuiltInSkillName,
     listed: impl Fn(&str) -> bool,
@@ -489,8 +445,7 @@ pub fn named_built_in_skill_body(
     }
 }
 
-/// Returns the rendered body for any on-demand named built-in skill by kebab-case slug
-/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`, `cloud-agents`).
+/// Render an on-demand built-in by slug, including skills outside the wire enum.
 pub fn named_built_in_skill_body_by_name(
     name: &str,
     listed: impl Fn(&str) -> bool,
@@ -520,8 +475,7 @@ struct References {
     phone: bool,
 }
 
-/// The files of a skill that comes with the shared references and L3 playbooks. This is their only list (zero drift
-/// across `screen-code/`, `browser/`, `computer-use/`, `phone-use/`, and mid-session capability deltas).
+/// Share one reference and playbook list across session startup and capability updates.
 fn skill_with_references(
     guide: impl Into<Cow<'static, str>>,
     profile: HostOsProfile,
@@ -592,13 +546,8 @@ fn code_mode_files() -> SkillFiles {
     SkillFiles::from([("SKILL.md", CODE_MODE_SKILL_MD.into())])
 }
 
-/// Materializes active built-in capability skill files under `<dataDir>/builtin-skills/<name>/`
-/// and constructs the session's [SessionSkills] with allowlisted `GOAT_*` runtime env flags.
-///
-/// Safe by construction:
-/// - Write failures degrade gracefully (a guide already on disk is still used, a missing one is left out, and the
-///   session starts either way).
-/// - `runtime_env` is populated exclusively via [SessionSkills::set_safe_env].
+/// Install active guides and set runtime flags only via [SessionSkills::set_safe_env].
+/// On failure, reuse an existing guide or omit it without blocking session startup.
 pub fn build_session_skills(
     data_dir: &Path,
     caps: &BuiltInSkillCapabilities,
@@ -615,7 +564,7 @@ pub fn build_session_skills(
     let os_profile = HostOsProfile::current();
     let installer = Installer::new();
 
-    // B-14: drivers check a skill in this folder by its GOAT name (`goat:<folder>`).
+    // Drivers identify skills here as `goat:<folder>`.
     let goat_skills_dir = super::GlobalSkills::for_data_dir(data_dir)
         .dir()
         .to_path_buf();
@@ -674,9 +623,7 @@ pub fn build_session_skills(
         }
     }
     if has_artifacts {
-        // Materialize Code-Mode-on and Code-Mode-off variants to separate non-colliding folders
-        // under `builtin-skills/` so concurrent sessions with different Code Mode settings never
-        // overwrite each other's guide.
+        // Separate Code Mode variants keep concurrent sessions from overwriting guides.
         let dir = if has_code_mode {
             builtin_root.join("code-mode-variants").join("artifacts")
         } else {
@@ -696,7 +643,7 @@ pub fn build_session_skills(
         }
     }
 
-    // Explicit boolean capability flags (v1 mcpInjection.ts:373-374): always "on" or "off".
+    // Always send an explicit on or off value.
     out.set_safe_env(
         "GOAT_SCREEN_CODE_SKILL",
         if has_screen_code { "on" } else { "off" },
@@ -708,9 +655,7 @@ pub fn build_session_skills(
         if has_code_mode { "on" } else { "off" },
     );
 
-    // Collect ONLY active materialized built-in skill directories (never the parent
-    // `<dataDir>/builtin-skills` root, which may hold skills materialized by earlier or
-    // concurrent sessions that are disabled or unavailable here), followed by caller extra dirs.
+    // Never expose the parent directory. It can contain skills enabled only in other sessions.
     let mut seen_dirs = HashSet::new();
     let mut candidate_dirs = Vec::new();
     for skill_path in [
@@ -738,11 +683,7 @@ pub fn build_session_skills(
     out
 }
 
-/// Materializes any newly enabled built-in capability skills under `<data_dir>/builtin-skills/`
-/// and returns a compact `<goat_capability_update>` turn-delta block when capabilities expand
-/// from `prev` to `current`.
-///
-/// Returns `None` when capabilities are unchanged or shrink.
+/// Install newly enabled skills and return a turn update only when capabilities expand.
 pub fn materialize_capability_delta(
     data_dir: &Path,
     prev: SessionCapabilityMask,
@@ -753,9 +694,7 @@ pub fn materialize_capability_delta(
     materialize_capability_delta_in_scope(data_dir, prev, current, listed, &all)
 }
 
-/// [materialize_capability_delta] within a session's skill limits (B-14): the masks are kept to
-/// `scope` first, and the shared `screen-code` section that browser and computer use bring along
-/// is left out when `scope` denies it.
+/// Apply scope to both masks and omit shared screen instructions when denied.
 pub fn materialize_capability_delta_in_scope(
     data_dir: &Path,
     prev: SessionCapabilityMask,

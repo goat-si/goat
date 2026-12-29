@@ -1,5 +1,4 @@
-//! WebSocket upgrade and the live PCM16 relay session: reader loop, transcription consumer
-//! and backend fallback.
+//! WebSocket upgrade, PCM16 relay and transcription fallback.
 
 use std::sync::{Arc, Mutex};
 
@@ -150,9 +149,7 @@ async fn run_session(
     .await;
 }
 
-/// Runs a speech relay session with an external cancellation channel (used by paired-phone remote
-/// audio proxies, which capture on the remote device and therefore do not acquire the host's local
-/// microphone lock unless explicitly requested on `start`).
+/// Paired microphones use external cancellation and only take the host lock on request.
 pub async fn run_session_with_cancel(
     socket: WebSocket,
     service: Arc<SpeechService>,
@@ -550,8 +547,7 @@ async fn run_session_inner(
         }
     }
 
-    // Drop `out_rx` before awaiting `consumer_task` so any bounded `out_tx.send().await` in the
-    // consumer immediately unblocks instead of deadlocking teardown.
+    // Drop out_rx before joining the consumer so a blocked send cannot deadlock teardown.
     drop(out_rx);
 
     if let Some(reason) = close_reason {

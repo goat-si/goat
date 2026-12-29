@@ -1,8 +1,4 @@
-//! `identity [--json]`: make this node's keys without joining and print them, so a program can have an invite bound
-//! to them before `join` runs (`join` keeps them). Over `goat2-pen-store`'s identity; refused while a `leave` has
-//! not finished (the `left` marker).
-//!
-//! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/identity.go`.
+//! `identity` creates keys for a bound invite. `join` reuses them. A pending leave blocks creation.
 
 use goat2_pen_store::StoreError;
 use goat2_pen_store::dirs::LEFT_MARKER;
@@ -10,7 +6,6 @@ use goat2_pen_store::dirs::LEFT_MARKER;
 use super::Invocation;
 use super::common::{Flags, fail, open_state};
 
-/// `IdentityReply` as `json.Encoder` writes it.
 #[derive(serde::Serialize)]
 struct IdentityReply {
     #[serde(rename = "nodeId")]

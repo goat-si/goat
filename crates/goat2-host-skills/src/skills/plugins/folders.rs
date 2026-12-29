@@ -13,8 +13,7 @@ use super::super::{DiscoveredSkillRoot, MAX_SCAN, read_entries_lenient};
 use super::manifest::{self, parse_json, plugin_name};
 use super::{Owner, roots_of};
 
-/// The plugins in a folder, by folder name. With grouped, folders in it that are no plugin (a
-/// marketplace's) are looked into once more.
+/// With grouping enabled, descend one level into marketplace folders.
 fn plugins_in(base: &Path, grouped: bool) -> Vec<PathBuf> {
     let children = |dir: &Path| {
         let mut names = read_entries_lenient(dir);
@@ -47,8 +46,7 @@ pub(super) fn antigravity(base: &Path, owner: Owner) -> Vec<DiscoveredSkillRoot>
     own.flat_map(|dir| roots_of(&dir, None, owner)).collect()
 }
 
-/// Which of Grok's plugins are on, by [plugins] in its config.toml: a plugin named in disabled is
-/// off whatever else names it, and with an enabled list only its plugins are on.
+/// Grok's deny list wins. An explicit allow list excludes all other plugins.
 pub(super) struct GrokSwitches {
     enabled: Option<Vec<String>>,
     disabled: Vec<String>,
@@ -110,8 +108,7 @@ pub(super) fn grok(bases: &[PathBuf], on: &GrokSwitches, owner: Owner) -> Vec<Di
         .collect()
 }
 
-/// Copilot's plugins. The switches come from settings.json; its config.json also holds sign-in data
-/// and is not opened.
+/// Read Copilot switches from settings.json only. The other config contains sign-in data.
 pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
     let copilot = places.copilot();
     let Ok(settings) = read_user_config(&copilot.join("settings.json"), parse_json) else {
@@ -141,8 +138,7 @@ pub(super) fn copilot(places: &Places) -> Vec<DiscoveredSkillRoot> {
     roots
 }
 
-/// Kimi's plugins, from plugins/installed.json: a list, or an object by name, under plugins or at
-/// the top.
+/// Accept Kimi lists or name maps at the top level or under `plugins`.
 pub(super) fn kimi(places: &Places) -> Vec<DiscoveredSkillRoot> {
     let base = places.kimi().join("plugins");
     let file = read_user_config(&base.join("installed.json"), parse_json);

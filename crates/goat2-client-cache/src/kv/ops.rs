@@ -1,5 +1,4 @@
-//! Pure SQLite operations for `kv_entries` (TTL, prefix scan, batch get/set, `clear_volatile`,
-//! `octet_length`, and sealed account/pairing-fenced 7d TTL helpers).
+//! Namespaced entries with optional expiry and account, pairing and environment checks.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,16 +10,11 @@ use crate::kv::{
     PROTECTED_DURABLE_NAMESPACES, RESERVED_CUTOVER_NAMESPACE, is_protected_durable,
 };
 
-/// Default TTL for sealed offline cache entries (Artifacts, PR caches, Bot Roster summaries): 7 days.
 pub const DEFAULT_SEALED_KV_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-/// Hard ceiling for sealed KV TTLs (30 days) so ephemeral offline caches always expire.
 pub const MAX_SEALED_KV_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// Sealed KV envelope format version persisted inside `kv_entries.value`.
 pub const SEALED_KV_ENVELOPE_VERSION: u32 = 1;
-/// Maximum UTF-8 byte length for any account, pairing, or environment fence identifier.
 pub const MAX_FENCE_FIELD_BYTES: usize = 256;
 
-/// Account, pairing, and environment isolation fence bound into every sealed KV entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KvSealFence {
@@ -99,8 +93,7 @@ fn validate_write(write: &KvWrite) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// Computes the tightest exclusive UTF-8 upper bound for keys starting with `prefix`.
-/// Returns `None` when no strictly greater UTF-8 string exists (e.g. empty or all `\u{10FFFF}`).
+/// Exclusive UTF-8 prefix bound, absent for empty prefixes or only maximal code points.
 pub(crate) fn utf8_prefix_upper_bound(prefix: &str) -> Option<String> {
     if prefix.is_empty() {
         return None;
@@ -216,8 +209,7 @@ pub fn get_batch(
     Ok(out)
 }
 
-/// Upserts a single KV entry (upgrading protected namespaces/keys to durable automatically).
-/// Rejects writes targeting the reserved `"cutover"` migration namespace.
+/// Promote protected entries to durable and reject writes to the reserved `cutover` namespace.
 pub fn set(conn: &Connection, write: &KvWrite) -> Result<(), CacheError> {
     reject_reserved_namespace(&write.namespace)?;
     set_internal(conn, write)
@@ -247,8 +239,7 @@ pub(crate) fn set_internal(conn: &Connection, write: &KvWrite) -> Result<(), Cac
     Ok(())
 }
 
-/// Upserts a batch of KV entries inside the caller's active transaction, enforcing both entry
-/// count (`MAX_KV_BATCH_OPS`) and aggregate byte (`MAX_KV_BATCH_TOTAL_BYTES`) caps.
+/// Limit both entry count and aggregate bytes in the caller's transaction.
 pub fn set_batch(conn: &Connection, writes: &[KvWrite]) -> Result<u64, CacheError> {
     if writes.is_empty() {
         return Ok(0);
@@ -298,8 +289,7 @@ pub fn set_batch(conn: &Connection, writes: &[KvWrite]) -> Result<u64, CacheErro
     Ok(count)
 }
 
-/// Deletes a single KV entry; returns `true` if a row existed.
-/// Rejects mutations targeting the reserved `"cutover"` migration namespace.
+/// Return whether the entry existed. The `cutover` namespace is reserved.
 pub fn delete(conn: &Connection, namespace: &str, key: &str) -> Result<bool, CacheError> {
     validate_namespace(namespace)?;
     reject_reserved_namespace(namespace)?;
@@ -310,8 +300,7 @@ pub fn delete(conn: &Connection, namespace: &str, key: &str) -> Result<bool, Cac
     Ok(changed > 0)
 }
 
-/// Deletes all entries in `namespace`.
-/// Rejects mutations targeting the reserved `"cutover"` migration namespace.
+/// Clear a namespace. Requests targeting `cutover` are rejected.
 pub fn delete_namespace(conn: &Connection, namespace: &str) -> Result<u64, CacheError> {
     validate_namespace(namespace)?;
     reject_reserved_namespace(namespace)?;
@@ -407,8 +396,7 @@ fn map_kv_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<KvEntry> {
     })
 }
 
-/// Clears all volatile (`durable = 0`) entries while strictly preserving every durable entry,
-/// catalog metadata, migration marker, and crash-latch (OPT-20-B parity).
+/// Skip protected namespaces and exact keys. Promote legacy protected prefixes before clearing.
 pub fn clear_volatile(conn: &Connection) -> Result<u64, CacheError> {
     let ns_placeholders = std::iter::repeat_n("?", PROTECTED_DURABLE_NAMESPACES.len())
         .collect::<Vec<_>>()
@@ -538,14 +526,12 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Builds a mathematically prefix-free key prefix (`env:<len>:<environment_id>:`) so two distinct
-/// environment IDs (e.g. `"mac"` vs `"mac:2"`) can never collide under range deletion.
+/// A length prefix separates environment ranges even when IDs contain colons.
 pub fn environment_key_prefix(environment_id: &str) -> Result<String, CacheError> {
     validate_fence_field("environment_id", environment_id)?;
     Ok(format!("env:{}:{environment_id}:", environment_id.len()))
 }
 
-/// Builds the canonical environment-scoped key stored in `kv_entries` for `(environment_id, key)`.
 pub fn scoped_environment_key(environment_id: &str, key: &str) -> Result<String, CacheError> {
     if key.is_empty() || key.chars().any(char::is_control) {
         return Err(CacheError::InvalidInput(
@@ -563,8 +549,7 @@ pub fn scoped_environment_key(environment_id: &str, key: &str) -> Result<String,
     Ok(scoped)
 }
 
-/// Stores a volatile KV cache entry sealed with an account/pairing/environment fence and TTL
-/// (defaults to 7 days when `ttl_ms` is `None`). Returns the computed `expires_at_ms`.
+/// Return the expiry of a volatile entry sealed to its account, pairing and environment (default 7 days).
 pub fn kv_set_with_ttl(
     conn: &Connection,
     namespace: &str,
@@ -623,9 +608,7 @@ pub fn kv_set_with_ttl(
     Ok(expires_at_ms)
 }
 
-/// Reads a sealed KV entry and verifies both TTL (`expires_at_ms > now_ms`) and exact
-/// account/pairing/environment fence match. Fails closed (`Ok(None)`) on expiry, fence mismatch,
-/// missing TTL, or malformed envelope.
+/// Return `Ok(None)` for malformed entries, missing or expired TTLs or any fence mismatch.
 pub fn kv_get_valid(
     conn: &Connection,
     namespace: &str,
@@ -679,10 +662,7 @@ pub fn kv_get_valid(
     }))
 }
 
-/// Deletes all volatile (`durable = 0`) KV rows scoped to `environment_id` using exact UTF-8
-/// B-tree range bounds. When `namespace` is `Some(ns)`, purges only that non-protected namespace;
-/// when `None`, purges across all non-protected volatile cache namespaces while strictly
-/// preserving durable rows and OPT-20-B protected namespaces/keys.
+/// Purge one environment's volatile entries in one or all namespaces, skipping protected data.
 pub fn kv_purge_environment_prefix(
     conn: &Connection,
     namespace: Option<&str>,

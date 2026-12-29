@@ -1,15 +1,4 @@
-//! Checkpoint refs, diffs between checkpoints and their file lists.
-//!
-//! Ports of GOAT v1 @ 916b5ccc1b2:
-//! - `apps/server/src/checkpointing/Utils.ts:7-9` (ref per thread turn) and
-//!   `packages/contracts/src/legacyT3Names.ts:206` (`refs/goat/checkpoints`);
-//! - `apps/server/src/checkpointing/Diffs.ts:1-46` (numstat parse, git imports);
-//! - `apps/server/src/checkpointing/CheckpointDiffQuery.ts:30-50` (pathspec batches) and
-//!   `:236-267` (10 MB cap, truncation marker);
-//! - `apps/server/src/vcs/VcsDriver.ts:31` (`CHECKPOINT_DIFF_MAX_OUTPUT_BYTES`),
-//!   `packages/contracts/src/checkpointDiff.ts:8` (`CHECKPOINT_DIFF_TRUNCATED_MARKER`);
-//! - `apps/server/src/vcs/GitVcsDriver.ts:1591-1666` (`diffCheckpoints` arguments);
-//! - `packages/contracts/src/review.ts:38-62` (`ReviewDiffFileStat` change types).
+//! Checkpoint refs, file statistics and bounded patches.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -19,18 +8,14 @@ use goat2_contracts::DiffFileStat;
 use super::git::{Git, GitError, Overflow};
 use super::turn_start::resolve_turn_start;
 
-/// v1 `GOAT_CHECKPOINT_REFS_PREFIX`.
 pub const CHECKPOINT_REFS_PREFIX: &str = "refs/goat/checkpoints";
-/// v1 `CHECKPOINT_DIFF_MAX_OUTPUT_BYTES`.
 pub const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES: usize = 10_000_000;
-/// v1 `CHECKPOINT_DIFF_TRUNCATED_MARKER`.
 pub const CHECKPOINT_DIFF_TRUNCATED_MARKER: &str = "\n\n[truncated]";
-/// v1 `CheckpointDiffQuery.ts:31`: Windows limits a command line to 32,767 characters.
+/// Windows limits a command line to 32,767 characters.
 const MAX_PATHSPEC_CHARS: usize = 24_000;
-/// v1 `reviewDiffArgs.ts:4` (`PATCH_RENDER_PREFIX_ARGS`).
 const PATCH_RENDER_PREFIX_ARGS: [&str; 2] = ["--src-prefix=a/", "--dst-prefix=b/"];
 
-/// Unpadded URL-safe base64, as v1's `Base64Url.encode` (effect `encoding/Base64Url.ts:40`).
+/// Unpadded URL-safe base64.
 pub fn base64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -49,7 +34,7 @@ pub fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-/// `refs/goat/checkpoints/<base64url(threadId)>` (v1 `Utils.ts:7-9`, without the turn).
+/// Thread prefix shared by turn and recovery refs.
 pub fn thread_refs_prefix(thread_id: &str) -> String {
     format!(
         "{CHECKPOINT_REFS_PREFIX}/{}",
@@ -57,32 +42,26 @@ pub fn thread_refs_prefix(thread_id: &str) -> String {
     )
 }
 
-/// `refs/goat/checkpoints/<base64url(threadId)>/turn/<turn>` (v1 `checkpointRefForThreadTurn`).
+/// Turn refs alone participate in index rebuilds.
 pub fn checkpoint_ref(thread_id: &str, turn: u32) -> String {
     format!("{}/turn/{turn}", thread_refs_prefix(thread_id))
 }
 
-/// `refs/goat/checkpoints/<base64url(threadId)>/undo`: pre-revert safety snapshot.
-/// Stored outside `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+/// Pre-revert safety snapshot.
 pub fn undo_ref(thread_id: &str) -> String {
     format!("{}/undo", thread_refs_prefix(thread_id))
 }
 
-/// `refs/goat/checkpoints/<base64url(threadId)>/restored`: durable baseline commit last restored
-/// onto disk for this thread (survives host restart until a new turn starts or seals).
-/// Stored outside `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+/// Restored baseline survives restarts until a turn starts or seals.
 pub fn restored_ref(thread_id: &str) -> String {
     format!("{}/restored", thread_refs_prefix(thread_id))
 }
 
-/// `refs/goat/checkpoints/<base64url(threadId)>/redo`: the record of the latest
-/// `checkpoint_restore` or `checkpoint_redo` (part 2-02 §3.2), one slot per thread. Stored outside
-/// `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+/// One redo slot per thread for the latest restore or redo.
 pub fn redo_ref(thread_id: &str) -> String {
     format!("{}/redo", thread_refs_prefix(thread_id))
 }
 
-/// v1 `TurnDiffFileSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnDiffFile {
     pub path: String,
@@ -92,9 +71,7 @@ pub struct TurnDiffFile {
     pub binary: bool,
 }
 
-/// v1 `parseTurnDiffFilesFromNumstat` (`Diffs.ts:8-35`): `--numstat -z` records, renames as
-/// `<a>\t<d>\t\0<old>\0<new>\0`, binary counts `-` read as 0. Sorted by path; GOAT 2 sorts by
-/// code point where v1 used `localeCompare` (the list is shown as a tree, which sorts again).
+/// Parse NUL-delimited numstat, including both rename paths. Binary counts become zero.
 pub fn parse_numstat(numstat: &[u8]) -> Vec<TurnDiffFile> {
     let records: Vec<&[u8]> = numstat.split(|b| *b == 0).collect();
     let mut files = Vec::new();
@@ -146,8 +123,7 @@ pub fn parse_numstat(numstat: &[u8]) -> Vec<TurnDiffFile> {
     files
 }
 
-/// v1 `isGitImport` (`Diffs.ts:37-46`): a file the turn did not write (a pull or a branch switch
-/// brought it in). `None` means HEAD did not move, so every path is the turn's.
+/// Exclude imported paths only when HEAD moved and attribution is available.
 pub fn is_git_import(file: &TurnDiffFile, authored: Option<&HashSet<String>>) -> bool {
     match authored {
         None => false,
@@ -161,7 +137,6 @@ pub fn is_git_import(file: &TurnDiffFile, authored: Option<&HashSet<String>>) ->
     }
 }
 
-/// v1 `batchFilePaths` (`CheckpointDiffQuery.ts:33-50`).
 pub fn batch_file_paths(files: &[TurnDiffFile]) -> Vec<Vec<String>> {
     let mut batches = Vec::new();
     let mut batch: Vec<String> = Vec::new();
@@ -185,20 +160,16 @@ pub fn batch_file_paths(files: &[TurnDiffFile]) -> Vec<Vec<String>> {
     batches
 }
 
-/// What `diff_checkpoints` prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffFormat {
     Patch,
     /// `--numstat -z`.
     Numstat,
-    /// `--raw --numstat -z`: raw records (change letters) first, then numstat (GOAT 2: v1 read the
-    /// change type from the patch the client parsed; the list comes first here, without patches).
+    /// Raw change types followed by numstat counts, without fetching patches.
     RawNumstat,
 }
 
-/// One `git diff` between two revisions (v1 `diffCheckpoints`, `GitVcsDriver.ts:1591-1666`).
-/// `from` is resolved to the turn start of a checkpoint made after a branch switch
-/// (`resolveTurnStart`). An empty `file_paths` list yields an empty diff.
+/// Resolve branch switches at the turn start. An empty path selection yields no diff.
 pub async fn diff_checkpoints(
     cwd: &Path,
     from: &str,
@@ -309,9 +280,7 @@ pub(super) async fn diff_range(
     Ok((out.stdout, out.truncated))
 }
 
-/// `--raw --numstat -z` output as v1 `ReviewDiffFileStat`s: the numstat records give paths and
-/// counts, the raw records the change type (`new`, `deleted`, `change`, `rename-pure`,
-/// `rename-changed`, v1 `reviewFileChangeType`).
+/// Combine raw change types with numstat paths and counts.
 pub fn parse_raw_numstat(output: &[u8]) -> Vec<DiffFileStat> {
     let records: Vec<&[u8]> = output.split(|b| *b == 0).collect();
     let mut kinds: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -363,9 +332,7 @@ pub fn parse_raw_numstat(output: &[u8]) -> Vec<DiffFileStat> {
         .collect()
 }
 
-/// v1 `CheckpointDiffQuery.getTurnDiff` patch loop (`:236-267`): one patch per path batch (or one
-/// for everything when no file is dropped), cut at the 10 MB cap with the truncation marker. An
-/// incomplete UTF-8 character at the cut is dropped, as v1's streaming decode does.
+/// Batch paths and mark truncation at the shared 10 MB limit.
 pub async fn capped_patch(
     cwd: &Path,
     from: &str,

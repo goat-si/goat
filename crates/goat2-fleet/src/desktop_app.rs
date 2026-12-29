@@ -1,10 +1,8 @@
-//! This device's GOAT 2 desktop app for the fleet updater's local row: which app runs a host on a
-//! data folder (docs/DECISIONS.md 2026-12-03 desktop channels), where it is installed and its version.
+//! Desktop channel, bundle and version for the local fleet update row.
 
 use std::path::{Path, PathBuf};
 
-/// The app of the channel whose data folder is `data_dir` (apps/desktop/src/app/desktopChannel.ts
-/// dataDirName). Any other folder (a headless or scratch host) has none.
+/// Match `desktopChannel.ts` data directories. Headless and scratch hosts have no app.
 pub fn bundle_name(data_dir: &Path) -> Option<&'static str> {
     Some(match data_dir.file_name()?.to_str()? {
         ".goat2-dev" => "GOAT 2 (Dev).app",

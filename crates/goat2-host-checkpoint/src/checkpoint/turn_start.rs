@@ -1,10 +1,5 @@
-//! Where a turn started when HEAD moved between checkpoints (port of GOAT v1
-//! `apps/server/src/vcs/checkpointTurnStart.ts` @ 916b5ccc1b2).
-//!
-//! Switching branches rewrites files the turn never wrote, and only HEAD's reflog tells a switch
-//! from a reset. Each checkpoint records where HEAD's reflog stood (a trailer); the next one, when
-//! switches happened since, gets a second parent: the previous checkpoint with those switches
-//! applied. Diffs and authored paths start there.
+//! Use HEAD's reflog to distinguish checkouts from resets. Apply switches to the preceding
+//! checkpoint as a second parent so diffs and attribution exclude imported changes.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -12,9 +7,7 @@ use std::path::Path;
 use super::diff::CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
 use super::git::{Git, Overflow};
 
-/// v1 `HEAD_MOVES_SCAN_LIMIT`.
 const HEAD_MOVES_SCAN_LIMIT: usize = 512;
-/// v1 `HEAD_MARK_TRAILER` under GOAT 2's name.
 const HEAD_MARK_TRAILER: &str = "Goat2-Head-Moved-At";
 /// The spelling in checkpoints written by v1 and earlier GOAT 2 builds.
 const LEGACY_HEAD_MARK_TRAILER: &str = "T3-Head-Moved-At";
@@ -54,7 +47,6 @@ pub async fn read_head_moves(cwd: &Path) -> Vec<HeadMove> {
     out.text()
         .lines()
         .filter_map(|line| {
-            // "^([0-9a-f]+) HEAD@\{(\d+)\} (.*)$"
             let (to, rest) = line.split_once(' ')?;
             if to.is_empty()
                 || !to
@@ -77,8 +69,7 @@ pub async fn read_head_moves(cwd: &Path) -> Vec<HeadMove> {
         .collect()
 }
 
-/// Where HEAD's reflog stood when this checkpoint pinned head; moves share a second, so the mark
-/// also counts how many of that second it has seen (v1 `headMarkFor`).
+/// Count moves within the marked second to disambiguate identical timestamps.
 pub fn head_mark_for(moves: &[HeadMove], head: Option<&str>) -> Option<String> {
     let last = moves.first()?;
     if Some(last.to.as_str()) != head {
@@ -88,7 +79,6 @@ pub fn head_mark_for(moves: &[HeadMove], head: Option<&str>) -> Option<String> {
     Some(format!("{} {count}", last.at))
 }
 
-/// v1 `headMarkTrailer`.
 pub fn head_mark_trailer(mark: Option<&str>) -> String {
     match mark {
         None => String::new(),
@@ -97,7 +87,6 @@ pub fn head_mark_trailer(mark: Option<&str>) -> String {
 }
 
 fn parse_head_mark(message: &str) -> Option<(String, usize)> {
-    // "^(Goat2|T3)-Head-Moved-At: (\d+) (\d+)$" with the m flag.
     message.lines().find_map(|line| {
         let rest = line
             .strip_prefix(HEAD_MARK_TRAILER)
@@ -114,8 +103,7 @@ fn parse_head_mark(message: &str) -> Option<(String, usize)> {
     })
 }
 
-/// Locate the exact reflog record seen by a checkpoint, including its position among
-/// moves in the same second. A truncated marked second cannot identify a position.
+/// Match the exact reflog position. A truncated marked second is ambiguous.
 pub(super) fn checkpoint_position(moves: &[HeadMove], message: &str, head: &str) -> Option<usize> {
     let (at, count) = parse_head_mark(message)?;
     let oldest = moves.iter().rposition(|m| m.at == at)?;
@@ -127,7 +115,6 @@ pub(super) fn checkpoint_position(moves: &[HeadMove], message: &str, head: &str)
     (record.at == at && record.to == head).then_some(index)
 }
 
-/// Everything `build_turn_start` needs from the capture.
 pub struct TurnStartInput<'a> {
     pub cwd: &'a Path,
     pub checkpoint_ref: &'a str,
@@ -139,9 +126,7 @@ pub struct TurnStartInput<'a> {
     pub commit_env: &'a [(OsString, OsString)],
 }
 
-/// When the previous checkpoint's mark shows checkout switches since it, build the previous
-/// checkpoint with those switches applied: where this turn started. `None` otherwise or on any
-/// failure (v1 logs a warning and goes on). v1 `buildTurnStart` (`:73-190`).
+/// Replay switches since the previous mark. Return `None` for no switches or on failure.
 pub async fn build_turn_start(input: TurnStartInput<'_>) -> Option<String> {
     let previous_ref = input.previous_checkpoint_ref?;
     input.head_mark?;
@@ -181,7 +166,6 @@ async fn build_turn_start_inner(
     let tree = fields.next().unwrap_or("").to_owned();
     let captured_at = fields.next().unwrap_or("").to_owned();
     let previous_head = fields.next().unwrap_or("").to_owned();
-    // v1: no mark makes `since` NaN, so no move matches and there is no turn start.
     let moves = input.head_moves;
     let Some(since) = checkpoint_position(moves, &text, &previous_head) else {
         return Ok(None);
@@ -227,8 +211,7 @@ async fn build_turn_start_inner(
         .max_output(CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, Overflow::Error)
         .run()
         .await?;
-        // A switch succeeds only where the files it replaces were unmodified, so each changed path
-        // takes the destination's version. Mode 000000 drops the path. Submodules stay put.
+        // Use destination versions for switched paths, deleting mode 000000 and skipping submodules.
         let entries: Vec<String> = changes
             .text()
             .lines()
@@ -283,7 +266,6 @@ async fn build_turn_start_inner(
     Ok((!start.is_empty()).then_some(start))
 }
 
-/// "^:(?:160000 |[0-7]{6} 160000 )"
 fn is_gitlink_change(line: &str) -> bool {
     let Some(rest) = line.strip_prefix(':') else {
         return false;
@@ -303,9 +285,7 @@ fn index_info_entry(line: &str) -> Option<String> {
     Some(format!("{new_mode} {new_oid}\t{path}"))
 }
 
-/// A checkpoint taken after a branch switch has a second parent: the checkpoint before it with the
-/// switch applied, which is where that turn started. Other ranges start at `from` itself (v1
-/// `resolveTurnStart`, `:196-225`).
+/// Use the switch-adjusted second parent when applicable, otherwise `from`.
 pub async fn resolve_turn_start(cwd: &Path, from: &str, to: &str) -> String {
     let out = Git::new(
         cwd,

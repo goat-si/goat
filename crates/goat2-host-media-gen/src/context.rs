@@ -1,4 +1,4 @@
-//! Who calls a media operation, and which providers what it holds may go to.
+//! Media callers and restrictions on which providers may receive their data.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,8 +10,7 @@ use crate::byos::codex_cli::CODEX_CLI_PROVIDER;
 use crate::byos::grok_cli::GROK_CLI_PROVIDER;
 use crate::error::MediaGenError;
 
-/// Whether what the calling chat holds may go to a receiver: a provider instance or a reserved
-/// media id. An agent's call carries one. A person's own request in the Studio carries none.
+/// Agents must check the recipient before sending media. Direct Studio requests omit this check.
 #[derive(Clone)]
 pub struct MediaReceiverCheck(pub Arc<dyn Fn(&str) -> bool + Send + Sync>);
 
@@ -21,7 +20,6 @@ impl std::fmt::Debug for MediaReceiverCheck {
     }
 }
 
-/// Caller context provided by `McpHost` or `WsHost` for each media operation.
 #[derive(Debug, Clone)]
 pub struct MediaExecutionContext {
     pub thread_id: Option<ThreadId>,

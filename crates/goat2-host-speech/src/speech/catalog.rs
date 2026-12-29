@@ -39,8 +39,7 @@ pub struct CatalogModel {
     pub opt_in: bool,
 }
 
-/// Opt-in metadata for cloud/API transcription models, kept strictly separate from local GGUF
-/// downloads so download/selection actions never treat an API model as a local file.
+/// Keep API models separate so local selection and downloads only see GGUF files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiTranscriptionModel {
@@ -59,8 +58,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Parses the leading `major.minor.patch` numeric triple, stripping pre-release/post suffixes
-/// (matching `worker::native::base_version`). Returns `None` on malformed strings.
+/// Parse the leading `major.minor.patch`, ignoring suffixes as in `worker::native::base_version`.
 fn parse_semver_triple(version: &str) -> Option<(u32, u32, u32)> {
     let trimmed = version.trim();
     if trimmed.is_empty() {
@@ -78,8 +76,7 @@ fn parse_semver_triple(version: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// Returns true iff `current` and `required` both parse as `major.minor.patch` versions and
-/// `current >= required`. Fails closed (`false`) on malformed version strings.
+/// Requires two valid version triples and `current >= required`.
 pub fn engine_meets_min(current: &str, required: &str) -> bool {
     matches!(
         (parse_semver_triple(current), parse_semver_triple(required)),
@@ -113,8 +110,7 @@ impl CatalogModel {
 }
 
 impl Catalog {
-    /// Local downloadable models visible for `engine_version`. When `include_opt_in` is false,
-    /// opt-in entries and entries requiring a newer engine are excluded.
+    /// Without opt-in, hide both opt-in models and models requiring a newer engine.
     pub fn visible_models(&self, engine_version: &str, include_opt_in: bool) -> Vec<&CatalogModel> {
         self.models
             .iter()
@@ -124,7 +120,6 @@ impl Catalog {
             .collect()
     }
 
-    /// Opt-in cloud/API transcription metadata entries.
     pub fn opt_in_api_models(&self) -> &[ApiTranscriptionModel] {
         &self.api_models
     }

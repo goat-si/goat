@@ -1,10 +1,6 @@
-//! Installs a skill folder as a whole. The new folder is built beside the old one, the old one is moved aside and
-//! checked, and then the new one takes its name. A marker in [state] says what is being replaced, so whatever a crash
-//! leaves is settled at the next install ([recover]): the skill is then the complete old or the complete new folder.
-//!
-//! Files that GOAT does not ship move along. A file that is replaced and that GOAT has no record of writing is kept as a
-//! private backup first, and an edit made during the swap stops it. One lock per parent folder keeps two hosts or
-//! sessions apart. No destructor here touches the disk, so a crash leaves exactly what the last step did.
+//! Swap folders under a per-parent lock. After a crash [recover] reads the on-disk marker.
+//! Carry extra files forward, back up unknown replacements privately and abort on concurrent edits.
+//! Destructors must leave disk state intact for recovery.
 
 mod scan;
 mod state;
@@ -56,7 +52,6 @@ pub(super) enum SkillTreeError {
     Io(#[from] io::Error),
 }
 
-/// What was just done. Tests stop an install after each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Marked,
@@ -72,7 +67,6 @@ enum Step {
 
 type Observer<'a> = &'a mut dyn FnMut(Step) -> io::Result<()>;
 
-/// Installs the skills of one session start.
 pub(super) struct Installer {
     deadline: Instant,
 }
@@ -84,8 +78,7 @@ impl Installer {
         }
     }
 
-    /// Makes `dir` hold `files` and returns the path of its guide. When that fails, a guide that is already there is
-    /// still good to read: it is an older one or a person's own. None when there is none.
+    /// Return the installed guide or, on failure, an existing guide if available.
     pub(super) fn install(&self, dir: &Path, files: &SkillFiles) -> Option<PathBuf> {
         if let Err(error) = install(dir, files, self.deadline, &mut |_| Ok(())) {
             let skill = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -174,7 +167,6 @@ fn install(
     swapped
 }
 
-/// Whether nothing is to do, found out without the lock.
 fn is_current(folder: &Path, skill: &str, wanted: &Files) -> bool {
     let dir = folder.join(skill);
     read_state(folder).is_ok_and(|state| {
@@ -291,7 +283,6 @@ fn stage(
     Ok(())
 }
 
-/// Settles every replacement that a crash or a failed cleanup left, in a fixed way that depends only on what is on disk.
 fn recover(folder: &Path, observe: Observer<'_>) -> Result<(), SkillTreeError> {
     // No one else writes the state while the lock is held, so these are leftovers of a crash.
     sweep_stale_temps(folder, &format!(".{STATE_FILE}."), ".tmp")?;
@@ -313,8 +304,7 @@ fn recover(folder: &Path, observe: Observer<'_>) -> Result<(), SkillTreeError> {
     Ok(())
 }
 
-/// Ends the replacement that `marker` describes, whichever step it got to. The marker goes last, so that this can stop
-/// anywhere and start again.
+/// Remove the marker last so interrupted recovery can restart.
 fn settle(
     folder: &Path,
     skill: &str,
@@ -434,7 +424,6 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// A real folder, not a link to one.
 fn is_folder(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(meta.is_dir() && !goat2_host_store::safe_files::is_link_like(&meta)),

@@ -1,15 +1,7 @@
-//! Official subscription CLI (BYOS) adapters and live capability probing.
-//!
-//! Security boundary:
-//! - Windows Codex uses the provider’s native CLI lookup. Every subprocess uses `resolve_program`
-//!   and spawns inside `goat2_engine_api::spawn_guard::{ProcessTree, spawn_locked, NoConsoleWindow}`
-//!   with `stdin(Stdio::null())`, `kill_on_drop(true)`, and a hard timeout.
-//! - Every generated image read back from disk goes through `inputs::read_confined_file_under_root`
-//!   (anchored component walk with `openat` + `O_DIRECTORY | O_NOFOLLOW` + `fstat` on Unix, and
-//!   canonical-root containment + reparse-point refusal on Windows), bounded by
-//!   `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified with `inputs::sniff_image_mime`.
-//! - All subprocess execution is abstracted behind [ByosCliRunner] so CI tests run 100% offline
-//!   and deterministically without real CLIs or paid vendor APIs.
+//! Subscription CLIs run in bounded process trees with closed stdin and teardown on drop.
+//! Use the native Codex lookup on Windows. Confine output reads with anchored `openat`
+//! and `O_NOFOLLOW` on Unix or canonical root and reparse checks on Windows.
+//! Check file type, byte limits and magic bytes before accepting media.
 
 pub mod antigravity_cli;
 pub mod codex_cli;
@@ -36,7 +28,6 @@ use crate::inputs::{
     AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime, sniff_video_mime,
 };
 
-/// Specification for one bounded non-interactive CLI invocation.
 #[derive(Debug, Clone)]
 pub struct CliCommandSpec {
     pub program: String,
@@ -48,7 +39,6 @@ pub struct CliCommandSpec {
     pub timeout: Duration,
 }
 
-/// Captured output of a bounded CLI invocation.
 #[derive(Debug, Clone)]
 pub struct CliCommandOutput {
     pub exit_code: Option<i32>,
@@ -62,7 +52,6 @@ impl CliCommandOutput {
     }
 }
 
-/// The state of an installed CLI whose sign-in check answered `signed_in`.
 pub(crate) fn signed_in_state(signed_in: bool) -> MediaCliAuthState {
     if signed_in {
         MediaCliAuthState::SignedIn
@@ -81,7 +70,6 @@ pub trait ByosCliRunner: Send + Sync {
     async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError>;
 }
 
-/// Production runner backed by `goat2_engine_api::path_env` and `spawn_guard::ProcessTree`.
 #[derive(Debug, Default)]
 pub struct SystemByosCliRunner;
 
@@ -141,7 +129,7 @@ impl ByosCliRunner for SystemByosCliRunner {
             cmd.env(k, v);
         }
 
-        // Agents choose what it is asked for and which folder it works in, so it runs behind the Vault fence when there is one.
+        // Agents control the prompt and working directory, so apply the Vault fence.
         let kind = ProgramFence::Helper {
             home: None,
             folder: spec.cwd.clone(),
@@ -246,9 +234,7 @@ pub(crate) fn stage_reference_images(
     Ok(staged)
 }
 
-/// Locate the newest regular raster image under `root` (and optional `sub_segments` subdirectory)
-/// created at or after `not_before`, then read it safely via anchored `openat` + `O_NOFOLLOW` +
-/// `fstat` and verify its magic bytes.
+/// Read the newest confined image modified at or after `not_before` and verify its signature.
 pub(crate) fn find_and_read_generated_image(
     root: &Path,
     sub_segments: &[String],
@@ -311,9 +297,7 @@ pub(crate) fn find_and_read_generated_image(
     Ok(Some((bytes, mime)))
 }
 
-/// Locate the newest regular video file under `root` (and optional `sub_segments` subdirectory)
-/// created at or after `not_before`, then read it safely via anchored `openat` + `O_NOFOLLOW` +
-/// `fstat` and verify its container magic bytes (`video/mp4`, `video/webm`, or `video/quicktime`).
+/// Read the newest confined video modified at or after `not_before` and verify its container.
 pub(crate) fn find_and_read_generated_video(
     root: &Path,
     sub_segments: &[String],
@@ -372,9 +356,7 @@ pub(crate) fn find_and_read_generated_video(
     Ok(Some((bytes, mime)))
 }
 
-/// Match a 3-digit HTTP status code (e.g. `"429"`, `"503"`) strictly as a standalone token
-/// so timestamps (`1797039742900`), decimals (`12.503`), durations (`429ms`), and UUIDs
-/// (`0429abcd-...`) never trigger false-positive error classifications.
+/// Match standalone status codes only, excluding timestamps, decimals, durations and UUIDs.
 pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
     if code.is_empty() {
         return false;
@@ -395,7 +377,6 @@ pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
     false
 }
 
-/// Resolve the user's home directory without relying on external crates.
 pub(crate) fn user_home_dir() -> Option<PathBuf> {
     goat2_engine_api::home::home_dir()
 }

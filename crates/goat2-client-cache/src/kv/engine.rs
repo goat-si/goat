@@ -1,5 +1,4 @@
-//! `0xdead10cc`-safe SQLite WAL engine for `shell-store.sqlite`: admission, reader pool,
-//! `trim_memory`, and lazy open/reopen (lifecycle transitions live in `kv::quiesce`).
+//! Reader pool, admission and lazy opening for `shell-store.sqlite`.
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -20,7 +19,6 @@ use crate::kv::writer::{
 use crate::sibling_store::SchemaHook;
 use crate::{CacheConfig, CheckpointResult, Phase, QuiesceReport, ReadClass, WriteClass};
 
-/// Live operational stats of the sibling database engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiblingEngineStats {
     pub phase: Phase,
@@ -243,8 +241,7 @@ impl SiblingDbEngine {
         self.write_inner(generation, class, false, f)
     }
 
-    /// Runs a write closure under `PRAGMA synchronous = FULL` (WAL `fsync` on `COMMIT` plus
-    /// best-effort passive checkpoint) for irreplaceable durable operations such as legacy cutover.
+    /// Use FULL sync for durable writes such as cutover, then attempt a PASSIVE checkpoint.
     pub fn write_durable<T, F>(
         &self,
         generation: u64,
@@ -350,9 +347,7 @@ impl SiblingDbEngine {
         result
     }
 
-    /// Releases idle reader handles and runs `PRAGMA shrink_memory` on the active writer without
-    /// reopening a quiescent/draining/faulted store. Tracked in `active_trims` so a concurrent
-    /// `quiesce_and_close` awaits idle reader closure before evaluating `open_connection_count()`.
+    /// Trim without reopening. Drains wait for `active_trims` before checking handle counts.
     pub fn trim_memory(&self) -> Result<u32, CacheError> {
         let (idle, dropped_readers, writer_sender, _trim_guard) = {
             let mut st = lock(&self.shared.state);

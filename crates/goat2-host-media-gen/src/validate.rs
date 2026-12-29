@@ -1,9 +1,4 @@
-//! Zero-latency offline & live-route validation for image and video generation parameters.
-//!
-//! Enforces composite `(provider, model)` identity (preventing cross-route collisions),
-//! model-level capability rules, sunset notices, parameter conflict guards, reference limits,
-//! keyframe grid spacing, provider ON/OFF preferences, and pre-billing/pre-spawn `output_path`
-//! checks before any paid vendor HTTP call or BYOS CLI subprocess is issued.
+//! Validate provider/model pairs, preferences, inputs and output paths before billing or CLI launch.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -35,7 +30,6 @@ pub use video::{
     validate_generate_video_live_with_circuit,
 };
 
-/// Validated image request ready for execution across BYOK or BYOS CLI routes.
 #[derive(Debug, Clone)]
 pub struct ValidatedImageRequest {
     pub provider: String,
@@ -46,8 +40,7 @@ pub struct ValidatedImageRequest {
     pub reference_images: Vec<String>,
     pub mask_path: Option<String>,
     pub aspect_ratio: Option<String>,
-    /// Output tier or pixel size sent to the provider. For models with documented pixel sizes this
-    /// is the size mapped from `aspect_ratio` when the caller gave only a ratio.
+    /// Provider tier or pixel size, inferred from the ratio when the model specifies exact sizes.
     pub resolution: Option<String>,
     /// Rendering effort, present only when the model lists it in `qualities`.
     pub quality: Option<String>,
@@ -143,9 +136,8 @@ fn normalize_output_format(raw: Option<&str>) -> Option<String> {
         .map(|f| if f == "jpg" { "jpeg".to_owned() } else { f })
 }
 
-/// True when the model accepts `format`. A model without a format choice keeps accepting the
-/// png, webp and jpeg values agents always sent. Such routes may return another format, and the
-/// recorded format always comes from the file bytes.
+/// Routes without format choices accept legacy PNG, WebP and JPEG requests.
+/// Record the actual format from the returned bytes.
 fn format_is_offered(cap: &MediaModelCapability, format: &str) -> bool {
     if cap.output_formats.is_empty() {
         return true;
@@ -155,7 +147,6 @@ fn format_is_offered(cap: &MediaModelCapability, format: &str) -> bool {
         .any(|allowed| allowed.eq_ignore_ascii_case(format))
 }
 
-/// `1536x1024` -> `(1536, 1024)`.
 fn parse_pixel_size(raw: &str) -> Option<(u32, u32)> {
     let (w, h) = raw
         .trim()
@@ -165,12 +156,8 @@ fn parse_pixel_size(raw: &str) -> Option<(u32, u32)> {
     Some((w.ok()?, h.ok()?))
 }
 
-/// Map the requested ratio to the model's documented pixel size, keeping explicit pixel sizes.
-///
-/// Applies only to models whose `outputSizes` are exact documented sizes and whose resolutions are
-/// pixel strings (OpenAI). A ratio alone becomes its documented size. A ratio plus the matching
-/// pixel size passes unchanged. A ratio plus a different pixel size is a request error, raised
-/// before any billable call.
+/// For exact pixel sizes, infer the size from the ratio or reject a conflicting
+/// explicit size before billing. Leave approximate sizes and resolution tiers alone.
 fn resolve_documented_size(
     cap: &MediaModelCapability,
     aspect_ratio: Option<&str>,
@@ -265,7 +252,7 @@ fn resolve_image_candidate(
 
     let model_id = model.map(str::trim).filter(|m| !m.is_empty());
 
-    // 1. Explicit provider -> resolve strictly within that provider (zero cross-route failover).
+    // Explicit providers never fail over to another route.
     match provider {
         Some(MediaProviderChoice::CodexCli) => {
             if let Some(m) = model_id
@@ -377,7 +364,7 @@ fn resolve_image_candidate(
         Some(MediaProviderChoice::LocalCli | MediaProviderChoice::Unknown(_)) => unreachable!(),
     }
 
-    // 2. Unspecified provider (`auto`) with explicit `model`: composite lookup with collision guard.
+    // Reject ambiguous model IDs when multiple providers are ready.
     if let Some(m) = model_id {
         let mut ready_matches: Vec<ResolvedImageCandidate> = Vec::new();
         let mut static_match: Option<ResolvedImageCandidate> = None;
@@ -465,7 +452,7 @@ fn resolve_image_candidate(
         )));
     }
 
-    // 3. `auto` with no explicit model: priority BYOK -> BYOS CLI matching constraints.
+    // Rank matching BYOK routes ahead of subscription CLIs.
     let mut ready_candidates: Vec<ResolvedImageCandidate> = Vec::new();
     for prov in ["google", "openai", "xai"] {
         if !prefs.is_enabled(prov) {
@@ -501,9 +488,7 @@ fn resolve_image_candidate(
         ));
     }
 
-    // Deprioritize open-circuit BYOK providers behind healthy candidates without dropping them,
-    // so `Auto` routes around tripped vendors when a healthy fallback exists and still surfaces an
-    // honest `circuit_open` error if only tripped providers are configured.
+    // Keep open circuits last so callers still get `circuit_open` if no healthy route exists.
     ready_candidates.sort_by_key(|c| is_circuit_open(&c.cap.provider));
 
     let trimmed_ar = aspect_ratio.map(str::trim).filter(|s| !s.is_empty());

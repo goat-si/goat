@@ -44,9 +44,8 @@ impl Channel {
         }
     }
 
-    /// Go's channel rules of `state.OpenDir` (pen/internal/state/state.go:42-74,129-140) for a verb that writes nothing:
-    /// the other channel's default folder is refused, so is a folder whose `channel` record names the other node, and a
-    /// folder that holds a node (`identity.json`) but no record unless it is this channel's own default folder.
+    /// Reject the other channel's home or record. Only this channel's default home may
+    /// contain an identity without a channel record.
     pub fn check_home(self, home: &Path) -> Result<(), String> {
         let user = user_home();
         let default_of = |c: Channel| user.as_ref().map(|h| h.join(c.product()).join("pen"));
@@ -117,8 +116,7 @@ fn user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Go's samePath: both folders with symlinks resolved through the longest part that exists, compared without case on
-/// macOS and Windows.
+/// Resolve existing path prefixes and ignore case on macOS and Windows.
 fn same_path(a: &Path, b: &Path) -> bool {
     let (a, b) = (resolved(a), resolved(b));
     if cfg!(any(target_os = "macos", windows)) {

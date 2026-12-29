@@ -1,14 +1,5 @@
-//! Indexed mobile shell card store (`shell_cards`, FTS5 `shell_cards_fts`, and materialized
-//! `shell_machine_counts`, `shell_launcher_counts`, `shell_project_counts`) inside `goat2-client-cache`.
-//!
-//! - Atomic delta upsert/delete skips unchanged rows (0 WAL frames) and updates materialized machine,
-//!   launcher, and project count tables once per affected key in the same `BEGIN IMMEDIATE` transaction.
-//! - `query_cards` uses B-tree keyset pagination (`updated_at_ms DESC, thread_id ASC, machine_id ASC`,
-//!   or `child_sort_rank ASC, updated_at_ms DESC, thread_id ASC, machine_id ASC` when `launcher_key` is
-//!   filtered), partial indexes for roots, priority, `needs_you`, `running`, and launcher children,
-//!   and FTS5 trigram search for title queries (>= 3 chars).
-//! - `shell_summary` reads only the materialized count tables (O(machines + launchers + projects),
-//!   independent of card count).
+//! Apply card deltas and materialized count changes atomically, once per affected count key.
+//! Summaries scale with machines, launchers and projects independently of card count.
 
 mod count_deltas;
 mod query;
@@ -249,8 +240,7 @@ WHEN new.cjk_bigrams IS NOT NULL AND old.cjk_bigrams IS NOT new.cjk_bigrams BEGI
 END;
 ";
 
-/// Algorithmically composes decomposed Hangul Jamo sequences (`L + V [+ T]`, Unicode §3.12) into
-/// precomposed Hangul syllables (`U+AC00..=U+D7A3`) so macOS APFS NFD titles match NFC queries.
+/// Compose Hangul Jamo (Unicode §3.12) so decomposed APFS titles match NFC queries.
 pub(crate) fn compose_hangul_nfc(text: &str) -> String {
     const S_BASE: u32 = 0xAC00;
     const L_BASE: u32 = 0x1100;
@@ -311,8 +301,7 @@ fn encode_bigram_token(a: char, b: char) -> String {
     format!("b{:06x}{:06x}", a as u32, b as u32)
 }
 
-/// Extracts deduplicated FTS5-safe CJK bigram tokens for `text`, or `None` when `text` contains no
-/// CJK-bearing character pairs (leaving English/ASCII rows `NULL` with zero bigram index entries).
+/// Index distinct CJK bigrams only. Rows without matching pairs stay NULL.
 pub(crate) fn extract_cjk_bigrams(text: &str) -> Option<String> {
     let folded = compose_hangul_nfc(text).to_lowercase();
     let mut tokens = BTreeSet::new();
@@ -334,8 +323,7 @@ pub(crate) fn extract_cjk_bigrams(text: &str) -> Option<String> {
     }
 }
 
-/// Encodes a 2-character CJK query term into its FTS5 bigram token, or `None` if the term should
-/// use the trigram index or short substring filter instead.
+/// Return a token only for two-character queries eligible for the CJK index.
 pub(crate) fn cjk_bigram_query_token(term: &str) -> Option<String> {
     let folded = compose_hangul_nfc(term).to_lowercase();
     let mut chars = folded.chars();
@@ -364,9 +352,7 @@ fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<b
     Ok(false)
 }
 
-/// Upgrades a v2 `shell_cards` table to v3 by adding `cjk_bigrams`, creating the conditional FTS5
-/// bigram side index & triggers, and backfilling existing CJK-bearing rows (leaving ASCII rows
-/// `NULL`).
+/// Backfill the v3 bigram index only for rows containing CJK pairs.
 pub(crate) fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<(), CacheError> {
     if !table_has_column(tx, "shell_cards", "cjk_bigrams")? {
         tx.execute_batch("ALTER TABLE shell_cards ADD COLUMN cjk_bigrams TEXT;")?;
@@ -389,10 +375,9 @@ pub(crate) fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// Migrates a v3 database to v4 inside the caller's `BEGIN IMMEDIATE` transaction by adding root,
-/// priority, and launcher columns, materialized count tables, backfills, and partial indexes.
+/// Backfill v4 indexes and counts under the caller's IMMEDIATE transaction.
 pub(crate) fn migrate_v3_to_v4(tx: &Transaction<'_>) -> Result<(), CacheError> {
-    // Defensively backfill v3's CJK bigram index if upgrading from an intermediate pre-rebase DB.
+    // Some v3 databases lack the bigram index.
     if !table_has_column(tx, "shell_cards", "cjk_bigrams")? {
         migrate_v2_to_v3(tx)?;
     }
@@ -503,9 +488,7 @@ pub(crate) fn upsert_shell_cards(
         let child_sort_rank = card_child_sort_rank(eff_flags);
 
         if let Some(prev) = &existing {
-            // Index-only live UI updates omit `payload` (`[]`) and `card_seq` (`0`); preserve the
-            // stored resumable baseline payload & sequence so live metadata refreshes never corrupt
-            // cold-start baselines and unchanged index updates still skip WAL frames.
+            // Index-only updates omit payload and sequence. Preserve both for cold-start resume.
             let effective_payload = if card.payload.is_empty() && !prev.payload.is_empty() {
                 prev.payload.as_slice()
             } else {
@@ -530,7 +513,6 @@ pub(crate) fn upsert_shell_cards(
                 && prev.is_root == card.is_root
                 && prev.priority_flags == card.priority_flags
             {
-                // Identical row: skip completely so no WAL frames or FTS5 work are written.
                 continue;
             }
             let title_folded = compose_hangul_nfc(&card.title).to_lowercase();
@@ -778,8 +760,7 @@ pub(crate) fn delete_shell_cards(
 }
 
 pub(crate) fn clear_shell_machine(conn: &Connection, machine_id: &str) -> Result<(), CacheError> {
-    // Capture cross-machine launcher deltas before removing rows from `shell_cards`, since a
-    // machine may host folded children belonging to a launcher on another machine.
+    // Capture launcher counts before deletion because children can belong to remote launchers.
     let mut launcher_deltas: BTreeMap<String, LauncherDelta> = BTreeMap::new();
     {
         let mut stmt = conn.prepare_cached(

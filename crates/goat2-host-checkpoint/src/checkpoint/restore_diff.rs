@@ -1,14 +1,9 @@
-//! Unified diff text for a checkpoint restore preview: the current working file on the left, the
-//! checkpoint's file on the right (part 2-02 §3.1 `unifiedDiff`). Lines compare without a trailing
-//! carriage return, so a checkout with CRLF working files previews only real edits. A file pair
-//! whose edit distance passes [MAX_EDIT_COST] is shown as one replacement hunk.
+//! Preview working file to checkpoint, ignoring trailing carriage returns in line comparisons.
 
-/// Unchanged lines kept around each change (git's default).
 pub(crate) const CONTEXT: usize = 3;
 /// Largest Myers edit distance searched before the middle is shown as one replacement.
 pub(crate) const MAX_EDIT_COST: usize = 1000;
 
-/// One step of an edit script over line indexes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Equal { old: usize, new: usize },
@@ -16,8 +11,7 @@ pub(crate) enum Op {
     Insert { new: usize },
 }
 
-/// `text` split into lines; each keeps no newline. The flag is false when the text has bytes
-/// after its last newline (git's "No newline at end of file").
+/// Split off line feeds. False indicates an unterminated final line.
 pub(crate) fn split_lines(text: &[u8]) -> (Vec<&[u8]>, bool) {
     if text.is_empty() {
         return (Vec::new(), true);
@@ -35,8 +29,7 @@ fn key(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-/// A shortest edit script from `old` to `new` (Myers 1986), or one replacement of the middle
-/// once the distance passes [MAX_EDIT_COST].
+/// Use Myers until [MAX_EDIT_COST], then replace the entire changed middle.
 pub(crate) fn line_ops(old: &[&[u8]], new: &[&[u8]]) -> Vec<Op> {
     let mut prefix = 0;
     while prefix < old.len() && prefix < new.len() && key(old[prefix]) == key(new[prefix]) {
@@ -145,8 +138,7 @@ fn backtrack(trace: &[Vec<usize>], n: usize, m: usize, offset: isize) -> Vec<Op>
     ops
 }
 
-/// The unified diff of one file, from `old` (`None`: the file does not exist now) to `new`
-/// (`None`: the restore deletes it), with git's header lines. Empty when nothing differs.
+/// Unified diff with `None` for a missing side. Identical files yield empty output.
 pub(crate) fn unified(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> String {
     let (a, a_newline) = split_lines(old.unwrap_or_default());
     let (b, b_newline) = split_lines(new.unwrap_or_default());
@@ -188,7 +180,6 @@ pub(crate) fn unified(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> Str
     } else {
         "+++ /dev/null\n".into()
     });
-    // The last line on each side, so a missing final newline is marked where it is printed.
     let last_old = a.len().checked_sub(1).filter(|_| !a_newline);
     let last_new = b.len().checked_sub(1).filter(|_| !b_newline);
     let mut hunks: Vec<(usize, usize)> = Vec::new();

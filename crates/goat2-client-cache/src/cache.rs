@@ -20,11 +20,9 @@ use crate::{
     QuiesceReport, TrimReport, store,
 };
 
-/// After the deadline, interrupts are repeated this often until every admitted operation has returned: an
-/// interrupt that lands between two statements is cleared by SQLite when the next one starts.
+/// Repeat after expiry until all work returns. SQLite clears interrupts between statements.
 const REINTERRUPT_EVERY: Duration = Duration::from_millis(5);
-/// A PASSIVE checkpoint before close runs only when at least this much of the deadline is left (and a quarter of
-/// the budget). It never decides safety: close happens either way.
+/// Always close. Checkpoint only if both this minimum and a quarter of the budget remain.
 const MIN_CHECKPOINT_BUDGET: Duration = Duration::from_millis(5);
 
 pub(crate) struct Shared {
@@ -33,7 +31,7 @@ pub(crate) struct Shared {
     pub(crate) counters: Arc<Counters>,
     /// Mirror of `State::epoch`, written only while holding both the state lock and `epoch_gate`.
     epoch: AtomicU64,
-    /// Held by the writer for one transaction attempt; taken by every epoch change (lock order: state, then gate).
+    /// Lock state before the gate. The writer holds only the gate across its epoch check and COMMIT.
     epoch_gate: Mutex<()>,
     state: Mutex<State>,
     cv: Condvar,
@@ -58,8 +56,7 @@ struct State {
     next_read_id: u64,
     drain: DrainState,
     last_report: Option<QuiesceReport>,
-    /// The writer being closed outside the lock at the end of a drain, so a later, shorter quiesce (the expiration
-    /// handler) can still cancel its checkpoint.
+    /// Let an earlier deadline interrupt the writer's checkpoint while it closes outside the lock.
     closing: Option<Arc<WriterCancel>>,
 }
 
@@ -96,8 +93,7 @@ impl ReadSlot {
 }
 
 impl Inner {
-    /// Closes every connection. The writer gets until `deadline` to finish what it runs now (a write's post-commit
-    /// checkpoint, the close checkpoint); past it, it is cancelled and interrupted until its connection is closed.
+    /// Drop readers first so they cannot pin the WAL during the writer's final checkpoint.
     fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         self.idle_readers.clear();
         self.writer.close(checkpoint, deadline)
@@ -134,8 +130,7 @@ impl Shared {
         self.cv.notify_all();
     }
 
-    /// Called by the writer after a trim, before replying. A trim is admitted like a write (a drain waits for it and
-    /// cancels it at the deadline) but is not counted as a drained or cancelled write.
+    /// Drains wait for trims and cancel them at expiry but exclude them from write counts.
     pub(crate) fn maintenance_finished(&self) {
         let mut st = lock(&self.state);
         st.pending_writes = st.pending_writes.saturating_sub(1);
@@ -171,8 +166,7 @@ impl Shared {
             .0
     }
 
-    /// Moves the epoch forward. Waits at most for one in-progress COMMIT (the writer holds the gate only around
-    /// its epoch check and COMMIT).
+    /// Only the writer's final epoch check and COMMIT can delay this change under the gate.
     fn set_epoch(&self, st: &mut State, generation: u64) {
         let _gate = self.lock_epoch_gate();
         st.epoch = generation;
@@ -180,15 +174,13 @@ impl Shared {
     }
 }
 
-/// The client cache. Every method blocks; call it from a background thread or queue, never the main thread and
-/// never an async runtime worker. `Send + Sync`: share it behind an `Arc`.
+/// Blocking cache. Share via `Arc` and call from a background thread, never a UI or async worker.
 pub struct ClientCache {
     shared: Arc<Shared>,
 }
 
 impl ClientCache {
-    /// Opens (or creates) the cache file and its writer connection. `generation` is the native lifecycle counter
-    /// now; work must be submitted with the generation it was started under.
+    /// Open the writer at the native lifecycle generation. Stamp work with its starting generation.
     pub fn open(
         path: impl Into<PathBuf>,
         generation: u64,
@@ -289,11 +281,8 @@ impl ClientCache {
         }
     }
 
-    /// Memory pressure (iOS memory warning, Android onTrimMemory): closes idle reader connections, then on the
-    /// writer thread runs `incremental_vacuum`, a TRUNCATE checkpoint that resets the WAL and cuts the `-wal` file to
-    /// zero bytes (it never waits on a reader), and `PRAGMA shrink_memory`. Never opens the file: with nothing open,
-    /// or while draining or quiescent, it returns `ran: false` at once. Blocks while queued writes ahead of it run;
-    /// call it from a background queue like every other method.
+    /// On memory pressure, close idle readers, vacuum free pages, truncate the WAL without waiting
+    /// for readers and release spare memory. Queues behind writes and never reopens the cache.
     pub fn trim_memory(&self) -> TrimReport {
         let not_run = TrimReport {
             ran: false,
@@ -315,7 +304,6 @@ impl ClientCache {
             inner.readers_open -= idle.len();
             let sender = inner.writer.sender();
             st.pending_writes += 1;
-            // A reader slot freed: a read waiting for one may open a fresh connection now.
             self.shared.cv.notify_all();
             (idle, sender)
         };
@@ -382,8 +370,7 @@ impl ClientCache {
         result.recv().unwrap_or(Err(CacheError::WriterGone))
     }
 
-    /// Baseline, deltas and cursor of one scope from one read transaction. A `Required` read of a thread also makes it the
-    /// last one to leave a full cache; the read does not wait for that.
+    /// Read one snapshot. Required thread reads also queue a refresh of the eviction order.
     pub fn load_scope(
         &self,
         generation: u64,
@@ -417,8 +404,7 @@ impl ClientCache {
         self.read(generation, class, |conn| store::load_scope(conn, scope))
     }
 
-    /// Queues the refresh of a thread's place in the eviction order. It is optional work: skipped unless the cache is
-    /// active under `generation`, and waited for by a drain like any admitted write.
+    /// Queue an optional refresh only for the active generation. Drains wait for admitted refreshes.
     fn touch(&self, generation: u64, scope: &str) {
         let sender = {
             let mut st = lock(&self.shared.state);
@@ -480,11 +466,10 @@ impl ClientCache {
         outcome
     }
 
-    /// didEnterBackground (and the background task's expiration handler with `deadline_ms = 0`): admit nothing,
-    /// interrupt speculative reads, let admitted work finish until the deadline, then interrupt the rest, and
-    /// close every connection. Returns once no connection is open. A call while another one drains shortens
-    /// that drain's deadline, cancels a resume that arrived during it (the app went to the background again), and
-    /// waits for it; once its own deadline passes it also cancels a checkpoint the drain is running before close.
+    /// On backgrounding, stop admission and interrupt speculative reads. At expiry (zero budget
+    /// in the expiration handler), interrupt remaining work and finish closing all connections.
+    /// A joining call cancels any pending resume, shortens the deadline if earlier and waits
+    /// for close. At expiry it can interrupt even the final checkpoint.
     pub fn quiesce_and_close(&self, generation: u64, deadline_ms: u64) -> QuiesceReport {
         let started = Instant::now();
         let budget = Duration::from_millis(deadline_ms);
@@ -599,8 +584,7 @@ impl ClientCache {
         report
     }
 
-    /// willEnterForeground: `generation` must be newer than the current one. Work stamped with an older
-    /// generation never commits after this returns. Connections reopen lazily on the first admitted operation.
+    /// Resume requires a newer generation. Older work can no longer commit. Reopen lazily.
     pub fn resume_writes(&self, generation: u64) -> LifecycleOutcome {
         let mut st = lock(&self.shared.state);
         if generation <= st.epoch {
@@ -656,8 +640,7 @@ impl ClientCache {
         }
     }
 
-    /// Opens the writer (and so the file) when the phase admits work and nothing is open. Quiescent and draining
-    /// never reopen: only `resume_writes` arms a reopen.
+    /// Only resume can rearm lazy opening after a drain.
     fn ensure_open(&self, st: &mut State) -> Result<(), CacheError> {
         if st.inner.is_some() {
             return Ok(());
@@ -796,8 +779,7 @@ fn admit(st: &State, generation: u64, essential: bool) -> Result<(), CacheError>
     }
 }
 
-/// A checked-out reader. Dropping it (also while unwinding) returns the connection and removes the read slot, so a
-/// drain never waits on a read that is gone.
+/// Drop returns the connection and releases the read slot even on unwind, so drains can finish.
 struct ReadLease<'a> {
     cache: &'a ClientCache,
     conn: Option<CountedConnection>,
@@ -830,7 +812,6 @@ impl Drop for ClientCache {
             st.inner.take()
         };
         if let Some(inner) = inner {
-            // Nothing waits for a dropped cache: whatever the writer runs now is interrupted at once.
             inner.close(false, Instant::now());
         }
     }

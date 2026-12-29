@@ -1,18 +1,13 @@
-//! Plan-time path safety checks: refuses links/files on the way to planned paths, folders
-//! replaced by files (unless fully deleted), and differently cased collisions on case-insensitive
-//! filesystems.
+//! Reject restore paths obstructed by links, files, directories or case aliases that survive removal.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use super::restore_plan::{CheckpointPlanError, Entry, unsupported};
 
-/// Entries walked inside a folder the checkpoint replaces with a file.
 const FOLDER_WALK_MAX: usize = 10_000;
 
-/// Resolves one path component in `dir` to its on-disk name and whether the spelling matched
-/// byte-for-byte. On a case-insensitive disk, `lstat(dir/part)` can succeed for a differently
-/// cased entry; on Unix we match by `(dev, ino)` so Unicode normalization is caught too.
+/// Resolve actual spelling. Unix device and inode detect Unicode aliases that `lstat` accepts.
 fn resolve_component(dir: &Path, part: &str) -> Option<(String, bool)> {
     let target_meta = std::fs::symlink_metadata(dir.join(part)).ok()?;
     let exact = std::ffi::OsStr::new(part);
@@ -46,8 +41,7 @@ fn resolve_component(dir: &Path, part: &str) -> Option<(String, bool)> {
     fallback.map(|actual| (actual, false))
 }
 
-/// Resolves every component of `path` under `root` to its actual on-disk spelling and whether
-/// every component matched `path` exactly. Returns `None` if any component is missing or non-UTF-8.
+/// Return on-disk spelling and exactness, or `None` for missing or non-UTF-8 components.
 fn actual_rel_path(root: &Path, path: &str) -> Option<(String, bool)> {
     let mut at = root.to_path_buf();
     let mut actual = Vec::new();
@@ -64,10 +58,8 @@ fn actual_rel_path(root: &Path, path: &str) -> Option<(String, bool)> {
     Some((actual.join("/"), all_exact))
 }
 
-/// Returns true only when `dir_rel` and every nested subdirectory under it contain at least one
-/// entry and every non-directory descendant is scheduled for deletion in `deleted` (within
-/// `FOLDER_WALK_MAX`). Empty directories are refused because `remove_path` only prunes parents of
-/// deleted files.
+/// Require every descendant file to be scheduled for removal within the walk budget.
+/// Reject even nested empty directories because removal prunes only parents of deleted files.
 fn dir_fully_deleted(root: &Path, dir_rel: &str, deleted: &HashSet<&str>) -> bool {
     let mut stack = vec![dir_rel.to_owned()];
     let mut walked = 0usize;
@@ -99,9 +91,7 @@ fn dir_fully_deleted(root: &Path, dir_rel: &str, deleted: &HashSet<&str>) -> boo
     true
 }
 
-/// Refuses a link or a file on the way to a planned path (unless it is deleted first), a folder
-/// where the checkpoint has a file (unless everything inside it is deleted), and any differently
-/// cased file or parent folder on a case-insensitive disk that is not itself being deleted.
+/// Allow obstructions only if removals clear them before writes.
 pub(crate) fn check_parents(root: &Path, entries: &[Entry]) -> Result<(), CheckpointPlanError> {
     let deleted: HashSet<&str> = entries
         .iter()

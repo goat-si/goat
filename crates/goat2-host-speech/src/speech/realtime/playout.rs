@@ -1,13 +1,11 @@
-//! Output identity outlives both transcript retention and provider completion.
-//! Only the owning recorder changes this state.
+//! Only the recorder changes output identity, which survives history eviction and provider completion.
 use std::collections::{HashSet, VecDeque};
 
 use goat2_contracts::{
     LiveV2Code, LiveV2Generation, LiveV2Id, LiveV2Op, LiveV2OutputPhase, LiveV2Playback,
 };
 
-// Never recycle an old response as fresh output after history eviction. At the
-// epoch limit a new response needs a fresh session.
+// Never recycle evicted responses. At the epoch limit start a fresh session.
 const MAX_OUTPUT_KEYS: usize = 4096;
 const RECENT_GENERATIONS: usize = 64;
 
@@ -62,8 +60,7 @@ impl Playout {
         (Some(last.output_generation.clone()), output)
     }
 
-    /// None is a rejected tail, Some(false) reuses the generation. A flat
-    /// final after a cut acknowledges the boundary but has no publishable text.
+    /// None rejects tails, including flat finals acknowledging a cut. Some(false) reuses the generation.
     pub(super) fn accept(
         &mut self,
         source: Source,
@@ -82,8 +79,7 @@ impl Playout {
                 return Ok(None);
             }
             if self.ended {
-                // A further WebRTC part can share the response. The recorder
-                // rejects replays of old item IDs before this point.
+                // WebRTC parts may share a response. The recorder already rejected replayed item IDs.
                 if op.is_some() && matches!(source, Source::Response(_)) {
                     self.ended = false;
                     return Ok(Some(true));
@@ -137,8 +133,7 @@ impl Playout {
         Some((last.output_generation.clone(), self.heard_ms))
     }
 
-    // The device can still have queued samples, so keep the generation
-    // addressable for feedback and interruption until its successor arrives.
+    // Keep queued audio addressable for feedback and cuts until the next generation.
     pub(super) fn end(&mut self) {
         self.ended = true;
         self.flat_quarantine = false;

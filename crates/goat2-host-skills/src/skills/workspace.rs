@@ -1,4 +1,4 @@
-//! The skill folders of a workspace: its own, and those of its parents up to the repository.
+//! Find workspace skill roots up to the repository boundary.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -16,10 +16,8 @@ use super::safe_fs::{
 use super::scan::SkillLayout;
 use super::{MAX_SCAN, default_home_dir};
 
-/// Parents looked at above a workspace.
 const MAX_PARENTS: usize = 8;
 
-/// A folder below a workspace, the harness it belongs to and how that harness reads it.
 type Folder = (&'static str, Option<&'static str>, SkillLayout);
 
 const FLAT: SkillLayout = SkillLayout::FLAT;
@@ -62,9 +60,8 @@ pub(super) fn homes(home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The workspace, then its parents up to the folder with .git, at most [MAX_PARENTS] above. Only the
-/// workspace when no repository is found on the way, and nothing at or above the home folder. The
-/// caller has checked the workspace itself (effective_workspace_cwd).
+/// Walk to the repo root up to [MAX_PARENTS], excluding home and its ancestors.
+/// Without a repo, use only `cwd`.
 pub(crate) fn levels(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut found = levels_of_any_trust(cwd, home);
     if found.len() > 1 {
@@ -98,7 +95,6 @@ pub(crate) fn levels_of_any_trust(cwd: &Path, home: Option<&Path>) -> Vec<PathBu
     only
 }
 
-/// The skill folders a harness looks for in a workspace, its own and the shared one.
 pub(crate) fn folders_of(harness_id: Option<&str>) -> impl Iterator<Item = &'static str> {
     let read = move |(folder, of, _): &&Folder| {
         *folder == ".agents/skills" || of.is_some() && *of == harness_id
@@ -106,8 +102,7 @@ pub(crate) fn folders_of(harness_id: Option<&str>) -> impl Iterator<Item = &'sta
     FOLDERS.iter().filter(read).map(|(folder, ..)| *folder)
 }
 
-/// The skill folders of the levels, nearest first. One that is missing is listed only when it is
-/// worth watching for: in the workspace itself, a common one or the active harness' own.
+/// Search nearest first. Watch missing common and active harness roots in the workspace.
 pub(super) fn roots(levels: &[PathBuf], active: Option<ActiveHarness>) -> Vec<DiscoveredSkillRoot> {
     let active = active.and_then(|a| a.harness_id);
     let mut roots = Vec::new();
@@ -155,8 +150,7 @@ pub(super) fn registered_by_person(gemini: &Path, home: &Path) -> Vec<Discovered
     })
 }
 
-/// The entries of an Antigravity skills.json: a folder of skills or one skill, with the names to keep
-/// or leave out.
+/// Antigravity entries select a skill or a folder and may filter names.
 fn registered(
     listed: Result<Option<Value>, Unusable>,
     resolve: impl Fn(&str) -> Option<PathBuf>,

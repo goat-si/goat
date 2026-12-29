@@ -1,5 +1,4 @@
-//! The real machine behind [Sys]: service manager commands with Go's bound and output, the control socket through the
-//! implementation check, the clock, and the user's ids.
+//! Native service commands and checked control requests for [Sys].
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -13,10 +12,8 @@ use goat2_pen_store::Home;
 use super::{Answer, COMMAND_TIMEOUT, Mode, Os, Sys};
 use crate::verbs::common::{DialAnswer, dial_answer, dial_checked, dial_to_stop};
 
-/// `userRuntimeRoot`.
 const USER_RUNTIME_ROOT: &str = "/run/user";
 
-/// This machine.
 pub(in crate::verbs) struct System {
     uid: OnceLock<Result<String, String>>,
 }
@@ -28,7 +25,6 @@ impl System {
         }
     }
 
-    /// The folder `systemctl --user` needs in XDG_RUNTIME_DIR when the session does not say (Go's withUserBus).
     fn user_bus(&self) -> Option<PathBuf> {
         let uid = self.uid().ok()?;
         user_bus_dir(
@@ -112,7 +108,6 @@ pub(super) fn user_bus_dir(xdg: Option<&str>, root: &Path, uid: &str) -> Option<
 
 pub(super) use goat2_pen_node::dashboard::sshconfig::exe_path;
 
-/// Whether `name` is an executable file in PATH (Go's exec.LookPath for launchctl).
 fn in_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| {
         goat2_engine_api::path_env::split_paths(&p).any(|d| d.join(name).is_file())

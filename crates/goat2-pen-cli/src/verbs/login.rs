@@ -1,18 +1,4 @@
-//! `login`: sign in with Google through the login service, then found and bind a mesh, or join the account's mesh
-//! (contract "Accounts").
-//!
-//! The verb runs Go's steps in Go's order with Go's flags, text, exit codes, files and control ops. The login service
-//! calls go through `goat2_pen_node::account::client`; the account join's dials run without a daemon over a
-//! [`JoinCtx`] built from this home's identity and a [`NetAccountDialer`]. Every control connection passes the
-//! implementation check first (`revoke::call`), so a Go daemon is refused before it gets a request.
-//!
-//! Where Go starts the daemon (`startDaemon`, which runs `goat2-pen up`), the verb runs the same start (`up::start`): a
-//! running Rust daemon gets the name and relays, else the node starts in the background, under the OS service unless
-//! `--no-service` says otherwise. A start that fails ends the login (`goat2-pen up failed`); what it wrote before that
-//! stays, as in Go. Whether that start is allowed is asked first of all (Go finds out after the sign-in and the join).
-//!
-//! Owner: lane P2-G (account). Ports: `pen/internal/cli/login.go:1-545,628-631` (`RunLogin`, `loginRun`, every
-//! helper).
+//! Sign in and bind or join the account mesh. A failed `up` leaves prior writes intact.
 
 #[path = "login_join.rs"]
 mod join;
@@ -54,9 +40,7 @@ pub(super) const LOGIN_RETRY: Duration = Duration::from_secs(5);
 pub(super) const LOGIN_PATIENCE: Duration = Duration::from_secs(30 * 60);
 /// `memberSyncWait`: bounds one fetch of the member list from one member.
 pub(super) const MEMBER_SYNC_WAIT: Duration = Duration::from_secs(2 * 60);
-/// `opTimeout` (common.go:61).
 pub(super) const OP_TIMEOUT: Duration = Duration::from_secs(60);
-/// `loginFile`.
 pub(super) const LOGIN_FILE: &str = "login.json";
 
 /// A failure of the login: a login service error (kept, so `join` can look at an HTTP answer's body) or a text.
@@ -162,7 +146,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let cancel = Cancel::new();
     let on_signal = cancel.clone();
     rt.block_on(async {
-        // `loginContext`: Ctrl-C or SIGTERM ends the login.
         tokio::spawn(async move {
             stop_signal().await;
             client_cancel.cancel();
@@ -236,14 +219,10 @@ impl Default for Timing {
     }
 }
 
-/// The background start's settings for a home and `--no-service` ([up::Start::after]).
 type StartSettings<'a> = dyn Fn(&Home, bool) -> up::Start + 'a;
-/// Whether the background start may go on ([up::may_start]).
 type MayStart<'a> = dyn Fn(&Home, bool) -> Result<(), String> + 'a;
-/// The background start ([up::start]); its exit code.
 type StartNode<'a> = dyn Fn(&Home, &up::Start, &mut dyn Write) -> i32 + 'a;
 
-/// What one login runs with besides its flags (Go's package-level seams: the context, the dialer, the waits, the start).
 pub(super) struct Setup<'a> {
     pub channel: Channel,
     pub pq: PqMode,
@@ -253,11 +232,9 @@ pub(super) struct Setup<'a> {
     pub timing: Timing,
     pub settings: Box<StartSettings<'a>>,
     pub may_start: Box<MayStart<'a>>,
-    /// `startDaemon`.
     pub start: Box<StartNode<'a>>,
 }
 
-/// `RunLogin` after the flags parsed: the exit code.
 pub(super) async fn run_with(
     setup: &Setup<'_>,
     f: &Flags,
@@ -302,8 +279,7 @@ pub(super) async fn run_with(
             Err(e) => return fail(err, &e),
         }
     }
-    // Before anything is written or a member admits this machine: a daemon that may not start would leave a node that is
-    // joined and not running.
+    // Check startup before writing or joining so admission cannot strand a stopped node.
     let no_service = f.get_bool("no-service");
     if let Err(e) = (setup.may_start)(&home, no_service) {
         return fail(err, &e);
@@ -343,7 +319,6 @@ pub(super) async fn run_with(
     }
 }
 
-/// `loginRun`.
 pub(super) struct LoginRun<'a> {
     setup: &'a Setup<'a>,
     start: up::Start,
@@ -380,15 +355,12 @@ pub(super) fn confirm(
     matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
-/// Milliseconds since the Unix epoch now.
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// `multiMemberRefusal`: why goat2-pen login leaves a mesh of several machines alone when the account is registered
-/// with another mesh, and the ways on (issue #6233).
 pub(super) fn multi_member_refusal(
     mesh_id: &str,
     members: usize,
@@ -452,7 +424,6 @@ impl Binding {
     }
 }
 
-/// `bindAgainQuestion`: asks to bind a mesh bound to `cur` (none: unbound) to `want` instead.
 pub(super) fn bind_again_question(
     mesh_id: &str,
     cur: Option<&Binding>,
@@ -476,7 +447,6 @@ pub(super) fn bind_again_question(
     }
 }
 
-/// `otherAccountWarning`.
 pub(super) fn other_account_warning(mesh_id: &str, sub: &str) -> String {
     format!(
         "warning: mesh {mesh_id} is bound to another Google account (sub {}); binding replaces it",
@@ -484,7 +454,6 @@ pub(super) fn other_account_warning(mesh_id: &str, sub: &str) -> String {
     )
 }
 
-/// `noMembers`: the ways on when the account's mesh has no machine to join through (issue #6233).
 pub(super) fn no_members(mesh_id: &str, why: &str) -> String {
     format!(
         "mesh {mesh_id} {why}. Run goat2-pen login on one of its machines to list it again and retry here, or {}; after the reset, run goat2-pen login here to bind this machine's mesh",
@@ -569,7 +538,6 @@ impl LoginRun<'_> {
         self.join().await
     }
 
-    /// `account`: the binding this sign-in vouches for.
     fn account(&self) -> Binding {
         Binding {
             login_url: self.lc.url.clone(),
@@ -584,8 +552,7 @@ impl LoginRun<'_> {
         shown_email(&self.tok.account.email)
     }
 
-    /// `bindAgain`: offers to bind a member's mesh again when it is unbound, bound to an older login key or bound to
-    /// another account.
+    /// Offer to rebind an unbound mesh or one tied to another account or an old login key.
     fn bind_again(&mut self, mesh_id: &str) -> Result<(), Failure> {
         let ls = call(&self.home, &json!({"op": "ls"}), None)?;
         let cur = Binding::from_json(&ls["account"]);
@@ -680,8 +647,7 @@ impl LoginRun<'_> {
         Ok(())
     }
 
-    /// `register`: lists this node under the account and `mesh_id`, hands a fresh entitlement to the daemon, and saves
-    /// login.json.
+    /// Register this node, refresh the daemon's entitlement and save login.json.
     pub(super) async fn register(&mut self, mesh_id: &str) -> Result<(), Failure> {
         let ctx = self.setup.ctx.clone();
         let mut post = String::new();
@@ -696,8 +662,7 @@ impl LoginRun<'_> {
             Err(e) if e.is(Sentinel::OtherMesh) => {
                 return Err(format!("{e} meanwhile; run goat2-pen login again").into());
             }
-            // The same node signing in again within a second gets a byte-identical assertion, which already
-            // registered it.
+            // A second login in the same second reuses the already registered assertion.
             Err(e) if e.is(Sentinel::AssertionUsed) => {}
             Err(e) => return Err(e.into()),
             Ok(reg) => post = reg.entitlement.trim().to_owned(),
@@ -737,8 +702,7 @@ impl LoginRun<'_> {
             .map_err(|e| Failure::Msg(e.to_string()))
     }
 
-    /// `relayContext`: the entitlement the joiner's relay dials carry: a relay-allowed token, else the account-scoped
-    /// onboarding token, else none.
+    /// Prefer a relay-enabled entitlement, then an account onboarding token.
     pub(super) fn relay_entitlement(&self) -> Option<String> {
         let mut fallback = None;
         for tok in [
@@ -759,7 +723,6 @@ impl LoginRun<'_> {
         fallback
     }
 
-    /// `startDaemon`: a failed start is `goat2-pen up failed` after the start's own line.
     fn start_daemon(&mut self) -> Result<(), Failure> {
         if (self.setup.start)(&self.home, &self.start, self.err) != 0 {
             return Err("goat2-pen up failed".into());

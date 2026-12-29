@@ -1,20 +1,6 @@
-//! Official `grok` (xAI / Grok Build) CLI BYOS image adapter.
-//!
-//! Security & isolation invariants (empirically verified against `grok 2.0.15`):
-//! - Install and sign-in probe: `grok_launch::probe` (`grok models`, bounded, never an agent
-//!   turn, never reads token contents or logs account emails). Every call runs with the program,
-//!   `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok provider slot.
-//! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
-//!   spawning so shell proxy vars cannot hijack execution, and discovers the CLI model via
-//!   `grok models` (never hardcoding `-m auto`, which `grok 1.0.116+` rejects).
-//! - Enforces OS-backed `--sandbox enabled` plus `--disable-web-search --no-subagents --no-memory
-//!   --no-plan --max-turns 4 --deny "Shell(*)" --disallowed-tools "Shell,Execute,Delete,Task"`
-//!   inside an isolated `tempfile::TempDir` (`--cwd <workdir>`), with `stdin(Stdio::null())`,
-//!   `kill_on_drop(true)`, and hard timeout.
-//! - Reads generated images strictly under `<workdir>` or non-symlink `<grok_home>/sessions` via
-//!   anchored `openat`/`O_NOFOLLOW`/`fstat` (`read_confined_file_under_root` /
-//!   `find_and_read_generated_image`), bounded by `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified
-//!   with `sniff_image_mime`.
+//! Run `GenerateImage` with the provider's scrubbed [GrokCliLaunch] in an isolated sandbox.
+//! Deny shell, execution, deletion and delegation. Confine image reads to the workdir or
+//! the selected Grok home's sessions directory.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -158,8 +144,6 @@ pub async fn run_image(
         return Err(classify_grok_error(&output.stderr, &output.stdout, &parsed));
     }
 
-    // Prefer the exact file reported by `GenerateImage` when confined under `workdir` or
-    // `<grok_home>/sessions`.
     let sessions_dir = launch.sessions_dir();
     if let Some(reported_path) = parsed.saved_path.as_deref()
         && let Some((bytes, mime)) = read_reported_image_under_root(workdir.path(), reported_path)
@@ -178,7 +162,6 @@ pub async fn run_image(
         });
     }
 
-    // Fallback: scan isolated `workdir` strictly with anchored `O_NOFOLLOW` + `fstat`.
     if let Some((bytes, mime)) = find_and_read_generated_image(workdir.path(), &[], started_at)? {
         return Ok(ProviderMediaOutput {
             bytes,
@@ -424,9 +407,7 @@ fn build_grok_prompt(
 }
 
 fn classify_grok_error(stderr: &str, stdout: &str, parsed: &ParsedGrokStream) -> MediaGenError {
-    // Only inspect structured error channels (`tool_error`, `result_error`, `stderr`, or plain
-    // non-JSON `stdout`). Scanning raw `stream-json` `stdout` causes false positives on `429`
-    // inside millisecond timestamps / UUIDs / token counts and on words echoed from the user's prompt.
+    // Raw JSON events can contain status codes in timestamps, IDs or echoed prompts.
     let plain_stdout = if parsed.saw_json_events { "" } else { stdout };
     let combined = format!(
         "{}\n{}\n{}\n{}",

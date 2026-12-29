@@ -4,10 +4,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use goat2_contracts::ThreadId;
 
-/// Ranges remembered per thread.
 const RANGES_PER_THREAD: usize = 32;
-/// Paths remembered over all threads (about 100 bytes each). Past it the range unused for longest goes; its
-/// patch then asks for the list again, as after a host restart.
+/// Evict least recently used ranges over the global path budget. Clients must relist.
 const PATHS_KEPT: usize = 200_000;
 /// What a range costs besides its paths, in paths.
 const RANGE_COST: usize = 4;
@@ -35,7 +33,6 @@ struct Kept {
 pub(super) struct IssuedRanges {
     /// Newest last.
     threads: HashMap<ThreadId, VecDeque<Kept>>,
-    /// The cost of every range kept.
     cost: usize,
     uses: u64,
 }

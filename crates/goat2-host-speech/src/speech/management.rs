@@ -7,18 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// TCP/TLS connect timeout for HTTPS model downloads.
 pub(crate) const HTTPS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Per-read idle timeout for HTTPS model download headers and body chunks.
 pub(crate) const HTTPS_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Upper-bound wall-clock timeout for a single model download HTTP request.
 pub(crate) const HTTPS_TOTAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// Maximum redirect hops followed during an HTTPS model download.
 pub(crate) const HTTPS_MAX_REDIRECTS: usize = 5;
 
-/// Validates an HTTPS redirect destination for speech model downloads, permitting only HTTPS
-/// redirects to the initial non-local host or known Hugging Face / CDN storage domains and
-/// blocking cleartext, credentials-in-URL, raw IP literals, and loopback/local hostnames.
+/// Only allow HTTPS redirects to the original nonlocal host or trusted Hugging Face/CDN hosts.
+/// Reject credentials, IP literals and local names.
 pub(crate) fn is_allowed_https_redirect(initial_host: Option<&str>, target: &reqwest::Url) -> bool {
     if target.scheme() != "https" || !target.username().is_empty() || target.password().is_some() {
         return false;

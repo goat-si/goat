@@ -1,5 +1,4 @@
-//! Top-level `MediaGenService`: orchestrates BYOK validation, secret resolution,
-//! input admission, vendor calls, blob persistence, and optional workspace save-path writes.
+//! Validate and persist media jobs across BYOK APIs and subscription CLIs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,7 +90,6 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
         .clone()
 }
 
-/// Layer 2 host service for official BYOK and BYOS CLI media generation.
 pub struct MediaGenService {
     assets: Arc<AssetService>,
     data_dir: PathBuf,
@@ -167,12 +165,10 @@ impl MediaGenService {
         self
     }
 
-    /// Inspect one BYOK provider's live circuit breaker state.
     pub fn circuit_snapshot(&self, provider: &str) -> Option<MediaProviderCircuitStatus> {
         self.circuit_breaker.snapshot(provider)
     }
 
-    /// Immediately reset a BYOK provider's circuit breaker to clean `Closed`.
     pub fn reset_provider_circuit(&self, provider: &str) {
         self.circuit_breaker.reset(provider);
     }
@@ -182,8 +178,7 @@ impl MediaGenService {
         build_capabilities(|name| self.has_allowlisted_secret(name))
     }
 
-    /// Return the live capability catalog across BYOK Vault and signed-in BYOS CLIs,
-    /// filtered by persisted ON/OFF provider preferences (15s single-flight cache).
+    /// Apply provider preferences to vault readiness and cached CLI probes (15s, single-flight).
     pub async fn capabilities_live(&self) -> MediaCapabilitiesResponse {
         let live = self
             .live_probe_cache
@@ -219,10 +214,8 @@ impl MediaGenService {
         Ok(self.capabilities_live().await)
     }
 
-    /// Store or rotate a BYOK API key strictly in `ManagedSecretsVault` under the hardcoded
-    /// allowlisted secret name for `provider` (`openai`, `google`, `xai`) and return updated live
-    /// capabilities (never returning plaintext, and never silently overriding an explicit OFF
-    /// provider preference — single-store atomic mutation with zero dual-file crash window).
+    /// Store only the provider's allowlisted vault key. Leave explicit opt-outs intact
+    /// and return updated capabilities without exposing plaintext.
     pub async fn set_provider_api_key(
         &self,
         provider: &str,
@@ -265,8 +258,7 @@ impl MediaGenService {
         Ok(self.capabilities_live().await)
     }
 
-    /// Revoke the stored BYOK API key for `provider` (`openai`, `google`, `xai`) from
-    /// `ManagedSecretsVault` (idempotent if absent) and return updated live capabilities.
+    /// Remove the provider's vault key if present and return refreshed capabilities.
     pub async fn delete_provider_api_key(
         &self,
         provider: &str,
@@ -371,8 +363,7 @@ impl MediaGenService {
         .await
     }
 
-    /// Generate or edit a video via official BYOK APIs or signed-in Grok CLI and persist it into
-    /// thread blobs (+ optional `output_path`).
+    /// Persist video from a BYOK API or Grok CLI, optionally copying it to `output_path`.
     pub async fn generate_video(
         &self,
         ctx: &MediaExecutionContext,
@@ -465,7 +456,6 @@ impl MediaGenService {
             .await
             .map_err(|_| MediaGenError::Cancelled("Media service is shutting down.".into()))?;
 
-        // A retry of a request whose output was generated but not stored reuses that output.
         let recovered = cache_key
             .as_deref()
             .and_then(|key| self.idempotency.take_output(key, &fingerprint));
@@ -702,7 +692,6 @@ impl MediaGenService {
             .await
             .map_err(|_| MediaGenError::Cancelled("Media service is shutting down.".into()))?;
 
-        // A retry of a request whose output was generated but not stored reuses that output.
         let recovered = cache_key
             .as_deref()
             .and_then(|key| self.idempotency.take_output(key, &fingerprint));
@@ -802,8 +791,7 @@ impl MediaGenService {
                             permit.release_neutral();
                         }
                     }
-                    // Execution-time revalidation: invalidate cached live probes immediately if
-                    // a live CLI route fails auth or availability.
+                    // Authentication or availability failures invalidate cached CLI readiness.
                     if matches!(
                         validated.provider.as_str(),
                         CODEX_CLI_PROVIDER | ANTIGRAVITY_CLI_PROVIDER | GROK_CLI_PROVIDER

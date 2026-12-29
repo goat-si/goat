@@ -1,14 +1,7 @@
-//! Deterministic content-hash `already_read_file` deduplication helper for unchanged
-//! repeated `@file` mentions within the same thread (PRD Part 2-03 §3.3, `H3-#7`).
-//!
-//! Safety properties:
-//! - Two-phase delivery semantics: `check` is strictly read-only and NEVER marks a file as
-//!   delivered until the caller explicitly invokes `commit_delivered` after model delivery.
-//! - Context-generation aware: compaction, rollback, or engine switch bumps `context_generation`
-//!   so earlier deliveries automatically miss and force a fresh read; stale out-of-order commits
-//!   (`gen < current_generation`) are ignored.
-//! - Bounded LRU eviction on both tracked files per thread and tracked threads in the registry.
-//! - XML attribute escaping on `<already_read_file path="..." sha256="..." />` markers.
+//! Deduplicate unchanged `@file` mentions within a thread and context generation.
+//! `check` is read-only. Call `commit_delivered` only after the model receives the file.
+//! Compaction, rollback and engine switches invalidate earlier deliveries. Ignore stale commits.
+//! Bound both threads and files by LRU and XML-escape marker attributes.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -43,7 +36,6 @@ pub fn format_already_read_file_marker(path: &str, sha256: &str) -> String {
     format!("<{ALREADY_READ_FILE_TAG} path=\"{escaped_path}\" sha256=\"{escaped_sha}\" />")
 }
 
-/// Outcome of checking a `@file` mention against a thread's delivered read state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileMentionDedupDecision {
     /// Content must be read and delivered; call `commit_delivered` only AFTER model delivery succeeds.
@@ -133,9 +125,7 @@ impl ThreadFileReadTracker {
         }
     }
 
-    /// Commits a file hash ONLY after delivery to the model.
-    /// Ignores stale generations (`context_generation < current_generation`) and clears prior
-    /// entries when advancing to a newer generation (`context_generation > current_generation`).
+    /// Commit delivered hashes only. Ignore stale generations and clear entries on advance.
     pub fn commit_delivered(
         &mut self,
         context_generation: u64,
@@ -193,8 +183,7 @@ impl ThreadFileReadTracker {
         true
     }
 
-    /// Bumps the thread's context generation (e.g. on compaction, rollback, or engine switch)
-    /// and clears prior delivered entries.
+    /// Invalidate prior deliveries on compaction, rollback or engine switch.
     pub fn advance_generation(&mut self) -> u64 {
         self.current_generation = self.current_generation.saturating_add(1);
         self.entries.clear();
@@ -271,7 +260,6 @@ impl ThreadFileReadRegistry {
             .or_insert_with(|| ThreadFileReadTracker::new(self.max_files_per_thread))
     }
 
-    /// Read-only check against `thread_id`'s tracker.
     pub fn check(
         &self,
         thread_id: &str,
@@ -289,7 +277,6 @@ impl ThreadFileReadRegistry {
         }
     }
 
-    /// Commits a delivered file hash for `thread_id` (bounded LRU eviction).
     pub fn commit_delivered(
         &mut self,
         thread_id: &str,
@@ -307,7 +294,6 @@ impl ThreadFileReadRegistry {
         tracker.advance_generation()
     }
 
-    /// Removes a deleted thread from the registry.
     pub fn remove_thread(&mut self, thread_id: &str) -> bool {
         let removed = self.threads.remove(thread_id).is_some();
         if let Some(pos) = self.lru_threads.iter().position(|id| id == thread_id) {

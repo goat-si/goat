@@ -1,11 +1,5 @@
-//! Watches the listed skill roots and reloads the ones that changed.
-//!
-//! One thread per [Catalog](super::catalog::Catalog), started by its first listing. It sleeps in a
-//! channel receive without a timeout until the system reports a change to a skill, waits for a quiet
-//! moment, reads the changed roots again and goes back to sleep.
-//!
-//! Nothing outside a root is watched: a skill folder that is a link out of its root is still listed
-//! where the listing allows it, and its changes are seen by the next listing.
+//! One thread per catalog debounces filesystem events without polling.
+//! Only a new listing detects changes to link targets outside the root.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,7 +13,6 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use super::catalog::{Kept, real_inside};
 use super::scan::RootKey;
 
-/// Quiet time after the last change before the roots are read again.
 const DEBOUNCE: Duration = Duration::from_millis(250);
 /// Longest wait after the first change, however many follow.
 const MAX_WAIT: Duration = Duration::from_secs(2);
@@ -27,14 +20,12 @@ const MAX_WAIT: Duration = Duration::from_secs(2);
 const MAX_WATCHED: usize = 512;
 
 pub(super) enum Message {
-    /// The listed roots or their folders are others now.
     Follow,
     /// Something changed at these paths; none means anywhere.
     Changed(Vec<PathBuf>),
     Stop,
 }
 
-/// The watcher of one catalog.
 #[derive(Default)]
 pub(super) enum Watch {
     #[default]
@@ -48,7 +39,6 @@ pub(super) enum Watch {
 }
 
 impl Watch {
-    /// Has the thread look at the catalog's roots again, starting it when this is the first call.
     pub(super) fn follow(&mut self, kept: &Arc<Kept>) {
         if matches!(self, Self::NotStarted) {
             *self = match start(kept.clone()) {
@@ -64,7 +54,6 @@ impl Watch {
         }
     }
 
-    /// Ends the thread and waits for it, with what it is doing now.
     pub(super) fn stop(&mut self) {
         if let Self::Running { tx, thread } = std::mem::replace(self, Self::Unavailable) {
             let _ = tx.send(Message::Stop);
@@ -99,12 +88,10 @@ fn start(
     Ok((tx, thread))
 }
 
-/// Where a root is, as events name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Place {
     key: RootKey,
-    /// The root's real folder, and its name in its parent's real folder (another path when the root
-    /// is a link). Below them, the folders that hold skills of their own.
+    /// Watch the real root, its name in the real parent and nested skill containers.
     paths: Vec<PathBuf>,
     /// Where its skill folders really are, when that is elsewhere inside the root.
     folders: Vec<PathBuf>,
@@ -140,8 +127,6 @@ impl Place {
         }
     }
 
-    /// Whether a change at `path` can change the skills of this root: the root itself, a folder in
-    /// it, or a folder's SKILL.md.
     fn touched_by(&self, path: &Path) -> bool {
         let skill_file = |rest: &Path| rest.as_os_str().is_empty() || rest == "SKILL.md";
         self.paths.iter().any(|root| {
@@ -157,9 +142,7 @@ impl Place {
     }
 }
 
-/// High-churn database / runtime data directory markers. Installing an OS watch directly on
-/// `<dataDir>` (e.g. `~/.goat2`) as the parent of `<dataDir>/skills` wakes `notify-rs` on every
-/// SQLite WAL/SHM/journal and `host.json` write (measured 51.8 wakeups/sec on Linux inotify).
+/// Watching the data directory wakes the host on every database or runtime write.
 fn is_high_churn_data_dir(dir: &Path) -> bool {
     const MARKERS: [&str; 5] = [
         "store.lock",
@@ -177,9 +160,7 @@ fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
         && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// Fast-path filename filter for SQLite database/sidecar and lock/temp files that can never be a
-/// valid skill folder (`^[a-z0-9][a-z0-9-]{0,63}$`) or `SKILL.md`. Every matched suffix contains
-/// `.` so hyphenated skill folders like `daily-journal` or `sqlite-wal` are never dropped.
+/// Match dotted suffixes only. Hyphenated names such as `sqlite-wal` are valid skills.
 fn is_sqlite_or_temp_noise(path: &Path) -> bool {
     const SUFFIXES: [&str; 16] = [
         ".sqlite-wal",
@@ -205,13 +186,7 @@ fn is_sqlite_or_temp_noise(path: &Path) -> bool {
     SUFFIXES.iter().any(|s| ends_with_ascii_ci(name, s))
 }
 
-/// The real parent folder of a root, inside its confinement folder.
-///
-/// Once an unconfined root inside a high-churn host data directory (e.g. `~/.goat2/skills`)
-/// exists (`key.real().is_some()`), stop watching `<dataDir>` itself so SQLite WAL/SHM/host.json
-/// writes do not wake inotify at 50+ Hz. While the root does not exist yet, keep watching the
-/// parent so creating `<dataDir>/skills` later still wakes the watcher and drops the parent watch
-/// immediately after.
+/// Stay inside confinement. Watch a busy data directory only until its skill root appears.
 fn parent_of(key: &RootKey) -> Option<PathBuf> {
     let parent = std::fs::canonicalize(key.path.parent()?).ok()?;
     if key.confinement.is_none() && key.real().is_some() && is_high_churn_data_dir(&parent) {
@@ -225,8 +200,7 @@ fn parent_of(key: &RootKey) -> Option<PathBuf> {
     }
 }
 
-/// The paths of an event that matter; None when it changes no skill. Reads are no changes: the
-/// reload itself opens the files, so counting them would never end.
+/// Ignore reads to prevent reloads from triggering themselves.
 fn relevant(event: &notify::Event, places: &[Place]) -> Option<Vec<PathBuf>> {
     if matches!(event.kind, EventKind::Access(_)) {
         return None;
@@ -301,8 +275,7 @@ fn run(
     }
 }
 
-/// A change made after a folder was read and before its watch began is in no event, so newly
-/// watched folders are read once more.
+/// Reread once to catch writes between scanning a folder and registering its watch.
 fn reread(pending: &mut Option<Pending>, new: Vec<PathBuf>) {
     if new.is_empty() {
         return;
@@ -310,16 +283,12 @@ fn reread(pending: &mut Option<Pending>, new: Vec<PathBuf>) {
     pending.get_or_insert_with(Pending::now).again.extend(new);
 }
 
-/// Changes waiting for a quiet moment.
 struct Pending {
     first: Instant,
     last: Instant,
-    /// Where the system reported a change.
     paths: Vec<PathBuf>,
-    /// It did not say where.
     anywhere: bool,
-    /// Folders to read once more because their watch is new. They keep that watch: taking it away
-    /// and back would ask for the next read, without end.
+    /// Keep new watches during rereads or each reread will trigger another.
     again: Vec<PathBuf>,
 }
 
@@ -343,7 +312,6 @@ impl Pending {
                 self.paths.push(path);
             }
         }
-        // A burst this large is read as a whole.
         if self.paths.len() > MAX_WATCHED {
             self.anywhere = true;
             self.paths.clear();
@@ -366,7 +334,6 @@ impl Pending {
     }
 }
 
-/// Watches exactly the folders the catalog's roots have now, and returns the newly watched ones.
 fn follow(
     kept: &Kept,
     watcher: &mut RecommendedWatcher,
@@ -435,8 +402,7 @@ fn follow(
     added
 }
 
-/// On Windows a watched folder cannot be deleted at once, which would get in the way of removing a
-/// worktree, so workspace roots are left to the listings there.
+/// On Windows a watch delays worktree deletion, so refresh workspace roots on listing.
 fn may_watch(key: &RootKey) -> bool {
     !cfg!(windows) || key.confinement.is_none()
 }

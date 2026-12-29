@@ -1,13 +1,4 @@
-//! `ssh-config [--write|--install|--uninstall]`: an ssh_config that reaches members as `goat2-pen-<name>`
-//! (`goat2-dev-pen-<name>` in a Dev build), printed, written to `<ssh dir>/goat2-pen/config`, included first in
-//! `~/.ssh/config`, or removed again. The texts, files and messages are `goat2_pen_node::dashboard::sshconfig` and
-//! `::verbs`, which the daemon shares to keep a written config current.
-//!
-//! Owner: lane P2-I (dashboard). Ports: `pen/internal/cli/sshconfig.go` (`RunSSHConfig`'s flags), `sshconfig_unix.go`,
-//! `sshconfig_windows.go`.
-//!
-//! The config's `ProxyCommand` names this binary's `pipe`, which opens sessions through P2-2a's opener
-//! (`goat2_pen_node::wiring::cli_opener`), so `--write` and `--install` work as in Go.
+//! Manage the SSH include shared with the daemon. Its ProxyCommand runs this binary's `pipe`.
 
 use goat2_pen_node::dashboard::sshconfig::{SshEnv, exe_path};
 use goat2_pen_node::dashboard::verbs::{self, Io, SshConfigFlags};

@@ -1,20 +1,7 @@
-//! Placer side of placed launches (v1 apps/server/src/fleet/admission/PlacementPlacer.ts:30-41,
-//! 330-412 and PlacementAttempts.ts:9-48, 117-125 @ 916b5ccc1b2, design §11 "Unknown outcomes and
-//! new attempts"), as pure steps the host runs against the control record (goat2-control
-//! Command::PlacementResolve / PlacementStarted / PlacementNotStarted / PlacementRunAgain).
-//!
-//! An attempt has one key and one target, both fixed when the record creates it: the key is the
-//! owner, the attempt number and the record's stamp; the target is the machine the record pinned.
-//! Every send of the attempt carries that key and the payload exactly as first recorded, to that
-//! target only. An unknown attempt stays pinned to its target until the target answers from its
-//! own row (started, or not started from its fenced row) or a person chooses "Run again, it may
-//! duplicate"; it is never re-run anywhere silently.
-//!
-//! GOAT 2 difference (owner 2026-11-30, docs/parity/placement-refusal.md): a full or cordoned
-//! machine fences the refused key (admission::FencedRefusal), so that answer is a not started and
-//! frees a new attempt on another machine at once. Only an answer never received (timeout, lost
-//! connection, pending, conflicting, unreadable store) or an unfenced refusal keeps the attempt
-//! unknown on its target. v1 kept a full or cordoned attempt unknown and pinned.
+//! Resend only the original key and payload to the recorded target. An unknown attempt stays
+//! pinned until that target confirms a start or a fence, or a person accepts possible duplication.
+//! Full and cordoned targets fence refusals so a new attempt can run elsewhere immediately.
+//! See docs/parity/placement-refusal.md and v1 PlacementPlacer.ts:330-412.
 
 use std::cmp::Ordering;
 
@@ -30,17 +17,15 @@ pub enum AttemptState {
     NotStarted,
 }
 
-/// One attempt as the control record holds it: goat2-control state::Attempt plus its owner key
-/// (the host maps it; goat2-fleet knows only goat2-contracts).
+/// The control record's attempt with its owner key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedAttempt {
     pub owner_key: String,
     pub attempt: u64,
     pub issued_at_ms: u64,
-    /// Log index of the record entry that created it (goat2-control Attempt.fence).
+    /// Log index that created the attempt.
     pub fence: u64,
     pub target: String,
-    /// The launch exactly as first recorded.
     pub payload_json: String,
     pub state: AttemptState,
     pub thread_id: Option<String>,
@@ -49,7 +34,7 @@ pub struct RecordedAttempt {
 }
 
 impl RecordedAttempt {
-    /// The attempt's key: from the record alone, so every machine that sends it sends the same one.
+    /// Derive the same key on every sender, including after failover.
     pub fn key(&self) -> PlacementKey {
         PlacementKey {
             owner_key: self.owner_key.clone(),
@@ -59,7 +44,6 @@ impl RecordedAttempt {
         }
     }
 
-    /// This attempt's own key, payload and target (v1 sendRemote/sendLocal, PlacementPlacer.ts:205-206, 283).
     fn send(self) -> Send {
         Send {
             key: self.key(),
@@ -77,8 +61,7 @@ impl RecordedAttempt {
     }
 }
 
-/// The record's answer to PlacementResolve (goat2-control state::Resolved; v1 Resolved,
-/// PlacementAttempts.ts:39-49, without Pruned: the record never drops the latest attempt).
+/// The control record retains the latest attempt for recovery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     Created(RecordedAttempt),
@@ -87,7 +70,6 @@ pub enum Resolution {
     PinnedElsewhere(RecordedAttempt),
 }
 
-/// One send: an attempt's own key and recorded payload, to its own target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Send {
     pub target: String,
@@ -95,7 +77,6 @@ pub struct Send {
     pub payload_json: String,
 }
 
-/// What a placer may conclude about one attempt (v1 PlacedOutcome, PlacementPlacer.ts:30-41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlacedOutcome {
     Started {
@@ -124,7 +105,6 @@ pub enum PlaceStep {
     Done(PlacedOutcome),
 }
 
-/// v1 placeRemote / placeLocal after resolve (PlacementPlacer.ts:369-387).
 pub fn place(resolution: Resolution) -> PlaceStep {
     match resolution {
         Resolution::Created(a) | Resolution::Resend(a) => PlaceStep::Send(a.send()),
@@ -133,7 +113,6 @@ pub fn place(resolution: Resolution) -> PlaceStep {
     }
 }
 
-/// v1 pinnedElsewhere (PlacementPlacer.ts:351-358).
 fn pinned_elsewhere(a: &RecordedAttempt) -> PlacedOutcome {
     PlacedOutcome::Unknown {
         attempt: a.attempt,
@@ -145,7 +124,6 @@ fn pinned_elsewhere(a: &RecordedAttempt) -> PlacedOutcome {
     }
 }
 
-/// What a lookup of an earlier launch learns (v1 RecoveredOutcome, PlacementPlacer.ts:62-67).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoverStep {
     /// No attempt was ever recorded, so nothing was sent.
@@ -155,18 +133,16 @@ pub enum RecoverStep {
         attempt: u64,
     },
     Done(PlacedOutcome),
-    /// Unknown: only its own key, to its own target, may answer it.
     Send(Send),
 }
 
-/// v1 recover (PlacementPlacer.ts:391-412) on the owner's latest attempt from the record.
+/// Recover the owner's latest recorded attempt.
 pub fn recover(latest: Option<RecordedAttempt>) -> RecoverStep {
     let Some(a) = latest else {
         return RecoverStep::NotSent;
     };
     match a.state {
         AttemptState::Started => RecoverStep::Done(a.started()),
-        // The record keeps no last answer (v1 lastAnswer ?? "not started").
         AttemptState::NotStarted => RecoverStep::Done(PlacedOutcome::NotStarted {
             attempt: a.attempt,
             message: "not started".to_owned(),
@@ -179,7 +155,6 @@ pub fn recover(latest: Option<RecordedAttempt>) -> RecoverStep {
     }
 }
 
-/// The record write an answer calls for: goat2-control PlacementStarted / PlacementNotStarted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordWrite {
     Started {
@@ -202,10 +177,8 @@ pub struct Settled {
     pub outcome: PlacedOutcome,
 }
 
-/// The target's answer to one send of attempt (v1 sendRemote :232-264, sendLocal :294-327).
-/// Only started and the fenced not started (a full or cordoned refusal included, GOAT 2
-/// difference) change the record; anything else leaves the attempt unknown and pinned to its
-/// target (§11 rule 7, :254).
+/// Only `Started` or a fenced `NotStarted` changes the record.
+/// All other answers leave the attempt unknown and pinned to this target.
 pub fn settle(attempt: &RecordedAttempt, answer: TargetAnswer) -> Settled {
     let owner_key = attempt.owner_key.clone();
     match answer {
@@ -249,7 +222,6 @@ pub fn settle(attempt: &RecordedAttempt, answer: TargetAnswer) -> Settled {
     }
 }
 
-/// Provider availability entry attached to a [PlacementCandidate].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementProvider {
     pub instance_id: String,
@@ -257,7 +229,6 @@ pub struct PlacementProvider {
     pub active: bool,
 }
 
-/// Candidate host metrics and state evaluated for remote or local placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacementCandidate {
     /// `None` for the local host, `Some(id)` for a remote machine.
@@ -269,8 +240,7 @@ pub struct PlacementCandidate {
     pub load_per_core: Option<f64>,
     pub running: u32,
     pub pending: u32,
-    /// Heavy-work slots the machine holds (HostSample.heavySlots: admitted runs, parked ones
-    /// included, plus workspace preparations); 0 when the machine reports none.
+    /// Admitted runs including parked runs, plus workspace preparations. Defaults to zero.
     pub heavy_slots: u32,
     pub max_threads: Option<u32>,
     pub memory_free_ratio: Option<f64>,
@@ -280,7 +250,6 @@ pub struct PlacementCandidate {
     pub relayed: bool,
 }
 
-/// Caller requirements used to filter and rank placement candidates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacementRequirements {
     pub platform: Option<String>,
@@ -290,7 +259,6 @@ pub struct PlacementRequirements {
     pub prefer_direct: bool,
 }
 
-/// Fail-closed reason why a candidate was excluded from placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementExclusionReason {
     Unreachable,
@@ -307,7 +275,6 @@ pub enum PlacementExclusionReason {
 }
 
 impl PlacementExclusionReason {
-    /// Canonical lowercase snake_case reason code.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Unreachable => "unreachable",
@@ -347,7 +314,6 @@ pub struct RankedCandidate {
     pub relayed: bool,
 }
 
-/// Full result of scoring and ranking placement candidates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacementRanking {
     pub recommended: Option<Option<String>>,
@@ -355,8 +321,7 @@ pub struct PlacementRanking {
     pub skipped: Vec<SkippedCandidate>,
 }
 
-/// Why a ranking recommends no machine: every candidate was skipped, with how many candidates
-/// each exclusion reason hit (a candidate with two reasons counts under both).
+/// Count each skipped candidate under every applicable reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoEligibleHost {
     pub candidates: usize,
@@ -365,12 +330,10 @@ pub struct NoEligibleHost {
 }
 
 impl NoEligibleHost {
-    /// Stable machine-readable code for the refusal.
     pub const CODE: &'static str = "no_eligible_host";
 }
 
 impl PlacementRanking {
-    /// The structured refusal when no candidate is eligible; None when one is recommended.
     pub fn no_eligible_host(&self) -> Option<NoEligibleHost> {
         if !self.eligible.is_empty() {
             return None;
@@ -389,10 +352,8 @@ impl PlacementRanking {
         })
     }
 
-    /// The placement answer both `machine.placement` and `host.status {placement}` give:
-    /// `recommended` (absent when none, null for the local host), `eligible` in rank order with
-    /// their held heavy slots, `skipped` with every reason, and `noEligibleHost` (`code`,
-    /// `candidates`, per-reason counts) when nothing is eligible.
+    /// Shared by `machine.placement` and `host.status`. A null recommendation means local.
+    /// If absent, `noEligibleHost` supplies the refusal code, candidate count and reason counts.
     pub fn to_json(&self) -> serde_json::Map<String, Value> {
         let eligible: Vec<Value> = self
             .eligible
@@ -461,9 +422,7 @@ fn normalized_load(load: Option<f64>) -> f64 {
     load.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.5)
 }
 
-/// The load placement ranks a host by when it reports no load average (Windows has none): its
-/// whole-host CPU busy share, 0 to 1, so a busy Windows PC does not rank as half loaded whatever
-/// it does (lane goat2_fleet_macos_memory_pressure review).
+/// Use CPU busy fraction when the host has no load average, as on Windows.
 pub fn cpu_as_load(sample: &goat2_contracts::HostSample) -> f64 {
     f64::from(sample.cpu_percent.min(100)) / 100.0
 }
@@ -475,12 +434,8 @@ fn normalized_memory_free(ratio: Option<f64>) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Work a candidate already carries, for ranking: its running runs or the heavy-work slots it
-/// holds, whichever is larger (heavy slots also count parked runs and workspace preparations),
-/// plus the runs its scheduler holds in the admission queue (P4-17: a hold during restart recovery
-/// or an update, or a pressure hold, queues new runs while running and load stay low).
-/// The fixed-cap check stays on running + pending: the target's scheduler frees a parked run's
-/// slot, so parked work does not fill `max_runs` there.
+/// Rank by queued work plus the larger of running and heavy slots. Parked runs affect ranking
+/// but release scheduler slots, so fixed caps count only running and pending work.
 fn busy(candidate: &PlacementCandidate) -> u32 {
     candidate
         .running
@@ -507,8 +462,7 @@ fn candidate_score(candidate: &PlacementCandidate, prefer_direct: bool) -> f64 {
     (raw * 100.0).round() / 100.0
 }
 
-/// Filter candidates fail-closed against health, drain, capacity, disk, platform, provider, and
-/// driver requirements, then rank eligible hosts deterministically.
+/// Exclude candidates that fail requirements and rank the rest deterministically.
 pub fn score_and_rank_candidates(
     candidates: &[PlacementCandidate],
     reqs: &PlacementRequirements,
@@ -601,10 +555,7 @@ pub fn score_and_rank_candidates(
     }
 
     eligible.sort_by(|a, b| {
-        // A machine whose scheduler already queues new runs is saturated: heavy work sent there
-        // waits whatever its load or pressure (elevated pressure does not hold admission; critical
-        // is excluded above), so it ranks after every machine without a queue, the shortest queue
-        // first. Never an exclusion: when every machine queues, one still takes the work.
+        // Even a lightly loaded host may queue work. Prefer shorter queues without excluding any.
         a.candidate
             .pending
             .cmp(&b.candidate.pending)

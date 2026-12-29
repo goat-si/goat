@@ -1,11 +1,6 @@
-//! The speech worker: `goat2-host --speech-worker <engine dir>`, the process
-//! [super::helper::HelperSpeechBackend] starts per live session or one-shot transcription. It replaces the Node
-//! speech helper (which ran under the Electron binary in Node mode) with the host binary itself, calling the
-//! bundled native engine through its C interface ([native]). Same protocol as before (crate PROTOCOL.md): one
-//! JSON request per stdin line, one reply per stdout line, one request at a time; stderr is a log only.
-//!
-//! The engine runs in this separate process, never in the host: a native crash or a GPU driver fault ends one
-//! dictation, and the host retries a failed accelerated load once on the CPU in a fresh process.
+//! `goat2-host --speech-worker <engine dir>` isolates native crashes. The host retries a failed
+//! accelerated load once on CPU in a fresh process. PROTOCOL.md specifies one request at a time,
+//! one JSON line each on stdin and stdout, and logs only on stderr.
 pub mod native;
 pub mod pcm;
 #[cfg(test)]
@@ -14,7 +9,6 @@ mod tests;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
 
-/// `goat2-host` argument that runs this worker.
 pub const WORKER_FLAG: &str = "--speech-worker";
 /// The longest request line: 300 s of 48 kHz PCM16 in base64, plus the JSON around it.
 pub const MAX_LINE_BYTES: usize = (48_000 * 2 * 300usize).div_ceil(3) * 4 + 64 * 1024;
@@ -68,22 +62,17 @@ pub struct StreamText {
     pub tentative: String,
 }
 
-/// The engine operations the protocol needs; [native::NativeEngine] in production, a fake in tests.
 pub trait Native {
     /// The engine version; loads the library without a model.
     fn version(&mut self) -> Result<String, EngineError>;
-    /// Loads the model with "auto" or "cpu" acceleration.
     fn load(&mut self, path: &str, acceleration: &str) -> Result<LoadedModel, EngineError>;
-    /// Opens a session and begins a stream on it.
     fn begin(&mut self, language: Option<&str>) -> Result<(), EngineError>;
     fn feed(&mut self, pcm: &[f32]) -> Result<FeedUpdate, EngineError>;
     fn stream_text(&mut self) -> Result<StreamText, EngineError>;
     /// Finalizes the stream, returns its full text, resets it and frees its session.
     fn finish(&mut self) -> Result<String, EngineError>;
-    /// Transcribes one window in a session of its own.
     fn run(&mut self, pcm: &[f32], language: Option<&str>) -> Result<String, EngineError>;
     fn holds_model(&self) -> bool;
-    /// Frees any stream session and the model.
     fn release(&mut self);
 }
 
@@ -104,7 +93,6 @@ impl<N: Native> Worker<N> {
         }
     }
 
-    /// Answers one request line with one reply line (without its LF).
     pub fn handle_line(&mut self, line: &[u8]) -> String {
         let reply = match parse_request(line) {
             Ok((id, request)) => {
@@ -128,8 +116,7 @@ impl<N: Native> Worker<N> {
         serialize_reply(&reply)
     }
 
-    /// Serves requests until input ends, then frees the engine. Returns whether a model was loaded, so the
-    /// caller ends the process without running library teardown.
+    /// Report whether a model loaded so the caller can skip library teardown after freeing the engine.
     pub fn serve<R: BufRead, W: Write>(
         &mut self,
         mut input: R,
@@ -320,7 +307,6 @@ fn integer(value: &Value) -> Option<i64> {
     (id.abs() <= MAX_SAFE_ID).then_some(id)
 }
 
-/// The request object and its id, or the id (when there is one) of a request that is not valid.
 fn parse_request(line: &[u8]) -> Result<(i64, Map<String, Value>), Option<i64>> {
     let Ok(Value::Object(request)) = serde_json::from_slice::<Value>(line) else {
         return Err(None);
@@ -348,7 +334,6 @@ pub fn maybe_run_from_args() -> Option<i32> {
     (argv.next().as_deref() == Some(std::ffi::OsStr::new(WORKER_FLAG))).then(|| run_from_args(argv))
 }
 
-/// `goat2-host --speech-worker <engine dir>`: serves stdin until it closes. Returns the exit code.
 pub fn run_from_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     let (Some(dir), None) = (args.next(), args.next()) else {
         eprintln!("usage: goat2-host {WORKER_FLAG} <speech engine directory>");

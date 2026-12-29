@@ -1,5 +1,4 @@
-//! Persistent speech model and non-secret Live Voice provider selection.
-//! API keys are NEVER stored in this file; they live exclusively in `ManagedSecretsVault`.
+//! Persist model and provider choices here. API keys belong only in `ManagedSecretsVault`.
 use goat2_contracts::LiveVoiceSettings;
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::Path};

@@ -1,14 +1,6 @@
-//! How a machine stayed on over its last 72 hours, as it observes itself (P15-9 `alwaysOn` classification).
-//!
-//! The host observes itself on a heartbeat ([HEARTBEAT_MS]), at start and at a graceful stop. A wall-clock step of
-//! [OFF_GAP_MS] or more since the previous observation is an off period: the machine slept, or the host was not
-//! running (a restart is measured from the last saved observation, at most one heartbeat old, so it errs towards an
-//! off period). A forward clock correction of that size reads as one too: conservative, so a machine is never called
-//! `always_on` by mistake; it reads `sleeps` for 72 hours instead. A step backwards is never an off period. Only the
-//! latest off period decides, so nothing is ever capped away.
-//!
-//! A machine knows when it slept or stopped; a viewer that guessed from its own link history would count its own
-//! sleep. Pure: every method takes the time.
+//! Hosts log their own uptime so a viewer's sleep cannot count against them.
+//! Forward gaps of at least [OFF_GAP_MS] count as downtime, even after clock corrections.
+//! Backward steps reset the baseline without recording downtime.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,12 +17,11 @@ pub const OFF_GAP_MS: u64 = 20 * 60 * 1000;
 /// How often the host observes itself (and saves the log).
 pub const HEARTBEAT_MS: u64 = 5 * 60 * 1000;
 
-/// What the host keeps of its own availability (`<data dir>/fleet/availability.json`).
+/// Local observations saved in `fleet/availability.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwakeLog {
-    /// The first observation of this log (a fresh install, or the first after an unreadable log).
+    /// First observation after install or an unreadable log.
     pub since_ms: u64,
-    /// The latest observation.
     pub last_ms: u64,
     /// The latest off period, start and end.
     pub last_off: Option<(u64, u64)>,
@@ -45,10 +36,9 @@ impl AwakeLog {
         }
     }
 
-    /// One observation at `now_ms`; true when it found an off period since the previous one.
+    /// Record an observation and report whether it revealed downtime.
     pub fn observe(&mut self, now_ms: u64) -> bool {
         let Some(step) = now_ms.checked_sub(self.last_ms) else {
-            // The clock stepped back: no off period, and the next step is measured from here.
             self.last_ms = now_ms;
             return false;
         };
@@ -60,8 +50,8 @@ impl AwakeLog {
         false
     }
 
-    /// The class at `now_ms`: `sleeps` while the latest off period ended within the window (or ends in the future,
-    /// after a clock step back), else `always_on` once the log covers the window, else `learning`.
+    /// Recent or future downtime means `sleeps`. Otherwise report `learning` until a full
+    /// window of observations establishes `always_on`.
     pub fn classify(&self, now_ms: u64) -> HostAvailability {
         if let Some((_, end)) = self.last_off
             && now_ms.checked_sub(end).is_none_or(|ago| ago < WINDOW_MS)
@@ -111,7 +101,6 @@ impl AwakeLog {
     }
 }
 
-/// The log's file under a host's data dir.
 pub fn log_path(data_dir: &Path) -> PathBuf {
     data_dir.join("fleet").join("availability.json")
 }
@@ -124,7 +113,6 @@ pub fn wall_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// One host's log on disk, observed by its heartbeat thread.
 struct Tracker {
     path: PathBuf,
     log: Mutex<AwakeLog>,
@@ -133,8 +121,7 @@ struct Tracker {
 }
 
 impl Tracker {
-    /// Loads the saved log (an unreadable one starts over, which reads `learning`) and observes `now_ms`: the step
-    /// since the last saved observation is the restart gap.
+    /// Measure the restart gap from the last saved observation. Unreadable logs restart learning.
     fn open(path: PathBuf, now_ms: u64) -> Self {
         let saved = std::fs::read(&path)
             .ok()
@@ -159,7 +146,6 @@ impl Tracker {
         save(&self.path, &snapshot);
     }
 
-    /// The class at `now_ms` as if observed then (nothing saved).
     fn class_at(&self, now_ms: u64) -> HostAvailability {
         let mut log = self.log.lock().unwrap_or_else(|p| p.into_inner()).clone();
         log.observe(now_ms);
@@ -167,9 +153,7 @@ impl Tracker {
     }
 }
 
-/// Replaces the file, never writes in place: a crash mid-write leaves the previous log. Only inside a data dir that
-/// still exists: `fleet/` is made with `create_dir`, which fails when the data dir itself is gone, so a heartbeat
-/// never recreates a removed one.
+/// Replace atomically to preserve the last log on crash. Never recreate a removed data directory.
 fn save(path: &Path, log: &AwakeLog) {
     let Some(fleet) = path.parent() else {
         return;
@@ -189,14 +173,12 @@ fn save(path: &Path, log: &AwakeLog) {
     }
 }
 
-/// The running hosts' logs in this process, by data dir (tests run many hosts in one process).
 fn trackers() -> &'static Mutex<HashMap<PathBuf, Arc<Tracker>>> {
     static TRACKERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Tracker>>>> = OnceLock::new();
     TRACKERS.get_or_init(Default::default)
 }
 
-/// A host started on `data_dir`: opens its log and observes every [HEARTBEAT_MS] on a thread of its own (it sleeps in
-/// between, and a stop wakes it at once), so an idle host still notices its own sleep.
+/// Observe even idle hosts every [HEARTBEAT_MS] so sleep is detected.
 pub fn start(data_dir: &Path) {
     let mut held = trackers().lock().unwrap_or_else(|p| p.into_inner());
     if held.contains_key(data_dir) {
@@ -220,7 +202,7 @@ pub fn start(data_dir: &Path) {
     }
 }
 
-/// A graceful stop: the exact stop time is saved (the next start measures the real gap) and the heartbeat ends.
+/// Save the exact stop time for the next restart and wake the heartbeat thread to exit.
 pub fn stop(data_dir: &Path) {
     let tracker = trackers()
         .lock()
@@ -236,8 +218,7 @@ pub fn stop(data_dir: &Path) {
     }
 }
 
-/// The class of the host running on `data_dir`, observed now: a machine that just woke reads `sleeps` at once, not
-/// only after its next heartbeat. None when it has not started.
+/// Include the gap since the last heartbeat immediately on wake. Returns `None` before startup.
 pub fn class(data_dir: &Path) -> Option<HostAvailability> {
     let tracker = trackers()
         .lock()
