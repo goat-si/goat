@@ -37,6 +37,9 @@ fn step_back(step: &ReceiptStep, action: ControlAction) -> ActionStep {
 }
 
 fn setting(step: &ReceiptStep, value: Value) -> Result<ActionStep, &'static str> {
+    // This one is cleared with an empty text, and it reads as null then.
+    let cleared = value.is_null() && step.control == "publicWebhookBaseUrl";
+    let value = if cleared { json!("") } else { value };
     let update = SettingUpdate::new(&step.control, value).map_err(|_| "not_undoable")?;
     Ok(step_back(step, ControlAction::UpdateSetting(update)))
 }

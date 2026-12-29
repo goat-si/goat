@@ -5,7 +5,9 @@ use goat2_contracts::human_approval::{
     ApprovalDisplayField, ApprovalRiskClass, MAX_DISPLAY_FIELDS, MAX_DISPLAY_VALUE_CHARS,
 };
 use goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
-use goat2_contracts::{ControlAction, ControlFrame, ControlPlanReview, ControlStepReview};
+use goat2_contracts::{
+    ControlAction, ControlFrame, ControlPlanReview, ControlStepReview, MachineRef,
+};
 use serde_json::Value;
 
 use super::Refused;
@@ -33,8 +35,13 @@ pub(super) fn visible(text: &str) -> String {
     out
 }
 
+/// The name of a machine for people. macOS puts no-break spaces into the names it gives, and they show as spaces.
+pub(super) fn label(machine: &MachineRef) -> String {
+    visible(&machine.name.replace('\u{a0}', " "))
+}
+
 pub(super) fn machine_name(review: &ControlStepReview) -> String {
-    (review.machine.as_ref()).map_or_else(|| HERE.to_owned(), |machine| visible(&machine.name))
+    (review.machine.as_ref()).map_or_else(|| HERE.to_owned(), label)
 }
 
 fn change(action: &ControlAction, name: Option<&str>, review: &ControlStepReview) -> String {
@@ -193,4 +200,24 @@ pub(super) fn value_text(value: &Value) -> String {
     }
     let start: String = text.chars().take(199).collect();
     format!("{start}\u{2026}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_shows_its_spaces_and_everything_that_hides() {
+        let name = |name: &str| {
+            label(&MachineRef {
+                node_id: "n".into(),
+                name: name.into(),
+            })
+        };
+        assert_eq!(
+            name("Jun\u{2019}s MacBook\u{a0}Pro (2)"),
+            "Jun\u{2019}s MacBook Pro (2)"
+        );
+        assert_eq!(name("Mac\u{202e}oiduts"), "Mac\\u{202e}oiduts");
+    }
 }

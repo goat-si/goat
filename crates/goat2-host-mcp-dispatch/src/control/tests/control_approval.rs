@@ -748,6 +748,11 @@ async fn an_undo_needs_the_value_that_was_there_before() {
     let steps = [
         set("a", "projectServerIdleMinutes", json!(45)),
         set("b", "finalConfirm", json!(true)),
+        set(
+            "c",
+            "publicWebhookBaseUrl",
+            json!("https://new.example.com"),
+        ),
     ];
     let (task, id) = asks(&host, &caller, run_args(&steps, "kept"), 1).await;
     click(&host, &caller, &id, RequestOutcome::Accept).await;
@@ -769,6 +774,7 @@ async fn an_undo_needs_the_value_that_was_there_before() {
     let now = host.settings_store().get();
     assert_eq!(now.project_server_idle_minutes, 30);
     assert!(!now.final_confirm);
+    assert_eq!(now.public_webhook_base_url, None);
     host.shutdown().await;
 }
 

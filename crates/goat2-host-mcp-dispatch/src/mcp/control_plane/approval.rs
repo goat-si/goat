@@ -232,7 +232,7 @@ fn grant(resolved: &Resolved, step: &ActionStep, class: &ActionRisk) -> Option<G
         return None;
     }
     let machine = match resolved.machine(step) {
-        Some(machine) => format!("{} ({})", machine.name, machine.node_id),
+        Some(machine) => format!("{} ({})", card::label(machine), machine.node_id),
         None => card::HERE.to_owned(),
     };
     let what = if class.risk == ControlRiskClass::R2Sensitive {

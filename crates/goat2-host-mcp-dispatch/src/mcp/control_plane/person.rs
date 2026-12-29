@@ -74,7 +74,7 @@ async fn snapshot(host: &Host) -> Result<ControlApprovalsSnapshot, Refused> {
         host.runtime_of(thread)
             .is_some_and(|now| now.active_run.as_ref() == Some(run))
     };
-    let here = card::visible(&this_machine(host).name);
+    let here = card::label(&this_machine(host));
     let leases = (standing.into_iter())
         .filter(|lease| live(&lease.terms.thread_id, &lease.terms.run_id))
         .map(|lease| {
@@ -90,6 +90,7 @@ async fn snapshot(host: &Host) -> Result<ControlApprovalsSnapshot, Refused> {
                     target_nodes.push(machine.to_owned());
                 }
             }
+            let one = target_nodes.len() == 1;
             ControlLeaseView {
                 lease_id: lease.terms.lease_id,
                 plan_hash: hex(&lease.terms.plan_hash),
@@ -98,9 +99,14 @@ async fn snapshot(host: &Host) -> Result<ControlApprovalsSnapshot, Refused> {
                 risk_class: lease.offer.risk_class,
                 expires_at_ms: lease.terms.expires_at_ms,
                 signed_display_fields: (lease.remaining.iter())
-                    .map(|(key, uses)| ApprovalDisplayField {
-                        label: key.action.clone(),
-                        value: format!("{} ({uses} left)", key.subject),
+                    .map(|(key, uses)| {
+                        // The row already names its only machine.
+                        let what = key.subject.split_once(": ").filter(|_| one);
+                        let what = what.map_or(&*key.subject, |(_, what)| what);
+                        ApprovalDisplayField {
+                            label: key.action.clone(),
+                            value: format!("{what} ({uses} left)"),
+                        }
                     })
                     .collect(),
             }
@@ -160,6 +166,7 @@ fn receipt_view(
             target_nodes.push(name);
         }
     }
+    let several = target_nodes.len() > 1;
     let decided = chrono::DateTime::parse_from_rfc3339(&receipt.started_at);
     ControlReceiptView {
         receipt_id: receipt.run_id.clone(),
@@ -167,24 +174,28 @@ fn receipt_view(
         target_nodes,
         decided_at_ms: decided.map_or(0, |at| at.timestamp_millis()),
         status: status(receipt),
-        signed_display_fields: receipt.steps.iter().map(|step| field(host, step)).collect(),
+        signed_display_fields: (receipt.steps.iter())
+            .map(|step| field(host, step, several))
+            .collect(),
         undo,
     }
 }
 
 fn machine_name(host: &Host, step: &ReceiptStep) -> String {
     match &step.machine {
-        Some(machine) => card::visible(&machine.name),
-        None => card::visible(&this_machine(host).name),
+        Some(machine) => card::label(machine),
+        None => card::label(&this_machine(host)),
     }
 }
 
-fn field(host: &Host, step: &ReceiptStep) -> ApprovalDisplayField {
+/// What one step did. Its machine is named only in a run on several.
+fn field(host: &Host, step: &ReceiptStep, several: bool) -> ApprovalDisplayField {
     let mut change = [step.before.clone(), Some(step.after.clone())];
     for value in change.iter_mut().flatten() {
         crate::control::redact_host_value(host, value);
     }
     let change: Vec<String> = change.iter().flatten().map(card::value_text).collect();
+    let change = change.join(" \u{2192} ");
     let state = match step.state {
         StepState::Applied => "applied",
         StepState::Unchanged => "already so",
@@ -194,11 +205,11 @@ fn field(host: &Host, step: &ReceiptStep) -> ApprovalDisplayField {
     };
     ApprovalDisplayField {
         label: step.control.clone(),
-        value: format!(
-            "{}: {} ({state})",
-            machine_name(host, step),
-            change.join(" \u{2192} ")
-        ),
+        value: if several {
+            format!("{}: {change} ({state})", machine_name(host, step))
+        } else {
+            format!("{change} ({state})")
+        },
     }
 }
 
