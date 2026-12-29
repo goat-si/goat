@@ -51,47 +51,41 @@ test('accepts reasoned suppressions, skip, invariants and rejects string-spoofed
     assert(inspectLine('a.ts', bad).some(x => x.id === 'comment-history-slop'), bad);
   }
 });
-test('a moved file re-checks only the lines the change adds to it', () => {
+test('a moved file re-checks only the lines the change adds to it', t => {
   const dir = mkdtempSync(join(tmpdir(), 'discipline-'));
-  try {
-    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
-    const body = 'await sleep(20);\nexpect(1).toBe(1);\n'; // discipline-allow: test-fixed-sleep fixture text for the rename case
-    git('init', '-q');
-    mkdirSync(join(dir, 'src'));
-    writeFileSync(join(dir, 'src/a.test.ts'), body);
-    git('add', '.'); git('commit', '-qm', 'base');
-    mkdirSync(join(dir, 'lib'));
-    git('mv', 'src/a.test.ts', 'lib/a.test.ts');
-    writeFileSync(join(dir, 'lib/a.test.ts'), body + 'await sleep(30);\n'); // discipline-allow: test-fixed-sleep fixture text for the rename case
-    git('add', '.'); git('commit', '-qm', 'move');
-    assert.deepEqual(addedLines(['HEAD^', 'HEAD'], dir), [{ path: 'lib/a.test.ts', line: 3, text: 'await sleep(30);' }]); // discipline-allow: test-fixed-sleep fixture text for the rename case
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  const body = 'await sleep(20);\nexpect(1).toBe(1);\n'; // discipline-allow: test-fixed-sleep fixture text for the rename case
+  git('init', '-q'); mkdirSync(join(dir, 'src')); mkdirSync(join(dir, 'lib'));
+  writeFileSync(join(dir, 'src/a.test.ts'), body);
+  writeFileSync(join(dir, 'src/h.ts'), '// a1\n// a2\n// a3\n// a4\n\n/**\n * b1\n * b2\n */\nexport const a = 1;\n// d1\nexport const b = 2;\n');
+  git('add', '.'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  git('mv', 'src/a.test.ts', 'lib/a.test.ts');
+  writeFileSync(join(dir, 'lib/a.test.ts'), body + 'await sleep(30);\n'); // discipline-allow: test-fixed-sleep fixture text for the rename case
+  writeFileSync(join(dir, 'src/h.ts'), '// c1\n// c2\n\n// d2\nexport const a = 1;\nexport const b = 2;\n');
+  git('add', '.'); git('commit', '-qm', 'move');
+  assert.deepEqual(addedLines(['HEAD^', 'HEAD'], dir).filter(x => x.path === 'lib/a.test.ts'), [{ path: 'lib/a.test.ts', line: 3, text: 'await sleep(30);' }]); // discipline-allow: test-fixed-sleep fixture text for the rename case
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('./check-discipline.ts', import.meta.url)), base, 'HEAD'], { cwd: dir, encoding: 'utf8' });
+  assert(!cli.stderr.includes('incomplete diff'), cli.stderr);
 });
 test('only the declared train tree receives aggregate size relief', t => {
   const dir = mkdtempSync(join(tmpdir(), 'discipline-train-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
-    '-c', 'commit.gpgsign=false', ...args], {cwd: dir, encoding: 'utf8'}).trim();
-  git('init', '-q');
-  git('commit', '-qm', 'base', '--allow-empty');
-  const base = git('rev-parse', 'HEAD');
-  const entries = [];
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {cwd: dir, encoding: 'utf8'}).trim();
+  git('init', '-q'); git('commit', '-qm', 'base', '--allow-empty');
+  const base = git('rev-parse', 'HEAD'), entries = [];
   for (const pr of [1, 2]) {
     writeFileSync(join(dir, pr + '.ts'), 'work();\n'.repeat(251));
-    git('add', '.');
-    git('commit', '-qm', 'train: aggregate');
+    git('add', '.'); git('commit', '-qm', 'train: aggregate');
     entries.push({pr, sha: git('rev-parse', 'HEAD')});
   }
   const manifest = join(dir, 'manifest.json');
   const check = verified => spawnSync(process.execPath, [fileURLToPath(new URL('./check-discipline.ts', import.meta.url)), base, 'HEAD'], {
-    cwd: dir, encoding: 'utf8', env: {PATH: process.env.PATH, GITHUB_HEAD_REF: 'train/fake', DISCIPLINE_SKIP_PR_BUDGET: '1',
-      DISCIPLINE_TRAIN: verified, DISCIPLINE_MANIFEST: manifest},
+    cwd: dir, encoding: 'utf8', env: {PATH: process.env.PATH, GITHUB_HEAD_REF: 'train/fake', DISCIPLINE_SKIP_PR_BUDGET: '1', DISCIPLINE_TRAIN: verified, DISCIPLINE_MANIFEST: manifest},
   });
   writeFileSync(manifest, JSON.stringify(entries));
-  assert.match(check('0').stderr, /pr-oversized-diff/);
-  assert.equal(check('1').status, 0);
+  assert.match(check('0').stderr, /pr-oversized-diff/); assert.equal(check('1').status, 0);
   writeFileSync(manifest, JSON.stringify(entries.slice(0, 1)));
   assert.match(check('1').stderr, /train tree differs/);
 });
@@ -113,6 +107,7 @@ test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/com
   assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/EditorBar.tsx', added: 120, deleted: 0 }, { status: 'A', path: 'apps/web/src/EditorBar.test.tsx', added: 95, deleted: 0 }], addedLines: [] }), []);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 40, deleted: 0 }, { status: 'M', path: 'apps/web/src/a.test.ts', added: 160, deleted: 0 }], addedLines: [] }), ['test-bloat-ratio']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.test.ts', added: 160, deleted: 200 }], addedLines: [] }), []);
+  assert.deepEqual(ids({ files: [{ status: 'A', path: 'crates/x/tests/support/h.rs', added: 120, deleted: 0 }, { status: 'M', path: 'crates/x/tests/a_tests.rs', added: 2, deleted: 300 }], addedLines: [], readBaseFile: () => lines(300), readHeadFile: () => lines(120) }), []);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 600, deleted: 10 }], addedLines: [] }), ['pr-oversized-diff']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 600, deleted: 10 }], addedLines: [], subjects: ['refactor(web): split'] }), ['pr-oversized-diff']);
   assert.deepEqual(ids({
