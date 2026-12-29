@@ -87,39 +87,34 @@ impl Monitor {
         }
     }
 
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, MonitorState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Install an optional primary hook executed strictly after releasing `Monitor`'s mutex when
     /// the H-23 low-memory watchdog triggers. Additive listeners registered via
     /// [`Self::add_watchdog_hook`] remain intact.
     pub fn set_watchdog_hook(&self, hook: WatchdogHook) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .watchdog_hook = Some(hook);
+        self.lock_inner().watchdog_hook = Some(hook);
     }
 
     /// Register an additive hook executed strictly after releasing `Monitor`'s mutex when the
     /// H-23 low-memory watchdog triggers. Multiple subsystems can register without clobbering
     /// each other or [`Self::set_watchdog_hook`].
     pub fn add_watchdog_hook(&self, hook: WatchdogHook) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .watchdog_hooks
-            .push(hook);
+        self.lock_inner().watchdog_hooks.push(hook);
     }
 
     pub fn watchdog_status(&self) -> WatchdogStatus {
-        self.inner
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .watchdog
-            .status()
+        self.lock_inner().watchdog.status()
     }
 
     /// Feed one sample; the interval is how often samples are meant to come.
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let (snap, trigger, hooks) = {
-            let mut st = self.inner.lock().expect("pressure");
+            let mut st = self.lock_inner();
             let trigger = self.step_resources(&mut st, sample, interval, now);
             self.step_disk(
                 st.legacy_disk.get_or_insert_with(|| DiskState::new(now)),
@@ -142,7 +137,7 @@ impl Monitor {
 
     pub fn feed_resources(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
         let (snap, trigger, hooks) = {
-            let mut st = self.inner.lock().expect("pressure");
+            let mut st = self.lock_inner();
             let trigger = self.step_resources(&mut st, sample, interval, now);
             let hooks = if trigger.is_some() {
                 Self::clone_watchdog_hooks(&st)
@@ -189,7 +184,7 @@ impl Monitor {
         interval: Duration,
         now: SystemTime,
     ) -> Snapshot {
-        let mut st = self.inner.lock().expect("pressure");
+        let mut st = self.lock_inner();
         let disk = st
             .disks
             .entry(volume.to_path_buf())
@@ -200,7 +195,7 @@ impl Monitor {
 
     /// Forget a service-evicted volume only when it holds no pressure.
     pub fn forget_disk_volume(&self, volume: &Path) -> bool {
-        let mut st = self.inner.lock().expect("pressure");
+        let mut st = self.lock_inner();
         if st.disks.get(volume).is_some_and(|disk| {
             let sample = Sample {
                 disk_available_bytes: disk.available,
@@ -260,12 +255,12 @@ impl Monitor {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot_of(&self.inner.lock().expect("pressure"))
+        self.snapshot_of(&self.lock_inner())
     }
 
     /// Whether recent stalls can still combine with future stalls in the window.
     pub fn has_pending_stalls(&self, now: SystemTime) -> bool {
-        let st = self.inner.lock().expect("pressure");
+        let st = self.lock_inner();
         let threshold = self.settings.critical_event_loop_delay_ms / 2;
         st.non_disk.stalls.iter().any(|stall| {
             stall.ms > 0
@@ -449,13 +444,21 @@ impl Sampler for SystemSampler {
     fn sample_resources(&self) -> Sample {
         let reading = goat2_fleet::probe::read_resources();
         let now = std::time::Instant::now();
-        let since = self.last.lock().expect("sampler").replace(now);
+        let since = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(now);
         let event_loop_delay_ms = match (&self.stall, since) {
             (Some(stall), Some(since)) => Some(stall.longest_event_loop_stall_ms_since(since)),
             _ => None,
         };
         let swap = reading.mac_vm.and_then(|vm| {
-            let before = self.last_vm.lock().expect("sampler").replace((vm, now));
+            let before = self
+                .last_vm
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace((vm, now));
             before.and_then(|(prev, at)| {
                 goat2_fleet::memory::swap_rate(&prev, &vm, now.duration_since(at))
             })
@@ -528,5 +531,29 @@ mod watchdog_hooks_tests {
         assert_eq!(additive_calls.load(Ordering::SeqCst), 2);
         assert_eq!(primary_calls.load(Ordering::SeqCst), 1);
         assert_eq!(replaced_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn monitor_recovers_cleanly_when_inner_mutex_is_poisoned() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let monitor =
+            Monitor::new_with_watchdog(Settings::default(), now, WatchdogConfig::default());
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _guard = monitor.inner.lock().unwrap();
+                    panic!("poison pressure monitor");
+                })
+                .join()
+        });
+
+        let sample = Sample::default();
+        let _ = monitor.feed(&sample, Duration::from_secs(10), now);
+        let _ = monitor.feed_resources(&sample, Duration::from_secs(10), now);
+        let _ = monitor.feed_disk_at(&sample, Path::new("/tmp"), Duration::from_secs(10), now);
+        let _ = monitor.forget_disk_volume(Path::new("/tmp"));
+        let snap = monitor.snapshot();
+        assert_eq!(snap.level, Level::Ok);
+        assert!(!monitor.has_pending_stalls(now));
     }
 }

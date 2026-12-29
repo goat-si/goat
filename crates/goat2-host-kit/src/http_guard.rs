@@ -43,19 +43,17 @@ use axum::http::header::{CACHE_CONTROL, HOST, ORIGIN, PRAGMA, UPGRADE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use hmac::{Hmac, Mac};
 use rand::RngCore;
+use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
 mod challenge;
 pub use challenge::{
     ChallengeError, ChallengePrecheckError, McpChallengeStore, RuntimeChallenge,
     challenge_required_response, compute_runtime_challenge_mac,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Default loopback hostnames allowed in the `Host` header.
 pub const DEFAULT_ALLOWED_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1"];
@@ -110,22 +108,17 @@ pub const REQUIRE_MCP_CHALLENGE_ENV: &str = "GOAT2_REQUIRE_MCP_CHALLENGE";
 
 /// Constant-time, length-hiding byte-slice equality.
 ///
-/// Uses an ephemeral per-process 256-bit key with `HMAC-SHA256` and `Mac::verify_slice`
-/// (`subtle::ConstantTimeEq`) so neither content nor slice length leaks through timing.
+/// Uses an ephemeral per-process 256-bit key with `HMAC-SHA256` and constant-time tag comparison
+/// so neither content nor slice length leaks through timing.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    static PROCESS_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    static PROCESS_KEY: OnceLock<hmac::Key> = OnceLock::new();
     let key = PROCESS_KEY.get_or_init(|| {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        bytes
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        rand::rng().fill_bytes(&mut *bytes);
+        hmac::Key::new(hmac::HMAC_SHA256, &*bytes)
     });
-    let mut mac_a = HmacSha256::new_from_slice(key).expect("HMAC accepts 32-byte key");
-    mac_a.update(a);
-    let tag_a = mac_a.finalize().into_bytes();
-
-    let mut mac_b = HmacSha256::new_from_slice(key).expect("HMAC accepts 32-byte key");
-    mac_b.update(b);
-    let tag_matches = mac_b.verify_slice(&tag_a).is_ok();
+    let tag_a = hmac::sign(key, a);
+    let tag_matches = hmac::verify(key, b, tag_a.as_ref()).is_ok();
     // Both lengths must also match; computed without short-circuiting the HMAC comparison above.
     tag_matches & (a.len() == b.len())
 }

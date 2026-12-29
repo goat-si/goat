@@ -7,9 +7,7 @@
 
 use std::fmt;
 use std::io;
-use std::sync::OnceLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 #[path = "client_token_store.rs"]
@@ -347,14 +345,37 @@ pub struct CreateClientTokenRequest {
     pub ttl_secs: Option<u64>,
 }
 
+fn is_client_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
 /// Scrub every bare `goat_mcp_<16+ base64url chars>` token from `text`.
 pub fn redact_client_tokens(text: &str) -> String {
     if !text.contains(CLIENT_TOKEN_PREFIX) {
         return text.to_owned();
     }
-    client_token_regex()
-        .replace_all(text, "[REDACTED]")
-        .into_owned()
+    let bytes = text.as_bytes();
+    let prefix_len = CLIENT_TOKEN_PREFIX.len();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(CLIENT_TOKEN_PREFIX) {
+        let start = cursor + rel;
+        let body_start = start + prefix_len;
+        let mut end = body_start;
+        while end < bytes.len() && is_client_token_byte(bytes[end]) {
+            end += 1;
+        }
+        if end - body_start >= 16 {
+            out.push_str(&text[cursor..start]);
+            out.push_str("[REDACTED]");
+            cursor = end;
+        } else {
+            out.push_str(&text[cursor..body_start]);
+            cursor = body_start;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// Recursively scrub every bare `goat_mcp_...` token from a JSON value (strings, arrays, objects).
@@ -386,13 +407,6 @@ pub fn redact_client_tokens_value(value: &mut serde_json::Value) {
     }
 }
 
-fn client_token_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"goat_mcp_[A-Za-z0-9_-]{16,}").expect("client token redaction regex is valid")
-    })
-}
-
 fn validate_label(raw: &str) -> Result<String, ClientTokenError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -411,4 +425,27 @@ fn validate_label(raw: &str) -> Result<String, ClientTokenError> {
         ));
     }
     Ok(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::redact_client_tokens;
+
+    #[test]
+    fn redact_client_tokens_handles_boundaries_and_utf8() {
+        let short = "prefix goat_mcp_123456789012345 end";
+        assert_eq!(redact_client_tokens(short), short);
+
+        let exact = "헤더 goat_mcp_0123456789abcdef 꼬리";
+        assert_eq!(redact_client_tokens(exact), "헤더 [REDACTED] 꼬리");
+
+        let multi = "goat_mcp_short goat_mcp_aaaaaaaaaaaaaaaa and goat_mcp_bbbbbbbbbbbbbbbb_12-34!";
+        assert_eq!(
+            redact_client_tokens(multi),
+            "goat_mcp_short [REDACTED] and [REDACTED]!"
+        );
+
+        let nested = "goat_mcp_goat_mcp_0123456789abcdef";
+        assert_eq!(redact_client_tokens(nested), "[REDACTED]");
+    }
 }

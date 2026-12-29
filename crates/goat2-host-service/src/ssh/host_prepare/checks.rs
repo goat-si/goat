@@ -143,6 +143,168 @@ pub(crate) fn without_ssh_client_notices(stderr: &str) -> String {
         .join("\n")
 }
 
+fn is_base64_body_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'+' || b == b'/'
+}
+
+/// Redacts long base64 runs (`[A-Za-z0-9+/]{80,}={0,2}`), such as PowerShell `-EncodedCommand`
+/// payloads carrying a join code in reversible UTF-16LE (Windows slice review, P1).
+fn redact_long_base64(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_base64_body_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_base64_body_byte(bytes[i]) {
+            i += 1;
+        }
+        if i - start >= 80 {
+            let mut end = i;
+            let mut pad = 0;
+            while pad < 2 && end < bytes.len() && bytes[end] == b'=' {
+                end += 1;
+                pad += 1;
+            }
+            out.push_str(&text[cursor..start]);
+            out.push_str(REDACTED_MARKER);
+            cursor = end;
+            i = end;
+        }
+    }
+    if cursor == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn match_pem_marker(text: &str, from: usize, prefix: &str) -> Option<usize> {
+    const SUFFIX: &str = "PRIVATE KEY-----";
+    let rest = text.get(from..)?;
+    let after_prefix = rest.strip_prefix(prefix)?;
+    let bytes = after_prefix.as_bytes();
+    let mut i = 0;
+    let mut last_end = None;
+    while i < bytes.len() {
+        if after_prefix[i..].starts_with(SUFFIX) {
+            last_end = Some(from + prefix.len() + i + SUFFIX.len());
+        }
+        let b = bytes[i];
+        if !(b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ') {
+            break;
+        }
+        i += 1;
+    }
+    last_end
+}
+
+/// Redacts PEM private key blocks (`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----` through the matching
+/// `-----END [A-Z0-9 ]*PRIVATE KEY-----`, or to EOF if truncated).
+fn redact_pem_private_keys(text: &str) -> String {
+    const BEGIN: &str = "-----BEGIN ";
+    const END: &str = "-----END ";
+    if !text.contains(BEGIN) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut search = 0;
+    while let Some(rel) = text[search..].find(BEGIN) {
+        let begin_start = search + rel;
+        let Some(begin_end) = match_pem_marker(text, begin_start, BEGIN) else {
+            search = begin_start + BEGIN.len();
+            continue;
+        };
+        let mut end_search = begin_end;
+        let mut block_end = text.len();
+        while let Some(end_rel) = text[end_search..].find(END) {
+            let end_start = end_search + end_rel;
+            if let Some(matched_end) = match_pem_marker(text, end_start, END) {
+                block_end = matched_end;
+                break;
+            }
+            end_search = end_start + END.len();
+        }
+        out.push_str(&text[cursor..begin_start]);
+        out.push_str(REDACTED_MARKER);
+        cursor = block_end;
+        search = block_end;
+    }
+    if cursor == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Redacts case-insensitive `--join=<val>` and `--join <val>` CLI arguments (single-quoted,
+/// double-quoted, or unquoted non-whitespace values), preserving the `--join` flag and separator.
+fn redact_join_args(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        if !(bytes[i] == b'-'
+            && bytes[i + 1] == b'-'
+            && bytes[i + 2..i + 6].eq_ignore_ascii_case(b"join"))
+        {
+            i += 1;
+            continue;
+        }
+        let sep_start = i + 6;
+        let val_start = if bytes[sep_start] == b'=' {
+            sep_start + 1
+        } else if bytes[sep_start] == b' ' || bytes[sep_start] == b'\t' {
+            let mut j = sep_start + 1;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            j
+        } else {
+            i += 2;
+            continue;
+        };
+        if val_start >= bytes.len() {
+            break;
+        }
+        let val_end = if bytes[val_start] == b'\'' || bytes[val_start] == b'"' {
+            let quote = bytes[val_start] as char;
+            text[val_start + 1..]
+                .find(quote)
+                .map(|rel| val_start + 1 + rel + 1)
+        } else {
+            None
+        }
+        .or_else(|| {
+            let rest = &text[val_start..];
+            let end_rel = rest
+                .char_indices()
+                .find(|(_, ch)| ch.is_whitespace())
+                .map_or(rest.len(), |(idx, _)| idx);
+            (end_rel > 0).then_some(val_start + end_rel)
+        });
+        let Some(val_end) = val_end else {
+            i = val_start;
+            continue;
+        };
+        out.push_str(&text[cursor..val_start]);
+        out.push_str(REDACTED_MARKER);
+        cursor = val_end;
+        i = val_end;
+    }
+    if cursor == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 /// Redacts `join_code`, `--join` CLI arguments, PEM private key blocks, and standard
 /// credential/token patterns before storing diagnostic text in results or logs.
 pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {
@@ -154,19 +316,13 @@ pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {
             &[code, quoted.as_str(), ps_quoted.as_str()],
             REDACTED_MARKER,
         );
-        LONG_BASE64_RE
-            .replace_all(&plain, REDACTED_MARKER)
-            .into_owned()
+        redact_long_base64(&plain)
     } else {
         text.to_owned()
     };
 
-    out = PEM_PRIVATE_KEY_RE
-        .replace_all(&out, REDACTED_MARKER)
-        .into_owned();
-    out = JOIN_ARG_RE
-        .replace_all(&out, JOIN_REDACT_REPLACEMENT)
-        .into_owned();
+    out = redact_pem_private_keys(&out);
+    out = redact_join_args(&out);
     redact_text(&out)
 }
 
@@ -452,4 +608,56 @@ pub(super) fn is_ssh_unreachable(stderr: &str) -> bool {
         || lower.contains("connection reset by peer")
         || lower.contains("connection closed by")
         || lower.contains("kex_exchange_identification")
+}
+
+#[cfg(test)]
+mod redaction_scanner_tests {
+    use super::{redact_join_args, redact_long_base64, redact_pem_private_keys};
+
+    #[test]
+    fn redact_long_base64_matches_length_and_padding_boundaries() {
+        let len79 = "A".repeat(79);
+        assert_eq!(redact_long_base64(&len79), len79);
+
+        let len80 = format!("cmd {}== tail", "A".repeat(80));
+        assert_eq!(redact_long_base64(&len80), "cmd [REDACTED] tail");
+
+        // At most two '=' padding chars are consumed; a third '=' remains outside the match.
+        let pad3 = format!("{}===", "B".repeat(80));
+        assert_eq!(redact_long_base64(&pad3), "[REDACTED]=");
+
+        let utf8 = format!("한글 {}+/", "C".repeat(78));
+        assert_eq!(redact_long_base64(&utf8), "한글 [REDACTED]");
+    }
+
+    #[test]
+    fn redact_pem_private_keys_handles_complete_truncated_and_non_key_blocks() {
+        let complete = "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----\nafter";
+        assert_eq!(
+            redact_pem_private_keys(complete),
+            "before\n[REDACTED]\nafter"
+        );
+
+        let truncated = "before\n-----BEGIN PRIVATE KEY-----\nsecret_without_end";
+        assert_eq!(redact_pem_private_keys(truncated), "before\n[REDACTED]");
+
+        let cert = "-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----";
+        assert_eq!(redact_pem_private_keys(cert), cert);
+    }
+
+    #[test]
+    fn redact_join_args_matches_case_quotes_and_unclosed_quote_fallback() {
+        assert_eq!(
+            redact_join_args("cmd --join=secret123 --JOIN   'two words' --Join \"a b\""),
+            "cmd --join=[REDACTED] --JOIN   [REDACTED] --Join [REDACTED]"
+        );
+        // Unclosed quote falls back to non-whitespace redaction rather than leaking the secret.
+        assert_eq!(
+            redact_join_args("cmd --join 'unclosed_secret next"),
+            "cmd --join [REDACTED] next"
+        );
+        // Empty quotes are redacted; newline right after separator is left untouched.
+        assert_eq!(redact_join_args("--join ''"), "--join [REDACTED]");
+        assert_eq!(redact_join_args("--join \nnext"), "--join \nnext");
+    }
 }
