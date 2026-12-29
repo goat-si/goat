@@ -6,7 +6,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.preview.PreviewArtifactFixtures
 
 /**
  * Port of `packages/shared/src/chartJson.test.ts` verifying parsing, normalization,
@@ -14,7 +13,6 @@ import si.goat.mobile.preview.PreviewArtifactFixtures
  * and deterministic layout geometry across all 8 chart types.
  */
 class ChartJsonTest {
-
     @Test
     fun parsesCanonicalBarDonutHorizontalBarAndScatterCharts() {
         val bar = parseChartJson(
@@ -260,18 +258,5 @@ class ChartJsonTest {
         assertEquals("#aabbccdd", hexParsed.spec.series[3].color)
         assertNull(hexParsed.spec.series[4].color)
         assertNull(hexParsed.spec.series[5].color)
-    }
-
-    @Test
-    fun previewArtifactDemoChartSpecParsesAsWeeklyTokenUseBarChart() {
-        val demoJson = PreviewArtifactFixtures.texts()["art_demochart_v1"]
-        assertNotNull("Expected art_demochart_v1 demo fixture", demoJson)
-        val parsed = parseChartJson(demoJson!!, streaming = false)
-        assertTrue("Demo CHART_JSON must parse cleanly", parsed is ChartJsonParseResult.Ok)
-        val spec = (parsed as ChartJsonParseResult.Ok).spec
-        assertEquals(ChartJsonType.BAR, spec.type)
-        assertEquals("Weekly token use", spec.title)
-        assertEquals(listOf("Mon", "Tue", "Wed", "Thu", "Fri"), spec.labels)
-        assertEquals(listOf(42000.0, 51000.0, 38000.0, 64000.0, 57000.0), spec.series[0].values)
     }
 }

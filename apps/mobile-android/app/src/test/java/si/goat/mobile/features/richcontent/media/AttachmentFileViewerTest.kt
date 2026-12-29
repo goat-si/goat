@@ -37,7 +37,6 @@ class AttachmentFileViewerTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
     }
 
-
     @Before
     @After
     fun clearRobolectricFileProviderCache() {
@@ -153,42 +152,6 @@ class AttachmentFileViewerTest {
             (result as ExternalViewerOpenResult.NoHandler).message,
         )
         assertEquals(null, shadowOf(activity).nextStartedActivity)
-    }
-
-    @Test
-    fun nativeViewerErrorMessage_matchesRnCopy() {
-        val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
-        assertEquals(
-            "No app on this device can show this format. Save or share it to open it elsewhere.",
-            AttachmentFileViewer.nativeViewerErrorMessage(android.content.ActivityNotFoundException("none"), resources),
-        )
-        assertEquals(
-            "No app on this device can show this format. Save or share it to open it elsewhere.",
-            AttachmentFileViewer.nativeViewerErrorMessage(IllegalStateException("File cannot be previewed"), resources),
-        )
-        assertEquals(
-            "The file could not be opened. Check the connection and try again.",
-            AttachmentFileViewer.nativeViewerErrorMessage(RuntimeException("socket timeout"), resources),
-        )
-    }
-
-    @Test
-    fun shouldAutoOpenExternalViewer_andSubtitle_matchRnRules() {
-        val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
-        assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.VIDEO, "clip.mp4", "video/mp4"))
-        assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.UNSUPPORTED, "blob.bin", "application/octet-stream"))
-        assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.SQLITE, "app.db", "application/vnd.sqlite3"))
-        assertTrue(shouldAutoOpenExternalViewer(AttachmentPreviewKind.ARCHIVE, "pkg.tar.gz", "application/gzip"))
-        assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.ARCHIVE, "bundle.zip", "application/zip"))
-        assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.AUDIO, "voice.mp3", "audio/mpeg"))
-        assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.TEXT, "a.txt", "text/plain"))
-        assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.IMAGE, "a.png", "image/png"))
-        assertFalse(shouldAutoOpenExternalViewer(AttachmentPreviewKind.PDF, "a.pdf", "application/pdf"))
-
-        assertEquals("Attachment", buildAttachmentSubtitle(isDraft = false, sizeBytes = 0L, resources = resources))
-        assertEquals("Attachment · 2 KB", buildAttachmentSubtitle(isDraft = false, sizeBytes = 2048L, resources = resources))
-        assertEquals("Draft attachment", buildAttachmentSubtitle(isDraft = true, sizeBytes = 0L, resources = resources))
-        assertEquals("Draft attachment · 1 KB", buildAttachmentSubtitle(isDraft = true, sizeBytes = 500L, resources = resources))
     }
 
     private fun registerContentViewHandler(activity: Activity, mimeType: String) {

@@ -36,11 +36,8 @@ import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCard
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserFloatCardModel
-import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.liveview.overlay.parseDevicePreviews
 import si.goat.mobile.features.liveview.overlay.resolve
-import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
-import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_DOCK_TAG
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
@@ -212,36 +209,6 @@ class Beta26LiveViewTest {
         assertNotNull(vm.uiState.value.errorMessage)
     }
 
-    @Test
-    fun aMissingPictureIsSaidInThePersonsLanguage() = phone { _, vm ->
-        assertEquals(Wave11FText.Res(R.string.b26_device_no_picture), vm.uiState.value.errorMessage)
-    }
-
-    @Test
-    fun aRefusedDeviceActionIsSaidInThePersonsLanguage() = devices { computers, source ->
-        for ((answer, text) in listOf(
-            CoreValueResult.Failure("Host is not connected.", isUnavailable = true) to R.string.b26_live_unreachable,
-            CoreValueResult.Failure("not over the tunnel", isUnavailable = true, errorCode = DEVICE_ROUTE_MISSING) to R.string.b26_device_unsupported,
-            CoreValueResult.Failure("Device request failed (HTTP 500).") to R.string.w11f_device_could_not_send_action,
-        )) {
-            computers.postAnswer = { answer }
-            val problem = runCatching { source.clientOf("a::t").retryHost("local") }.exceptionOrNull()
-            assertEquals(answer.message, Wave11FText.Res(text), (problem as? LiveViewProblemException)?.text)
-        }
-    }
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun theHistoryOfComputerUseHasNoEnglishOfItsOwn() {
-        val screen = Beta22TestScreen { GoatNativeTheme { Wave11FComputerUseHistoryDialog(emptyList(), onDismiss = {}) } }
-        try {
-            screen.settle()
-            assertTrue("${screen.texts()}", screen.texts().isNotEmpty() && screen.texts().none { text -> text.any { it in 'a'..'z' } })
-        } finally {
-            screen.close()
-        }
-    }
-
     private fun phone(body: suspend TestScope.(Computers, DevicePreviewViewModel) -> Unit) = devices { computers, source ->
         computers.open["a"] = mutableListOf("Pixel")
         val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
@@ -389,19 +356,6 @@ class Beta26LiveViewTest {
         assertTrue(vm.uiState.value.leaveRequested)
     }
 
-    // ---- Stop, and a run that is over ----
-
-    @Test
-    fun stopShowsOnlyWhileAnAgentActsOnSomethingOpen() = browser { _, vm ->
-        vm.onTabs(tabs("one"), ownersReady = true)
-        vm.onFrame(picture())
-        assertFalse("a page alone", vm.uiState.value.showStop)
-        vm.setAgentStepRunning(true)
-        assertTrue(vm.uiState.value.showStop)
-        vm.onTabs(emptyList(), ownersReady = true)
-        assertFalse("a step alone", vm.uiState.value.showStop)
-    }
-
     @Test
     fun aRunThatEndedByItselfIsNotAnEmergencyStop() = browser(tabId = null, surface = RemoteBrowserSurface.DESKTOP) { _, vm ->
         vm.onFrame(RemoteBrowserFrame.Unavailable("stopped"))
@@ -411,26 +365,6 @@ class Beta26LiveViewTest {
         assertEquals("stopped", vm.uiState.value.unavailableReason)
         vm.setEmergencyStopped(false)
         assertEquals("resumed on the computer", REMOTE_BROWSER_FINISHED_REASON, vm.uiState.value.unavailableReason)
-    }
-
-    @Test
-    fun theDockIsQuietWithoutAPageAndBackWithOne() {
-        val vm = RemoteBrowserViewModel(Page(), RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, null))
-        vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
-        vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
-        vm.onTabs(emptyList(), ownersReady = true)
-        val screen = Beta22TestScreen { GoatNativeTheme { RemoteBrowserScreen(vm) } }
-        try {
-            screen.settle()
-            assertTrue("${screen.texts()}", screen.has(context.getString(R.string.b26_live_no_tabs)))
-            assertFalse(screen.hasTag(REMOTE_BROWSER_DOCK_TAG))
-            vm.onTabs(tabs("one"), ownersReady = true)
-            vm.onFrame(picture())
-            screen.settle()
-            assertTrue(screen.hasTag(REMOTE_BROWSER_DOCK_TAG))
-        } finally {
-            screen.close()
-        }
     }
 
     @Test

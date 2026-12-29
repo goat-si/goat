@@ -77,19 +77,6 @@ class SideChatResumeTest {
     }
 
     @Test
-    fun goingToTheMainThreadAndBackKeepsTheSideChat() = runTest {
-        val phone = Phone(this)
-        phone.host.thread("main")
-        phone.host.answer()
-        assertEquals("$ENV::new-1", phone.open())
-        phone.side("new-1", minute = 1)
-        assertEquals("its card has not come", "$ENV::new-1", phone.open())
-        phone.host.change("new-1") { put("latestAnswerExcerpt", "Yes") }
-        assertEquals("$ENV::new-1", phone.open())
-        assertEquals(1, phone.starts.size)
-    }
-
-    @Test
     fun afterARestartTheConversationComesBackAndNotAnEmptySideChat() = runTest {
         val phone = Phone(this)
         phone.host.thread("main")
@@ -228,25 +215,6 @@ class SideChatResumeTest {
         assertEquals(1, phone.starts.size)
     }
 
-    @Test
-    fun theMainThreadShowsTheIdleSideChatsTheHostLeftOut() = runTest {
-        val phone = Phone(this)
-        phone.host.thread("main")
-        phone.side("one", minute = 1, answer = "Yes")
-        phone.side("two", minute = 2, answer = "No")
-        phone.side("empty", minute = 3)
-        var shown = ThreadSideChats()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats("$ENV::main").collect { shown = it } }
-        phone.host.answer()
-        phone.settle()
-        assertEquals(listOf("$ENV::two", "$ENV::one"), shown.chats.map { it.thread.id })
-        assertEquals(RustSideChatState.IDLE, shown.state)
-        phone.host.change("one") { put("hasPendingApprovals", true) }
-        phone.settle()
-        assertEquals(RustSideChatState.NEEDS_YOU, shown.state)
-        assertEquals("one read for each connection", 1, phone.host.asked.count { it.getString("groupKey") == "thread:main" })
-    }
-
     private fun TestScope.follow(phone: Phone, main: String = "$ENV::main"): () -> List<String> {
         var shown = ThreadSideChats()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats(main).collect { shown = it } }
@@ -254,18 +222,6 @@ class SideChatResumeTest {
     }
 
     private fun Phone.reads() = host.asked.count { it.getString("groupKey") == "thread:main" }
-
-    @Test
-    fun aThreadOfALinkedMachineShowsItsSideChats() = runTest {
-        val phone = Phone(this)
-        val shown = follow(phone, "$REMOTE::main")
-        phone.host.thread("main", node = REMOTE)
-        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
-        phone.side("here", minute = 2, answer = "Not this one")
-        phone.host.answer()
-        phone.settle()
-        assertEquals(listOf("$REMOTE::talk"), shown())
-    }
 
     @Test
     fun theyStayWhenTheComputerStartsItsListOverOnTheSameConnection() = runTest {

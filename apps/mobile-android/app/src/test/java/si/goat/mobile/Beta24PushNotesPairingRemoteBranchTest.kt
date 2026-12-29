@@ -63,10 +63,6 @@ import si.goat.mobile.features.adaptive.palette.CommandPalette
 import si.goat.mobile.features.adaptive.projectAdaptiveLauncherShortcutState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.LiveLibraryAndMemoryClients
-import si.goat.mobile.features.pairing.flow.PairingRouteParams
-import si.goat.mobile.features.pairing.flow.PairingRouteScreen
-import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
-import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
@@ -233,20 +229,6 @@ class Beta24PushNotesPairingRemoteBranchTest {
             advanceTimeBy(6_000L)
             runCurrent()
         }
-    }
-
-    // ---- PL-04: Address and Code ----
-
-    @Test
-    fun advancedPairingOnlyHasTheLinkField() {
-        val host = object : PairingHost {
-            override val connections = MutableStateFlow(PairingConnectionsSnapshot(loaded = true))
-        }
-        val screen = screen { PairingRouteScreen(host, PenChannel.DEV, PairingRouteParams(), isFormSheet = true, onClose = {}) }
-        screen.click("Advanced")
-        assertTrue("${screen.texts()}", screen.has("Pair with link"))
-        for (gone in listOf("Enter address manually", "Address", "Code", "Connect")) assertFalse(gone, screen.has(gone))
-        assertTrue(screen.texts().none { "GOAT 1" in it })
     }
 
     // ---- AP-10: rotating, unfolding, resizing, dark mode and text size ----

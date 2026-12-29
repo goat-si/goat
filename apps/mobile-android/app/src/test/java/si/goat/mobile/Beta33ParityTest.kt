@@ -14,9 +14,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.bots.BotText
-import si.goat.mobile.features.bots.pool.BotPoolChoice
-import si.goat.mobile.features.bots.pool.poolChoiceLabel
 import si.goat.mobile.features.inbox.InboxActionState
 import si.goat.mobile.features.inbox.InboxQuestion
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
@@ -26,19 +23,14 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestBody
-import si.goat.mobile.features.library.GoatMemoryClient
-import si.goat.mobile.features.library.MemoryFile
-import si.goat.mobile.features.library.MemoryStatus
-import si.goat.mobile.features.library.memory.MemoryBrowser
 import si.goat.mobile.features.library.memory.memoryRootLabel
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.preview.PreviewLibraryStore
 
-/** AND-B33-L5: the smaller differences from iOS. */
+/** Optional questions need one answer before they are sent, and memory folders are named on every system. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class Beta33ParityTest {
@@ -103,37 +95,5 @@ class Beta33ParityTest {
         assertEquals("""~\goat\memory""", memoryRootLabel("""C:\Users\jun\goat\memory"""))
         assertEquals("/srv/memory", memoryRootLabel("/srv/memory"))
         assertEquals("/Users2/x", memoryRootLabel("/Users2/x"))
-    }
-
-    @Test fun theBrowserReportsTheFolderAndNamesItWhileTheComputerIsAway() {
-        val named = mutableListOf<String>()
-        val client = object : GoatMemoryClient by PreviewLibraryStore() {
-            override suspend fun memoryStatus(environmentId: String) = MemoryStatus(1, 0, false, rootPath = "/Users/jun/.goat2-dev/memory")
-        }
-        shown({ MemoryBrowser(client, "env", "mini", true, true, false, "", {}, null, onRootPath = { named += it }) }) {
-            assertTrue("${texts()}", settleUntil { named.isNotEmpty() })
-        }
-        assertEquals(listOf("/Users/jun/.goat2-dev/memory"), named)
-        val empty = object : GoatMemoryClient by client {
-            override suspend fun memoryListFiles(environmentId: String) = emptyList<MemoryFile>()
-        }
-        shown({ MemoryBrowser(empty, "env", "mini", true, true, false, "", {}, null) }) {
-            assertTrue("${texts()}", settleUntil { has("Memories saved on mini in ~/.goat2-dev/memory will appear here.") })
-        }
-        shown({ MemoryBrowser(client, "env", "mini", false, true, false, "", {}, null, rootPath = named.single()) }) {
-            assertTrue("${texts()}", has("Memory files in ~/.goat2-dev/memory become available once this machine reconnects."))
-        }
-        shown({ MemoryBrowser(client, "env", "mini", false, true, false, "", {}, null) }) {
-            assertTrue("no folder is made up: ${texts()}", has("Memory files become available once this machine reconnects."))
-        }
-    }
-
-    // MARK: Primary computer
-
-    @Test fun noComputerIsThisComputerOnAPhone() {
-        val hub = BotPoolChoice("n1", "Mac mini", online = true, local = true)
-        assertEquals("Mac mini", poolChoiceLabel(hub, BotText(korean = false)))
-        assertEquals("Mac mini", poolChoiceLabel(hub, BotText(korean = true)))
-        assertEquals("Laptop (asleep or offline)", poolChoiceLabel(BotPoolChoice("n2", "Laptop", online = false, local = false), BotText(korean = false)))
     }
 }

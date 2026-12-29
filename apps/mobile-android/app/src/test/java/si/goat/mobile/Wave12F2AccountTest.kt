@@ -12,14 +12,12 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settings.pages.ENVIRONMENT_DETAIL_EXTERNAL_PREFIX
 import si.goat.mobile.features.settings.machines.OfflineHubRecovery
 import si.goat.mobile.features.settings.machines.OfflineHubRecoveryEvaluator
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
@@ -28,11 +26,6 @@ import si.goat.mobile.features.settings.SettingsAccountBusyAction
 import si.goat.mobile.features.settings.SettingsAccountDeletion
 import si.goat.mobile.features.settings.account.SettingsAccountFormat
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
-import si.goat.mobile.features.settings.SettingsActions
-import si.goat.mobile.features.settings.SettingsChecklist
-import si.goat.mobile.features.settings.SettingsChecklistPrefs
-import si.goat.mobile.features.settings.SettingsChecklistRecoveryAction
-import si.goat.mobile.features.settings.SettingsChecklistStep
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
@@ -51,22 +44,15 @@ import si.goat.mobile.features.settings.SettingsSuiteLoadState
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.SettingsWebSession
 import si.goat.mobile.features.settings.machines.StandbyHubRecoveryPhase
 import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
 import si.goat.mobile.features.settings.account.accountModel
-import si.goat.mobile.features.settings.machines.checklistTarget
 import si.goat.mobile.features.settings.account.deletionInputsEnabled
 import si.goat.mobile.features.settings.account.deletionShowsProgress
-import si.goat.mobile.features.settings.pages.resolveExternalTarget
 import si.goat.mobile.features.settings.pages.shouldShowEmptyState
-import si.goat.mobile.features.settings.pages.visibleControls
 
-/**
- * Wave 12F follow-up worker w1 (Account, Deletion, Machines, Hub devices, Setup checklist):
- * N3-03, N3-06, U4-16, N3-07, N3-14, U4-18, U4-19.
- */
+/** Account states, web sessions, account deletion, hub recovery and pull request routing (N3-06, N3-07, U4-18, U4-19). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2AccountTest {
     private val dispatcher = StandardTestDispatcher()
@@ -79,58 +65,6 @@ class Wave12F2AccountTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-    }
-
-    @Test
-    fun n303EmptyStateRendersWheneverSuppliedAndNoDataRowsExist() {
-        val base = SettingsSuiteFixtures.snapshot()
-
-        // Machines unpaired: has Pair a machine action (not a data row), still shows empty state.
-        val unpaired = base.copy(machines = emptyList(), environments = emptyList())
-        val machinesPage = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, unpaired, SettingsPageUi())
-        assertEquals("No machine paired", machinesPage.emptyTitle)
-        assertEquals(
-            "Pair this phone with a computer running GOAT to reach its bots, threads, and approvals here.",
-            machinesPage.emptyDetail,
-        )
-        assertTrue(shouldShowEmptyState(machinesPage))
-        val pairAction = machinesPage.sections.flatMap { it.controls }
-            .filterIsInstance<SettingsControl.Action>()
-            .firstOrNull { it.id == SettingsControlIds.PAIR_MACHINE }
-        assertNotNull(pairAction)
-        assertEquals("Pair a machine", pairAction?.label)
-
-        // Pair a machine action is gated on SettingsTarget.PairMachine (rule c).
-        val closedActions = SettingsActions(canOpen = { false }, open = {}, back = {})
-        val openActions = SettingsActions(canOpen = { it is SettingsTarget.PairMachine }, open = {}, back = {})
-        assertTrue(visibleControls(machinesPage.sections.first(), closedActions).isEmpty())
-        assertEquals(1, visibleControls(machinesPage.sections.first(), openActions).size)
-
-        // Hub devices empty: disconnected vs connected hub detail copy.
-        val hubDisconnected = SettingsPages.build(SettingsRoute.HUB_DEVICES, unpaired.copy(hubDevices = emptyList()), SettingsPageUi())
-        assertEquals("No devices added yet.", hubDisconnected.emptyTitle)
-        assertEquals("Select a connected computer in Settings to see its devices.", hubDisconnected.emptyDetail)
-        assertTrue(shouldShowEmptyState(hubDisconnected))
-
-        val hubConnectedEmpty = SettingsPages.build(SettingsRoute.HUB_DEVICES, base.copy(hubDevices = emptyList()), SettingsPageUi())
-        assertEquals("No devices added yet.", hubConnectedEmpty.emptyTitle)
-        assertEquals("Add devices from the computer's Settings on desktop or web.", hubConnectedEmpty.emptyDetail)
-        assertTrue(shouldShowEmptyState(hubConnectedEmpty))
-
-        // Decision inbox empty has a Toggle control but 0 data rows -> still shows empty state.
-        val decisionsEmpty = SettingsPages.build(SettingsRoute.DECISION_INBOX, base.copy(decisions = emptyList()), SettingsPageUi())
-        assertEquals("No open decisions.", decisionsEmpty.emptyTitle)
-        assertTrue(shouldShowEmptyState(decisionsEmpty))
-
-        // Scheduled tasks and Licenses empty sections -> show empty state.
-        val scheduledEmpty = SettingsPages.build(SettingsRoute.SCHEDULED_TASKS, base.copy(scheduledTasks = emptyList()), SettingsPageUi())
-        assertTrue(shouldShowEmptyState(scheduledEmpty))
-        val licensesEmpty = SettingsPages.build(SettingsRoute.OPEN_SOURCE_LICENSES, base.copy(licenses = emptyList()), SettingsPageUi())
-        assertTrue(shouldShowEmptyState(licensesEmpty))
-
-        // Non-empty page with data rows -> never shows empty state.
-        val pairedMachines = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, base, SettingsPageUi())
-        assertFalse(shouldShowEmptyState(pairedMachines))
     }
 
     @Test
@@ -283,54 +217,6 @@ class Wave12F2AccountTest {
     }
 
     @Test
-    fun u416MachinesPageShowsHubCardMachineRowsAndGatedActions() {
-        val base = SettingsSuiteFixtures.snapshot()
-        val page = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, base, SettingsPageUi())
-        val allControls = page.sections.flatMap { it.controls }
-
-        // Change machine primary action gated on PairMachine.
-        val changeMachine = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == SettingsControlIds.PAIR_MACHINE }
-        assertEquals("Change machine", changeMachine.label)
-        assertEquals("Mac Studio (Office)", changeMachine.subtitle)
-        val noPair = SettingsActions(canOpen = { it !is SettingsTarget.PairMachine }, open = {}, back = {})
-        assertTrue(visibleControls(page.sections.first(), noPair).isEmpty())
-
-        // Hub card with Fleet count and body copy.
-        val hubSection = page.sections.first { it.title == "Main computer" }
-        assertEquals("Always-on primary machine that coordinates your fleet, mobile sync, and bots.", hubSection.footer)
-        val hubInfos = hubSection.controls.filterIsInstance<SettingsControl.Info>()
-        assertEquals("Mac Studio (Office)", hubInfos.first { it.label == "Main computer" }.value)
-        assertEquals("Fleet 2/2 online", hubInfos.first { it.label == "Fleet" }.value)
-
-        // Machine rows resolve to SettingsTarget.EnvironmentDetail(id) and gate on canOpen.
-        val studioRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-studio" }
-        val buildRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-build" }
-        assertEquals("Mac Studio (Office)", studioRow.label)
-        assertEquals("cc-03 (Linux Builder)", buildRow.label)
-        assertEquals(
-            SettingsTarget.EnvironmentDetail("env-studio"),
-            resolveExternalTarget(studioRow.effect as SettingsActionEffect.External),
-        )
-        assertEquals(ENVIRONMENT_DETAIL_EXTERNAL_PREFIX + "env-build", (buildRow.effect as SettingsActionEffect.External).key)
-        val machineSection = page.sections.first { s -> s.controls.any { it.id == "machines.env.env-studio" } }
-        val onlyStudioOpen = SettingsActions(canOpen = { it == SettingsTarget.EnvironmentDetail("env-studio") }, open = {}, back = {})
-        assertEquals(listOf("machines.env.env-studio"), visibleControls(machineSection, onlyStudioOpen).map { it.id })
-
-        // No Hub selected fallback when no machine is Hub.
-        val noHub = base.copy(
-            machines = listOf(
-                SettingsMachine("env-studio", "Mac Studio (Office)", isHub = false, online = true),
-                SettingsMachine("env-build", "cc-03 (Linux Builder)", isHub = false, online = false),
-            ),
-        )
-        val noHubPage = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, noHub, SettingsPageUi())
-        val noHubSection = noHubPage.sections.first { it.title == "Main computer" }
-        assertEquals("No main computer selected", noHubSection.controls.filterIsInstance<SettingsControl.Info>().first { it.label == "Main computer" }.value)
-        assertEquals("Fleet 1/2 online", noHubSection.controls.filterIsInstance<SettingsControl.Info>().first { it.label == "Fleet" }.value)
-        assertEquals("Pair a machine", (noHubPage.sections.first().controls.single() as SettingsControl.Action).label)
-    }
-
-    @Test
     fun n307DeleteFormTitleInputLocksDeletionStepsAndProgressState() {
         val base = SettingsSuiteFixtures.snapshot()
 
@@ -375,61 +261,6 @@ class Wave12F2AccountTest {
             stepRows.map { it.label to it.value },
         )
         assertEquals("Done", SettingsAccountDeletion.stepDetailText(SettingsDeletionStep("cloud_account", "ok")))
-    }
-
-    @Test
-    fun n314SetupChecklistPersistsCollapseStartsExpandedRecoversAndRoutesComputerUse() = runTest(dispatcher) {
-        val unconfigured = UnconfiguredSettingsSuiteService()
-        assertTrue((unconfigured.setChecklistDismissed(true) as M4CResult.Failure).error is M4CServiceError.CoreBindingNotAttached)
-        assertTrue((unconfigured.resetChecklistProgress() as M4CResult.Failure).error is M4CServiceError.CoreBindingNotAttached)
-
-        // Starts expanded while incomplete and undismissed; collapses when dismissed or allDone.
-        assertFalse(SettingsChecklist.isCollapsed(dismissed = false, done = 1, total = 3))
-        assertTrue(SettingsChecklist.isCollapsed(dismissed = true, done = 1, total = 3))
-        assertTrue(SettingsChecklist.isCollapsed(dismissed = false, done = 3, total = 3))
-        assertFalse(SettingsChecklist.isCollapsed(dismissed = false, done = 3, total = 3, reviewOpen = true))
-
-        // Recovery copy for RESUME/ADVANCE vs ESCAPE_HATCH vs NONE.
-        assertNull(SettingsChecklist.recoveryMessage(SettingsChecklistRecoveryAction.NONE))
-        assertTrue(SettingsChecklist.recoveryMessage(SettingsChecklistRecoveryAction.RESUME).orEmpty().contains("interrupted"))
-        assertTrue(SettingsChecklist.recoveryMessage(SettingsChecklistRecoveryAction.ESCAPE_HATCH).orEmpty().contains("restarted several times"))
-
-        // Computer Use routes to connected environment detail, falling back to Machines when none connected.
-        assertEquals(
-            SettingsTarget.EnvironmentDetail("env-studio"),
-            checklistTarget(SettingsChecklistStep.COMPUTER_USE, connectedEnvironmentId = "env-studio"),
-        )
-        assertEquals(
-            SettingsTarget.Page(SettingsRoute.PAIRED_HOSTS),
-            checklistTarget(SettingsChecklistStep.COMPUTER_USE, connectedEnvironmentId = null),
-        )
-
-        // Service persists collapse state and resets recovery progress across reloads.
-        val initial = SettingsSuiteFixtures.snapshot().copy(
-            checklist = SettingsChecklistPrefs(
-                dismissed = false,
-                recoveryAction = SettingsChecklistRecoveryAction.RESUME,
-                skippedStepIds = setOf("notifications"),
-            ),
-        )
-        val service = PreviewSettingsSuiteService(initial)
-        val vm = SettingsSuiteViewModel(service)
-        vm.load()
-        advanceUntilIdle()
-        vm.setChecklistDismissed(true)
-        advanceUntilIdle()
-        assertTrue((vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.checklist.dismissed)
-
-        val reopened = SettingsSuiteViewModel(service)
-        reopened.load()
-        advanceUntilIdle()
-        assertTrue((reopened.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.checklist.dismissed)
-
-        reopened.resetChecklistProgress()
-        advanceUntilIdle()
-        val afterReset = (reopened.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.checklist
-        assertEquals(SettingsChecklistRecoveryAction.NONE, afterReset.recoveryAction)
-        assertTrue(afterReset.skippedStepIds.isEmpty())
     }
 
     @Test

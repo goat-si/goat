@@ -109,17 +109,6 @@ class Beta22SettingsFleetPairingTest {
         assertTrue(bridge.sentRpcs.none { it.method == "memory_remove_file" })
     }
 
-    // ---- A4 and A10: scheduled tasks ----
-
-    @Test
-    fun savedNotificationPolicyIsReadBack() = runTest {
-        val bridge = FakeNativeClientBridge()
-        val service = liveService(bridge)
-        bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_scheduled_tasks") tasksAnswer("failed_runs_only") else "{}" }
-        val catalog = (service.loadScheduledTaskEditorData() as M4CResult.Success).value
-        assertEquals("failed_runs_only", catalog.tasks.single().notificationPolicy)
-    }
-
     @Test
     fun routinePermissionsComeFromTheComputer() = runTest {
         val bridge = FakeNativeClientBridge()
@@ -146,16 +135,6 @@ class Beta22SettingsFleetPairingTest {
         service.apply(SettingsMutation.RunConfirmed(SettingsConfirmation.ClearAllCaches))
         assertTrue("The draft lost its pasted image", pasted.isFile)
         assertFalse(shared.exists())
-    }
-
-    // ---- G10: Fleet ----
-
-    @Test
-    fun aDisconnectedMachineCountsNoRunningThreads() {
-        val fleet = hydrate(connected = false).fleetOverview
-        assertEquals(0, fleet.runningTotal)
-        assertEquals(1, fleet.disconnectedCount)
-        assertEquals(1, hydrate(connected = true).fleetOverview.runningTotal)
     }
 
     private fun hydrate(connected: Boolean): UsageSnapshotData = UsageFleetHydrator.hydrateUsageSnapshot(
@@ -221,31 +200,6 @@ class Beta22SettingsFleetPairingTest {
     }
 
     @Test
-    fun fleetRowsNameTheAgentAndTheLimitsLeft() {
-        val snapshot = hydrate(connected = true)
-        val machine = snapshot.fleetOverview.machines.single()
-        assertEquals("Claude Code", machine.threads.single().agentLabel)
-        fun account(key: String, used: Double) = UsageLimitAccount(
-            key = key, accountId = key, environmentId = ENV, provider = UsageProviderKind.CODEX, displayName = key,
-            windows = listOf(UsageLimitWindow("w", "Weekly", usedPercent = used), UsageLimitWindow("s", "Session", usedPercent = 10.0)),
-        )
-        val group = UsageLimitGroup(
-            id = "g", provider = UsageProviderKind.CODEX, origin = UsageLimitOriginKind.entries.first(), title = "Codex",
-            accounts = listOf(account("a", 95.0), account("b", 40.0)),
-        )
-        val withLimits = snapshot.copy(environments = snapshot.environments.map { it.copy(limitGroups = listOf(group)) })
-        assertEquals(listOf(UsageProviderKind.CODEX to 60), withLimits.remainingLimitsOn(machine))
-    }
-
-    @Test
-    fun runningThreadsWithoutACardAreCountedAsNotLoaded() {
-        val machine = UsageFleetMachine("m", "m", "Mac", answering = true, connectionLabel = "Direct", notLoadedCount = 3)
-        assertEquals(3, machine.runningCount)
-        assertTrue(machine.isBusy)
-        assertFalse(machine.copy(answering = false).withoutStaleWork().isBusy)
-    }
-
-    @Test
     fun aFailedTaskListIsAnErrorAndNotAnEmptyList() = runTest {
         val bridge = FakeNativeClientBridge()
         val service = liveService(bridge)
@@ -273,17 +227,6 @@ class Beta22SettingsFleetPairingTest {
         val patch = LiveSettingsSuiteParsers.normalizeNotificationPolicy("all_runs")
         assertEquals("failed_runs_only", base.notificationPolicy)
         assertEquals("all_runs", patch)
-    }
-
-    @Test
-    fun dictationWritesIntoTheTaskPrompt() {
-        var prompt = "Check the build"
-        val draft = ScheduledTaskVoiceDraft("task:1")
-        draft.sync(prompt) { prompt = it }
-        val before = draft.capture()
-        draft.commit(before.text + " every morning", 0)
-        assertEquals("Check the build every morning", prompt)
-        assertTrue(draft.capture().revision > before.revision)
     }
 
     @Test

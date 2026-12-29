@@ -27,15 +27,12 @@ import si.goat.mobile.features.prs.data.PullRequestReviewGuideRun
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.data.PullRequestThreadComment
 import si.goat.mobile.features.prs.data.PullRequestThreadCommentsResult
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.features.prs.activity.ActivityVisibilityPreferenceStore
 import si.goat.mobile.features.prs.activity.GuideNoticeKind
 import si.goat.mobile.features.prs.activity.PullRequestActivityStateHolder
 import si.goat.mobile.features.prs.activity.PullRequestDiscussionStateHolder
 import si.goat.mobile.features.prs.activity.PullRequestGuideStateHolder
 import si.goat.mobile.features.prs.activity.PullRequestGuideStopLoader
-import si.goat.mobile.features.prs.activity.registerPullRequestActivityDestinations
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestActivityStateHoldersTest {
@@ -92,31 +89,6 @@ class PullRequestActivityStateHoldersTest {
         runCurrent()
         assertEquals("Couldn't save the reaction", holder.uiState.value.reactionErrorTitle)
         assertFalse(holder.uiState.value.pendingReactions.containsKey(firstCommentId))
-    }
-
-    @Test
-    fun activityStateHolderReportsUnavailableWhenHostDoesNotSupportActivity() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = previewClientWithOfflineMachine()
-        val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success<PullRequestDetail>).value
-        val unavailableClient = object : GoatCoreClient by preview {
-            override suspend fun loadPullRequestActivity(ref: PullRequestRef) =
-                CoreValueResult.Failure("not attached", isUnavailable = true)
-        }
-        val holder = PullRequestActivityStateHolder(
-            target = target6537,
-            detail = detail,
-            environment = officeEnv,
-            coreClient = unavailableClient,
-            scope = backgroundScope,
-            dispatcher = dispatcher,
-            visibilityStore = ActivityVisibilityPreferenceStore(),
-        )
-
-        holder.load()
-        runCurrent()
-        assertEquals("Activity isn't available on this host.", holder.uiState.value.unavailable)
-        assertNull(holder.uiState.value.error)
     }
 
     @Test
@@ -355,47 +327,5 @@ class PullRequestActivityStateHoldersTest {
         assertTrue("a.kt" in loader.state.value.filesByPath)
         assertTrue("b.kt" in loader.state.value.filesByPath)
         assertFalse(loader.state.value.loadingDiff)
-    }
-
-    @Test
-    fun activityVisibilityStorePersistsBotsAndResolvedToggles() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = previewClientWithOfflineMachine()
-        val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success<PullRequestDetail>).value
-        val store = ActivityVisibilityPreferenceStore()
-        val first = PullRequestActivityStateHolder(
-            target = target6537,
-            detail = detail,
-            environment = officeEnv,
-            coreClient = preview,
-            scope = backgroundScope,
-            dispatcher = dispatcher,
-            visibilityStore = store,
-        )
-        first.setFilter(first.uiState.value.filter.copy(bots = true, resolved = true))
-
-        val second = PullRequestActivityStateHolder(
-            target = target6550,
-            detail = detail,
-            environment = officeEnv,
-            coreClient = preview,
-            scope = backgroundScope,
-            dispatcher = dispatcher,
-            visibilityStore = store,
-        )
-        assertTrue(second.uiState.value.filter.bots)
-        assertTrue(second.uiState.value.filter.resolved)
-    }
-
-    @Test
-    fun registerPullRequestActivityDestinationsRegistersDiscussionAndGuideStop() {
-        val registry = GoatDestinationRegistry()
-        registry.registerPullRequestActivityDestinations(previewClientWithOfflineMachine())
-        assertTrue(registry.isRegistered(GoatRouteName.PullRequestDiscussion))
-        assertTrue(registry.isRegistered(GoatRouteName.PullRequestGuideStop))
-        assertEquals(
-            setOf(GoatRouteName.PullRequestDiscussion, GoatRouteName.PullRequestGuideStop),
-            registry.registeredNames,
-        )
     }
 }

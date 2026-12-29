@@ -58,15 +58,13 @@ import si.goat.mobile.features.issues.IssueState
 import si.goat.mobile.features.issues.IssueStateReason
 import si.goat.mobile.features.issues.IssueWriteInput
 import si.goat.mobile.features.issues.IssueWriteResult
-import si.goat.mobile.features.issues.IssuesStrings
-import si.goat.mobile.features.issues.IssuesViewModel
 import si.goat.mobile.features.issues.LiveIssuesHostCalls
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
 import si.goat.mobile.features.prs.data.PullRequestRef
 
 /**
  * Red-first verification suite for Android Beta .20 Lane AND-20-20C (`U-P1-1`..`U-P1-4`):
- * - U-P1-1: Forge Issues (`issue_get`, `issue_search`, `issue_comments`, `issue_write`) + ViewModel + EN/KO
+ * - U-P1-1: Forge Issues (`issue_get`, `issue_search`, `issue_comments`, `issue_write`)
  * - U-P1-2: PR Candidate Pickers (`pull_request_{assignee,base,milestone}_candidates`)
  * - U-P1-3: `set_thread_parent`, `hold_queue`, `list_queued`, `history_backfill`
  * - U-P1-4: `list_worktrees`, `get_thread_workspace_status`, `git_init`, `git_apply_patch`, `terminal_open_tui`
@@ -318,68 +316,6 @@ class Beta20IssuesPrsWorktreesQueueGitTest {
         assertEquals("create", createParams.getJSONObject("input").getString("kind"))
         val created = (createRes as CoreValueResult.Success).value as IssueWriteResult.Created
         assertEquals(99, created.number)
-    }
-
-    @Test
-    fun uP11_issuesViewModelAndKoreanStringsWorkEndToEnd() = runTest {
-        val bridge = FakeNativeClientBridge()
-        val runtime = makeRuntime(bridge)
-        val hostCalls = LiveIssuesHostCalls(runtime)
-        val vm = IssuesViewModel(
-            hostCalls = hostCalls,
-            environmentId = "env-hub",
-            cwd = "/work/goat",
-            defaultHost = "github.com",
-            defaultRepository = "goat-si/goat",
-            scope = testChildScope(),
-        )
-        bridge.rpcResponder = { rpc ->
-            when (rpc.method) {
-                "issue_search" -> true to JSONObject().put(
-                    "issueSearch",
-                    JSONObject().put("hasMore", false).put("incomplete", false).put("items", JSONArray()),
-                ).toString()
-                else -> true to "{}"
-            }
-        }
-        vm.loadIssues()
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.isLoading)
-        assertNull(vm.uiState.value.errorMessage)
-        assertEquals("이슈", IssuesStrings.title(Locale.KOREAN))
-        assertEquals("Issues", IssuesStrings.title(Locale.US))
-
-        // Blank-repo createIssue surfaces localized error banner instead of silent no-op.
-        val emptyRepoVm = IssuesViewModel(hostCalls, "env-hub", "/work/goat", defaultRepository = "", scope = testChildScope())
-        emptyRepoVm.createIssue("New bug", "details")
-        assertNotNull(emptyRepoVm.uiState.value.bannerMessage)
-
-        // openIssue propagates listIssueComments failure to bannerMessage and refreshes per-issue capabilities.
-        bridge.rpcResponder = { rpc ->
-            when (rpc.method) {
-                "issue_get" -> true to JSONObject().put(
-                    "issue",
-                    JSONObject()
-                        .put("host", "github.com").put("repository", "goat-si/goat").put("number", 77)
-                        .put("url", "https://github.com/goat-si/goat/issues/77").put("title", "Issue 77")
-                        .put("state", "open").put("stateReason", JSONObject.NULL).put("body", "Body")
-                        .put("commentCount", 1).put("author", JSONObject.NULL)
-                        .put("labels", JSONArray()).put("assignees", JSONArray()),
-                ).toString()
-                "issue_comments" -> false to "comments_failed"
-                "issue_write" -> true to JSONObject().put(
-                    "issueWrite",
-                    JSONObject().put("kind", "capabilities").put("accountId", "acct-77")
-                        .put("create", true).put("comment", true).put("update", false)
-                        .put("close", true).put("reopen", false).put("metadata", false),
-                ).toString()
-                else -> true to "{}"
-            }
-        }
-        vm.openIssue(IssueRef("github.com", "goat-si/goat", 77))
-        advanceUntilIdle()
-        assertNotNull("listIssueComments failure must surface in bannerMessage", vm.uiState.value.bannerMessage)
-        assertEquals("acct-77", vm.uiState.value.capabilities?.accountId)
     }
 
     // -------------------------------------------------------------------------

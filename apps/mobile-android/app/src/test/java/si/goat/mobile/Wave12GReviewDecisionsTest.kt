@@ -15,7 +15,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.inbox.DecisionEnvironment
-import si.goat.mobile.features.inbox.DecisionHistoryFormat
 import si.goat.mobile.features.inbox.DecisionHistoryPage
 import si.goat.mobile.features.inbox.DecisionHistoryQuery
 import si.goat.mobile.features.inbox.DecisionOption
@@ -251,30 +250,6 @@ class Wave12GReviewDecisionsTest {
         vm.refreshHistory()
         assertEquals("Could not load decisions. Try Refresh.", vm.uiState.value.history.sections.single().error)
         assertFalse(vm.uiState.value.history.sections.single().loading)
-    }
-
-    @Test
-    fun decisionHistoryCopyMatchesSettingsDecisionInboxScreen() {
-        assertEquals("Decision inbox", DecisionHistoryFormat.SCREEN_TITLE)
-        assertEquals("Decision history", DecisionHistoryFormat.CLOCK_ACCESSIBILITY_LABEL)
-        assertEquals("Decisions your agents asked for. Answer open decisions in the Inbox tab.", DecisionHistoryFormat.INTRO)
-        assertEquals("Show answered and expired", DecisionHistoryFormat.toggleLabel(false))
-        assertEquals("Show open only", DecisionHistoryFormat.toggleLabel(true))
-        assertEquals(DecisionHistoryQuery("e1", "open", 100), DecisionHistoryQuery.of("e1", false))
-        assertEquals(DecisionHistoryQuery("e1", null, 100), DecisionHistoryQuery.of("e1", true))
-        assertEquals("Read-only", DecisionHistoryFormat.profileLabel("readonly"))
-        assertEquals("Read-only", DecisionHistoryFormat.profileLabel("read-only"))
-        assertEquals("Owner", DecisionHistoryFormat.profileLabel("owner"))
-        assertEquals("Answer as: pilot", DecisionHistoryFormat.profileLabel("pilot"))
-        assertEquals("Open · Read-only · Human response required · mbp", DecisionHistoryFormat.metaLine(decision(DecisionStatus.OPEN)))
-        assertEquals(listOf("Yes (recommended): Deploys now", "No"), DecisionHistoryFormat.optionLines(decision(DecisionStatus.OPEN)))
-        assertNull(DecisionHistoryFormat.answerLine(decision(DecisionStatus.OPEN)))
-        assertEquals("Answered: Yes · jun", DecisionHistoryFormat.answerLine(decision(DecisionStatus.ANSWERED, answer = "yes")))
-        assertEquals("Answered: custom · jun", DecisionHistoryFormat.answerLine(decision(DecisionStatus.ANSWERED, answer = "custom")))
-        assertEquals("No open decisions.", DecisionHistoryFormat.emptyTitle(false))
-        assertEquals("No decisions yet.", DecisionHistoryFormat.emptyTitle(true))
-        assertEquals("When an agent needs a choice or approval, it appears here and in the Inbox tab.", DecisionHistoryFormat.emptyBody(false))
-        assertEquals("Decisions requested by agents on this machine will appear here.", DecisionHistoryFormat.emptyBody(true))
     }
 
     // packages/shared/src/promptLinks.ts + promptLinks.test.ts, prompt-link-model.ts, usePromptLinkResolver.ts

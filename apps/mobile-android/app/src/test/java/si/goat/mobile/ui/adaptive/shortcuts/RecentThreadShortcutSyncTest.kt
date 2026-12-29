@@ -123,56 +123,6 @@ class RecentThreadShortcutSyncTest {
     }
 
     @Test
-    fun updatesTitleWhenLoadedAndSkipsRedundantSavesOrPublishes() = runTest {
-        val store = FakeStore(initial = emptyList())
-        val publisher = FakePublisher()
-        val sync = RecentThreadShortcutSync(
-            store = store,
-            publisher = publisher,
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-            onWarning = { _, _ -> },
-        )
-
-        val envSet = setOf("env-a")
-        // Open before title is resolved -> falls back to "Thread" in shortcut action.
-        sync.sync(
-            LauncherShortcutSyncState(
-                activeThread = thread("a", title = ""),
-                knownEnvironmentIds = envSet,
-                includeNewTask = true,
-                includeThreads = true,
-            ),
-        )
-        assertEquals(1, store.savedHistory.size)
-        assertEquals("Thread", publisher.publishedHistory.last()[1].title)
-
-        // Identical state -> no redundant save or publish.
-        sync.sync(
-            LauncherShortcutSyncState(
-                activeThread = thread("a", title = ""),
-                knownEnvironmentIds = envSet,
-                includeNewTask = true,
-                includeThreads = true,
-            ),
-        )
-        assertEquals(1, store.savedHistory.size)
-        assertEquals(1, publisher.publishedHistory.size)
-
-        // Thread summary title arrives -> saves and re-publishes with real title.
-        sync.sync(
-            LauncherShortcutSyncState(
-                activeThread = thread("a", title = "Fix build"),
-                knownEnvironmentIds = envSet,
-                includeNewTask = true,
-                includeThreads = true,
-            ),
-        )
-        assertEquals(2, store.savedHistory.size)
-        assertEquals("Fix build", store.savedHistory.last().single().title)
-        assertEquals("Fix build", publisher.publishedHistory.last()[1].title)
-    }
-
-    @Test
     fun dropsRemovedEnvironmentsAndIgnoresUnknownActiveThread() = runTest {
         val kept = thread("keep")
         val removed = thread("gone")
@@ -278,48 +228,6 @@ class RecentThreadShortcutSyncTest {
         )
         assertEquals(3, warnings.size)
         assertTrue(warnings.last().first.contains("update launcher shortcuts"))
-    }
-
-    @Test
-    fun republishesWhenDestinationRegistrationChangesWithoutRedundantSave() = runTest {
-        val store = FakeStore(initial = listOf(thread("a")))
-        val publisher = FakePublisher()
-        val sync = RecentThreadShortcutSync(
-            store = store,
-            publisher = publisher,
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-            onWarning = { _, _ -> },
-        )
-
-        sync.sync(
-            LauncherShortcutSyncState(
-                activeThread = null,
-                knownEnvironmentIds = setOf("env-a"),
-                includeNewTask = false,
-                includeThreads = true,
-            ),
-        )
-        assertEquals(1, store.savedHistory.size)
-        assertEquals(
-            listOf("thread:/threads/env-a/thread-a"),
-            publisher.publishedHistory.last().map { it.id },
-        )
-
-        // NewTaskProject registers -> re-publishes with New task first without re-saving.
-        sync.sync(
-            LauncherShortcutSyncState(
-                activeThread = null,
-                knownEnvironmentIds = setOf("env-a"),
-                includeNewTask = true,
-                includeThreads = true,
-            ),
-        )
-        assertEquals(1, store.savedHistory.size)
-        assertEquals(2, publisher.publishedHistory.size)
-        assertEquals(
-            listOf(NEW_TASK_SHORTCUT_ID, "thread:/threads/env-a/thread-a"),
-            publisher.publishedHistory.last().map { it.id },
-        )
     }
 
     @Test

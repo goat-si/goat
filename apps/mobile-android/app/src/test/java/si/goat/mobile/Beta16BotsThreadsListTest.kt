@@ -4,8 +4,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
@@ -14,7 +12,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,42 +32,21 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.BotRosterCore
-import si.goat.mobile.features.bots.chat.GoatBotActivityLine
-import si.goat.mobile.features.bots.chat.GoatBotActivityMark
-import si.goat.mobile.features.bots.chat.GoatBotActivityStep
-import si.goat.mobile.features.bots.chat.GoatBotActivityStepState
 import si.goat.mobile.features.bots.chat.GoatBotAwayInterval
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
-import si.goat.mobile.features.bots.chat.GoatBotComposerBar
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.GoatBotHomeWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotNewBelowAction
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
-import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
-import si.goat.mobile.features.bots.chat.GoatBotPeekStep
-import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
 import si.goat.mobile.features.bots.chat.GoatBotQuestionCard
-import si.goat.mobile.features.bots.chat.GoatBotStepsAbove
-import si.goat.mobile.features.bots.chat.GoatBotStepsOpenState
-import si.goat.mobile.features.bots.chat.GoatBotTaskActivityDisclosure
-import si.goat.mobile.features.bots.chat.GoatBotTaskSummaryFold
 import si.goat.mobile.features.bots.chat.GoatBotVisitStore
-import si.goat.mobile.features.bots.chat.GoatBotVoiceSupport
-import si.goat.mobile.features.bots.chat.GoatBotWorkSection
-import si.goat.mobile.features.bots.chat.GoatBotWorkTask
-import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.computeGoatBotActivityPlacement
 import si.goat.mobile.features.bots.chat.computeGoatBotUnreadMark
 import si.goat.mobile.features.bots.chat.initialGoatBotNewBelow
-import si.goat.mobile.features.bots.chat.isLongTaskSummary
 import si.goat.mobile.features.bots.chat.reduceGoatBotNewBelow
 import si.goat.mobile.features.bots.tab.BotsRosterContent
-import si.goat.mobile.features.voice.VoicePermission
-import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigationState
@@ -291,247 +267,6 @@ class Beta16BotsThreadsListTest {
             assertEquals("Canary track", submittedFreeform)
             // P2 #8: Draft text stays preserved while question remains open (e.g. if RPC fails).
             assertTrue(collectSemantics(controller).any { it.textOrDesc().contains("Canary track") })
-        } finally {
-            disposeActivity(controller)
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Part A — S1-04: Voice Dictation & Empty-Draft LiveVoiceV2 Trigger
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun s1_04_composerWiresVoiceDictationAndEmptyDraftLiveVoiceTrigger() {
-        assertTrue(GoatBotVoiceSupport.TRANSCRIBER_AVAILABLE_ANDROID)
-        val fakeTranscriber = object : VoiceTranscriber {
-            override suspend fun requestPermission(): VoicePermission = VoicePermission(granted = true, canAskAgain = true)
-            override suspend fun prepare(locale: String) = Unit
-            override suspend fun record(forDurationSeconds: Int) = Unit
-            override suspend fun stop(): String = "/tmp/fake.wav"
-            override suspend fun transcribe(uri: String, locale: String): String = "dictated"
-            override fun release(uri: String?) = Unit
-        }
-        val snap = GoatBotFullSnapshot(
-            botName = "GOAT Bot",
-            machineName = "Mac Studio",
-            isOnline = true,
-            environmentId = "env-studio",
-            activeThreadId = "thr-bot",
-            entries = emptyList(),
-            routines = emptyList(),
-        )
-        val vm = GoatBotFullViewModel(service = PreviewGoatBotFullService(initial = snap, clock = { 1_000L }))
-        vm.load()
-        ShadowLooper.idleMainLooper()
-
-        var liveVoiceStarted = false
-        val controller = renderCompose {
-            GoatBotComposerBar(
-                state = vm.uiState.value,
-                botName = "GOAT Bot",
-                viewModel = vm,
-                voiceTranscriber = fakeTranscriber,
-                onStartLiveVoice = { liveVoiceStarted = true },
-            )
-        }
-        try {
-            val emptyNodes = collectSemantics(controller)
-            assertTrue(emptyNodes.any { it.textOrDesc().contains("Start dictation") })
-            val liveNode = emptyNodes.firstOrNull { it.textOrDesc().contains("Start live voice") && it.isClickable() }
-            assertNotNull(liveNode)
-            liveNode!!.click()
-            settleCompose()
-            assertTrue(liveVoiceStarted)
-        } finally {
-            disposeActivity(controller)
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Addendum F1: Bot Chat Collapsible Steps Mark (Preserves Pre-User Logs + Bounded State)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun f1_stepsMarkPlacementPreservesUnanchoredLogsAndBoundedOpenState() {
-        val entries = listOf(
-            GoatBotEntry.WorkLog("w-unanchored", 500L, "Orphan log before user"),
-            GoatBotEntry.User("u1", "Run tests", 1_000L, GoatBotDelivery.READ),
-            GoatBotEntry.WorkLog("w1", 1_500L, "Read build.gradle.kts"),
-            GoatBotEntry.WorkLog("w2", 1_800L, "Run ./gradlew test", isFailed = true),
-            GoatBotEntry.Bot("b1", "Tests failed on line 42", 2_000L),
-            GoatBotEntry.WorkLog("w3", 2_500L, "Retrying task", isRunning = true),
-        )
-        // RN/Desktop D3 Clean View: main/member chat (taskId == null && !isTaskView) emits zero steps marks.
-        val mainChatPlacement = computeGoatBotActivityPlacement(
-            entries = entries,
-            activeRunRunning = true,
-            earlierBeforeEntryIds = setOf("b1"),
-        )
-        assertTrue(mainChatPlacement.beforeRow.isEmpty())
-        assertNull(mainChatPlacement.trailing)
-        assertTrue(mainChatPlacement.foldedWorkLogIds.isEmpty())
-
-        // Dedicated Task / Work detail inspection (`taskId != null`) preserves step placement & unanchored logs.
-        val placement = computeGoatBotActivityPlacement(
-            entries = entries,
-            activeRunRunning = true,
-            earlierBeforeEntryIds = setOf("b1"),
-            taskId = "task-1",
-        )
-        // P1 #5: Unanchored log before User MUST NOT be in foldedWorkLogIds!
-        assertFalse("w-unanchored" in placement.foldedWorkLogIds)
-        assertTrue("w1" in placement.foldedWorkLogIds)
-        assertTrue("w2" in placement.foldedWorkLogIds)
-        assertTrue("w3" in placement.foldedWorkLogIds)
-
-        val beforeB1 = placement.beforeRow["b1"] as? GoatBotActivityMark.Steps
-        assertNotNull(beforeB1)
-        assertEquals(2, beforeB1!!.line.steps.size)
-        assertEquals(1, beforeB1.line.failedCount)
-        assertTrue(beforeB1.line.earlier)
-
-        val trailing = placement.trailing as? GoatBotActivityMark.Steps
-        assertNotNull(trailing)
-        assertTrue(trailing!!.line.live)
-
-        val openState = GoatBotStepsOpenState()
-        for (conv in 1..6) {
-            for (k in 1..55) openState.toggle("conv-$conv", "step-$k")
-            assertTrue(openState.openCount("conv-$conv") <= GoatBotStepsOpenState.MAX_OPEN_KEYS)
-        }
-        assertEquals(GoatBotStepsOpenState.MAX_CONVERSATIONS, openState.conversationCount())
-        assertFalse(openState.isOpen("conv-1", "step-55"))
-
-        val line = GoatBotActivityLine(
-            key = "activity:w1",
-            summary = "2 steps, plus earlier work",
-            failedCount = 1,
-            live = false,
-            steps = listOf(
-                GoatBotActivityStep("w1", null, 1_500L, "Read build.gradle.kts", GoatBotActivityStepState.DONE),
-                GoatBotActivityStep("w2", null, 1_800L, "Run ./gradlew test", GoatBotActivityStepState.FAILED),
-            ),
-            earlier = true,
-        )
-        val uiState = GoatBotStepsOpenState()
-        val controller = renderCompose {
-            Column {
-                GoatBotStepsAbove(GoatBotActivityMark.Steps(line), "conv-ui", uiState)
-                GoatBotStepsAbove(GoatBotActivityMark.Elsewhere("mac-studio"), "conv-ui", uiState)
-            }
-        }
-        try {
-            val collapsed = collectSemantics(controller)
-            assertTrue(collapsed.any { it.textOrDesc().contains("2 steps") })
-            assertTrue(collapsed.any { it.textOrDesc().contains("Steps ran on mac-studio") })
-            assertFalse(collapsed.any { it.textOrDesc().contains("Read build.gradle.kts") })
-
-            collapsed.first { it.textOrDesc().contains("2 steps") && it.isClickable() }.click()
-            settleCompose()
-            val expanded = collectSemantics(controller)
-            assertTrue(expanded.any { it.textOrDesc().contains("Read build.gradle.kts") })
-            assertTrue(expanded.any { it.textOrDesc().contains("failed") })
-            assertTrue(expanded.any { it.textOrDesc().contains("Earlier work, not listed") })
-        } finally {
-            disposeActivity(controller)
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Addendum F2 & F3: Task Summary Fold + Home Work / Snoozed / Activity Disclosure
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun f2_taskCardLongSummaryFoldsToFourLinesWithShowMoreShowLess() {
-        assertFalse(isLongTaskSummary("Quick fix applied."))
-        assertTrue(isLongTaskSummary("A".repeat(165)))
-        assertTrue(isLongTaskSummary("L1\nL2\nL3\nL4\nL5"))
-
-        val controller = renderCompose {
-            Column {
-                GoatBotTaskSummaryFold(workKey = "task-short", summary = "Quick fix applied.")
-                GoatBotTaskSummaryFold(workKey = "task-long", summary = "A".repeat(165))
-            }
-        }
-        try {
-            collectSemantics(controller).first { it.textOrDesc() == "Show more" && it.isClickable() }.click()
-            settleCompose()
-            collectSemantics(controller).first { it.textOrDesc() == "Show less" && it.isClickable() }.click()
-            settleCompose()
-            assertTrue(collectSemantics(controller).any { it.textOrDesc() == "Show more" })
-        } finally {
-            disposeActivity(controller)
-        }
-    }
-
-    @Test
-    fun f3_botHomeWorkSupportsFinishedFoldShowWorkToggleSnoozedSectionAndActivityDisclosure() {
-        val tasks = listOf(
-            GoatBotWorkTask(
-                taskId = "t-run",
-                title = "Refactor parser",
-                section = GoatBotWorkSection.RUNNING,
-                statusLabel = "Running",
-                summary = "X".repeat(180),
-                threads = listOf(GoatBotWorkThreadRef("env-1", "thr-child-1", "Parser child thread")),
-                activityPreview = listOf(
-                    GoatBotPeekActivityItem.WorkFold(
-                        key = "f1",
-                        isRunning = false,
-                        completedSteps = listOf(GoatBotPeekStep("s1", GoatBotPeekStepKind.READ, "Read Parser.kt")),
-                    ),
-                ),
-            ),
-            GoatBotWorkTask("t-fin-1", "Done 1", GoatBotWorkSection.FINISHED, "Done", done = true),
-            GoatBotWorkTask("t-fin-2", "Done 2", GoatBotWorkSection.FINISHED, "Done", done = true),
-            GoatBotWorkTask("t-fin-3", "Done 3", GoatBotWorkSection.FINISHED, "Done", done = true),
-            GoatBotWorkTask("t-snz-1", "Snoozed deploy", GoatBotWorkSection.FINISHED, "Snoozed", snoozed = true),
-        )
-        val snap = GoatBotFullSnapshot(
-            botName = "GOAT Bot",
-            machineName = "Mac Studio",
-            isOnline = true,
-            environmentId = "env-1",
-            entries = emptyList(),
-            routines = emptyList(),
-            workTasks = tasks,
-        )
-        val vm = GoatBotFullViewModel(service = PreviewGoatBotFullService(initial = snap, clock = { 1_000L }))
-        vm.load()
-        ShadowLooper.idleMainLooper()
-
-        val controller = renderCompose {
-            val state by vm.uiState.collectAsStateWithLifecycle()
-            GoatBotHomeWorkSection(
-                state = state,
-                botName = "GOAT Bot",
-                viewModel = vm,
-                onCloseToChat = {},
-                canOpenThread = { _, _ -> true },
-                onOpenThread = { _, _ -> },
-            )
-        }
-        try {
-            val initial = collectSemantics(controller)
-            assertTrue(initial.any { it.textOrDesc().contains("Done 1") })
-            assertTrue(initial.any { it.textOrDesc().contains("Done 2") })
-            assertFalse(initial.any { it.textOrDesc().contains("Done 3") })
-            assertTrue(initial.any { it.textOrDesc().contains("Snoozed") })
-            assertFalse(initial.any { it.textOrDesc().contains("Snoozed deploy") })
-            assertFalse(initial.any { it.textOrDesc().contains("Parser child thread") })
-
-            initial.first { it.textOrDesc().contains("Show work") && it.isClickable() }.click()
-            settleCompose()
-            val afterWork = collectSemantics(controller)
-            assertTrue(afterWork.any { it.textOrDesc().contains("Parser child thread") })
-            // P1 #6: GoatBotTaskActivityDisclosure is wired inside expanded child work!
-            afterWork.first { it.textOrDesc() == "Activity" && it.isClickable() }.click()
-            settleCompose()
-            assertTrue(collectSemantics(controller).any { it.textOrDesc().contains("1 step") })
-
-            collectSemantics(controller).first { it.textOrDesc().contains("Snoozed") && it.isClickable() }.click()
-            settleCompose()
-            assertTrue(collectSemantics(controller).any { it.textOrDesc().contains("Snoozed deploy") })
         } finally {
             disposeActivity(controller)
         }

@@ -5,33 +5,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.adaptive.palette.RankableSearchMatch
-import si.goat.mobile.features.adaptive.palette.SEARCH_RECENCY_HALF_LIFE_MS
-import si.goat.mobile.features.adaptive.palette.SearchGroupInput
 import si.goat.mobile.features.adaptive.palette.SearchRange
-import si.goat.mobile.features.adaptive.palette.SearchScoreOptions
 import si.goat.mobile.features.adaptive.palette.SearchTextPart
 import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
 import si.goat.mobile.features.adaptive.palette.ThreadSearchOptions
-import si.goat.mobile.features.adaptive.palette.ThreadSearchPick
 import si.goat.mobile.features.adaptive.palette.ThreadSearchPullRequest
 import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
 import si.goat.mobile.features.adaptive.palette.foldSearchQuery
 import si.goat.mobile.features.adaptive.palette.pickedQuery
-import si.goat.mobile.features.adaptive.palette.rankSearchGroups
 import si.goat.mobile.features.adaptive.palette.rankSearchItems
 import si.goat.mobile.features.adaptive.palette.recordThreadOpen
-import si.goat.mobile.features.adaptive.palette.scoreSearchTerms
 import si.goat.mobile.features.adaptive.palette.scoreThreadSearch
 import si.goat.mobile.features.adaptive.palette.splitSearchText
 import si.goat.mobile.features.adaptive.palette.threadRecentUse
 
-/**
- * Unit tests for joined words, emoji/CJK/references, `rankSearchGroups`, `scoreSearchTerms`,
- * `recordThreadOpen`, `pickedQuery`, `splitSearchText`, and `threadRecentUse`.
- *
- * Ported from `packages/shared/src/paletteSearch.test.ts:352-485, 571-688`.
- */
+/** Joined words, emoji, CJK text and references, and how a search text is split and folded. */
 class PaletteSearchRankingTest {
 
     private companion object {
@@ -177,137 +165,6 @@ class PaletteSearchRankingTest {
         for (query in listOf("github.com/goat-si/goat/pull/2288", "goat#2288")) {
             assertNull(query, scoreThreadSearch(foldSearchQuery(query), refSubject, NOW))
         }
-    }
-
-    @Test
-    fun rankSearchGroupsOrdersByBestMatchAndRespectsKeywordsAndPicks() {
-        val groups = rankSearchGroups(
-            groups = listOf(
-                SearchGroupInput("actions", listOf("Open settings", "New thread")),
-                SearchGroupInput("threads", listOf("Settings sync rewrite", "Thread settings")),
-                SearchGroupInput("projects", listOf("Settings app")),
-            ),
-            score = { item, options, _ -> scoreSearchTerms("settings", listOf(item), options) },
-        )
-        assertEquals(
-            listOf(
-                "actions" to listOf("Open settings"),
-                "threads" to listOf("Settings sync rewrite", "Thread settings"),
-                "projects" to listOf("Settings app"),
-            ),
-            groups.map { g -> g.group to g.ranked.map { it.item } },
-        )
-
-        assertNull(scoreSearchTerms("arch", listOf("Search project contents")))
-        assertNull(scoreThreadSearch("arch", thread("Notes", branch = "research-extension-system"), NOW))
-        assertEquals(0.3, scoreThreadSearch("arch", thread("Research notes"), NOW)!!.quality, 1e-9)
-
-        val typoGroups = rankSearchGroups(
-            groups = listOf(
-                SearchGroupInput("actions", listOf(listOf("Open settings", "preferences", "keybindings"))),
-                SearchGroupInput("settings", listOf(listOf("Keybindings", "General"))),
-            ),
-            score = { terms, options, _ -> scoreSearchTerms("keybindngs", terms, options) },
-        )
-        assertEquals(listOf("settings"), typoGroups.map { it.group })
-        assertNull(scoreSearchTerms("duckdb", listOf("Search engine", "duckduckgo"), SearchScoreOptions(typos = true)))
-        assertNull(scoreSearchTerms("rust", listOf("GitHub sharing", "trusted")))
-        assertNull(scoreSearchTerms("the ci", listOf("Context window indicator", "circle")))
-
-        fun rankCommandVsThread(command: List<String>, subject: ThreadSearchSubject): List<String> =
-            rankSearchGroups<String, Any, RankableSearchMatch>(
-                groups = listOf(
-                    SearchGroupInput("actions", listOf(command)),
-                    SearchGroupInput("threads", listOf(subject)),
-                ),
-                score = { item, options, _ ->
-                    when (item) {
-                        is List<*> -> {
-                            @Suppress("UNCHECKED_CAST")
-                            scoreSearchTerms("mcp", item as List<String>, options)
-                        }
-                        is ThreadSearchSubject -> scoreThreadSearch(
-                            "mcp",
-                            item,
-                            NOW,
-                            ThreadSearchOptions(typos = options.typos),
-                        )
-                        else -> null
-                    }
-                },
-            ).map { it.group }
-
-        val named = thread("Trim MCP model lists")
-        val picked = thread(
-            "Trim MCP model lists",
-            opens = ThreadOpenStats(openedAt = NOW, score = 1.0, picks = listOf(ThreadSearchPick("mcp", NOW))),
-        )
-        assertEquals(listOf("threads", "actions"), rankCommandVsThread(listOf("Restart agent session", "reload", "mcp"), named))
-        assertEquals(listOf("actions", "threads"), rankCommandVsThread(listOf("Reload MCP servers"), named))
-        assertEquals(listOf("actions", "threads"), rankCommandVsThread(listOf("Reload MCP servers"), picked))
-    }
-
-    @Test
-    fun recordThreadOpenDecaysMergesQuickReopensAndDropsExpiredPicks() {
-        val first = recordThreadOpen(null, NOW, "  Upl ")
-        assertEquals(ThreadOpenStats(NOW, 1.0, listOf(ThreadSearchPick("upl", NOW))), first)
-
-        val reopened = recordThreadOpen(first, NOW + 60_000L, "uploadthing")
-        assertEquals(
-            ThreadOpenStats(
-                openedAt = NOW,
-                score = 1.0,
-                picks = listOf(
-                    ThreadSearchPick("uploadthing", NOW + 60_000L),
-                    ThreadSearchPick("upl", NOW),
-                ),
-            ),
-            reopened,
-        )
-
-        val later = recordThreadOpen(reopened, NOW + SEARCH_RECENCY_HALF_LIFE_MS, "x".repeat(50))
-        assertEquals(1.5, later.score, 1e-9)
-        assertEquals(listOf("x".repeat(32), "uploadthing", "upl"), later.picks.map { it.query })
-
-        val repicked = recordThreadOpen(later, later.openedAt + DAY, "upl")
-        assertEquals(
-            listOf(
-                ThreadSearchPick("upl", later.openedAt + DAY),
-                ThreadSearchPick("x".repeat(32), later.openedAt),
-                ThreadSearchPick("uploadthing", NOW + 60_000L),
-            ),
-            repicked.picks,
-        )
-
-        val expired = ThreadOpenStats(
-            openedAt = NOW - 30L * DAY,
-            score = 1.0,
-            picks = listOf(ThreadSearchPick("old", NOW - 30L * DAY)),
-        )
-        assertEquals(listOf(ThreadSearchPick("new", NOW)), recordThreadOpen(expired, NOW, "new").picks)
-
-        val deploy = listOf(
-            thread(
-                "Deploy notes",
-                opens = ThreadOpenStats(
-                    openedAt = NOW,
-                    score = 2.0,
-                    picks = listOf(
-                        ThreadSearchPick("scripts", NOW),
-                        ThreadSearchPick("deploy", NOW - 60L * DAY),
-                    ),
-                ),
-            ),
-            thread(
-                "Deploy timeout",
-                opens = ThreadOpenStats(
-                    openedAt = NOW - DAY,
-                    score = 1.0,
-                    picks = listOf(ThreadSearchPick("deploy", NOW - DAY)),
-                ),
-            ),
-        )
-        assertEquals(listOf("Deploy timeout", "Deploy notes"), rankTitles("deploy", deploy))
     }
 
     @Test

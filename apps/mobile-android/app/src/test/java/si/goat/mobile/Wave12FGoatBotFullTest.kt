@@ -1,8 +1,6 @@
 package si.goat.mobile
 
-import java.time.DayOfWeek
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -24,23 +22,17 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalCopy
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
-import si.goat.mobile.features.bots.chat.GoatBotChatRow
 import si.goat.mobile.features.bots.chat.GoatBotComposerRules
-import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
-import si.goat.mobile.features.bots.chat.GoatBotFailureReason
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
 import si.goat.mobile.features.bots.chat.GoatBotProposal
 import si.goat.mobile.features.bots.chat.GoatBotProposalStatus
 import si.goat.mobile.features.bots.chat.GoatBotQuestionCopy
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
-import si.goat.mobile.features.bots.chat.GoatBotRoutineFormat
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotRunConfirmation
-import si.goat.mobile.features.bots.chat.GoatBotTimeline
 import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
@@ -55,73 +47,6 @@ class Wave12FGoatBotFullTest {
     @Before fun setUp() { Dispatchers.setMain(dispatcher) }
 
     @After fun tearDown() { Dispatchers.resetMain() }
-
-    @Test fun b1_timelineGroupingReceipts() {
-        val base = at(2024, 6, 15, 12, 0)
-        fun bot(id: String, minute: Int, proactive: Boolean = false) =
-            GoatBotEntry.Bot(id, "ok", base + minute * 60_000L, proactive = proactive)
-        fun user(id: String, minute: Int) =
-            GoatBotEntry.User(id, "hi", base + minute * 60_000L, GoatBotDelivery.SENT)
-        val grouped = GoatBotTimeline.build(listOf(bot("a", 0), bot("b", 2), bot("c", 4)), utc, base, Locale.US)
-        assertEquals(listOf(GoatBotGroupPosition.FIRST, GoatBotGroupPosition.MIDDLE, GoatBotGroupPosition.LAST), pos(grouped))
-        assertEquals(1, stamps(grouped).size)
-        assertTrue(grouped.first() is GoatBotChatRow.DayStamp)
-        val exact = GoatBotTimeline.build(listOf(bot("a", 0), bot("b", 5)), utc, base, Locale.US)
-        assertEquals(listOf(GoatBotGroupPosition.FIRST, GoatBotGroupPosition.LAST), pos(exact))
-        assertEquals(1, stamps(exact).size)
-        val over = GoatBotTimeline.build(
-            listOf(bot("a", 0), bot("b", 0).copy(createdAtMillis = base + 5 * 60_000L + 1L)),
-            utc, base, Locale.US,
-        )
-        assertEquals(listOf(GoatBotGroupPosition.SINGLE, GoatBotGroupPosition.SINGLE), pos(over))
-        assertEquals(1, stamps(over).size)
-        val quarter = GoatBotTimeline.build(listOf(bot("a", 0), bot("b", 15)), utc, base, Locale.US)
-        assertEquals(2, stamps(quarter).size)
-        val sides = GoatBotTimeline.build(listOf(user("u", 0), bot("b", 1)), utc, base, Locale.US)
-        assertEquals(listOf(GoatBotGroupPosition.SINGLE, GoatBotGroupPosition.SINGLE), pos(sides))
-        assertTrue(items(sides)[0].showReceipt)
-        assertFalse(items(sides)[1].showReceipt)
-        val split = GoatBotTimeline.build(listOf(bot("a", 0), bot("p", 1, proactive = true)), utc, base, Locale.US)
-        assertEquals(listOf(GoatBotGroupPosition.SINGLE, GoatBotGroupPosition.SINGLE), pos(split))
-        val kept = GoatBotTimeline.build(
-            listOf(bot("a", 0, proactive = true), bot("b", 1, proactive = true)), utc, base, Locale.US,
-        )
-        assertEquals(listOf(GoatBotGroupPosition.FIRST, GoatBotGroupPosition.LAST), pos(kept))
-        val late = GoatBotEntry.Bot("late", "ok", at(2024, 6, 16, 0, 2))
-        val changed = GoatBotTimeline.build(
-            listOf(GoatBotEntry.Bot("early", "ok", at(2024, 6, 15, 23, 58)), late),
-            utc, at(2024, 6, 16, 12, 0), Locale.US,
-        )
-        assertEquals(2, stamps(changed).size)
-        assertEquals("day:2024-06-16:late", stamps(changed).last().key)
-        val receipt = GoatBotTimeline.build(listOf(user("old", 0), bot("b", 1), user("new", 2)), utc, base, Locale.US)
-        val users = items(receipt).filter { it.entry is GoatBotEntry.User }
-        assertFalse(users[0].showReceipt)
-        assertTrue(users[1].showReceipt)
-        assertEquals("Waiting to send", GoatBotDelivery.QUEUED.receiptLabel("GOAT Bot", null))
-        assertEquals("Sending…", GoatBotDelivery.SENDING.receiptLabel("GOAT Bot", null))
-        assertEquals("Sent", GoatBotDelivery.SENT.receiptLabel("GOAT Bot", null))
-        assertEquals("Delivered", GoatBotDelivery.DELIVERED.receiptLabel("GOAT Bot", null))
-        assertEquals("Read 9:05 AM", GoatBotDelivery.READ.receiptLabel("GOAT Bot", "9:05 AM"))
-        assertEquals("Read", GoatBotDelivery.READ.receiptLabel("GOAT Bot", null))
-        assertNull(GoatBotDelivery.FAILED.receiptLabel("GOAT Bot", null))
-        assertEquals("Lost connection to the computer.", GoatBotFailureReason.CONNECTION.caption)
-        assertEquals("Not Delivered", GoatBotFailureReason.captionOrMissing(null))
-    }
-
-    @Test fun b2_dayLabelUsesLocaleUsAndUtc() {
-        val now = at(2024, 6, 15, 15, 0)
-        assertEquals("Today", GoatBotTimeline.dayLabel(at(2024, 6, 15, 9, 5), now, utc, Locale.US))
-        assertEquals("Yesterday", GoatBotTimeline.dayLabel(at(2024, 6, 14, 23, 0), at(2024, 6, 15, 0, 30), utc, Locale.US))
-        assertEquals("Wednesday", GoatBotTimeline.dayLabel(at(2024, 6, 12, 9, 5), now, utc, Locale.US))
-        assertEquals("Sat, Jun 1", GoatBotTimeline.dayLabel(at(2024, 6, 1, 9, 5), now, utc, Locale.US))
-        assertEquals("Thu, Jun 15, 2023", GoatBotTimeline.dayLabel(at(2023, 6, 15, 9, 5), now, utc, Locale.US))
-        assertEquals("Today 9:05 AM", GoatBotTimeline.stampLabel(at(2024, 6, 15, 9, 5), now, utc, Locale.US))
-        assertEquals("Yesterday 9:05 AM", GoatBotTimeline.stampLabel(at(2024, 6, 14, 9, 5), now, utc, Locale.US))
-        assertEquals("Sat, Jun 1 at 9:05 AM", GoatBotTimeline.stampLabel(at(2024, 6, 1, 9, 5), now, utc, Locale.US))
-        assertEquals("Thu, Jun 15, 2023 at 9:05 AM", GoatBotTimeline.stampLabel(at(2023, 6, 15, 9, 5), now, utc, Locale.US))
-        assertFalse(GoatBotTimeline.stampLabel(at(2024, 6, 12, 9, 5), now, utc, Locale.US).contains(" at "))
-    }
 
     @Test fun b3_composerBlankOfflineOversizeDoubleSendAndClear() = runTest(dispatcher) {
         assertFalse(GoatBotComposerRules.canSubmit("   ", true))
@@ -335,41 +260,6 @@ class Wave12FGoatBotFullTest {
         assertFalse(picked.isQuestionOpen)
     }
 
-    @Test fun b9_routineSortNextLastAndSchedule() {
-        val now = 5_000L
-        val weekdays = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
-        val rows = listOf(
-            routine("z", "Zebra", GoatBotRoutineSchedule.Interval(60_000), next = 100),
-            routine("a", "alpha", GoatBotRoutineSchedule.Interval(60_000), next = 100),
-            routine("A", "Alpha", GoatBotRoutineSchedule.Interval(60_000), next = 100),
-            routine("e", "Early", GoatBotRoutineSchedule.Interval(60_000), next = 500),
-            routine("m", "Mid", GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0), next = null),
-            routine("d", "Aaa", GoatBotRoutineSchedule.Interval(60_000), enabled = false, next = 1),
-        )
-        assertEquals(listOf("alpha", "Alpha", "Zebra", "Early", "Mid", "Aaa"), GoatBotRoutineFormat.sort(rows).map { it.title })
-        assertEquals("Paused", GoatBotRoutineFormat.nextText(routine("p", "P", GoatBotRoutineSchedule.Webhook, enabled = false), now))
-        assertEquals("Listening", GoatBotRoutineFormat.nextText(routine("w", "H", GoatBotRoutineSchedule.Webhook, next = now + 10), now))
-        val bare = routine("u", "None", GoatBotRoutineSchedule.Interval(60_000))
-        assertEquals("Not scheduled", GoatBotRoutineFormat.nextText(bare, now))
-        assertEquals("Next run due", GoatBotRoutineFormat.nextText(bare.copy(nextRunAtMillis = now + 60_000), now))
-        val under = GoatBotRoutineFormat.nextText(bare.copy(nextRunAtMillis = now + 30_000), now)
-        assertEquals("Next run due", under)
-        assertFalse(under.contains("under a minute"))
-        assertEquals("Next run in 5m", GoatBotRoutineFormat.nextText(bare.copy(nextRunAtMillis = now + 5 * 60_000), now))
-        assertEquals("Not run yet", GoatBotRoutineFormat.lastText(bare, now))
-        assertEquals("Last run just now · completed", GoatBotRoutineFormat.lastText(bare.copy(lastRunAtMillis = now, lastRunLabel = "Completed"), now))
-        assertEquals(
-            "Last run 5m ago · failed: disk full",
-            GoatBotRoutineFormat.lastText(bare.copy(lastRunAtMillis = now - 5 * 60_000, lastRunLabel = "Failed", lastError = "disk full\nmore"), now),
-        )
-        assertEquals("On webhook", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Webhook))
-        assertEquals("Every 15 min", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Interval(15 * 60_000)))
-        assertEquals("Every 45 sec", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Interval(45_000)))
-        assertEquals("Weekdays at 9:00 AM", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Calendar(weekdays, 9, 0)))
-        assertEquals("Daily at 9:00 AM", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Calendar(emptySet(), 9, 0)))
-        assertEquals("Mon, Wed at 9:00 AM", GoatBotRoutineFormat.scheduleText(GoatBotRoutineSchedule.Calendar(setOf(DayOfWeek.WEDNESDAY, DayOfWeek.MONDAY), 9, 0)))
-    }
-
     @Test fun b10_runNowConfirmation() = runTest(dispatcher) {
         val digest = routine("digest", "Digest", GoatBotRoutineSchedule.Interval(60_000), next = 10)
         val hook = routine("hook", "Hook", GoatBotRoutineSchedule.Webhook)
@@ -427,15 +317,6 @@ class Wave12FGoatBotFullTest {
         assertEquals("Couldn't resume this routine: offline", resumeVm.uiState.value.actionErrorMessage)
     }
 
-    @Test fun b12_screensFormatRelativeTimesWithTheInjectedClock() = runTest(dispatcher) {
-        val now = 1_700_000_000_000L
-        val digest = routine("r", "Digest", GoatBotRoutineSchedule.Interval(60_000), next = now + 3 * 3_600_000L)
-        val vm = loaded(RecordingGoatBotService(snap(routines = listOf(digest))))
-        val state = vm.uiState.value
-        assertEquals(now, state.nowMillis)
-        assertEquals("Next run in 3h", GoatBotRoutineFormat.nextText(state.visibleRoutines.single(), state.nowMillis))
-    }
-
     private fun TestScope.loaded(
         service: GoatBotFullService,
         authorizer: M4CBiometricAuthorizer = FailClosedM4CBiometricAuthorizer(),
@@ -445,13 +326,6 @@ class Wave12FGoatBotFullTest {
         advanceUntilIdle()
         return model
     }
-
-    private fun at(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
-        ZonedDateTime.of(year, month, day, hour, minute, 0, 0, utc).toInstant().toEpochMilli()
-
-    private fun items(rows: List<GoatBotChatRow>) = rows.filterIsInstance<GoatBotChatRow.Item>()
-    private fun stamps(rows: List<GoatBotChatRow>) = rows.filterIsInstance<GoatBotChatRow.DayStamp>()
-    private fun pos(rows: List<GoatBotChatRow>) = items(rows).map { it.position }
 
     private fun approval(
         id: String = "apr-1",

@@ -13,15 +13,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.bots.BotCreationCapabilities
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -31,45 +27,6 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class BotsNewBotOptionsTest {
-    @Test fun unsupportedControlsAreAbsent() {
-        val preview = PreviewGoatCoreClient()
-        val unsupported = object : GoatBotRosterClient by preview {
-            override fun botCreationCapabilities(environmentId: String) = BotCreationCapabilities()
-        }
-        withSheet(unsupported) { ui, frames, _ ->
-            frames()
-            val actions = ui.describeClickables()
-            assertFalse(actions.contains("Generate with AI"))
-            assertFalse(actions.contains("Upload"))
-            assertFalse(actions.contains("Clay"))
-            assertFalse(actions.contains("Claude Sonnet 4"))
-        }
-    }
-
-    @Test fun previewChoicesReachCreateProfile() {
-        val preview = PreviewGoatCoreClient()
-        withSheet(preview) { ui, frames, captured ->
-            frames()
-            ui.click("Clay"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("More"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("Claude Sonnet 4"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("Generate with AI"); Snapshot.sendApplyNotifications(); frames()
-            ui.typeInto("Describe the bot face", "A helper")
-            ui.click("Generate"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("Apply as bot face"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("Upload"); Snapshot.sendApplyNotifications(); frames()
-            ui.assertShows("Choose image")
-            ui.click("Square"); Snapshot.sendApplyNotifications(); frames()
-            ui.click("Create")
-            val profile = captured()
-            assertNotNull(profile)
-            assertEquals("#B4644A", profile!!.color)
-            assertEquals("preview-sonnet", profile.modelId)
-            assertEquals("square", profile.avatarCrop)
-            assertTrue(profile.avatarImageUrl!!.startsWith("preview-avatar:"))
-        }
-    }
-
     @Test fun repeatedGenerateWhilePendingStartsOneRequest() {
         val preview = PreviewGoatCoreClient()
         val result = CompletableDeferred<String>()

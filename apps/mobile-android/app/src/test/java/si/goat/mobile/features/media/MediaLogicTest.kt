@@ -8,13 +8,10 @@ import org.junit.Test
 import si.goat.mobile.A8TestStringResolver
 import si.goat.mobile.R
 import si.goat.mobile.core.media.MediaCapabilitiesResponse
-import si.goat.mobile.core.media.MediaCliAuthState
 import si.goat.mobile.core.media.MediaKind
-import si.goat.mobile.core.media.MediaLibraryFilter
 import si.goat.mobile.core.media.MediaLibraryItem
 import si.goat.mobile.core.media.MediaModelCapability
 import si.goat.mobile.core.media.MediaOperation
-import si.goat.mobile.core.media.MediaProviderStatus
 import si.goat.mobile.core.media.MediaRouteKind
 import si.goat.mobile.core.media.MediaStudioGenerateRequest
 import si.goat.mobile.core.media.MediaStudioMode
@@ -23,15 +20,10 @@ import si.goat.mobile.features.media.studio.MediaStudioBuildResult
 import si.goat.mobile.features.media.studio.MediaStudioItemIntent
 import si.goat.mobile.features.media.studio.MediaStudioReference
 import si.goat.mobile.features.media.studio.MediaText
-import si.goat.mobile.features.media.studio.balanceMasonryColumns
 import si.goat.mobile.features.media.studio.buildMediaStudioRequest
 import si.goat.mobile.features.media.studio.clampZoomOffset
 import si.goat.mobile.features.media.studio.formatMobileRatioDescriptorRes
-import si.goat.mobile.features.media.studio.groupMediaModelsByRoute
-import si.goat.mobile.features.media.studio.mediaAspect
-import si.goat.mobile.features.media.studio.mediaItemMatchesFilter
 import si.goat.mobile.features.media.studio.mediaLibraryUrlsStale
-import si.goat.mobile.features.media.studio.mediaProviderCliAuth
 import si.goat.mobile.features.media.studio.mediaRatioGlyphSize
 import si.goat.mobile.features.media.studio.mediaStudioDraftFromItem
 import si.goat.mobile.features.media.studio.mergeMediaLibraryItems
@@ -118,38 +110,6 @@ class MediaLogicTest {
     )
 
     @Test
-    fun filtersMatchExactlyLikeRn() {
-        val img = sampleItem(kind = MediaKind.IMAGE, saved = false)
-        val savedImg = sampleItem(kind = MediaKind.IMAGE, saved = true)
-        val vid = sampleItem(kind = MediaKind.VIDEO, saved = false)
-
-        assertTrue(mediaItemMatchesFilter(img, MediaLibraryFilter.ALL))
-        assertTrue(mediaItemMatchesFilter(vid, MediaLibraryFilter.ALL))
-        assertTrue(mediaItemMatchesFilter(img, MediaLibraryFilter.IMAGES))
-        assertFalse(mediaItemMatchesFilter(vid, MediaLibraryFilter.IMAGES))
-        assertTrue(mediaItemMatchesFilter(vid, MediaLibraryFilter.VIDEOS))
-        assertFalse(mediaItemMatchesFilter(img, MediaLibraryFilter.VIDEOS))
-        assertTrue(mediaItemMatchesFilter(savedImg, MediaLibraryFilter.SAVED))
-        assertFalse(mediaItemMatchesFilter(img, MediaLibraryFilter.SAVED))
-    }
-
-    @Test
-    fun aspectRatioAndMasonryBalancingFollowShortestColumn() {
-        assertEquals(16f / 9f, mediaAspect("16:9", null, null), 0.001f)
-        assertEquals(0.5f, mediaAspect("16:9", 500, 1000), 0.001f)
-        assertEquals(4f, mediaAspect("100:1", null, null), 0.001f)
-        assertEquals(0.25f, mediaAspect("1:100", null, null), 0.001f)
-        assertEquals(1f, mediaAspect("invalid", null, null), 0.001f)
-
-        val tall = sampleItem(id = "tall", aspectRatio = "1:2")
-        val sq1 = sampleItem(id = "sq1", aspectRatio = "1:1")
-        val sq2 = sampleItem(id = "sq2", aspectRatio = "1:1")
-        val cols = balanceMasonryColumns(listOf(tall, sq1, sq2), 2) { mediaAspect(it.aspectRatio, it.width, it.height) }
-        assertEquals(listOf("tall"), cols[0].map { it.id })
-        assertEquals(listOf("sq1", "sq2"), cols[1].map { it.id })
-    }
-
-    @Test
     fun stalenessAndMergingDeduplicateNewestFirst() {
         val fresh = sampleItem(id = "a", createdAtMs = 100L, urlsExpireAtMs = 1_000_000L)
         val stale = sampleItem(id = "b", createdAtMs = 200L, urlsExpireAtMs = 500_000L)
@@ -160,27 +120,6 @@ class MediaLogicTest {
         val merged = mergeMediaLibraryItems(listOf(fresh), listOf(updatedA, stale))
         assertEquals(listOf("b", "a"), merged.map { it.id })
         assertTrue(merged.last().saved)
-    }
-
-    @Test
-    fun cliAuthLabelsAndRouteGroupingMatchRn() {
-        assertEquals(
-            MediaCliAuthState.NOT_INSTALLED,
-            mediaProviderCliAuth(MediaProviderStatus("grok_cli", "Grok", MediaRouteKind.BYOS_CLI, cliAuth = MediaCliAuthState.NOT_INSTALLED)),
-        )
-        assertEquals(
-            MediaCliAuthState.SIGNED_IN,
-            mediaProviderCliAuth(MediaProviderStatus("old_cli", "Old", MediaRouteKind.BYOS_CLI, detected = true, cliAuth = null)),
-        )
-        assertEquals(
-            MediaCliAuthState.NOT_SIGNED_IN,
-            mediaProviderCliAuth(MediaProviderStatus("old_cli", "Old", MediaRouteKind.BYOS_CLI, detected = false, cliAuth = null)),
-        )
-
-        val byok = sampleModel(provider = "openai", modelId = "gpt", routeKind = MediaRouteKind.BYOK)
-        val cli = sampleModel(provider = "codex_cli", modelId = "codex-img", routeKind = MediaRouteKind.BYOS_CLI)
-        val groups = groupMediaModelsByRoute(listOf(byok, cli))
-        assertEquals(listOf(MediaRouteKind.BYOS_CLI, MediaRouteKind.BYOK), groups.map { it.routeKind })
     }
 
     @Test

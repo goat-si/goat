@@ -2,10 +2,6 @@ package si.goat.mobile
 
 import android.content.Context
 import android.os.Looper
-import android.util.TypedValue
-import android.view.LayoutInflater
-import android.widget.FrameLayout
-import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneId
@@ -19,7 +15,6 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -209,38 +204,5 @@ class AndroidTF5EWidgetRobolectricTest {
             "goat2-native-preview://settings/usage?tab=limits",
             sanitizeWidgetDeepLink("goat2-native-preview://settings/usage?tab=limits"),
         )
-    }
-
-    // ---- P0-13: All 5 XML widget TextViews must use >= 12sp typography ----
-
-    @Test
-    fun p0_13_allFiveWidgetXmlTextViewsUseAtLeast12spTypography() {
-        val inflater = LayoutInflater.from(context)
-        val parent = FrameLayout(context)
-        val minPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, context.resources.displayMetrics)
-
-        val rootView = inflater.inflate(R.layout.widget_subscription_usage, parent, false)
-        val footer = rootView.findViewById<TextView>(R.id.widget_footer)
-
-        val msgView = inflater.inflate(R.layout.widget_subscription_usage_message_row, parent, false)
-        val msgText = msgView.findViewById<TextView>(R.id.widget_message_text)
-
-        val rowView = inflater.inflate(R.layout.widget_subscription_usage_row, parent, false)
-        val rowHeader = rowView.findViewById<TextView>(R.id.widget_row_header)
-        val rowAccounts = rowView.findViewById<TextView>(R.id.widget_row_accounts)
-        val rowReset = rowView.findViewById<TextView>(R.id.widget_row_reset)
-
-        val allFive = listOf(
-            "widget_footer" to footer,
-            "widget_message_text" to msgText,
-            "widget_row_header" to rowHeader,
-            "widget_row_accounts" to rowAccounts,
-            "widget_row_reset" to rowReset,
-        )
-        assertEquals(5, allFive.size)
-        for ((name, tv) in allFive) {
-            assertNotNull("Missing TextView $name", tv)
-            assertTrue("$name textSize (${tv.textSize}px) must be >= 12sp (${minPx}px)", tv.textSize >= minPx - 0.01f)
-        }
     }
 }

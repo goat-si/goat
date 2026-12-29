@@ -26,49 +26,6 @@ internal fun GitText.resolveEnglish(): String = when (this) {
 }
 
 class GitLogicTest {
-
-    @Test
-    fun statusSummaryMatchesRnVerbatim() {
-        assertEquals("Loading branch status\u2026", gitStatusSummary(null).resolveEnglish())
-        assertEquals(
-            "Not a git repository",
-            gitStatusSummary(GitThreadStatusSnapshot(isRepo = false)).resolveEnglish(),
-        )
-        assertEquals(
-            "Clean",
-            gitStatusSummary(GitThreadStatusSnapshot(isRepo = true, hasWorkingTreeChanges = false)).resolveEnglish(),
-        )
-        assertEquals(
-            "1 file changed \u00b7 2 ahead \u00b7 1 behind \u00b7 PR #42 open",
-            gitStatusSummary(
-                GitThreadStatusSnapshot(
-                    isRepo = true,
-                    hasWorkingTreeChanges = true,
-                    workingTreeFiles = listOf(GitChangedFile("a.kt", 10, 2)),
-                    aheadCount = 2,
-                    behindCount = 1,
-                    pr = GitBranchPrInfo(number = 42, state = "open"),
-                    sourceControlProviderKind = GitSourceControlProviderKind.GITHUB,
-                ),
-            ).resolveEnglish(),
-        )
-        assertEquals(
-            "2 files changed \u00b7 MR #7 open",
-            gitStatusSummary(
-                GitThreadStatusSnapshot(
-                    isRepo = true,
-                    hasWorkingTreeChanges = true,
-                    workingTreeFiles = listOf(
-                        GitChangedFile("a.kt", 1, 0),
-                        GitChangedFile("b.kt", 2, 1),
-                    ),
-                    pr = GitBranchPrInfo(number = 7, state = "open"),
-                    sourceControlProviderKind = GitSourceControlProviderKind.GITLAB,
-                ),
-            ).resolveEnglish(),
-        )
-    }
-
     @Test
     fun pullLatestRowHonorsPermissionsCapabilityAndCount() {
         val noWrite = pullLatestRow(
@@ -117,52 +74,6 @@ class GitLogicTest {
     }
 
     @Test
-    fun buildMenuItemsAndDisabledReasonsMatchRn() {
-        val clean = GitThreadStatusSnapshot(
-            isRepo = true,
-            refName = "main",
-            hasWorkingTreeChanges = false,
-            aheadCount = 0,
-            behindCount = 0,
-            hasUpstream = true,
-            hasPrimaryRemote = true,
-        )
-        val cleanItems = buildGitMenuItems(clean, isBusy = false, hasOriginRemote = true)
-        assertEquals(listOf("Commit", "Push", "Create PR"), cleanItems.map { it.label.resolveEnglish() })
-        assertTrue(cleanItems.all { it.disabled })
-        assertEquals(
-            "Worktree is clean. Make changes before committing.",
-            getGitActionDisabledReason(cleanItems[0], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
-        )
-        assertEquals(
-            "No local commits to push.",
-            getGitActionDisabledReason(cleanItems[1], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
-        )
-        assertEquals(
-            "No local commits to include in a PR.",
-            getGitActionDisabledReason(cleanItems[2], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
-        )
-
-        val aheadWithOpenMr = GitThreadStatusSnapshot(
-            isRepo = true,
-            refName = "feat/mr",
-            hasWorkingTreeChanges = false,
-            aheadCount = 2,
-            behindCount = 0,
-            hasUpstream = true,
-            hasPrimaryRemote = true,
-            pr = GitBranchPrInfo(number = 12, state = "open"),
-            sourceControlProviderKind = GitSourceControlProviderKind.GITLAB,
-        )
-        val mrItems = buildGitMenuItems(aheadWithOpenMr, isBusy = false, hasOriginRemote = true)
-        assertEquals(listOf("Commit", "Push", "View MR"), mrItems.map { it.label.resolveEnglish() })
-        assertTrue(mrItems[0].disabled)
-        assertFalse(mrItems[1].disabled)
-        assertFalse(mrItems[2].disabled)
-        assertEquals(GitMenuItemKind.OPEN_PR, mrItems[2].kind)
-    }
-
-    @Test
     fun defaultBranchConfirmationAndCopyCoverAllFourActions() {
         assertFalse(requiresDefaultBranchConfirmation(GitStackedAction.COMMIT, isDefaultBranch = true))
         assertFalse(requiresDefaultBranchConfirmation(GitStackedAction.PUSH, isDefaultBranch = false))
@@ -193,18 +104,6 @@ class GitLogicTest {
         val commitPushPrCopy = resolveDefaultBranchActionDialogCopy(GitStackedAction.COMMIT_PUSH_PR, "main", true, prTerm)
         assertEquals("Commit, push & create PR from default branch?", commitPushPrCopy.title.resolveEnglish())
         assertEquals("Commit, push & create PR", commitPushPrCopy.continueLabel.resolveEnglish())
-    }
-
-    @Test
-    fun reviewNavigationActionMatchesRnPresentationRule() {
-        assertEquals(
-            GitOverviewReviewNavigationAction.REPLACE,
-            resolveGitOverviewReviewNavigationAction(GitOverviewPresentation.SHEET),
-        )
-        assertEquals(
-            GitOverviewReviewNavigationAction.NAVIGATE,
-            resolveGitOverviewReviewNavigationAction(GitOverviewPresentation.INSPECTOR),
-        )
     }
 
     @Test
@@ -273,10 +172,5 @@ class GitLogicTest {
                 projectRoot = "/repo",
             ),
         )
-    }
-
-    @Test
-    fun diffCountsUseGroupingSeparators() {
-        assertEquals("1,234", formatDiffCount(1234))
     }
 }

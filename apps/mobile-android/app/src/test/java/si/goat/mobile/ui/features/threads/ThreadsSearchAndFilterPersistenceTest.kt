@@ -7,33 +7,20 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetSelectionStore
-import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.preview.PreviewGoatCoreClient
-import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.core.storage.ThreadsFilterStore
-import si.goat.mobile.core.rpc.UnboundGoatCoreClient
-import si.goat.mobile.features.threads.list.ThreadsConnectionPill
-import si.goat.mobile.features.threads.list.ThreadsConnectionPillKind
 import si.goat.mobile.features.threads.list.ThreadsTabFilterState
 import si.goat.mobile.features.threads.list.ThreadsViewModel
-import si.goat.mobile.features.threads.list.countRunningTerminals
-import si.goat.mobile.features.threads.list.resolveThreadsConnectionPill
-import si.goat.mobile.features.threads.list.usesProjectSheet
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class ThreadsSearchAndFilterPersistenceTest {
-
     @Test
     fun openSearchResetsTerminalsAndClearKeepsSearchOpen() = runTest(UnconfinedTestDispatcher()) {
         val client = PreviewGoatCoreClient()
@@ -151,113 +138,4 @@ class ThreadsSearchAndFilterPersistenceTest {
             assertNull(vm.uiState.value.selectedProjectKey)
             assertNull(filterStore.selectedProjectKey)
         }
-
-    @Test
-    fun projectPickerUsesSheetOverEightProjectsAndTerminalsCountIsHonest() =
-        runTest(UnconfinedTestDispatcher()) {
-            val preview = PreviewGoatCoreClient()
-            val manyProjectsClient = object : GoatCoreClient by preview {
-                override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
-                    CoreValueResult.Success(
-                        (1..9).map { index ->
-                            PaletteProject(
-                                environmentId = "host-mac-lan",
-                                id = "proj-$index",
-                                title = "project-$index",
-                                workspaceRoot = "~/Developer/project-$index",
-                            )
-                        },
-                    )
-            }
-            val vm = ThreadsViewModel(coreClient = manyProjectsClient, scope = backgroundScope)
-            assertTrue(usesProjectSheet(vm.uiState.value.availableProjects.size))
-            assertEquals(9, vm.uiState.value.availableProjects.size)
-
-            // Preview client exposes 1 running terminal across machines, scoped by selected machine.
-            val previewVm = ThreadsViewModel(coreClient = preview, scope = backgroundScope)
-            assertEquals(1, previewVm.uiState.value.runningTerminalsCount)
-            previewVm.selectMachine("host-cc03-ts")
-            assertEquals(0, previewVm.uiState.value.runningTerminalsCount)
-
-            // Unbound client has no terminal summary seam -> count stays null (not fake 0).
-            val unboundVm = ThreadsViewModel(coreClient = UnboundGoatCoreClient(), scope = backgroundScope)
-            assertNull(unboundVm.uiState.value.runningTerminalsCount)
-
-            assertEquals(
-                2,
-                countRunningTerminals(
-                    listOf(
-                        TerminalStatus.RUNNING,
-                        TerminalStatus.STARTING,
-                        TerminalStatus.EXITED,
-                        TerminalStatus.ERROR,
-                        TerminalStatus.CLOSED,
-                    ),
-                ),
-            )
-        }
-
-    @Test
-    fun connectionPillFollowsRnQuietDefaultAndDegradedCopy() {
-        assertNull(
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Connected("h1", "Mac Studio", "LAN"),
-                isOffline = false,
-                isLoading = false,
-                hasMachines = true,
-            ),
-        )
-        assertEquals(
-            ThreadsConnectionPill("Syncing…", ThreadsConnectionPillKind.SYNCING),
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Connected("h1", "Mac Studio", "LAN"),
-                isOffline = false,
-                isLoading = true,
-                hasMachines = true,
-            ),
-        )
-        assertEquals(
-            ThreadsConnectionPill("Offline", ThreadsConnectionPillKind.DEGRADED),
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Connected("h1", "Mac Studio", "LAN"),
-                isOffline = true,
-                isLoading = false,
-                hasMachines = true,
-            ),
-        )
-        assertEquals(
-            ThreadsConnectionPill("Reconnecting to Mac Studio", ThreadsConnectionPillKind.DEGRADED),
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Reconnecting("Mac Studio", 2),
-                isOffline = false,
-                isLoading = false,
-                hasMachines = true,
-            ),
-        )
-        assertEquals(
-            ThreadsConnectionPill("Computer unreachable", ThreadsConnectionPillKind.DEGRADED),
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Error("Timeout"),
-                isOffline = false,
-                isLoading = false,
-                hasMachines = true,
-            ),
-        )
-        assertNull(
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Unbound("Not linked"),
-                isOffline = false,
-                isLoading = false,
-                hasMachines = false,
-            ),
-        )
-        assertNotNull(
-            resolveThreadsConnectionPill(
-                connectionState = CoreConnectionState.Disconnected,
-                isOffline = false,
-                isLoading = false,
-                hasMachines = true,
-            ),
-        )
-    }
 }

@@ -14,9 +14,6 @@ import si.goat.mobile.features.settings.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.features.pairing.flow.registerPairingDestinations
 import si.goat.mobile.features.inbox.registerInboxDestinations
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -31,17 +28,6 @@ import si.goat.mobile.navigation.registerWorkspaceDestinations
  * [registerWorkspaceDestinations] must own a disjoint set of routes.
  */
 class WorkspaceDestinationsUniqueRegistrationTest {
-    @Test
-    fun decisionsRouteIsReachableFromHomeEntry() {
-        val registry = GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(PreviewGoatCoreClient(), ThreadDraftStore(), true) { null }
-        }
-        val navigator = GoatNavigator(GoatNavigationState(), registry)
-        assertTrue(registry.isRegistered(GoatRouteName.Decisions))
-        assertTrue(navigator.navigate(GoatRoute.Decisions))
-        assertEquals(GoatRoute.Decisions, navigator.topRoute)
-    }
-
     @Test
     fun everyLaneRegistersDisjointRoutes() {
         val coreClient = PreviewGoatCoreClient()

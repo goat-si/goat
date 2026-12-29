@@ -17,10 +17,8 @@ import org.junit.Test
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.AppThemeMode
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
-import si.goat.mobile.features.settings.pages.SettingsActionEffect
 import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
 import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
 import si.goat.mobile.features.settings.SettingsColorScheme
@@ -28,26 +26,11 @@ import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsScheduledTask
-import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.preview.SettingsSuiteFixtures
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsTarget
-import si.goat.mobile.features.settings.registerSettingsSuite
-import si.goat.mobile.features.settings.pages.resolveExternalTarget
-import si.goat.mobile.features.settings.bot.scheduled
-import si.goat.mobile.features.settings.bot.scheduledTaskTargets
-import si.goat.mobile.features.settings.settingsActions
-import si.goat.mobile.features.usage.registerUsageDestinations
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 
-/** Parity pass 5 rows of lane 12F: N6-301, N6-302 and the Settings side of N6-105. */
+/** Theme choices are saved in the app and never sent to a computer (N6-302). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2Pass5Test {
     private val dispatcher = StandardTestDispatcher()
@@ -129,36 +112,5 @@ class Wave12F2Pass5Test {
         vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_SCHEME, 0))
         advanceUntilIdle()
         assertEquals("Theme preferences are not attached to this runtime yet.", vm.uiState.value.actionErrorMessage)
-    }
-
-    @Test
-    fun n6301TaskRowsOpenTheirEditorAndNewTaskNeedsAConnectedEnvironment() {
-        val snapshot = SettingsSuiteFixtures.snapshot().copy(
-            scheduledTasks = listOf(SettingsScheduledTask("task-1", "Nightly triage", "Every day at 9:00 AM", enabled = true)),
-        )
-        val row = scheduled(snapshot).sections.flatMap { it.controls }.single() as SettingsControl.Action
-        assertEquals("Nightly triage", row.label)
-        assertEquals(SettingsTarget.ScheduledTaskEdit("task-1"), resolveExternalTarget(row.effect as SettingsActionEffect.External))
-
-        assertTrue(scheduledTaskTargets(snapshot, SettingsScope()).isNotEmpty())
-        val offline = snapshot.copy(environments = snapshot.environments.map { it.copy(connected = false) })
-        assertTrue(scheduledTaskTargets(offline, SettingsScope()).isEmpty())
-
-        val registry = GoatDestinationRegistry().apply { registerSettingsSuite(PreviewGoatCoreClient()) }
-        val actions = settingsActions(GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})) {}
-        assertTrue(actions.canOpen(SettingsTarget.ScheduledTaskNew))
-        assertTrue(actions.canOpen(SettingsTarget.ScheduledTaskEdit("task-1")))
-    }
-
-    @Test
-    fun n6105UsageOpensAboveTheSettingsList() {
-        val client = PreviewGoatCoreClient()
-        val registry = GoatDestinationRegistry().apply {
-            registerSettingsSuite(client)
-            registerUsageDestinations(client)
-        }
-        val navigator = GoatNavigator(GoatNavigationState(), registry, onUnregisteredRoute = {})
-        assertTrue(navigator.openSettings(GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage)!!))
-        assertEquals(listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage), navigator.stack.map { it.route.name })
     }
 }

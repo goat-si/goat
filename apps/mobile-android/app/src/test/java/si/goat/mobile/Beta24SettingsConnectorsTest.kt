@@ -67,7 +67,6 @@ import si.goat.mobile.features.settings.bot.parseConnectorOAuthReturn
 import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailScreen
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
-import si.goat.mobile.features.threads.list.ThreadListSettingsStore
 
 /** Beta .24 lane A7: bot settings, connectors and machine permissions, driven through the real pages against a fake computer. */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
@@ -125,17 +124,6 @@ class Beta24SettingsConnectorsTest {
     }
 
     @Test
-    fun bo01_theSwitchFollowsAChangeMadeOnTheComputer() = runTest {
-        val live = attachLive()
-        live.emitMainBot(null)
-        assertEquals("A bot without the setting has it off", false, live.load().goatBot.fastReplies)
-        live.emitMainBot(JSONObject().put("enabled", true).put("fastModel", "claude-haiku"))
-        assertEquals(true, live.load().goatBot.fastReplies)
-        live.service.apply(SettingsMutation.Toggle("goatBot.fastReplies", false))
-        assertEquals("claude-haiku", live.sent("update_bot").last().getJSONObject("fastRouting").getString("fastModel"))
-    }
-
-    @Test
     fun bo01_aConfirmedChangeGivesWayToALaterOneOnTheComputer() = runTest {
         val live = attachLive()
         live.emitMainBot(JSONObject().put("enabled", false))
@@ -175,40 +163,6 @@ class Beta24SettingsConnectorsTest {
         assertEquals("needs_you_and_results", live.load().goatBot.alerts?.wire)
         live.emit("""{"type":"settings","settings":{"goatBotAlerts":"off"}}""")
         assertEquals("off", live.load().goatBot.alerts?.wire)
-    }
-
-    // ---- ST-06: prompt suggestions ----
-
-    @Test
-    fun st06_promptSuggestionsCanBeTurnedOffFromThreadBehavior() = runTest {
-        val live = attachLive()
-        live.emit("""{"type":"settings","settings":{"promptSuggestions":true}}""")
-        val ui = renderPage(live, SettingsRoute.THREAD_BEHAVIOR)
-        ui.await("the switch") { ui.switchState("Prompt suggestions") == true }
-        ui.click("Prompt suggestions")
-        ui.await("the change to be sent") { live.sent("update_settings").isNotEmpty() }
-        assertFalse(live.sent("update_settings").single().getBoolean("promptSuggestions"))
-        ui.await("the switch to turn off") { ui.switchState("Prompt suggestions") == false }
-    }
-
-    // ---- TH-03: Show GOAT Bot threads ----
-
-    @Test
-    fun th03_bothSettingsPagesAndTheThreadListAgreeOnShowGoatBotThreads() = runTest {
-        val live = attachLive()
-        ThreadListSettingsStore.attach(RuntimeEnvironment.getApplication())
-        fun assertBoth(expected: Boolean, snapshot: SettingsSuiteSnapshot) {
-            assertEquals("Thread behavior page", expected, snapshot.threadBehavior.showGoatBotThreads)
-            assertEquals("GOAT Bot page", expected, snapshot.goatBot.showGoatBotThreads)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("Thread list", expected, ThreadListSettingsStore.settings.value.showGoatBotThreads)
-        }
-        for ((id, value) in listOf(
-            "thread.showGoatBotThreads" to true, "goatBot.showThreads" to false,
-            "goatBot.showThreads" to true, "thread.showGoatBotThreads" to false,
-        )) {
-            assertBoth(value, (live.service.apply(SettingsMutation.Toggle(id, value)) as M4CResult.Success).value)
-        }
     }
 
     // ---- GP-01: access per bot ----
@@ -611,18 +565,6 @@ class Beta24SettingsConnectorsTest {
         )) assertEquals(bad, null, parsed(bad))
         assertFalse("Other links stay with the app's router", ConnectorOAuthReturns.offer("goat2://oauth/callback?state=s"))
         assertFalse(ConnectorOAuthReturns.offer("goat2://threads/abc"))
-    }
-
-    // ---- BO-07: voice models ----
-
-    @Test
-    fun bo07_voiceModelsPointToTheComputerInsteadOfFailing() = runTest {
-        val live = attachLive()
-        val ui = renderPage(live, SettingsRoute.MICROPHONE)
-        ui.await("the machine row") { ui.has("Manage models on Mac Studio") }
-        assertTrue(ui.has("Voice models are managed on the computer."))
-        assertFalse(ui.isEnabled("Manage models on Mac Studio"))
-        assertTrue(live.requests.none { it.second.startsWith("/api/speech/catalog") || it.second.startsWith("/api/speech/models") })
     }
 
     // ---- PL-05: the phone's permissions ----

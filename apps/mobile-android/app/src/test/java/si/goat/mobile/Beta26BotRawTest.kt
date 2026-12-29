@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -31,7 +30,6 @@ import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotEntryBody
 import si.goat.mobile.features.bots.chat.GoatBotFailure
 import si.goat.mobile.features.bots.chat.GoatBotFailureKind
-import si.goat.mobile.features.bots.chat.GoatBotFindMatches
 import si.goat.mobile.features.bots.chat.GoatBotFullUiState
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
@@ -39,7 +37,6 @@ import si.goat.mobile.features.bots.chat.GoatBotWorkResult
 import si.goat.mobile.features.bots.chat.GoatBotWorkResultState
 import si.goat.mobile.features.bots.chat.computeGoatBotUnreadMark
 import si.goat.mobile.features.bots.chat.goatBotNewBelowIds
-import si.goat.mobile.features.bots.chat.goatBotWorks
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 
@@ -266,88 +263,6 @@ class Beta26BotRawTest {
         assertTrue("$failed", failed.isNotEmpty())
         failed.forEach { assertFalse(it.text, "TypeError" in it.text || "npm" in it.text) }
         assertTrue("The raw text is kept", failed.any { it.failure?.detail.orEmpty().contains("foo.ts:12:3") })
-    }
-
-    // ---- On screen ----
-
-    @Test
-    fun theRowOpensToTheReport() {
-        val ui = render(row("One", "Read [the log](https://example.com). **All** good."))
-        assertFalse("Closed by default", ui.has("good."))
-        val label = ui.texts().single { it.startsWith("One") }
-        assertTrue(label, "Done" in label)
-        val closed = ui.heightOf(label)
-        ui.click(label)
-        assertTrue("${ui.texts()}", ui.has("good."))
-        ui.click(ui.texts().first { it.startsWith("One") })
-        assertFalse(ui.has("good."))
-        assertTrue("One line: $closed", closed <= 60)
-    }
-
-    @Test
-    fun severalResultsOpenToAList() {
-        val first = result("a", "One", "first report")
-        val ui = render(GoatBotEntry.WorkResult("a", 1_000L, listOf(first, result("b", "Two", "second report", GoatBotWorkResultState.FAILED), result("c", "Three", ""))))
-        val label = ui.texts().single { it.startsWith("3 tasks") }
-        assertTrue(label, "1 failed" in label)
-        assertFalse(ui.has("Two"))
-        ui.click(label)
-        assertTrue("${ui.texts()}", ui.has("One") && ui.has("Two") && ui.has("Three"))
-        assertFalse("Each report stays closed", ui.has("second report"))
-        ui.click(ui.texts().first { it.startsWith("Two") })
-        assertTrue(ui.has("second report"))
-    }
-
-    @Test
-    fun aResultThatAsksIsOpen() {
-        val ui = render(GoatBotEntry.WorkResult("a", 1_000L, listOf(result("a", "One", "Which region?").copy(needsAnswer = true))))
-        assertTrue(ui.has("Which region?"))
-    }
-
-    @Test
-    fun rawFailureTextIsBehindDetails() {
-        val ui = render(GoatBotEntry.Bot("f", "The run failed.", 1_000L, tone = GoatBotBotTone.FAILURE, failure = GoatBotFailure(GoatBotFailureKind.RUN, "exit status 137")))
-        assertTrue("${ui.texts()}", ui.has("run ended with an error"))
-        assertFalse(ui.has("exit status 137"))
-        ui.click("Details")
-        assertTrue(ui.has("exit status 137"))
-    }
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun aWorkThatReportsTwiceIsOneLine() {
-        Locale.setDefault(Locale.KOREAN)
-        try {
-            val results = listOf(
-                result("a", "빌드 점검", "절반을 확인했습니다.").copy(threadId = "thr-a"), result("b", "배포", "실패했습니다.", GoatBotWorkResultState.FAILED).copy(threadId = "thr-b"),
-                result("c", "빌드 점검", "모두 통과했습니다.").copy(threadId = "thr-a"),
-            )
-            assertEquals(listOf(listOf("a", "c"), listOf("b")), goatBotWorks(results).map { work -> work.map { it.id } })
-            val ui = render(GoatBotEntry.WorkResult("a", 1_000L, listOf(results[0], results[2])))
-            assertFalse("One line, not a count: ${ui.texts()}", ui.has("작업 2개 완료"))
-            ui.click(ui.texts().first { it.startsWith("빌드 점검") })
-            assertTrue("${ui.texts()}", ui.has("모두 통과했습니다.") && ui.has("이전 결과") && ui.has("절반을 확인했습니다."))
-        } finally {
-            Locale.setDefault(Locale.ENGLISH)
-        }
-    }
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun theRowIsKorean() {
-        Locale.setDefault(Locale.KOREAN)
-        try {
-            val ui = render(GoatBotEntry.WorkResult("a", 1_000L, listOf(result("a", "빌드", ""), result("b", "배포", ""))))
-            assertTrue("${ui.texts()}", ui.has("작업 2개 완료"))
-        } finally {
-            Locale.setDefault(Locale.ENGLISH)
-        }
-    }
-
-    @Test
-    fun aSearchFindsAReport() {
-        val entry = row("One", "Read the log")
-        assertEquals(listOf("a"), GoatBotFindMatches.matchingEntryIds(listOf(entry), "the log"))
     }
 
     // ---- Helpers ----

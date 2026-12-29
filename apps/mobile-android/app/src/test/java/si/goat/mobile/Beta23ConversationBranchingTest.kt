@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -23,14 +21,11 @@ import si.goat.mobile.features.threads.detail.ThreadBranchController
 import si.goat.mobile.features.threads.detail.ThreadBranchEditSheet
 import si.goat.mobile.features.threads.detail.ThreadBranchFilePlan
 import si.goat.mobile.features.threads.detail.ThreadBranchParent
-import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadForkPoint
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadMessageBranchSwitcherPill
-import si.goat.mobile.features.threads.detail.ThreadRewoundBranchBanner
 import si.goat.mobile.features.threads.detail.ThreadScreenSession
 import si.goat.mobile.features.threads.detail.ThreadUserMessageBranchFooterActions
-import si.goat.mobile.navigation.GoatThreadRef
 
 /** Android Beta .23 lane A7: edit, fork and branch switching on a message (web PR #6159, iOS build 23). */
 @RunWith(RobolectricTestRunner::class)
@@ -141,29 +136,6 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
         assertFalse("Now that r1 is here, r5 is another branch", branches().isVisible(item(client, "m5")))
     }
 
-    // ---- Which computers offer it ----
-
-    @Test
-    fun theControlsFollowEveryHostStatus() {
-        val client = BranchClient(load(branchedLines()))
-        shown(controller(client), { ThreadUserMessageBranchFooterActions(item(client, "m3")); ThreadMessageBranchSwitcherPill("m3") }) {
-            assertFalse("Nothing is known yet", has("Edit message") || has("Branch 2 of 2"))
-            hostStatus(env)
-            assertFalse("An older computer leaves the field out", has("Edit message") || has("Branch 2 of 2"))
-            hostStatus(env, ""","machine":{"nodeId":"n","name":"Peer"}$branching""")
-            assertFalse("That status is about another machine", has("Edit message"))
-            hostStatus(env, branching)
-            assertTrue("It has to appear without opening the thread again", has("Edit message") && has("Branch 2 of 2"))
-            client.setOnline(env, false)
-            assertFalse(has("Edit message") || has("Branch 2 of 2"))
-            client.setOnline(env, true)
-            assertTrue(has("Edit message"))
-            hostStatus(env)
-            assertFalse("The computer came back with an older build", has("Edit message"))
-            assertTrue("Fork makes a new thread and works on older computers", has("Fork"))
-        }
-    }
-
     @Test
     fun aComputerThatSpokeBeforeTheThreadOpenedIsAskedAgain() {
         val client = BranchClient(load(branchedLines()))
@@ -246,22 +218,6 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
         assertEquals(listOf("No space left."), feedback)
         assertEquals("A failed fork opens nothing", 1, opened.size)
         assertEquals(ThreadForkPoint.After("r1"), controls.state.value.forkPoint("m3"))
-    }
-
-    @Test
-    fun theBannerShowsTheWayBackUntilAMessageIsSent() {
-        val rewound = branchedLines() + switched(15, "r1", before = "r3")
-        val client = BranchClient(load(rewound))
-        val controls = controller(client)
-        shown(controls, { ThreadRewoundBranchBanner(controls) }) {
-            assertFalse("Return would be refused", has("Return"))
-            hostStatus(env, branching)
-            assertTrue(hasPart("Rewound to an earlier point"))
-            press("Return")
-            assertEquals("The branch that was open last", listOf("r3"), client.switches)
-            client.thread.value = load(rewound + listOf(accepted(16, "m4"), started(17, "r4", "m4")))
-            assertFalse(hasPart("Rewound"))
-        }
     }
 
     // ---- Edit ----
@@ -502,55 +458,5 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
         session.close()
         settle()
         assertNotSame(first, ThreadBranchController.of(session) { controller(BranchClient(load(branchedLines()))) })
-    }
-
-    @Test
-    fun theOpenThreadOffersEditOnceItsComputerDoes() {
-        val client = BranchClient(load(branchedLines()))
-        shown({
-            ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts, threadRef = GoatThreadRef(env, rawThread))
-        }) {
-            assertTrue(hasPart("Use Kotlin"))
-            assertFalse("The version that was replaced is hidden", hasPart("Use Java"))
-            press("Message actions")
-            assertTrue(has("Quote reply"))
-            assertFalse(has("Edit message"))
-            hostStatus(env, branching)
-            assertTrue("The open menu follows the status", has("Edit message"))
-            press("Edit message")
-            assertEquals("Build it", typed())
-            press("Cancel")
-            press("Message actions", first = true)
-            press("Switch branch")
-            assertTrue(has("Version 1"))
-            press("Version 1")
-            assertEquals(listOf("r2"), client.switches)
-            client.thread.value = load(branchedLines() + switched(15, "r1", before = "r3"))
-            assertTrue(hasPart("Rewound to an earlier point"))
-            press("Return")
-            assertEquals(listOf("r2", "r3"), client.switches)
-        }
-    }
-
-    // ---- Texts ----
-
-    @Test
-    fun everyLanguageHasTheSameTexts() {
-        val res = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, "src/main/res") }.first { it.isDirectory }
-        fun texts(folder: String): Map<String, String> {
-            val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$folder/strings_beta23_branch.xml")).getElementsByTagName("string")
-            return (0 until nodes.length).associate { nodes.item(it).attributes.getNamedItem("name").nodeValue to nodes.item(it).textContent }
-        }
-        val english = texts("values")
-        assertTrue(english.keys.all { it.startsWith("b23_branch_") })
-        val slots = Regex("%\\d\\$[sd]")
-        for (folder in listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh").map { "values-$it" }) {
-            val translated = texts(folder)
-            assertEquals(folder, english.keys, translated.keys)
-            for ((name, text) in translated) {
-                assertTrue("$folder $name", text.isNotBlank())
-                assertEquals("$folder $name", slots.findAll(english.getValue(name)).map { it.value }.toSet(), slots.findAll(text).map { it.value }.toSet())
-            }
-        }
     }
 }

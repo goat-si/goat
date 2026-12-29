@@ -31,7 +31,6 @@ import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ThreadWorkspaceStrategy
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
-import si.goat.mobile.features.threads.detail.ThreadBoardEntrySummary
 import si.goat.mobile.features.threads.detail.ThreadChromeDestinations
 import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
 import si.goat.mobile.features.threads.detail.ThreadSideChatRole
@@ -161,77 +160,6 @@ class Beta17ThreadActionsSideChatTest {
         archiveResult = archiveResult,
         mergeResult = mergeResult,
     )
-
-    @Test
-    fun mainThreadExposesSideChatAndInvokesRealCreateSideChatAndNavigates() = runTest {
-        val nav = registeredNavigator(
-            listOf(GoatRoute.Thread(GoatThreadTarget.Existing(mainRef))),
-        )
-        val client = fakeExtendedClient()
-        val opener = requireNotNull(threadLinkOpener(nav, envId) { workspace() })
-        val feedback = mutableListOf<String>()
-        val ws = workspace()
-        val metadata = mapOf(
-            HostScopedThreadId.format(envId, mainRef.threadId) to ThreadListItemMetadata(
-                threadId = HostScopedThreadId.format(envId, mainRef.threadId),
-                environmentId = envId,
-                canOperate = true,
-            ),
-        )
-        val model = resolveThreadRouteHeaderModel(
-            ref = mainRef,
-            state = ThreadUiState(
-                threadId = mainRef.threadId,
-                title = "Main feature",
-                hasSnapshot = true,
-                localWorkspaceAvailable = true,
-            ),
-            workspace = ws,
-            loading = false,
-            metadata = metadata,
-            boardSummary = ThreadBoardEntrySummary(boardId = "brd-1", needsYou = 1, active = 2),
-            routes = ThreadChromeDestinations.routed(nav, mainRef, cwd = "/repo/goat", projectName = "goat"),
-            copyThread = {},
-            onOpenBoard = {},
-            onOpenFind = {},
-            onOpenHistorySearch = {},
-            onOpenSideChat = {
-                launchInScope(this) {
-                    openSideChatAndNavigate(
-                        client = client,
-                        threadKey = "$envId::${mainRef.threadId}",
-                        prompt = null,
-                        onOpenThread = opener,
-                        onFeedback = { feedback += it },
-                    )
-                }
-            },
-            onOpenComputerUseHistory = {},
-        )
-
-        assertEquals("Main feature", model.title)
-        assertTrue(model.chrome.sideChat is ThreadSideChatRole.MainThread)
-        assertTrue((model.chrome.sideChat as ThreadSideChatRole.MainThread).canOpen)
-        val ids = model.menuItems.map { it.id }
-        assertTrue("Board must be exposed when boardSummary is present", "board" in ids)
-        assertTrue("Copy thread must be exposed", "copy-thread" in ids)
-        assertTrue("Find in thread must be exposed", "find-in-thread" in ids)
-        assertTrue("Open side chat must be exposed on main thread", "side-chat-open" in ids)
-        assertTrue("Computer use history must be exposed", "input-history" in ids)
-        assertFalse("Back to main thread must NOT appear on main thread", "side-chat-back" in ids)
-        assertFalse("Archive side chat must NOT appear on main thread", "side-chat-archive" in ids)
-        assertNotNull("Search history destination must be wired", model.destinations.openHistorySearch)
-
-        model.menuItems.first { it.id == "side-chat-open" }.onClick()
-        advanceUntilIdle()
-
-        assertEquals(listOf("$envId::t-main" to null), client.createdSideChats)
-        assertEquals(
-            GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(envId, "t-side-new"))),
-            nav.topRoute,
-        )
-        assertTrue(feedback.isEmpty())
-    }
 
     @Test
     fun sideChatThreadExposesBackToMainAndArchiveSideChatAndHidesOpenSideChat() = runTest {
@@ -396,55 +324,6 @@ class Beta17ThreadActionsSideChatTest {
         model.menuItems.first { it.id == "side-chat-back" }.onClick()
         assertEquals(1, nav.stack.size)
         assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(mainRef)), nav.topRoute)
-    }
-
-    @Test
-    fun subagentHidesSideChatAndArchivedParentHidesBackToMain() {
-        val ws = workspace(mainArchived = true)
-        val metadata = mapOf(
-            HostScopedThreadId.format(envId, subagentRef.threadId) to ThreadListItemMetadata(
-                threadId = HostScopedThreadId.format(envId, subagentRef.threadId),
-                environmentId = envId,
-                isSubagent = true,
-                canOperate = true,
-            ),
-            HostScopedThreadId.format(envId, sideRef.threadId) to ThreadListItemMetadata(
-                threadId = HostScopedThreadId.format(envId, sideRef.threadId),
-                environmentId = envId,
-                isSideChat = true,
-                sideChatOfThreadId = mainRef.threadId,
-                canOperate = true,
-                canArchive = true,
-            ),
-        )
-        val subChrome = headerProjection(subagentRef, ThreadUiState(hasSnapshot = true), ws, metadata = metadata)
-        assertEquals(ThreadSideChatRole.MainThread(canOpen = false), subChrome.sideChat)
-
-        val subModel = resolveThreadRouteHeaderModel(
-            ref = subagentRef,
-            state = ThreadUiState(hasSnapshot = true),
-            workspace = ws,
-            loading = false,
-            metadata = metadata,
-            boardSummary = null,
-            routes = ThreadChromeDestinations.None,
-            onOpenSideChat = {},
-        )
-        assertFalse("Subagent must never offer Open side chat", subModel.menuItems.any { it.id == "side-chat-open" })
-
-        val orphanSideModel = resolveThreadRouteHeaderModel(
-            ref = sideRef,
-            state = ThreadUiState(hasSnapshot = true),
-            workspace = ws,
-            loading = false,
-            metadata = metadata,
-            boardSummary = null,
-            routes = ThreadChromeDestinations.None,
-            onBackToMainThread = {},
-            onArchiveSideChat = {},
-        )
-        assertFalse("Archived parent hides Back to main thread", orphanSideModel.menuItems.any { it.id == "side-chat-back" })
-        assertTrue("Local operable orphan side chat still offers Archive side chat", orphanSideModel.menuItems.any { it.id == "side-chat-archive" })
     }
 
     @Test

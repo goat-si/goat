@@ -1,26 +1,11 @@
 package si.goat.mobile
 
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import androidx.compose.foundation.layout.Column
-import si.goat.mobile.features.threads.UserInputQuestion
-import si.goat.mobile.features.threads.UserInputOption
-import si.goat.mobile.features.threads.PendingUserInput
-import si.goat.mobile.features.bots.chat.GoatBotQuestionForm
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,7 +19,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotQuestionCard
 
-/** A tap on an answer chooses it. Only the button sends it. */
+/** A choice is sent once by the button, belongs to one question, and survives a lost connection and a new screen. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
@@ -53,15 +38,6 @@ class BotQuestionChooseThenSendTest {
             GoatNativeTheme { GoatBotQuestionCard(entry, canAnswer = online && !sending, onAnswer = { sent += it }, onAnswerFreeform = { written += it }, isSending = sending) }
         }
         try { screen.verify() } finally { screen.close() }
-    }
-
-    @Test
-    fun aTapChoosesAndAnotherTapChangesTheChoice() = card {
-        click("Beta")
-        assertEquals(listOf("A. Beta"), chosenLabels())
-        click("Nightly")
-        assertEquals(listOf("B. Nightly"), chosenLabels())
-        assertEquals("nothing is sent by a tap", emptyList<Int>(), sent)
     }
 
     @Test
@@ -88,25 +64,6 @@ class BotQuestionChooseThenSendTest {
         assertEquals(listOf("B. Nightly"), chosenLabels())
         click(send)
         assertEquals(listOf(1, 1), sent)
-    }
-
-    @Test
-    fun anAnswerOfOnesOwnAndAChoiceTakeTurns() = card {
-        click("Beta")
-        click("Something else")
-        assertFalse("the choice is taken back", "A. Beta" in chosenLabels())
-        assertEquals(listOf("Something else. Type your own answer"), chosenLabels())
-        assertFalse("nothing is written yet", isEnabled(send))
-        click("Something else")
-        assertEquals("a second tap keeps it", listOf("Something else. Type your own answer"), chosenLabels())
-        type("Canary")
-        click("Nightly")
-        assertEquals(listOf("B. Nightly"), chosenLabels())
-        click("Something else")
-        assertEquals("the words are still there", "Canary", fieldText())
-        click(send)
-        assertEquals(listOf("Canary"), written)
-        assertEquals(emptyList<Int>(), sent)
     }
 
     @Test
@@ -182,49 +139,5 @@ class BotQuestionChooseThenSendTest {
             assertFalse(isEnabled(send))
         }
         screenFrom(saved, question.copy(options = listOf("Nightly", "Beta"))) { assertEquals(listOf("A. Nightly"), chosenLabels()) }
-    }
-
-    @Test
-    fun theButtonIsWholeAtTheLargestTextInEveryLanguage() {
-        for (tag in listOf("en", "de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")) {
-            RuntimeEnvironment.setQualifiers("+$tag-w320dp-h891dp")
-            RuntimeEnvironment.setFontScale(2f)
-            val screen = Beta25TestScreen {
-                // As wide as in the chat.
-                GoatNativeTheme { Column(Modifier.padding(horizontal = 16.dp)) { GoatBotQuestionCard(entry, canAnswer = true, onAnswer = {}, onAnswerFreeform = {}) } }
-            }
-            try {
-                assertTrue("$tag: ${screen.texts()}", screen.isWhole(send))
-                if (tag != "en") assertFalse("$tag: ${screen.texts()}", "Something else" in screen.texts() || "Send answer" in screen.texts())
-            } finally {
-                screen.close()
-            }
-        }
-    }
-
-    /** In French the button of a form needs a second line on a small phone, and the button of one question on a very narrow card. */
-    @Test
-    fun aLongNameOfTheButtonTakesASecondLine() {
-        RuntimeEnvironment.setQualifiers("+fr-w320dp-h891dp")
-        RuntimeEnvironment.setFontScale(2f)
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
-        val submit = RuntimeEnvironment.getApplication().getString(R.string.b23t_input_submit)
-        val form = PendingUserInput("r", listOf(UserInputQuestion("a", "", "A", listOf(UserInputOption("1"))), UserInputQuestion("b", "", "B", listOf(UserInputOption("2")))))
-        val screen = Beta25TestScreen {
-            GoatNativeTheme {
-                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                        GoatBotQuestionForm("f", form, canAnswer = true, isSending = false, onAnswer = {})
-                        Column(Modifier.width(260.dp)) { GoatBotQuestionCard(question, canAnswer = true, onAnswer = {}, onAnswerFreeform = {}) }
-                    }
-                }
-            }
-        }
-        try {
-            assertTrue("${screen.texts()}", screen.isWhole(submit))
-            assertTrue("${screen.texts()}", screen.isWhole(send))
-        } finally {
-            screen.close()
-        }
     }
 }

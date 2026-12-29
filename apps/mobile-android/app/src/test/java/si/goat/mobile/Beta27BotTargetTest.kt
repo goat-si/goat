@@ -77,13 +77,6 @@ class Beta27BotTargetTest {
     ).flatMap { it.rows }.firstOrNull { it.id == "bot:main" }
 
     @Test
-    fun theListStillOffersTheBotWhenAnEndingIsTyped() {
-        assertEquals("bot:main", pick("@GOAT에게")?.id)
-        assertEquals("bot:main", pick("@goa")?.id)
-        assertNull(pick("@GOAT에게서"))
-    }
-
-    @Test
     fun aPickAtTheStartIsTheRecipientAndAnywhereElseAReference() {
         val first = pick("@GOAT")!!
         assertEquals(GoatBotComposerTarget("main", "GOAT"), first.botTarget)

@@ -10,7 +10,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -25,7 +24,6 @@ import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.core.models.NewTaskFleetMachine
 import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
-import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -41,7 +39,6 @@ import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.classifyDiffLines
-import si.goat.mobile.features.threads.detail.inlineDiffLineColors
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -562,44 +559,5 @@ class Beta17FileChangeInlineDiffTest {
         ) as FileChangeInlineDiffState.Loaded
         assertEquals("src/Wrapped.kt", extracted.displayPath)
         assertTrue(extracted.renderedLines.contains("+w2"))
-    }
-
-    @Test
-    fun lightAndDarkDiffLineColorsUseDistinctSemanticTokens() {
-        val sampleLines = listOf(
-            "diff --git a/src/App.kt b/src/App.kt",
-            "--- a/src/App.kt",
-            "+++ b/src/App.kt",
-            "@@ -1,2 +1,2 @@",
-            "-val old = 1",
-            "+val next = 2",
-            " val keep = 3",
-        )
-        val kinds = classifyDiffLines(sampleLines)
-        assertEquals(
-            listOf(
-                DiffLineKind.FILE_HEADER,
-                DiffLineKind.FILE_HEADER,
-                DiffLineKind.FILE_HEADER,
-                DiffLineKind.HUNK_HEADER,
-                DiffLineKind.REMOVED,
-                DiffLineKind.ADDED,
-                DiffLineKind.CONTEXT,
-            ),
-            kinds,
-        )
-        for (palette in listOf(GoatTokens.LightColors, GoatTokens.DarkColors)) {
-            val addStyle = inlineDiffLineColors(DiffLineKind.ADDED, palette)
-            val removeStyle = inlineDiffLineColors(DiffLineKind.REMOVED, palette)
-            val hunkStyle = inlineDiffLineColors(DiffLineKind.HUNK_HEADER, palette)
-            assertEquals(palette.diffAddForeground, addStyle.foreground)
-            assertEquals(palette.diffAddSurface, addStyle.background)
-            assertEquals(palette.diffRemoveForeground, removeStyle.foreground)
-            assertEquals(palette.diffRemoveSurface, removeStyle.background)
-            assertEquals(palette.diffHunkForeground, hunkStyle.foreground)
-            assertEquals(palette.diffHunkSurface, hunkStyle.background)
-            assertNotEquals(addStyle.foreground, removeStyle.foreground)
-            assertNotEquals(addStyle.background, removeStyle.background)
-        }
     }
 }

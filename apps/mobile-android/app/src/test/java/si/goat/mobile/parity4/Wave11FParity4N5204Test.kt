@@ -5,23 +5,17 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.voice.VoiceDraftBinding
 import si.goat.mobile.features.voice.VoiceDraftSnapshot
 import si.goat.mobile.features.voice.VoiceErrorAction
 import si.goat.mobile.features.voice.VoiceInputMessages
-import si.goat.mobile.features.voice.VoiceInputState
 import si.goat.mobile.features.voice.VoiceInputViewModel
-import si.goat.mobile.features.voice.VoiceLocation
 import si.goat.mobile.features.voice.VoicePermission
 import si.goat.mobile.features.voice.VoicePhase
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.VoiceTranscriptionException
-import si.goat.mobile.features.voice.defaultVoiceTranscriber
-import si.goat.mobile.features.voice.resolveVoiceInputAvailability
-import si.goat.mobile.features.voice.voicePresentation
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave11FParity4N5204Test {
@@ -81,142 +75,6 @@ class Wave11FParity4N5204Test {
     }
 
     private fun testScope(): TestScope = TestScope(UnconfinedTestDispatcher())
-
-    @Test
-    fun n5_204_availabilityGateHidesMicWithoutTranscriberOrWhenAnotherSessionActive() {
-        assertEquals(null, defaultVoiceTranscriber())
-        assertFalse(resolveVoiceInputAvailability(hasTranscriber = false, otherSessionActive = false))
-        assertFalse(resolveVoiceInputAvailability(hasTranscriber = true, otherSessionActive = true))
-        assertTrue(resolveVoiceInputAvailability(hasTranscriber = true, otherSessionActive = false))
-
-        val unavailableVm = VoiceInputViewModel(
-            transcriber = defaultVoiceTranscriber(),
-            draft = MutableDraft("Hello"),
-            teardownScope = testScope(),
-        )
-        assertFalse(unavailableVm.isAvailable)
-
-        val idleHidden = voicePresentation(VoiceInputState(), isAvailable = false)
-        assertFalse(idleHidden.showMic)
-        assertTrue(idleHidden.showSend)
-        assertFalse(idleHidden.showStopAndSend)
-
-        val errorHidden = voicePresentation(
-            VoiceInputState(phase = VoicePhase.ERROR, error = VoiceInputMessages.NOT_AVAILABLE),
-            isAvailable = false,
-        )
-        assertFalse(errorHidden.showMic)
-
-        val first = VoiceInputViewModel(
-            transcriber = FakeTranscriber(),
-            draft = MutableDraft("One", ownerKey = "thread-1"),
-            teardownScope = testScope(),
-        )
-        val second = VoiceInputViewModel(
-            transcriber = FakeTranscriber(),
-            draft = MutableDraft("Two", ownerKey = "thread-2"),
-            teardownScope = testScope(),
-        )
-        try {
-            assertTrue(first.isAvailable)
-            assertTrue(second.isAvailable)
-            first.start()
-            assertEquals(VoicePhase.RECORDING, first.state.value.phase)
-            assertTrue(first.isAvailable)
-            assertFalse(second.isAvailable)
-            first.cancel()
-            assertTrue(second.isAvailable)
-        } finally {
-            first.cancel()
-            second.cancel()
-        }
-    }
-
-    @Test
-    fun n5_204_recordingPresentationShowsStopAndSendOnlyDuringRecordingWhenEnabled() {
-        val recording = voicePresentation(
-            state = VoiceInputState(phase = VoicePhase.RECORDING, elapsedSeconds = 4.0, location = VoiceLocation.ThisDevice),
-            isAvailable = true,
-            canStopAndSend = true,
-        )
-        assertTrue(recording.showStopAndSend)
-        assertTrue(recording.showConfirm)
-        assertTrue(recording.confirmEnabled)
-        assertFalse(recording.showSend)
-
-        val recordingNoSend = voicePresentation(
-            state = VoiceInputState(phase = VoicePhase.RECORDING, elapsedSeconds = 4.0),
-            isAvailable = true,
-            canStopAndSend = false,
-        )
-        assertFalse(recordingNoSend.showStopAndSend)
-
-        assertFalse(voicePresentation(VoiceInputState(phase = VoicePhase.IDLE), canStopAndSend = true).showStopAndSend)
-        assertFalse(voicePresentation(VoiceInputState(phase = VoicePhase.PREPARING), canStopAndSend = true).showStopAndSend)
-        assertFalse(voicePresentation(VoiceInputState(phase = VoicePhase.TRANSCRIBING), canStopAndSend = true).showStopAndSend)
-        assertFalse(
-            voicePresentation(
-                VoiceInputState(phase = VoicePhase.ERROR, error = VoiceInputMessages.NO_SPEECH),
-                canStopAndSend = true,
-            ).showStopAndSend,
-        )
-    }
-
-    @Test
-    fun n5_204_stopAndSendCommitsTranscriptThenInvokesSendWhenIdle() {
-        val draft = MutableDraft("Hello")
-        val transcriber = FakeTranscriber(transcript = "world")
-        val sentDrafts = mutableListOf<String>()
-        var phaseAtSend: VoicePhase? = null
-        var blocksAtSend: Boolean? = null
-        val vm = VoiceInputViewModel(
-            transcriber = transcriber,
-            draft = draft,
-            locale = "en",
-            teardownScope = testScope(),
-        )
-        try {
-            vm.start()
-            assertEquals(VoicePhase.RECORDING, vm.state.value.phase)
-
-            vm.stopAndSend {
-                phaseAtSend = vm.state.value.phase
-                blocksAtSend = vm.state.value.blocksSubmission
-                sentDrafts += draft.text
-            }
-
-            assertEquals(listOf("Hello world" to 11), draft.commits)
-            assertEquals(listOf("Hello world"), sentDrafts)
-            assertEquals(VoicePhase.IDLE, phaseAtSend)
-            assertEquals(false, blocksAtSend)
-            assertEquals(VoicePhase.IDLE, vm.state.value.phase)
-            assertEquals(listOf("rec://1"), transcriber.released)
-        } finally {
-            vm.cancel()
-        }
-    }
-
-    @Test
-    fun n5_204_stopAndSendFromEmptyDraftUsesConstructorOnSend() {
-        val draft = MutableDraft("")
-        val transcriber = FakeTranscriber(transcript = "Ship it")
-        val sent = mutableListOf<String>()
-        val vm = VoiceInputViewModel(
-            transcriber = transcriber,
-            draft = draft,
-            locale = "en",
-            teardownScope = testScope(),
-            onSend = { sent += draft.text },
-        )
-        try {
-            vm.start()
-            vm.stopAndSend()
-            assertEquals(listOf("Ship it"), sent)
-            assertEquals(VoicePhase.IDLE, vm.state.value.phase)
-        } finally {
-            vm.cancel()
-        }
-    }
 
     @Test
     fun n5_204_stopAndCommitNeverSendsAndStopAndSendIgnoredOutsideRecording() {

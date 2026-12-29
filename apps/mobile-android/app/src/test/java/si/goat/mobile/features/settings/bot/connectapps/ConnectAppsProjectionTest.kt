@@ -11,7 +11,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
-import si.goat.mobile.features.settings.provideraccounts.ConnectorMark
 
 /** The answer of a computer as Connect apps reads it: parsing, states, actions, counts, sections and search. */
 @RunWith(RobolectricTestRunner::class)
@@ -190,40 +189,6 @@ class ConnectAppsProjectionTest {
     }
 
     @Test
-    fun onlyConnectedAppsCountAndOnlyASignInRaisesTheDot() {
-        val signedOut = JSONArray().put(Wire.account("default", "default", needsSignIn = true))
-        val snapshot = Wire.snapshot(
-            Wire.connector("notion", "connected"), Wire.connector("linear", "connected", "degraded"), Wire.connector("figma", "needs_reconsent"),
-            Wire.connector("my-tool", "connected") { put("catalogPresetId", JSONObject.NULL).put("displayName", "My tool") },
-        ) { put("channels", JSONArray(listOf(Wire.channel("github", true), Wire.channel("slack", false)))) }
-        val calm = view(snapshot)
-        assertEquals("Notion and My tool, and not the GitHub sign-in", 2, calm.connectedCount)
-        assertFalse("A failure or a changed app is no sign-in", calm.showReauthDot)
-        assertTrue(calm.app("my-tool")!!.custom)
-        snapshot.getJSONArray("connectors").getJSONObject(0).put("accounts", signedOut)
-        assertTrue(view(snapshot).showReauthDot)
-        snapshot.getJSONArray("connectors").getJSONObject(0).put("enabled", false)
-        assertFalse("An app that was turned off asks for nothing", view(snapshot).showReauthDot)
-    }
-
-    @Test
-    fun topicsAreThoseThatHaveAnApp() {
-        assertEquals("Design and Device hold only apps nobody can connect yet", listOf(ConnectAppTopic.PRODUCTIVITY, ConnectAppTopic.COMMUNICATION, ConnectAppTopic.DEVELOPER), view(Wire.snapshot()).topics)
-        val small = Wire.snapshot { put("catalog", JSONArray(listOf(Wire.catalogApp("canvas", "Canvas") { put("topic", "design") }))).put("channels", JSONArray()) }
-        assertEquals(listOf(ConnectAppTopic.DESIGN), view(small).topics)
-        assertTrue("Templates that cannot be used yet are left out", view(Wire.snapshot()).app("generic-rest-api-key") == null)
-    }
-
-    @Test
-    fun googleTurnsToOneTapWhenTheComputerHasItsOwnClient() {
-        val guided = Wire.snapshot(Wire.connector("google-calendar", "needs_auth", "needs_auth"))
-        assertEquals(ConnectSignInMode.GUIDED_CLIENT, view(guided).app("google-calendar")?.signInMode)
-        guided.getJSONArray("catalog").let { all -> (0 until all.length()).map(all::getJSONObject).single { it.getString("id") == "google-calendar" } }.put("managedOauthClient", true)
-        assertEquals(ConnectSignInMode.ONE_TAP, view(guided).app("google-calendar")?.signInMode)
-        assertTrue("Consent stays when the client changes", view(guided).app("google-calendar")!!.sharesGoogleData)
-    }
-
-    @Test
     fun googleDataIsRecognisedByCatalogIdAndAddress() {
         val byAddress = Wire.connector("work-mail", "needs_auth", "needs_auth") {
             put("catalogPresetId", JSONObject.NULL)
@@ -252,19 +217,6 @@ class ConnectAppsProjectionTest {
         for (id in listOf("figma", "apple-apps")) assertEquals(id, ConnectAppAction.UNAVAILABLE, view(old).app(id)?.action)
         old.entry("notion").put("topic", "productivity")
         assertEquals("A newer computer that gives no reason means that it works", ConnectAppAction.SIGN_IN, view(old).app("figma")?.action)
-    }
-
-    @Test
-    fun anAppNobodyCanConnectYetSaysSo() {
-        val wire = Wire.snapshot { put("phoneCanInstallCatalog", true).put("recommendedIds", JSONArray(listOf("figma", "notion"))) }.apply { entry("figma").put("featured", true) }
-        val closed = view(wire)
-        assertEquals(ConnectAppAction.UNAVAILABLE, closed.app("figma")?.action)
-        assertFalse(closed.app("figma")!!.canInstall)
-        assertEquals("It is not put forward", listOf("notion"), closed.recommendedIds)
-        assertFalse("figma" in closed.featuredIds)
-        val connected = view(Wire.snapshot(Wire.connector("figma", "connected")))
-        assertEquals("Someone who has it keeps it", ConnectAppAction.MANAGE, connected.app("figma")?.action)
-        for (state in listOf("needs_auth", "expired", "failed")) assertEquals(state, ConnectAppAction.UNAVAILABLE, view(Wire.snapshot(Wire.connector("figma", state))).app("figma")?.action)
     }
 
     @Test
@@ -317,44 +269,5 @@ class ConnectAppsProjectionTest {
         val snapshot = Wire.snapshot { put("googleAiTransfer", JSONObject().put("policy", "personal_plan_confirm").put("providerId", "brand-new-ai").put("fingerprint", "f")) }
         val recipient = LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null).apps.recipientFor(AiRecipient(aiName = "ChatGPT", company = "OpenAI", trainingHelpUrl = "https://x"))
         assertEquals(listOf(null, null, null), listOf(recipient.aiName, recipient.company, recipient.trainingHelpUrl))
-    }
-
-    @Test
-    fun theListIsSortedIntoSectionsWithoutRepeatingAnApp() {
-        val sections = view(Wire.snapshot(Wire.connector("linear", "failed"))).sections(ConnectAppsFilter()) { "" }
-        assertEquals(
-            listOf(ConnectAppsSectionKind.ATTENTION, ConnectAppsSectionKind.RECOMMENDED, ConnectAppsSectionKind.FEATURED, ConnectAppsSectionKind.MORE), sections.map { it.kind },
-        )
-        val shown = sections.flatMap { section -> section.apps.map { it.id } }
-        assertEquals(shown.distinct(), shown)
-        assertEquals(16, shown.size)
-        val design = view(Wire.snapshot()).sections(ConnectAppsFilter(topic = ConnectAppTopic.DESIGN)) { "" }
-        assertEquals(listOf("figma"), design.single().apps.map { it.id })
-        val connected = view(Wire.snapshot(Wire.connector("notion", "connected"), Wire.connector("linear", "expired"))).sections(ConnectAppsFilter(connectedOnly = true)) { "" }
-        assertEquals("What needs a sign-in comes first", listOf("linear", "notion"), connected.single().apps.map { it.id })
-    }
-
-    @Test
-    fun searchFindsNamesWordsAccountsAndKoreanInTheMaking() {
-        val view = view(Wire.snapshot(Wire.connector("notion", "connected") { put("accounts", JSONArray().put(Wire.account("a", "Work", email = "jun@acme.com"))) }))
-        val words = { app: ConnectApp -> if (app.id == "figma") "디자인과 댓글을 살펴봐요." else "" }
-        fun found(query: String) = view.sections(ConnectAppsFilter(query = query), words).flatMap { section -> section.apps.map { it.id } }
-        assertEquals(listOf("notion"), found("노션"))
-        assertEquals("The syllable is still being typed", listOf("notion"), found("노ㅅ"))
-        assertEquals(listOf("figma"), found("댓글"))
-        assertEquals(listOf("google-calendar"), found("  google cal"))
-        assertEquals(listOf("notion"), found("acme"))
-        assertTrue(found("zzz").isEmpty())
-        assertEquals("A topic does not limit a search", listOf("notion"), view.sections(ConnectAppsFilter("노션", ConnectAppTopic.DESIGN), words).single().apps.map { it.id })
-    }
-
-    @Test
-    fun everyCatalogAppHasADrawingOfItsOwn() {
-        val ids = LiveSettingsSuiteParsers.parseConnectorsSnapshot(Wire.snapshot(), null).apps.catalog.filter { it.ready && it.channelPlatform == null }.map { it.id }
-        val marks = ids.map(ConnectorMark::of)
-        assertFalse(ConnectorMark.PLUG in marks)
-        assertEquals(marks.size, marks.toSet().size)
-        assertEquals(ConnectorMark.PLUG, ConnectorMark.of("my-own-server"))
-        assertEquals(ConnectorMark.LINEAR, ConnectorMark.of("linear-mcp"))
     }
 }

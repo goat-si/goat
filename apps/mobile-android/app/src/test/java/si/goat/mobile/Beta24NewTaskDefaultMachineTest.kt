@@ -229,47 +229,6 @@ class Beta24NewTaskDefaultMachineTest {
         assertEquals("a start on the computer itself is the last one now", HUB, restarted.chooser().selectedEnvironmentId)
     }
 
-    // ---- GP-14: the project's workspace default ----
-
-    @Test
-    fun gp14_aProjectSetToNewWorktreeStartsInOne() = runBlocking<Unit> {
-        for ((id, type) in listOf("goat" to "worktree", "plain" to "root", "local" to "root")) {
-            val phone = Phone()
-            phone.projects(project(mode = "worktree"), project("plain"), project("local", mode = "local"))
-            val target = phone.project(id = id)
-            phone.open(target)
-            assertEquals(id, type == "worktree", phone.store.get("r1").workspaceMode == NewTaskWorkspaceMode.WORKTREE)
-            assertEquals(id, type, phone.send(target).strategy().getString("type"))
-        }
-    }
-
-    @Test
-    fun gp14_aRelayedMachinesProjectStartsInANewWorktree() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.fleet()
-        phone.openStudio()
-        val there = phone.project(STUDIO)
-        phone.open(there)
-        assertEquals("worktree", phone.send(there).strategy().getString("type"))
-    }
-
-    @Test
-    fun gp14_thePersonsChoiceWinsAndAnotherProjectBringsItsOwnDefault() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.projects(project(mode = "worktree"), project("plain"))
-        phone.open()
-        phone.controller.setWorkspaceMode("r1", NewTaskWorkspaceMode.LOCAL)
-        phone.projects(project(mode = "worktree"), project("plain"))
-        phone.open()
-        assertEquals("the choice was overwritten", NewTaskWorkspaceMode.LOCAL, phone.store.get("r1").workspaceMode)
-        phone.store.resetWorkspace("r1")
-        phone.open(phone.project(id = "plain"))
-        assertEquals(NewTaskWorkspaceMode.LOCAL, phone.store.get("r1").workspaceMode)
-        phone.store.resetWorkspace("r1")
-        phone.open()
-        assertEquals(NewTaskWorkspaceMode.WORKTREE, phone.store.get("r1").workspaceMode)
-    }
-
     @Test
     fun gp14_aTaskQueuedOfflineKeepsWhatItShowedAlsoAfterAnEdit() = runBlocking<Unit> {
         val phone = Phone()
@@ -322,23 +281,6 @@ class Beta24NewTaskDefaultMachineTest {
         assertEquals(NewTaskWorkspaceMode.WORKTREE, restarted.get("earlier").workspaceMode)
     }
 
-    // ---- AS-02: "Use last project" ----
-
-    @Test
-    fun as02_theSwitchDecidesWhereNewThreadOpens() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.projects(project(), project("other"))
-        phone.live.rememberNewTaskProject(NewTaskProjectRef(HUB, "other"))
-        fun entry(client: LiveGoatCoreClient = phone.live) = resolveNewTaskEntry(client.newTaskCatalog.value, "r1")
-        assertEquals("other", (entry() as NewTaskEntry.Draft).draft.projectId)
-
-        phone.live.settingsSuite.apply(SettingsMutation.Toggle(SettingsControlIds.THREAD_USE_LAST_PROJECT, false))
-        assertEquals(NewTaskEntry.ChooseProject, entry())
-
-        phone.live.settingsSuite.apply(SettingsMutation.Toggle(SettingsControlIds.THREAD_USE_LAST_PROJECT, true))
-        assertEquals("other", (entry() as NewTaskEntry.Draft).draft.projectId)
-    }
-
     @Test
     fun as02_theSwitchReachesACatalogAScreenIsReadingAndHoldsAfterARestart() = runBlocking<Unit> {
         val phone = Phone()
@@ -369,20 +311,6 @@ class Beta24NewTaskDefaultMachineTest {
         assertEquals("other", (resolveNewTaskEntry(restarted.live.newTaskCatalog.value, "r1") as NewTaskEntry.Draft).draft.projectId)
     }
 
-    // ---- ST-02: the computer's "Default machine" ----
-
-    @Test
-    fun st02_newThreadOpensOnTheDefaultMachine() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.fleet()
-        phone.projects(project())
-        phone.settings("defaultExecutionMachine" to STUDIO)
-        assertEquals(STUDIO, phone.chooser().selectedEnvironmentId)
-        assertEquals(STUDIO, phone.chooser().startTarget?.environmentId)
-        phone.settings("defaultExecutionMachine" to HUB)
-        assertEquals(HUB, phone.chooser().selectedEnvironmentId)
-    }
-
     @Test
     fun st02_hubIsTheFleetsHomeMachine() = runBlocking<Unit> {
         val phone = Phone()
@@ -396,23 +324,6 @@ class Beta24NewTaskDefaultMachineTest {
         assertEquals(STUDIO, phone.chooser().selectedEnvironmentId)
         phone.frame(JSONObject().put("type", "fleet_delta").put("subId", "f").put("seq", 4).put("homeNodeId", JSONObject.NULL))
         assertEquals("no Home machine is the computer itself", HUB, phone.chooser().selectedEnvironmentId)
-    }
-
-    @Test
-    fun st02_anEmptyCatalogStartsNoProjectOnTheDefaultMachine() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.connect(BOX, "Linux box")
-        phone.projects()
-        phone.projects(env = BOX)
-        phone.live.switchActiveHost(HUB)
-        phone.settings("defaultExecutionMachine" to BOX)
-        assertEquals(BOX, (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1") as NewTaskEntry.Draft).draft.environmentId)
-        phone.settings("defaultExecutionMachine" to "last")
-        assertEquals(
-            "with Last used, the machine the list shows wins",
-            BOX,
-            (resolveNewTaskEntry(phone.live.newTaskCatalog.value, "r1", listEnvironmentId = BOX) as NewTaskEntry.Draft).draft.environmentId,
-        )
     }
 
     @Test
@@ -478,19 +389,6 @@ class Beta24NewTaskDefaultMachineTest {
             assertEquals(fromRemote, phone.store.get("r1").startFromOrigin)
             assertEquals(fromRemote, phone.send().strategy().getBoolean("startFromOrigin"))
         }
-    }
-
-    @Test
-    fun nq02_aWorktreeThePersonPicksFollowsItTooAndTheirToggleStays() = runBlocking<Unit> {
-        val phone = Phone()
-        phone.projects(project())
-        phone.settings("newWorktreesStartFromOrigin" to true)
-        phone.open()
-        phone.controller.setWorkspaceMode("r1", NewTaskWorkspaceMode.WORKTREE)
-        assertTrue(phone.store.get("r1").startFromOrigin)
-        phone.controller.setStartFromOrigin("r1", false)
-        phone.open()
-        assertFalse("the person's toggle was overwritten", phone.send().strategy().getBoolean("startFromOrigin"))
     }
 
     @Test

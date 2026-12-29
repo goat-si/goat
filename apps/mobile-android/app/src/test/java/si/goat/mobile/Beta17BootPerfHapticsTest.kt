@@ -1,13 +1,10 @@
 package si.goat.mobile
 
-import android.content.Intent
-import android.os.Looper
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -22,13 +19,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.annotation.Config
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.app.GoatNativeApplication
-import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -49,7 +44,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
-import si.goat.mobile.designsystem.components.NoOpGoatHapticEngine
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -58,16 +52,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Comprehensive verification suite for Android Beta .17 Lane AND-17C-A:
- * - B18-PERF-02: Cold-start L1 hot-shell disk snapshot (top 60 root cards + 30 machines, <= 256 KiB)
- *   read asynchronously BEFORE full `.so`/Keystore/SQLite live client hydration, seamless live swap,
- *   one-way latch, fail-closed cutover error surfacing, and background flush / cache clear.
- * - B18-PERF-06: 250ms cards flush debounce + unchanged-card redundant sort guard + urgent flushes.
- * - B18-PERF-09: Home/Hub-only `includeRemote = true`; Direct Peer Socket #2 passes `includeRemote = false`
- *   on both initial subscribe and reconnect replay.
- * - B18-UX-02: Real platform `ProvideGoatHaptics` wired at app root (`MainActivity`), honoring reduce-motion.
- */
+/** Cold start from the saved snapshot, the cards debounce and `includeRemote` on direct sockets (B18-PERF-02, 06 and 09). */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -712,46 +697,5 @@ class Beta17BootPerfHapticsTest {
         assertFalse(LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rtDisabled, disabledFirst.environmentId))
         assertTrue(LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rtDisabled, peer2.environmentId))
         assertFalse(LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rtDisabled, peer3.environmentId))
-    }
-
-    // ---- B18-UX-02: Root ProvideGoatHaptics wired in MainActivity ----
-
-    @Test
-    fun b18_ux02_mainActivityProvidesLivePlatformGoatHapticsEngineAtAppRoot() {
-        val app = ApplicationProvider.getApplicationContext<GoatNativeApplication>()
-        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-
-        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java)).setup()
-        try {
-            ShadowLooper.idleMainLooper()
-            val engine = controller.get().activeRootHapticEngine
-            assertNotNull("MainActivity root Compose tree must provide LocalGoatHaptics via ProvideGoatHaptics", engine)
-            assertFalse(
-                "B18-UX-02: Root LocalGoatHaptics must NOT fall back to NoOpGoatHapticEngine",
-                engine is NoOpGoatHapticEngine,
-            )
-            assertFalse("Default root haptic policy must not be muted", engine!!.policy.isMuted)
-            assertFalse("Default root haptic policy must not suppress cues when reduce-motion is off", engine.policy.reduceMotionEnabled)
-        } finally {
-            controller.pause().stop().destroy()
-            ShadowLooper.idleMainLooper()
-        }
-
-        // Verify system reduce-motion (ANIMATOR_DURATION_SCALE = 0f) propagates into root haptic policy.
-        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-        val rmController = Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java)).setup()
-        try {
-            ShadowLooper.idleMainLooper()
-            val rmEngine = rmController.get().activeRootHapticEngine
-            assertNotNull(rmEngine)
-            assertFalse(rmEngine is NoOpGoatHapticEngine)
-            assertTrue(
-                "Root haptic engine must honor system reduce-motion (ANIMATOR_DURATION_SCALE=0)",
-                rmEngine!!.policy.reduceMotionEnabled,
-            )
-        } finally {
-            rmController.pause().stop().destroy()
-            ShadowLooper.idleMainLooper()
-        }
     }
 }

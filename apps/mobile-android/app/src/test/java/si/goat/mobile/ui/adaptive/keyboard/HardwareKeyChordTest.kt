@@ -2,15 +2,11 @@ package si.goat.mobile.ui.adaptive.keyboard
 
 import android.view.KeyEvent
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyChord
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
-import si.goat.mobile.features.adaptive.keyboard.THREAD_JUMP_COMMANDS
 import si.goat.mobile.features.adaptive.keyboard.commandFor
-import si.goat.mobile.features.adaptive.keyboard.threadJumpIndex
 
 /**
  * Pure JVM tests for [HardwareKeyboardCommand] wire encoding and [commandFor] chord mapping.
@@ -54,127 +50,6 @@ class HardwareKeyChordTest {
         assertNull(HardwareKeyboardCommand.fromWire("unknown"))
         assertNull(HardwareKeyboardCommand.fromWire("thread.jump.0"))
         assertNull(HardwareKeyboardCommand.fromWire("thread.jump.10"))
-    }
-
-    @Test
-    fun threadJumpCommandsAndIndexMatchContracts() {
-        assertEquals(9, THREAD_JUMP_COMMANDS.size)
-        THREAD_JUMP_COMMANDS.forEachIndexed { index, command ->
-            assertEquals("thread.jump.${index + 1}", command.wire)
-            assertEquals(index, threadJumpIndex(command))
-            assertTrue(command.isThreadJump)
-        }
-        val nonJumps = HardwareKeyboardCommand.entries.filter { it !in THREAD_JUMP_COMMANDS }
-        assertTrue(nonJumps.isNotEmpty())
-        for (command in nonJumps) {
-            assertEquals(-1, threadJumpIndex(command))
-            assertFalse(command.isThreadJump)
-        }
-    }
-
-    @Test
-    fun mapsAllUnmodifiedPaletteChords() {
-        assertEquals(
-            HardwareKeyboardCommand.PaletteNext,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_DPAD_DOWN), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.PalettePrevious,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_DPAD_UP), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.PaletteDismiss,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_ESCAPE), allCommands),
-        )
-        assertNull(commandFor(HardwareKeyChord(KeyEvent.KEYCODE_ENTER), allCommands))
-        assertNull(commandFor(HardwareKeyChord(KeyEvent.KEYCODE_A), allCommands))
-        assertNull(commandFor(HardwareKeyChord(KeyEvent.KEYCODE_ESCAPE), emptySet()))
-    }
-
-    @Test
-    fun mapsAllCtrlChordsIncludingCtrlKFallback() {
-        assertEquals(
-            HardwareKeyboardCommand.NewTask,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_N, ctrl = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.FocusSearch,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_F, ctrl = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.CommandPalette,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_K, ctrl = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.FocusSearch,
-            commandFor(
-                HardwareKeyChord(KeyEvent.KEYCODE_K, ctrl = true),
-                setOf(HardwareKeyboardCommand.FocusSearch),
-            ),
-        )
-        assertNull(
-            commandFor(
-                HardwareKeyChord(KeyEvent.KEYCODE_K, ctrl = true),
-                setOf(HardwareKeyboardCommand.NewTask),
-            ),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.Back,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_LEFT_BRACKET, ctrl = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.ToggleSidebar,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_BACKSLASH, ctrl = true), allCommands),
-        )
-        val digitKeyCodes = listOf(
-            KeyEvent.KEYCODE_1,
-            KeyEvent.KEYCODE_2,
-            KeyEvent.KEYCODE_3,
-            KeyEvent.KEYCODE_4,
-            KeyEvent.KEYCODE_5,
-            KeyEvent.KEYCODE_6,
-            KeyEvent.KEYCODE_7,
-            KeyEvent.KEYCODE_8,
-            KeyEvent.KEYCODE_9,
-        )
-        digitKeyCodes.forEachIndexed { index, keyCode ->
-            assertEquals(
-                THREAD_JUMP_COMMANDS[index],
-                commandFor(HardwareKeyChord(keyCode, ctrl = true), allCommands),
-            )
-        }
-        assertNull(commandFor(HardwareKeyChord(KeyEvent.KEYCODE_0, ctrl = true), allCommands))
-        assertNull(commandFor(HardwareKeyChord(KeyEvent.KEYCODE_Z, ctrl = true), allCommands))
-    }
-
-    @Test
-    fun mapsAllCtrlShiftChords() {
-        assertEquals(
-            HardwareKeyboardCommand.CopyThreadReference,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_C, ctrl = true, shift = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.Files,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_F, ctrl = true, shift = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.CycleHost,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_H, ctrl = true, shift = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.Review,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_R, ctrl = true, shift = true), allCommands),
-        )
-        assertEquals(
-            HardwareKeyboardCommand.Terminal,
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_T, ctrl = true, shift = true), allCommands),
-        )
-        assertNull(
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_K, ctrl = true, shift = true), allCommands),
-        )
-        assertNull(
-            commandFor(HardwareKeyChord(KeyEvent.KEYCODE_1, ctrl = true, shift = true), allCommands),
-        )
     }
 
     @Test

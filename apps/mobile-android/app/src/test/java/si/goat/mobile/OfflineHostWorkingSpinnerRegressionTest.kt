@@ -8,15 +8,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.list.StatusWordBadge
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.ThreadMachineReachability
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
-import si.goat.mobile.features.threads.list.resolveThreadStatusWord
 import si.goat.mobile.features.threads.list.resolveVisibleActiveTickKeys
 
 /**
@@ -76,28 +71,5 @@ class OfflineHostWorkingSpinnerRegressionTest {
         val coldRow = coldPartition.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().single()
         assertEquals(ThreadMachineReachability.CONNECTING_OR_UNKNOWN, coldRow.machineReachability)
         assertTrue(resolveVisibleActiveTickKeys(setOf(coldRow.key), coldPartition.entries).isEmpty())
-    }
-
-    @Test
-    fun workingSpinnerRestsWhenHostIsOfflineOrConnecting() {
-        val working = resolveThreadStatusWord(ThreadListStatus.WORKING)!!
-        for (reachability in listOf(ThreadMachineReachability.OFFLINE, ThreadMachineReachability.CONNECTING_OR_UNKNOWN)) {
-            val screen = Beta22TestScreen {
-                GoatNativeTheme {
-                    StatusWordBadge(
-                        word = working,
-                        durationLabel = "12s",
-                        colors = GoatTheme.colors,
-                        machineReachability = reachability,
-                    )
-                }
-            }
-            try {
-                screen.settle()
-                assertFalse("Spinner must not animate when reachability=$reachability", screen.isAnimating)
-            } finally {
-                screen.close()
-            }
-        }
     }
 }

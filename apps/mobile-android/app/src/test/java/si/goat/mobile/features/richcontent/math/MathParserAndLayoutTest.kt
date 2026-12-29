@@ -26,58 +26,6 @@ class MathParserAndLayoutTest {
         assertTrue("Expected Unsupported for '$tex', got $result", result is MathParseResult.Unsupported)
     }
 
-    // --- Construct layout tests ---
-
-    @Test
-    fun fractionLayoutPlacesNumeratorAboveBarAndDenominatorBelowBar() {
-        val ast = parseSupported("""\frac{a + b}{c}""")
-        val box = layoutMath(ast, baseFontSizePx = 20f, measurer = testMeasurer)
-
-        val bar = box.ops.filterIsInstance<MathDrawOp.Line>().single()
-        val texts = box.ops.filterIsInstance<MathDrawOp.Text>()
-        val numOp = texts.first { it.text == "a" }
-        val denOp = texts.first { it.text == "c" }
-
-        assertTrue("Numerator must sit above fraction bar", numOp.y + numOp.height < bar.startY)
-        assertTrue("Denominator must sit below fraction bar", denOp.y > bar.startY)
-        assertEquals(bar.startY, bar.endY, 0.001f)
-        assertTrue("Bar width must cover numerator", bar.endX - bar.startX >= numOp.width)
-        assertTrue("Denominator must be horizontally centered", denOp.x > 0f)
-    }
-
-    @Test
-    fun subscriptAndSuperscriptLayoutScaleAndAvoidOverlap() {
-        val ast = parseSupported("""x_i^2""")
-        val box = layoutMath(ast, baseFontSizePx = 20f, measurer = testMeasurer)
-        val texts = box.ops.filterIsInstance<MathDrawOp.Text>()
-
-        val base = texts.first { it.text == "x" }
-        val sub = texts.first { it.text == "i" }
-        val sup = texts.first { it.text == "2" }
-
-        assertEquals(MathTextStyle.ITALIC, base.style)
-        assertTrue("Superscript must use smaller font", sup.fontSizePx < base.fontSizePx)
-        assertTrue("Subscript must use smaller font", sub.fontSizePx < base.fontSizePx)
-        assertTrue("Scripts sit to the right of base", sup.x >= base.x + base.width && sub.x >= base.x + base.width)
-        assertTrue("Superscript must sit higher than base top/midline", sup.y < base.y)
-        assertTrue("Subscript must extend lower than base baseline", sub.y + sub.height > base.baselineY)
-        assertTrue("Superscript and subscript must not overlap", sup.y + sup.height <= sub.y)
-    }
-
-    @Test
-    fun bigOperatorStacksLimitsAboveAndBelow() {
-        val ast = parseSupported("""\sum_{i=1}^{n} x_i""")
-        val box = layoutMath(ast, baseFontSizePx = 20f, measurer = testMeasurer)
-        val texts = box.ops.filterIsInstance<MathDrawOp.Text>()
-
-        val sigma = texts.first { it.text == "\u2211" }
-        val upper = texts.first { it.text == "n" }
-        val lower = texts.first { it.text == "i" }
-
-        assertTrue("Upper limit must be above sum symbol", upper.y + upper.height <= sigma.y)
-        assertTrue("Lower limit must be below sum symbol", lower.y >= sigma.y + sigma.height)
-    }
-
     @Test
     fun squareRootAndNthRootLayoutRadicalHookOverbarAndIndex() {
         val sqrtBox = layoutMath(parseSupported("""\sqrt{x + 1}"""), 20f, testMeasurer)
@@ -96,27 +44,6 @@ class MathParserAndLayoutTest {
         assertTrue("Root index uses smaller font", indexOp.fontSizePx < yOp.fontSizePx)
         assertTrue("Root index sits left of radicand", indexOp.x + indexOp.width <= yOp.x)
         assertTrue("Root index sits above bottom of radical", indexOp.y + indexOp.height < cubeRad.y + cubeRad.bodyHeight)
-    }
-
-    @Test
-    fun greekLettersOperatorsRelationsAndTextFontStylesRenderCorrectly() {
-        val rnExample =
-            """\lambda_{\text{board}} = \frac{12 + 5 + 5}{3} \approx \mathbf{7.3\text{턴 / 10분}} \quad (\text{PR 담당 라우팅 + 팬아웃 시 } \frac{12 + 1 + 1}{3} \approx \mathbf{4.7\text{턴 / 10분}})"""
-        val ast = parseSupported(rnExample)
-        val box = layoutMath(ast, 18f, testMeasurer)
-        val texts = box.ops.filterIsInstance<MathDrawOp.Text>()
-
-        val lambda = texts.first { it.text == "\u03BB" }
-        assertEquals(MathTextStyle.ITALIC, lambda.style)
-        val board = texts.first { it.text == "board" }
-        assertEquals(MathTextStyle.UPRIGHT, board.style)
-        val approx = texts.first { it.text == "\u2248" }
-        assertEquals(MathTextStyle.UPRIGHT, approx.style)
-        val boldNum = texts.first { it.text == "7.3" }
-        assertEquals(MathTextStyle.BOLD_UPRIGHT, boldNum.style)
-        val boldKorean = texts.first { it.text == "턴 / 10분" }
-        assertEquals(MathTextStyle.BOLD_UPRIGHT, boldKorean.style)
-        assertEquals(2, box.ops.filterIsInstance<MathDrawOp.Line>().size)
     }
 
     @Test

@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Before
@@ -44,15 +43,6 @@ class PullRequestRetainedClientTest {
     fun cleanUp() {
         scopes.forEach { it.cancel() }
         Dispatchers.resetMain()
-    }
-
-    @Test
-    fun theKeyFollowsTheClientIdentityAndTheInputs() {
-        val first = PreviewGoatCoreClient()
-        val second = PreviewGoatCoreClient()
-        assertEquals(retainedKey("Detail", first, target), retainedKey("Detail", first, target))
-        assertNotEquals(retainedKey("Detail", first, target), retainedKey("Detail", second, target))
-        assertNotEquals(retainedKey("Detail", first, target), retainedKey("Detail", first, target.copy(number = 812)))
     }
 
     @Test

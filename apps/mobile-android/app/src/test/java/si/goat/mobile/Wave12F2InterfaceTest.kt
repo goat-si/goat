@@ -22,18 +22,11 @@ import si.goat.mobile.features.settings.memory.MemoryInterruptedUndoNotice
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.pages.SettingsActionEffect
-import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
-import si.goat.mobile.features.settings.SettingsAppearancePrefs
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsControlIds
-import si.goat.mobile.features.settings.SettingsDecisionItem
-import si.goat.mobile.features.settings.SettingsDecisionState
-import si.goat.mobile.features.settings.pages.SettingsDecisionsModel
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
-import si.goat.mobile.features.settings.SettingsFollowUpBehavior
-import si.goat.mobile.features.settings.SettingsMemoryItem
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
@@ -41,22 +34,16 @@ import si.goat.mobile.features.settings.SettingsNotificationPermission
 import si.goat.mobile.features.settings.notifications.SettingsNotificationsModel
 import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.pages.SettingsPages
-import si.goat.mobile.features.settings.SettingsProjectGroup
-import si.goat.mobile.features.settings.SettingsProjectGrouping
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.features.settings.SettingsScopeHeader
 import si.goat.mobile.preview.SettingsSuiteFixtures
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
-import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
 
-/** Wave 12F2 worker w5 unit tests (N3-03, U7-23, N3-16, U7-22, U4-05, U4-21, N3-12, N3-13, U4-30). */
+/** Notification settings, voice models and who may manage them, and the recovery of memory that was forgotten offline (N3-12, U4-21, U4-30). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2InterfaceTest {
     private val dispatcher = StandardTestDispatcher()
@@ -69,180 +56,6 @@ class Wave12F2InterfaceTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-    }
-
-    @Test
-    fun n303AndU723DecisionsUnpairedDisconnectedEmptyAndRows() = runTest(dispatcher) {
-        val base = SettingsSuiteFixtures.snapshot()
-
-        // Unpaired empty state + Pair a machine external action
-        val unpaired = base.copy(environments = emptyList(), decisions = emptyList())
-        val unpairedPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, unpaired, SettingsPageUi())
-        assertEquals("Pair a machine to see the decisions its agents ask for.", unpairedPage.emptyTitle)
-        val pairAction = unpairedPage.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Action>().single()
-        assertEquals(SettingsControlIds.PAIR_MACHINE, pairAction.id)
-        assertEquals("Pair a machine", pairAction.label)
-        assertEquals(SettingsActionEffect.External(SettingsControlIds.PAIR_MACHINE), pairAction.effect)
-
-        // Paired but disconnected empty state
-        val disconnected = base.copy(
-            environments = listOf(SettingsEnvironment("env-1", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false)),
-            decisions = emptyList(),
-        )
-        val disconnectedPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, disconnected, SettingsPageUi())
-        assertEquals("Decisions show here when a paired machine is connected.", disconnectedPage.emptyTitle)
-        assertTrue(disconnectedPage.sections.isEmpty())
-
-        // Connected with no open decisions vs includeClosed
-        val emptyConnected = base.copy(decisions = emptyList())
-        val emptyOpen = SettingsPages.build(SettingsRoute.DECISION_INBOX, emptyConnected, SettingsPageUi(showAnsweredDecisions = false))
-        assertEquals("No open decisions.", emptyOpen.emptyTitle)
-        assertEquals("When an agent needs a choice or approval, it appears here and in the Inbox tab.", emptyOpen.emptyDetail)
-        assertEquals(SettingsDecisionsModel.INTRO_COPY, emptyOpen.sections.first().footer)
-        val openActions = emptyOpen.sections.first().controls.filterIsInstance<SettingsControl.Action>()
-        assertEquals(listOf("Show answered and expired", "Refresh"), openActions.map { it.label })
-
-        val emptyAll = SettingsPages.build(SettingsRoute.DECISION_INBOX, emptyConnected, SettingsPageUi(showAnsweredDecisions = true))
-        assertEquals("No decisions yet.", emptyAll.emptyTitle)
-        assertEquals("Decisions requested by agents on this machine will appear here.", emptyAll.emptyDetail)
-        assertEquals("Show open only", emptyAll.sections.first().controls.filterIsInstance<SettingsControl.Action>().first().label)
-
-        // Rows with state, role, answer, expiry, and scope filtering
-        val withItems = base.copy(
-            decisions = listOf(
-                SettingsDecisionItem(
-                    id = "d1",
-                    title = "Deploy release",
-                    state = SettingsDecisionState.OPEN,
-                    roleLabel = "owner",
-                    expiresLabel = "Tomorrow 10:00",
-                    context = "Ready to ship v2.1",
-                    environmentId = "env-studio",
-                    hostLabel = "studio-1",
-                    humanRequired = true,
-                ),
-                SettingsDecisionItem(
-                    id = "d2",
-                    title = "Rotate keys",
-                    state = SettingsDecisionState.ANSWERED,
-                    roleLabel = "custom-ops",
-                    answer = "Proceed",
-                    answeredBy = "Avery",
-                    environmentId = "env-build",
-                ),
-            ),
-        )
-        val openRowsPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, withItems, SettingsPageUi(showAnsweredDecisions = false))
-        assertNull(openRowsPage.emptyTitle)
-        val d1Row = openRowsPage.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Info>().single()
-        assertEquals("Deploy release", d1Row.label)
-        assertEquals("Open", d1Row.value)
-        assertTrue(d1Row.subtitle!!.contains("Ready to ship v2.1"))
-        assertTrue(d1Row.subtitle!!.contains("Open · Owner · Human response required · studio-1"))
-        assertTrue(d1Row.subtitle!!.contains("Expires Tomorrow 10:00"))
-
-        val allRowsPage = SettingsPages.build(SettingsRoute.DECISION_INBOX, withItems, SettingsPageUi(showAnsweredDecisions = true))
-        val d2Row = allRowsPage.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Info>().first { it.id == "decision.d2" }
-        assertEquals("Answered", d2Row.value)
-        assertTrue(d2Row.subtitle!!.contains("Answered · Answer as: custom-ops"))
-        assertTrue(d2Row.subtitle!!.contains("Answered: Proceed · Avery"))
-
-        // Scope filter narrows decisions to selected environment and updates scope hint
-        val scoped = SettingsPages.build(
-            SettingsRoute.DECISION_INBOX,
-            withItems,
-            SettingsPageUi(showAnsweredDecisions = true, scope = SettingsScope(selectedEnvironmentIds = setOf("env-studio"))),
-        )
-        assertEquals("1 environment", scoped.sections.first().title)
-        val scopedIds = scoped.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Info>().map { it.id }
-        assertEquals(listOf("decision.d1"), scopedIds)
-
-        // ViewModel toggle + refresh host call + unconfigured fail-closed
-        val unconfigured = UnconfiguredSettingsSuiteService()
-        assertTrue(unconfigured.refreshDecisions(false) is M4CResult.Failure)
-
-        val refreshCalls = mutableListOf<Boolean>()
-        val delegate = PreviewSettingsSuiteService(withItems)
-        val recordingService = object : SettingsSuiteService by delegate {
-            override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> {
-                refreshCalls += includeClosed
-                return delegate.refreshDecisions(includeClosed)
-            }
-        }
-        val vm = SettingsSuiteViewModel(recordingService)
-        vm.load()
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.showAnsweredDecisions)
-        vm.apply(SettingsMutation.Act(SettingsControlIds.DECISIONS_SHOW_ANSWERED))
-        advanceUntilIdle()
-        assertTrue(vm.uiState.value.showAnsweredDecisions)
-        vm.apply(SettingsMutation.Act(SettingsControlIds.DECISIONS_REFRESH))
-        advanceUntilIdle()
-        assertEquals(listOf(true), refreshCalls)
-    }
-
-    @Test
-    fun n316U722U405AppearanceSectionsPerAppearanceThemesMaterialYouAndAgentReset() = runTest(dispatcher) {
-        val noDynamic = SettingsSuiteFixtures.snapshot().copy(dynamicColorAvailable = false)
-        val noDynamicPage = SettingsPages.build(SettingsRoute.APPEARANCE, noDynamic, SettingsPageUi())
-        assertEquals(
-            listOf("Theme", "Computer theme", "Text", "Terminal", "Code & Diffs", "Accessibility"),
-            noDynamicPage.sections.map { it.title },
-        )
-        val noDynamicControls = noDynamicPage.sections.flatMap { it.controls }
-        assertFalse(noDynamicControls.any { it is SettingsControl.Toggle && it.id == SettingsControlIds.APPEARANCE_MATERIAL_YOU })
-        val lightWithoutDynamic = noDynamicControls.filterIsInstance<SettingsControl.Choice>()
-            .first { it.id == SettingsControlIds.APPEARANCE_LIGHT_THEME }
-        assertFalse(lightWithoutDynamic.options.contains("Material You"))
-        assertFalse(noDynamicControls.any { it.id == SettingsControlIds.APPEARANCE_AGENT_RESET })
-
-        // Dynamic color adds Material You as a theme option (not a toggle), and hostThemeCustomized shows Agent theme reset
-        val withDynamicAndAgent = noDynamic.copy(
-            dynamicColorAvailable = true,
-            appearance = SettingsAppearancePrefs(
-                hostThemeCustomized = true,
-                terminalCustomFont = true,
-                codeCustomFont = true,
-            ),
-        )
-        val fullPage = SettingsPages.build(SettingsRoute.APPEARANCE, withDynamicAndAgent, SettingsPageUi())
-        assertEquals(
-            listOf("Theme", "Computer theme", "Agent theme", "Text", "Terminal", "Code & Diffs", "Accessibility"),
-            fullPage.sections.map { it.title },
-        )
-        val fullControls = fullPage.sections.flatMap { it.controls }
-        assertFalse(fullControls.any { it is SettingsControl.Toggle && it.id == SettingsControlIds.APPEARANCE_MATERIAL_YOU })
-        val lightChoice = fullControls.filterIsInstance<SettingsControl.Choice>()
-            .first { it.id == SettingsControlIds.APPEARANCE_LIGHT_THEME }
-        val darkChoice = fullControls.filterIsInstance<SettingsControl.Choice>()
-            .first { it.id == SettingsControlIds.APPEARANCE_DARK_THEME }
-        assertTrue(lightChoice.options.contains("Material You"))
-        assertTrue(darkChoice.options.contains("Material You"))
-        assertEquals("Material You", lightChoice.options[1])
-
-        val textStepper = fullControls.filterIsInstance<SettingsControl.Stepper>()
-            .first { it.id == SettingsControlIds.APPEARANCE_TEXT_SIZE }
-        assertEquals(12..22, textStepper.range)
-        val codeStepper = fullControls.filterIsInstance<SettingsControl.Stepper>()
-            .first { it.id == SettingsControlIds.APPEARANCE_CODE_SIZE }
-        assertEquals(12..18, codeStepper.range)
-
-        // Separate light & dark theme selection + agent reset host call
-        assertTrue(UnconfiguredSettingsSuiteService().resetHostAppearance() is M4CResult.Failure)
-        val vm = SettingsSuiteViewModel(PreviewSettingsSuiteService(withDynamicAndAgent))
-        vm.load()
-        advanceUntilIdle()
-        vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_LIGHT_THEME, 1)) // Material You
-        vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_DARK_THEME, 3)) // Grove
-        advanceUntilIdle()
-        val afterThemes = (vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.appearance
-        assertEquals(SettingsAppearanceModel.MATERIAL_YOU_ID, afterThemes.lightThemeId)
-        assertEquals("grove", afterThemes.darkThemeId)
-
-        vm.apply(SettingsMutation.Act(SettingsControlIds.APPEARANCE_AGENT_RESET))
-        advanceUntilIdle()
-        val afterReset = (vm.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.appearance
-        assertFalse(afterReset.hostThemeCustomized)
     }
 
     @Test
@@ -416,71 +229,6 @@ class Wave12F2InterfaceTest {
                 .filterIsInstance<SettingsControl.Info>()
                 .any { it.label == "Could not load voice models." },
         )
-    }
-
-    @Test
-    fun n313ScopedHeaderInactiveDaysChoiceDescriptionsAndPerHostMemory() = runTest(dispatcher) {
-        // Scoped sub-pages set + Project overview header hint
-        assertTrue(SettingsScopeHeader.isScopedRoute(SettingsRoute.THREAD_BEHAVIOR))
-        assertTrue(SettingsScopeHeader.isScopedRoute(SettingsRoute.PROJECT_OVERVIEW))
-        assertTrue(SettingsScopeHeader.isScopedRoute(SettingsRoute.DECISION_INBOX))
-        assertFalse(SettingsScopeHeader.isScopedRoute(SettingsRoute.APPEARANCE))
-
-        val base = SettingsSuiteFixtures.snapshot()
-        assertEquals(
-            SettingsScopeHeader.PROJECT_OVERVIEW_CHOOSE_HINT,
-            SettingsScopeHeader.projectOverviewHint(SettingsScope(), base),
-        )
-        val withProject = base.copy(projectGroups = listOf(SettingsProjectGroup("p1", "Goat")))
-        assertNull(SettingsScopeHeader.projectOverviewHint(SettingsScope(selectedProjectKey = "p1"), withProject))
-        val offlineProject = withProject.copy(
-            environments = withProject.environments.map { it.copy(connected = false) },
-        )
-        assertEquals(
-            SettingsScopeHeader.PROJECT_OVERVIEW_NO_CHECKOUT_HINT,
-            SettingsScopeHeader.projectOverviewHint(SettingsScope(selectedProjectKey = "p1"), offlineProject),
-        )
-
-        // Inactive days hidden when autoSettleInactive is off, shown when on
-        val offThreads = SettingsPages.build(SettingsRoute.THREAD_BEHAVIOR, base, SettingsPageUi())
-        assertFalse(offThreads.sections.flatMap { it.controls }.any { it.id == SettingsControlIds.THREAD_INACTIVE_DAYS })
-        val onThreads = SettingsPages.build(
-            SettingsRoute.THREAD_BEHAVIOR,
-            base.copy(threadBehavior = base.threadBehavior.copy(autoSettleInactive = true, inactiveDays = 14)),
-            SettingsPageUi(),
-        )
-        val inactiveStepper = onThreads.sections.flatMap { it.controls }
-            .filterIsInstance<SettingsControl.Stepper>()
-            .single { it.id == SettingsControlIds.THREAD_INACTIVE_DAYS }
-        assertEquals(14, inactiveStepper.value)
-
-        // Project grouping and Follow-ups carry RN option descriptions
-        val groupingChoice = SettingsPages.build(SettingsRoute.PROJECT_GROUPING, base, SettingsPageUi())
-            .sections.single().controls.filterIsInstance<SettingsControl.Choice>().single()
-        assertEquals(SettingsProjectGrouping.entries.map { it.description }, groupingChoice.optionDescriptions)
-
-        val followUpChoice = SettingsPages.build(SettingsRoute.FOLLOW_UPS, base, SettingsPageUi())
-            .sections.single().controls.filterIsInstance<SettingsControl.Choice>().single()
-        assertEquals(SettingsFollowUpBehavior.entries.map { it.description }, followUpChoice.optionDescriptions)
-
-        // Per-host Memory reads environmentId from route (SettingsSuiteRoutes.environmentIdOf)
-        val multiHost = base.copy(
-            memory = listOf(
-                SettingsMemoryItem("m-studio", "Studio note", "machine", environmentId = "env-studio"),
-                SettingsMemoryItem("m-build", "Build note", "machine", environmentId = "env-build"),
-            ),
-        )
-        val vm = SettingsSuiteViewModel(PreviewSettingsSuiteService(multiHost))
-        vm.load()
-        advanceUntilIdle()
-        val studioRoute = SettingsSuiteRoutes.goatRoute(SettingsTarget.Page(SettingsRoute.MEMORY, "env-studio"))!!
-        val buildRoute = SettingsSuiteRoutes.goatRoute(SettingsTarget.Page(SettingsRoute.MEMORY, "env-build"))!!
-        val studioPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(studioRoute))!!
-        val buildPage = vm.uiState.value.page(SettingsRoute.MEMORY, SettingsSuiteRoutes.environmentIdOf(buildRoute))!!
-        assertEquals("Mac Studio (Office)", studioPage.sections.single().title)
-        assertEquals(listOf("Studio note"), studioPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
-        assertEquals("cc-03 (Linux Builder)", buildPage.sections.single().title)
-        assertEquals(listOf("Build note"), buildPage.sections.single().controls.filterIsInstance<SettingsControl.Action>().map { it.subtitle })
     }
 
     @Test

@@ -17,7 +17,7 @@ import si.goat.mobile.features.threads.newtask.NewTaskDraftController
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.branchSearchQuery
 
-/** Review finding 9: the Branch picker searches on the host and pages (NewTaskContextPickerScreens.tsx:377-385, 477-484). */
+/** The branch search pages on the host, drops answers for older queries, and sanitizes the query. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewTaskBranchSearchTest {
     private val store = NewTaskFlowStore()

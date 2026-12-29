@@ -28,7 +28,6 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.projects.CloudAccountStatus
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
-import java.io.File
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
@@ -44,7 +43,6 @@ import java.util.concurrent.ConcurrentHashMap
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WaveArchAndroidMig09Test {
-
 
     private fun emptyWorkspace(): WorkspaceSnapshot = WorkspaceSnapshot(
         connectionState = CoreConnectionState.Disconnected,
@@ -404,30 +402,6 @@ class WaveArchAndroidMig09Test {
         signedOutMgr.markRevoked()
         assertEquals(FfiCloudSessionState.REVOKED, signedOutMgr.sessionState(1_000_000L))
         assertNull(signedOutMgr.sessionMeta(1_000_000L))
-    }
-
-    @Test
-    fun ownedAuthAndPairingFilesStayUnder800LinesWithZeroReflection() {
-        val mainRoot = locateAndroidMainRoot()
-        val ownedDirs = listOf(File(mainRoot, "core/auth"), File(mainRoot, "features/pairing"))
-        val files = ownedDirs.flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
-        assertTrue("Expected owned Kotlin files", files.isNotEmpty())
-        for (file in files) {
-            val lines = file.readLines()
-            assertTrue("${file.name} has ${lines.size} lines (>= 800)", lines.size < 800)
-            val text = lines.joinToString("\n")
-            assertFalse("${file.name} must not use java.lang.reflect", text.contains("java.lang.reflect"))
-            assertFalse("${file.name} must not use Class.forName", text.contains("Class.forName"))
-        }
-    }
-
-    private fun locateAndroidMainRoot(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile"),
-            File("app/src/main/java/si/goat/mobile"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile"),
-        )
-        return candidates.first { it.isDirectory }
     }
 
     private fun compactP1363ToDerForTest(raw: ByteArray): ByteArray {

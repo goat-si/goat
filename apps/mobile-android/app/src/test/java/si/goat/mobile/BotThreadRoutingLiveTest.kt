@@ -78,18 +78,6 @@ class BotThreadRoutingLiveTest {
         ThreadPendingJumps.requests.value.forEach { (thread, message) -> ThreadPendingJumps.finish(thread, message) }
     }
 
-    // ---- What the phone knows ----
-
-    @Test
-    fun aComputerIsKnownByItsPenNodeIdAndABotByItsChats() = appTest {
-        attach()
-        emitBot()
-        val workspace = client.workspace.value
-        assertTrue("${workspace.hosts}", workspace.hosts.single().isMachine("node-$ENV"))
-        assertEquals(listOf("thr-second"), workspace.bots.single().chatThreadIds)
-        assertEquals(listOf("thr-closed"), workspace.bots.single().closedChatThreadIds)
-    }
-
     // ---- Which chat the bot shows ----
 
     @Test

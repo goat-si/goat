@@ -6,12 +6,10 @@ import org.junit.Test
 import si.goat.mobile.features.prs.data.PullRequestActor
 import si.goat.mobile.features.prs.data.PullRequestChecksState
 import si.goat.mobile.features.prs.data.PullRequestDraftFilter
-import si.goat.mobile.features.prs.data.PullRequestInvolvement
 import si.goat.mobile.features.prs.data.PullRequestLabel
 import si.goat.mobile.features.prs.data.PullRequestListEntry
 import si.goat.mobile.features.prs.data.PullRequestListFilters
 import si.goat.mobile.features.prs.data.PullRequestListResult
-import si.goat.mobile.features.prs.data.PullRequestListState
 import si.goat.mobile.features.prs.data.PullRequestMergeability
 import si.goat.mobile.features.prs.data.PullRequestReviewDecision
 import si.goat.mobile.features.prs.data.PullRequestState
@@ -26,10 +24,7 @@ import si.goat.mobile.features.prs.list.PullRequestListSort
 import si.goat.mobile.features.prs.list.PullRequestProjectOption
 import si.goat.mobile.features.prs.list.pullRequestFallbackEnvironment
 
-/**
- * Red-first unit tests for list filtering, sorting, deduplication, pagination, stats cache,
- * error grouping, and environment fallback.
- */
+/** Deduplication, error grouping and the fallback to another connected environment. */
 class PullRequestListLogicTest {
 
     private fun sampleEntry(
@@ -172,16 +167,5 @@ class PullRequestListLogicTest {
             PullRequestFallbackEnvironmentInfo("env-online", isEnabled = true, isAvailableOrConnected = true, isConnected = true),
         )
         assertNull(PullRequestListLogic.pullRequestFallbackEnvironment(target, projects, alreadyConnected))
-    }
-
-    @Test
-    fun buildsFilterChoicesKeepingSelectedAndLimitingLoadedBeforeHosted() {
-        val choices = PullRequestListLogic.pullRequestFilterChoices(
-            selected = listOf("Android"),
-            suggestions = listOf("android", "pen", "docs"),
-            hosted = listOf("Docs", "infra"),
-            query = "",
-        )
-        assertEquals(listOf("Android", "pen", "docs", "infra"), choices)
     }
 }

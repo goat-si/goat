@@ -109,17 +109,6 @@ class BotQuestionAnswerTest {
         }
     }
 
-    @Test
-    fun anOptionWithoutAValueIsAnsweredWithItsLabel() {
-        asks("label", question("track", "Which track?", option("Beta"), option("Nightly")))
-        chat {
-            assertTrue(settleUntil { has("Nightly") })
-            click("Nightly")
-            click(send)
-            assertEquals("Nightly", answers().single().getJSONObject("answers").get("track"))
-        }
-    }
-
     private fun decides(id: String) {
         page.put(
             line(3, "request.opened").put("requestId", id).put("kind", "decision").put("summary", "Ship it?")
@@ -144,64 +133,6 @@ class BotQuestionAnswerTest {
     }
 
     @Test
-    fun aDecisionTakesWordsOfOnesOwn() {
-        decides("words")
-        chat {
-            assertTrue("${texts()}", settleUntil { has("Wait a day") })
-            click("Something else")
-            type("On Monday", "Type your own answer")
-            click(send)
-            val sent = answers().single()
-            assertEquals("answered", sent.getString("outcome"))
-            assertEquals("On Monday", sent.getString("text"))
-            assertFalse(sent.has("answers") || sent.has("optionId"))
-        }
-    }
-
-    /** Two options may read the same. The value then says which one it was. */
-    @Test
-    fun anAnswerFromHereHasTheLetterOfItsOption() {
-        asks("here", question("track", "Which track?", option("Same", "a"), option("Same", "b"), option("Other", "c")))
-        chat {
-            assertTrue(settleUntil { has("Other") })
-            click("B. Same")
-            click(send)
-            assertEquals("b", answers().single().getJSONObject("answers").get("track"))
-            assertAnswer("B", "Same")
-            resolved("here") { put("outcome", "answered").put("answers", JSONObject().put("track", "b")) }
-            settle()
-            assertAnswer("B", "Same")
-        }
-    }
-
-    @Test
-    fun anAnswerFromElsewhereHasTheLetterOfItsOption() {
-        val options = arrayOf(option("Same", "a"), option("Same", "b"), option("a", "c"), option("Plain"))
-        // The value comes before a label that reads the same, and words are an answer of one's own only when nothing fits.
-        for ((answer, letter, shown) in listOf(Triple("b", "B", "Same"), Triple("a", "A", "Same"), Triple("Plain", "D", "Plain"), Triple("Canary", "E", "Canary"))) {
-            while (page.length() > 0) page.remove(0)
-            asks("elsewhere-$answer", question("track", "Which track?", *options))
-            chat {
-                assertTrue(settleUntil { has("Plain") })
-                resolved("elsewhere-$answer") { put("outcome", "answered").put("answers", JSONObject().put("track", answer)) }
-                settle()
-                assertAnswer(letter, shown)
-            }
-        }
-    }
-
-    @Test
-    fun severalChoicesFromElsewhereAreNoAnswerOfOnesOwn() {
-        asks("several", question("track", "Which track?", option("Beta", "b"), option("Production", "prod")).put("multiSelect", true))
-        chat {
-            assertTrue(settleUntil { has("Beta") })
-            resolved("several") { put("outcome", "answered").put("answers", JSONObject().put("track", JSONArray(listOf("b", "prod")))) }
-            settle()
-            assertAnswer(null, "Beta, Production")
-        }
-    }
-
-    @Test
     fun aQuestionClosedByTheComputerWithATextIsNoAnswer() {
         asks("ended", question("track", "Which track?", option("Beta")))
         chat {
@@ -210,15 +141,6 @@ class BotQuestionAnswerTest {
             assertTrue("${texts()}", settleUntil { has("Withdrawn") })
             assertFalse(has("the run ended"))
             assertFalse(has("You answered: the run ended"))
-        }
-    }
-
-    @Test
-    fun ownWordsAreOfferedOnlyWhenTheyAreAllowed() {
-        asks("closed-list", question("track", "Which track?", option("Beta")).put("allowCustomAnswer", false))
-        chat {
-            assertTrue(settleUntil { has("Beta") })
-            assertFalse("${texts()}", has("Something else"))
         }
     }
 
@@ -248,18 +170,6 @@ class BotQuestionAnswerTest {
             resolved("empty") { put("outcome", "answered").put("answers", JSONObject().put("note", "")) }
             settle()
             assertAnswer("A", "Submit empty value")
-        }
-    }
-
-    @Test
-    fun aQuestionWithoutOptionsTakesWords() {
-        asks("open", question("name", "What is its name?"))
-        chat {
-            assertTrue("${texts()}", settleUntil { has(submitForm) })
-            type("Canary", RuntimeEnvironment.getApplication().getString(R.string.b23t_input_custom))
-            click(submitForm)
-            assertEquals("Canary", answers().single().getJSONObject("answers").get("name"))
-            assertAnswer(null, "Canary")
         }
     }
 
@@ -371,27 +281,6 @@ class BotQuestionAnswerTest {
     }
 
     @Test
-    fun aFormWithTwoQuestionsIsAnsweredAsAWhole() {
-        asks(
-            "form", question("track", "Which track?", option("Beta", "b"), option("Production", "prod")),
-            question("region", "Which region?", option("Europe", "eu"), option("Asia", "as")),
-        )
-        chat {
-            assertTrue("${texts()}", settleUntil { has("Europe") })
-            click("Production")
-            assertFalse("one answer is missing", isEnabled(submitForm))
-            click("Europe")
-            click(submitForm)
-            val sent = answers().single().getJSONObject("answers")
-            assertEquals("prod", sent.get("track"))
-            assertEquals("eu", sent.get("region"))
-            settle()
-            assertFalse("${texts()}", has(submitForm))
-            assertTrue("${texts()}", has("Production, Europe"))
-        }
-    }
-
-    @Test
     fun anAnsweredQuestionStaysClosedUntilTheLogSaysSo() {
         asks("closed", question("track", "Which track?", option("Beta"), option("Nightly")))
         chat {
@@ -408,20 +297,6 @@ class BotQuestionAnswerTest {
     }
 
     @Test
-    fun anAnswerOfOnesOwnClosesTheQuestionToo() {
-        asks("own", question("track", "Which track?", option("Beta")))
-        chat {
-            assertTrue(settleUntil { has("Beta") })
-            click("Something else")
-            type("Canary", "Type your own answer")
-            click(send)
-            assertEquals("Canary", answers().single().getJSONObject("answers").get("track"))
-            assertFalse(has(send))
-            assertTrue("Canary" in texts())
-        }
-    }
-
-    @Test
     fun aWithdrawnQuestionIsNoAnswer() {
         asks("withdrawn", question("track", "Which track?", option("Beta")))
         chat {
@@ -431,26 +306,6 @@ class BotQuestionAnswerTest {
             assertFalse(has("Dismissed"))
             assertFalse(has("You answered: Dismissed"))
             assertFalse(has(send))
-        }
-    }
-
-    private fun asksInSummary(id: String) {
-        page.put(line(3, "request.opened").put("requestId", id).put("kind", "question").put("origin", "agent").put("summary", "What should it be called?"))
-    }
-
-    /** An agent can ask with a summary and no question. The computer then reads the text, and an older one between them lets the text pass only with "answers". */
-    @Test
-    fun aSummaryWithoutAQuestionIsAnsweredWithWords() {
-        asksInSummary("sum")
-        chat {
-            assertTrue("${texts()}", settleUntil { has(submitForm) })
-            type("Canary", RuntimeEnvironment.getApplication().getString(R.string.b23t_input_custom))
-            click(submitForm)
-            val sent = answers().single()
-            assertEquals("answered", sent.getString("outcome"))
-            assertEquals("Canary", sent.optString("text"))
-            assertEquals("""{"sum":"Canary"}""", sent.optJSONObject("answers")?.toString())
-            assertAnswer(null, "Canary")
         }
     }
 

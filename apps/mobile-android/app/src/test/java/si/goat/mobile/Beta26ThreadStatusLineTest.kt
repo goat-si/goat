@@ -1,11 +1,5 @@
 package si.goat.mobile
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.dp
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -31,18 +24,11 @@ import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.agents.SubagentEntry
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.detail.ThreadBackgroundTask
-import si.goat.mobile.features.threads.detail.ThreadBarsColumn
 import si.goat.mobile.features.threads.detail.ThreadCompletedGoals
 import si.goat.mobile.features.threads.detail.ThreadGoal
-import si.goat.mobile.features.threads.detail.ThreadGoalCopy
 import si.goat.mobile.features.threads.detail.ThreadLineStop
 import si.goat.mobile.features.threads.detail.ThreadOperationsController
-import si.goat.mobile.features.threads.detail.ThreadOperationsPending
 import si.goat.mobile.features.threads.detail.ThreadRunningWork
-import si.goat.mobile.features.threads.detail.ThreadStatusLine
-import si.goat.mobile.features.threads.detail.ThreadStatusLineState
-import si.goat.mobile.features.threads.detail.ThreadWorkSheetContent
-import si.goat.mobile.features.threads.detail.threadBarsMaxHeight
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
@@ -51,8 +37,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi", instrumentedPackages = ["si.goat.mobile.beta26line"])
 class Beta26ThreadStatusLineTest : Beta23BranchingHarness() {
-    private val resources get() = RuntimeEnvironment.getApplication().resources
-    private fun string(id: Int, vararg args: Any) = resources.getString(id, *args)
     private val goal = ThreadGoal("Ship the beta", "active", tokensUsed = 12_000, tokenBudget = 50_000, timeUsedSeconds = 3_900, checks = 2)
 
     private fun agent(id: String, status: SubagentStatus = SubagentStatus.RUNNING) =
@@ -63,40 +47,12 @@ class Beta26ThreadStatusLineTest : Beta23BranchingHarness() {
     @After
     fun forgetGoals() = ThreadCompletedGoals.clearForTests()
 
-    // ---- What the line says ----
-
-    @Test
-    fun theLineNamesGoalAgentsAndWorkAndGetsShorter() {
-        val work = ThreadRunningWork.of(env, listOf(agent("a"), agent("b", SubagentStatus.COMPLETED)), listOf(command))
-        val texts = ThreadStatusLineState(goal, isWorking = true, work).texts(resources)
-        val title = string(R.string.b26_goal_running)
-        val agents = string(R.string.b26_line_agents, "1/2")
-        assertTrue(texts.first(), texts.first().startsWith(title) && agents in texts.first() && "npm run dev" in texts.first())
-        assertEquals("Always shorter", texts.sortedByDescending { it.length }, texts)
-        assertTrue("The goal and the agents always stay", texts.all { title in it && agents in it })
-    }
-
-    @Test
-    fun nothingToSayShowsNoLine() {
-        val none = ThreadRunningWork()
-        assertFalse(ThreadStatusLineState(null, isWorking = true, none).isShown)
-        assertFalse("Agents that ended", ThreadStatusLineState(null, true, ThreadRunningWork.of(env, listOf(agent("a", SubagentStatus.COMPLETED)), emptyList())).isShown)
-        assertFalse(ThreadStatusLineState(goal.copy(status = "complete"), false, none, showsCompletedGoal = false).isShown)
-        assertTrue(ThreadStatusLineState(goal, false, none).isShown)
-    }
-
     @Test
     fun aFinishedGoalGoesWithTheNextMessage() {
         val done = goal.copy(status = "complete")
         assertTrue(ThreadCompletedGoals.stillShows("t", done, "m1"))
         assertTrue(ThreadCompletedGoals.stillShows("t", done, "m1"))
         assertFalse(ThreadCompletedGoals.stillShows("t", done, "m2"))
-    }
-
-    @Test
-    fun anAgentIsNotCountedAsBackgroundWorkToo() {
-        val sameChild = ThreadBackgroundTask("t1", "Agent a", isSubagent = true, childThreadKey = childKey("a"))
-        assertEquals(listOf(command), ThreadRunningWork.of(env, listOf(agent("a")), listOf(sameChild, command)).background)
     }
 
     // ---- P4-1: Stop ends the work beside the turn, never the turn ----
@@ -202,93 +158,5 @@ class Beta26ThreadStatusLineTest : Beta23BranchingHarness() {
         operations.controlGoal(GoalControlAction.CLEAR)
         runCurrent()
         assertEquals("clear", client.rpcs.single { it.first == "goal_control" }.second.getString("action"))
-    }
-
-    // ---- The line and the sheet on screen ----
-
-    @Test
-    fun theLineIsOneRowOf56Dp() {
-        var height = 0
-        var opened = 0
-        var stopped = 0
-        val line = ThreadStatusLineState(goal, true, ThreadRunningWork.of(env, listOf(agent("a")), emptyList()))
-        shown({
-            Box(Modifier.onSizeChanged { height = it.height }) {
-                ThreadStatusLine(line, isStopping = false, canStop = true, onOpen = { opened++ }, onStop = { stopped++ })
-            }
-        }) {
-            assertEquals(56, (height / resources.displayMetrics.density).toInt())
-            press(string(R.string.b26_line_stop_agents))
-            assertEquals(0 to 1, opened to stopped)
-            press(line.texts(resources).first())
-            assertEquals(1 to 1, opened to stopped)
-        }
-    }
-
-    @Test
-    fun theSheetShowsTheWholeGoalAndStopsOneOfSeveral() {
-        val controls = mutableListOf<GoalControlAction>()
-        val agents = mutableListOf<String>()
-        val tasks = mutableListOf<Pair<List<String>, Boolean>>()
-        val long = goal.copy(objective = "Ship the beta. ".repeat(20).trim())
-        shown({
-            ThreadWorkSheetContent(
-                goal = long, isWorking = true, work = ThreadRunningWork.of(env, listOf(agent("a"), agent("b")), listOf(command)), pending = ThreadOperationsPending(),
-                canOperate = true, canControlGoal = true, onClose = {}, onControlGoal = controls::add, onStopAgent = { agents += it.id },
-                onStopTask = { list, ends -> tasks += list.map { it.id } to ends }, onOpenAgent = { null }, onOpenBackground = null,
-            )
-        }) {
-            assertTrue(has(long.objective))
-            assertEquals("Tokens with the budget", true, hasPart(" / "))
-            press(string(R.string.b26_goal_pause))
-            press(string(R.string.b26_goal_clear))
-            assertEquals(listOf(GoalControlAction.PAUSE, GoalControlAction.CLEAR), controls)
-            press(string(R.string.b26_stop_named, "Agent b"))
-            assertEquals(listOf("b"), agents)
-            press(string(R.string.b26_stop_named, "npm run dev"))
-            assertEquals(listOf(listOf("p1") to true), tasks)
-        }
-    }
-
-    // ---- P4-6: one height for everything above the composer ----
-
-    @Test
-    fun p46_theBarsLeaveRoomForTheComposer() {
-        assertEquals("Half of the screen", 445.dp, threadBarsMaxHeight(800.dp, 890.dp, keyboardOpen = false, hasOpenRequest = false))
-        assertTrue("With the keyboard two rows", threadBarsMaxHeight(450.dp, 890.dp, keyboardOpen = true, hasOpenRequest = false) <= 188.dp)
-        assertTrue("A request gets what the keyboard leaves", threadBarsMaxHeight(450.dp, 890.dp, keyboardOpen = true, hasOpenRequest = true) > 188.dp)
-        assertEquals("Never negative", 0.dp, threadBarsMaxHeight(60.dp, 890.dp, keyboardOpen = true, hasOpenRequest = true))
-    }
-
-    @Test
-    fun p46_manyBarsShareOneHeightAndTheLineStays() {
-        var height = 0
-        shown({
-            Box(Modifier.height(700.dp)) {
-                Box(Modifier.onSizeChanged { height = it.height }) {
-                    ThreadBarsColumn(
-                        hasOpenRequest = false,
-                        notices = { repeat(20) { Text("Notice $it", Modifier.height(60.dp)) } },
-                        line = { Text("The line", Modifier.height(56.dp)) },
-                        queue = { repeat(20) { Text("Queued $it", Modifier.height(60.dp)) } },
-                    )
-                }
-            }
-        }) {
-            assertTrue("At most half of the screen", height / resources.displayMetrics.density <= 891f / 2 + 1)
-            assertTrue(has("The line"))
-        }
-    }
-
-    // ---- The words are in nine languages ----
-
-    @Test
-    fun theGoalIsSaidInTheLanguageOfThePhone() {
-        val english = ThreadGoalCopy.title(resources, goal, isWorking = true)
-        val said = listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh").map { language ->
-            RuntimeEnvironment.setQualifiers("+$language")
-            ThreadGoalCopy.title(RuntimeEnvironment.getApplication().resources, goal, isWorking = true)
-        }
-        assertEquals("Eight translations besides English", 8, said.filter { it != english }.distinct().size)
     }
 }

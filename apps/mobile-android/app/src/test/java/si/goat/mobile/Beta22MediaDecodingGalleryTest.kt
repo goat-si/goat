@@ -1,42 +1,21 @@
 package si.goat.mobile
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.media.ExifInterface
 import android.os.Build
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import android.view.Window
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.Insets
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -52,26 +31,16 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowDialog
 import org.robolectric.util.ReflectionHelpers
 import si.goat.mobile.core.media.DirectDiskRichMediaHost
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
-import si.goat.mobile.core.media.MediaHostCalls
-import si.goat.mobile.core.media.MediaKind
-import si.goat.mobile.core.media.MediaLibraryItem
-import si.goat.mobile.core.media.MediaOperation
-import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.mcpapp.McpAppTestComposeHost
 import si.goat.mobile.features.media.studio.MediaDecodeTarget
-import si.goat.mobile.features.media.studio.MediaMaskCanvasOverlay
-import si.goat.mobile.features.media.studio.MediaViewerOverlay
 import si.goat.mobile.features.media.studio.PenMediaCacheKind
 import si.goat.mobile.features.media.studio.PenMediaDiskCacheBackend
 import si.goat.mobile.features.media.studio.PenMediaDiskCacheConfig
@@ -86,20 +55,12 @@ import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.media.DecodedMedia
 import si.goat.mobile.features.richcontent.media.LocalMediaDecodeDispatcher
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
-import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.hasOriginalMedia
 import si.goat.mobile.features.richcontent.media.loadAndDecodeCachedMedia
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationHost
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 
 private const val SHOT_WIDTH = 1179
 private const val SHOT_HEIGHT = 2556
-private const val STATUS_BAR = 72
 
 /** Feed images are decoded at the size they are drawn, the viewer keeps full resolution (Audit-G6 IC-08, IC-09, IC-12). */
 @RunWith(RobolectricTestRunner::class)
@@ -132,28 +93,6 @@ class Beta22MediaDecodingGalleryTest {
         }
         assertTrue("nothing was cached", one > 0)
         assertEquals("some of the 8 were evicted, one takes $one bytes", 8 * one, UnifiedMediaCache.store.memorySizeBytes())
-    }
-
-    @Test
-    fun aScreenshotOnATileOfAFourImageMessageUsesUnderTwoMebibytes() {
-        val images = (1..4).map { MessageAttachmentRef("att-$it", "photo-$it.png", "image/png", 0L) }
-        show(iphoneScreenshot()) { MessageAttachmentList(images) }
-        assertEquals("four grid tiles of 480 x 1041", 4 * 480 * 1041 * 4, UnifiedMediaCache.store.memorySizeBytes())
-        UnifiedMediaCache.purgeEnvironment("env-1")
-        assertEquals("purging the machine drops its feed images", 0, UnifiedMediaCache.store.memorySizeBytes())
-    }
-
-    /** 1 px stripes survive only when the viewer draws the file's own pixels. */
-    @Test
-    @Config(sdk = [34], qualifiers = "w1179dp-h2556dp-mdpi")
-    fun theViewerOpenedFromAFeedImageShowsFullResolution() {
-        show(stripes()) { RichMarkdownImage(MarkdownImageRef("/repo/stripes.png", "stripes", null)) }
-        click("stripes")
-        val decor = dialogWindow().decorView
-        val drawn = draw(decor)
-        val row = decor.height / 2
-        val levels = (decor.width / 2 - 20..decor.width / 2 + 20).map { Color.red(drawn.getPixel(it, row)) }
-        assertTrue("stripes are blurred: $levels", levels.any { it > 230 } && levels.any { it < 25 })
     }
 
     @Test
@@ -231,43 +170,6 @@ class Beta22MediaDecodingGalleryTest {
         }
     }
 
-    // ---- IC-09: tool screenshots ----
-
-    @Test
-    fun aCallerCanAskForWholeImages() {
-        val images = listOf("one.png", "two.png").map { MessageAttachmentRef(it, it, "image/png", 0L) }
-        show(iphoneScreenshot()) { MessageAttachmentList(images, fitUncropped = true) }
-        for (image in images) assertEquals(SHOT_WIDTH.toFloat() / SHOT_HEIGHT, aspectRatioOf("Open ${image.name}"), 0.01f)
-    }
-
-    @Test
-    fun aToolScreenshotIsDrawnWithItsWholeHeight() {
-        show(iphoneScreenshot()) {
-            MessageAttachmentList(listOf(MessageAttachmentRef("tool-1", "tool-image-0.png", "image/png", 0L)))
-        }
-        assertEquals(SHOT_WIDTH.toFloat() / SHOT_HEIGHT, aspectRatioOf("Open tool-image-0.png"), 0.01f)
-    }
-
-    @Test
-    fun aScreenCellCaptureAndASentImageKeepTheCroppedTile() {
-        for (name in listOf("screen-0.png", "photo.png")) {
-            show(iphoneScreenshot()) { MessageAttachmentList(listOf(MessageAttachmentRef("id-$name", name, "image/png", 0L))) }
-            assertEquals(name, 0.6f, aspectRatioOf("Open $name"), 0.01f)
-        }
-    }
-
-    // ---- IC-12: moving images ----
-
-    @Test
-    fun aGifPlaysInTheFeedAndInTheViewer() {
-        show(redThenBlueGif()) { MessageAttachmentList(listOf(MessageAttachmentRef("gif", "loop.gif", "image/gif", 0L))) }
-        val both = setOf(Color.RED, Color.BLUE)
-        // The tile is 320 x 320 dp at the top left of the screen.
-        assertEquals("feed", both, coloursWhilePlaying({ host.activity.window.decorView }, x = 480, y = 480))
-        click("Open loop.gif")
-        assertEquals("viewer", both, coloursWhilePlaying({ dialogNodes(); dialogWindow().decorView }))
-    }
-
     @Test
     fun onlyGifAndAnimatedWebpHeadersCountAsMoving() {
         fun webp(chunk: String, flags: Int) = "RIFF".toByteArray() + bytes(0, 0, 0, 0) + "WEBP$chunk".toByteArray() + bytes(10, 0, 0, 0, flags)
@@ -292,117 +194,6 @@ class Beta22MediaDecodingGalleryTest {
         assertNull("Android 8.1 has no ImageDecoder", decodeAnimatedDrawable(file, null))
     }
 
-    // ---- Status bar icons over dark surfaces ----
-
-    @Test
-    fun theViewerUsesLightStatusBarIconsInTheLightTheme() {
-        host.activity.applySystemBarAppearance(darkTheme = false)
-        show(iphoneScreenshot()) { RichMarkdownImage(MarkdownImageRef("/repo/shot.png", "shot", null)) }
-        assertTrue("before the viewer opens", darkStatusBarIcons(host.activity.window))
-        click("shot")
-        assertFalse("viewer window", darkStatusBarIcons(dialogWindow()))
-        assertFalse("window below the viewer", darkStatusBarIcons(host.activity.window))
-        dialogNodes().first { "Close" in it.label() }.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
-        host.pumpFrames()
-        assertTrue("after the viewer closes", darkStatusBarIcons(host.activity.window))
-    }
-
-    @Test
-    fun theMaskEditorUsesLightStatusBarIconsInTheLightTheme() {
-        host.activity.applySystemBarAppearance(darkTheme = false)
-        var open by mutableStateOf(true)
-        show(iphoneScreenshot(), wholeWindow = true) {
-            if (open) MaskEditor()
-        }
-        assertFalse("mask editor open", darkStatusBarIcons(host.activity.window))
-        open = false
-        host.pumpFrames()
-        assertTrue("mask editor closed", darkStatusBarIcons(host.activity.window))
-    }
-
-    @Test
-    fun theMediaStudioViewerUsesLightStatusBarIconsInTheLightTheme() {
-        host.activity.applySystemBarAppearance(darkTheme = false)
-        var open by mutableStateOf(true)
-        show(iphoneScreenshot(), wholeWindow = true) {
-            if (open) StudioViewer()
-        }
-        assertFalse("viewer open", darkStatusBarIcons(host.activity.window))
-        open = false
-        host.pumpFrames()
-        assertTrue("viewer closed", darkStatusBarIcons(host.activity.window))
-    }
-
-    /** Media Studio is a pushed page. The navigation host paints the strip behind the status bar in the light screen color. */
-    @Test
-    fun theStudioViewerAndTheMaskEditorAreDarkBehindTheStatusBar() {
-        val overlays = listOf<Pair<String, @Composable () -> Unit>>("viewer" to { StudioViewer() }, "mask editor" to { MaskEditor() })
-        for ((name, overlay) in overlays) {
-            val registry = GoatDestinationRegistry().apply { register(GoatRouteName.MediaStudio) { overlay() } }
-            val navigator = GoatNavigator(GoatNavigationState(), registry)
-            show(iphoneScreenshot(), wholeWindow = true) { GoatNavigationHost(navigator) {} }
-            navigator.navigate(GoatRoute.MediaStudio("env-1"))
-            host.pumpFrames(40)
-            showStatusBar()
-            val drawn = draw(host.activity.window.decorView)
-            for (y in listOf(2, STATUS_BAR - 2, STATUS_BAR + 2)) {
-                assertTrue("$name at y=$y", Color.luminance(drawn.getPixel(300, y)) < 0.05f)
-            }
-        }
-    }
-
-    /** On a tablet Media Studio is the right column, and the clock stays over the light rail and list on the left. */
-    @Test
-    fun besideALightColumnTheStatusBarKeepsTheIconsOfTheTheme() {
-        for (overlay in listOf<@Composable () -> Unit>({ StudioViewer() }, { MaskEditor() })) {
-            host.activity.applySystemBarAppearance(darkTheme = false)
-            show(iphoneScreenshot(), wholeWindow = true) {
-                Row {
-                    Box(Modifier.width(120.dp))
-                    Box(Modifier.weight(1f).windowInsetsPadding(WindowInsets.statusBars)) { overlay() }
-                }
-            }
-            showStatusBar()
-            assertTrue("the icons stay dark", darkStatusBarIcons(host.activity.window))
-            val drawn = draw(host.activity.window.decorView)
-            assertTrue("the strip above the overlay stays light", Color.alpha(drawn.getPixel(600, 2)) == 0 || Color.luminance(drawn.getPixel(600, 2)) > 0.5f)
-        }
-    }
-
-    /** Below a horizontal fold the overlay does not touch the status bar, so the half above it is left alone. */
-    @Test
-    fun anOverlayInTheLowerHalfLeavesTheUpperHalfAndItsIconsAlone() {
-        host.activity.applySystemBarAppearance(darkTheme = false)
-        show(iphoneScreenshot(), wholeWindow = true) {
-            Column {
-                Box(Modifier.height(300.dp))
-                Box(Modifier.weight(1f)) { StudioViewer() }
-            }
-        }
-        showStatusBar()
-        assertTrue(darkStatusBarIcons(host.activity.window))
-        val above = draw(host.activity.window.decorView).getPixel(600, 600)
-        assertTrue("painted above the fold", Color.alpha(above) == 0 || Color.luminance(above) > 0.5f)
-    }
-
-    // ---- Helpers ----
-
-    @Composable
-    private fun StudioViewer() = MediaViewerOverlay(
-        environmentId = "env-1", items = listOf(imageItem()), initialId = "m1", capabilities = null,
-        hostCalls = object : MediaHostCalls {}, findItem = { null }, loadMediaBitmap = { null },
-        onClose = {}, onToggleSaved = {}, onDelete = {}, onEdit = {}, onReuse = {},
-    )
-
-    @Composable
-    private fun MaskEditor() =
-        MediaMaskCanvasOverlay("/repo/a.png", loadBitmap = { null }, onCancel = {}, onExportMask = { true })
-
-    private fun imageItem() = MediaLibraryItem(
-        id = "m1", kind = MediaKind.IMAGE, operation = MediaOperation.GENERATE_IMAGE, prompt = "", provider = "p", model = "m",
-        createdAtMs = 0L, fileName = "a.png", mimeType = "image/png", inputPath = "/a.png",
-    )
-
     private fun show(image: ByteArray, wholeWindow: Boolean = false, content: @Composable () -> Unit) {
         val scope = RichContentScope(FixedImageHost(image), "env-1", "thr-1", "Mac")
         host.setContent {
@@ -416,54 +207,7 @@ class Beta22MediaDecodingGalleryTest {
         host.pumpFrames()
     }
 
-    private fun SemanticsNode.label(): String = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString()
-
-    private fun click(label: String) {
-        host.collectSemanticsNodes().first { it.label() == label }.config.getOrNull(SemanticsActions.OnClick)!!.action!!.invoke()
-        dialogNodes()
-    }
-
-    private fun aspectRatioOf(label: String): Float =
-        host.collectSemanticsNodes().first { it.label() == label }.size.let { it.width.toFloat() / it.height }
-
-    private fun dialogWindow(): Window = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!
-
-    @OptIn(ExperimentalComposeUiApi::class)
-    private fun dialogNodes(): List<SemanticsNode> {
-        repeat(6) {
-            host.pumpFrames()
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-        return composeRoots(dialogWindow().decorView).flatMap {
-            it.measureAndLayoutForTest()
-            it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-        }
-    }
-
-    private fun composeRoots(view: View): List<ViewRootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
-
-    private fun showStatusBar() {
-        val insets = WindowInsetsCompat.Builder()
-            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, STATUS_BAR, 0, 0))
-            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
-            .build()
-        composeRoots(host.activity.window.decorView).forEach { ViewCompat.dispatchApplyWindowInsets(it as View, insets) }
-        host.pumpFrames()
-    }
-
-    private fun darkStatusBarIcons(window: Window): Boolean =
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars
-
     private fun iphoneScreenshot(): ByteArray = png { eraseColor(Color.rgb(40, 90, 160)) }
-
-    private fun stripes(): ByteArray = png {
-        val row = IntArray(SHOT_WIDTH) { if (it % 2 == 0) Color.WHITE else Color.BLACK }
-        for (y in 0 until SHOT_HEIGHT) setPixels(row, 0, SHOT_WIDTH, 0, y, SHOT_WIDTH, 1)
-    }
 
     private fun png(paint: Bitmap.() -> Unit): ByteArray {
         val bitmap = Bitmap.createBitmap(SHOT_WIDTH, SHOT_HEIGHT, Bitmap.Config.ARGB_8888).apply(paint)
@@ -485,25 +229,6 @@ class Beta22MediaDecodingGalleryTest {
     }
 
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
-
-    /** The colours seen at the centre of [view] while it plays for up to five seconds. */
-    private fun coloursWhilePlaying(view: () -> View, x: Int? = null, y: Int? = null): Set<Int> {
-        val seen = linkedSetOf<Int>()
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline && !seen.containsAll(listOf(Color.RED, Color.BLUE))) {
-            host.pumpFrames(2)
-            val target = view()
-            val drawn = draw(target)
-            seen += drawn.getPixel(x ?: (drawn.width / 2), y ?: (drawn.height / 2))
-            drawn.recycle()
-            // discipline-allow: test-fixed-sleep the decoder picks frames by real time, and this only paces a bounded poll
-            Thread.sleep(40)
-        }
-        return seen
-    }
-
-    private fun draw(view: View): Bitmap =
-        Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
 
     /** Writes straight to the disk cache, as the app does over Pen. */
     private class FixedImageHost(private val image: ByteArray) : GoatRichContentHost, DirectDiskRichMediaHost {

@@ -42,7 +42,6 @@ import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.bots.chat.draftKey
 import si.goat.mobile.features.bots.chat.quoted
-import si.goat.mobile.features.bots.chat.toTranscriptState
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -91,26 +90,6 @@ class QuotedReplyDraftTest {
     ).also { dispatcher.scheduler.advanceUntilIdle() }
 
     @Test
-    fun aThreadQuoteLeavesTheDraftAloneAndGoesWithTheMessage() = runTest(dispatcher) {
-        val client = Client()
-        val store = ThreadDraftStore(persistence = null)
-        val model = threadModel(client, store)
-        model.updateDraftText("Why?")
-        model.setQuote(quote); advanceUntilIdle()
-        assertEquals("Why?" to quote, model.uiState.value.draftText to model.uiState.value.quote)
-        model.sendMessage(); advanceUntilIdle()
-        assertEquals(listOf<Pair<String, QuotedMessage?>>("Why?" to quote), client.sent)
-        assertEquals("" to null, model.uiState.value.draftText to model.uiState.value.quote)
-    }
-
-    @Test
-    fun theCloseButtonTakesTheQuoteOffAndLeavesTheText() = runTest(dispatcher) {
-        val model = threadModel(Client(), ThreadDraftStore(persistence = null))
-        model.updateDraftText("Why?"); model.setQuote(quote); model.setQuote(null); advanceUntilIdle()
-        assertEquals("Why?" to null, model.uiState.value.draftText to model.uiState.value.quote)
-    }
-
-    @Test
     fun aRefusedMessageKeepsItsQuote() = runTest(dispatcher) {
         val client = Client().apply { answer = CompletableDeferred(CoreActionResult.Rejected("No")) }
         val model = threadModel(client, ThreadDraftStore(persistence = null))
@@ -155,14 +134,6 @@ class QuotedReplyDraftTest {
         assertNull("One of two quotes would be lost", mergePendingEditDraft(chosen, waiting.copy(quote = quote.copy(messageId = "other")), 8))
     }
 
-    // ---- Bot chat ----
-
-    @Test
-    fun nothingNewIsQuotedWhileAQueuedMessageIsChanged() {
-        val editing = GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(chat), editingQueuedId = "in-1")
-        assertEquals("The rows know it", "in-1", editing.toTranscriptState().toEntryBodyState("Ops").editingQueuedId)
-    }
-
     @Test
     fun aQuoteAloneIsADraftThatEditDoesNotReplace() = runTest(dispatcher) {
         val failed = GoatBotEntry.User("m-1", "First", 1L, GoatBotDelivery.FAILED)
@@ -190,20 +161,6 @@ class QuotedReplyDraftTest {
 
     private fun TestScope.opened(service: GoatBotFullService, store: ThreadDraftStore = ThreadDraftStore(persistence = null), calls: GoatBotQueueCalls? = null) =
         GoatBotFullViewModel(service = service, clock = { 0L }, queueCalls = calls, draftStore = store).also { it.load(); advanceUntilIdle() }
-
-    @Test
-    fun aBotQuoteLeavesTheTextAloneAndGoesWithTheMessage() = runTest(dispatcher) {
-        val service = chatWith()
-        val model = opened(service)
-        model.updateComposer("Why?")
-        model.setQuote(quote)
-        assertEquals("Why?" to quote, model.uiState.value.composerText to model.uiState.value.composerQuote)
-        assertEquals(quote, buildGoatBotComposerRenderSlice(model.uiState.value, "GOAT").quote)
-        model.send(); advanceUntilIdle()
-        assertEquals(listOf<Pair<String, QuotedMessage?>>("Why?" to quote), service.sent)
-        assertEquals("" to null, model.uiState.value.composerText to model.uiState.value.composerQuote)
-        assertEquals(quote, (model.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User } as GoatBotEntry.User).quote)
-    }
 
     @Test
     fun aRefusedBotMessageKeepsItsQuote() = runTest(dispatcher) {

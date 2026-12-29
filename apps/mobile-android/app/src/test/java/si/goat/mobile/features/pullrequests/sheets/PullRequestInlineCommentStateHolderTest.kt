@@ -12,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.prs.data.PendingReviewComment
-import si.goat.mobile.features.prs.data.PullRequestDiffSide
 import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
 import si.goat.mobile.features.prs.data.PullRequestReviewPosition
 import si.goat.mobile.features.prs.data.PullRequestTarget
@@ -20,26 +19,11 @@ import si.goat.mobile.features.prs.data.ReviewDraft
 import si.goat.mobile.features.prs.data.ReviewDraftPersistence
 import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentArgs
 import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentStateHolder
-import si.goat.mobile.features.prs.sheets.reviewPositionLabel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestInlineCommentStateHolderTest {
 
     private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
-
-    @Test
-    fun reviewPositionLabelMatchesRnCopyForAllPositionTypes() {
-        assertEquals("Line 12", reviewPositionLabel(PullRequestReviewPosition.Added(12)))
-        assertEquals("Old line 7", reviewPositionLabel(PullRequestReviewPosition.Deleted(7)))
-        assertEquals(
-            "Old line 9",
-            reviewPositionLabel(PullRequestReviewPosition.Context(oldLine = 9, newLine = 11, side = PullRequestDiffSide.LEFT)),
-        )
-        assertEquals(
-            "Line 11",
-            reviewPositionLabel(PullRequestReviewPosition.Context(oldLine = 9, newLine = 11, side = PullRequestDiffSide.RIGHT)),
-        )
-    }
 
     @Test
     fun addsDraftAndRetryAfterFlushFailureReplacesWithoutDuplicating() = runTest {

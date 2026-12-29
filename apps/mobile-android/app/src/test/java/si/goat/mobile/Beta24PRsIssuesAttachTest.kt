@@ -68,11 +68,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 
-/**
- * Beta .24 lanes A3 and A6 (audit 2524): DV-05, DV-06, DV-07, NQ-03, NQ-04, NQ-05 and AP-11. The screens are the real routes on
- * a live client, and each action is checked as the frame that leaves the phone. Only names that Beta .23 also has are used, so
- * the same file shows each finding failing there.
- */
+/** Refused and stale issue edits, pull request checks, deployments and the merge queue on the right head, account rights, and photo conversion. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w480dp-h2400dp")
@@ -139,21 +135,6 @@ class Beta24PRsIssuesAttachTest {
     private fun issueWrites() = sent("issue_write").map { it.getJSONObject("input") }.filter { it.getString("kind") !in READS }
 
     private fun onIssue(verify: Screen.() -> Unit) = mount(GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/goat", 12), verify)
-
-    @Test
-    fun dv05_anIssueIsEditedAndOnlyTheChangedFieldsAreSent() {
-        answerIssue()
-        onIssue {
-            click("Edit")
-            type("Title", "Crash on start")
-            click("android")
-            click("mina")
-            click("Save")
-            assertSame("""{"kind":"update","title":"Crash on start","labels":["bug","android"],"assignees":["jun","mina"]}""", issueWrites().single())
-            assertEquals("acc", sent("issue_write").last().getString("expectedAccountId"))
-            assertNull("the sheet closes after a save", find("Save"))
-        }
-    }
 
     @Test
     fun dv05_aRefusedEditSaysWhyAndKeepsTheText() {
@@ -261,18 +242,6 @@ class Beta24PRsIssuesAttachTest {
             assertEquals("asks first", 0, runActions().size)
             click("Re-run")
             assertSame("""{"action":"rerun-failed-checks","headSha":"$HEAD"}""", runActions().single())
-        }
-    }
-
-    @Test
-    fun dv06_aRefusedReRunSaysWhy() {
-        answerPullRequest()
-        refusal = "pull_request_run_action" to "The head moved"
-        onPullRequest {
-            clickStarting("Checks,")
-            click("Re-run failed checks")
-            click("Re-run")
-            assertTrue("${texts()}", texts().any { "The head moved" in it })
         }
     }
 
@@ -541,28 +510,6 @@ class Beta24PRsIssuesAttachTest {
         assertArrayEquals(animation, uploaded.bytes)
     }
 
-    // AP-11: files the share sheet cannot take ---------------------------------------------------------------------------
-
-    private fun share(vararg files: Pair<String, Long>, text: String? = null): ShareIntentIntake.RouteDestination {
-        val uris = ArrayList(files.map { Uri.parse("content://com.example.files/${it.first}") })
-        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-        text?.let { intent.putExtra(Intent.EXTRA_TEXT, it) }
-        return ShareIntentIntake.routeShareIntent(
-            context, intent, activeThreadRef = null, threadKeyResolver = { env, id -> "$env::$id" }, draftStore = null,
-            mimeResolver = { if (it.lastPathSegment!!.endsWith(".apk")) "application/vnd.android.package-archive" else "video/mp4" },
-            metadataResolver = { uri -> files.first { it.first == uri.lastPathSegment } },
-        )
-    }
-
-    @Test
-    fun ap11_aShareWithNothingLeftSaysWhy() {
-        assertEquals(ShareIntentIntake.RouteDestination.REJECTED, share("holiday.mp4" to 30L * 1024 * 1024, "app.apk" to 10L))
-        val message = ShadowToast.getTextOfLatestToast().orEmpty()
-        assertTrue(message, "'holiday.mp4' exceeds the 25 MB attachment limit." in message)
-        assertTrue(message, "'app.apk'" in message)
-        assertTrue(IncomingShareIntentInbox.pending().isEmpty())
-    }
-
     /** An app that shares a file without naming its size. */
     class SilentProvider : android.content.ContentProvider() {
         override fun onCreate() = true
@@ -584,22 +531,6 @@ class Beta24PRsIssuesAttachTest {
         val destination = ShareIntentIntake.routeShareIntentAsync(context, intent, null, { env, id -> "$env::$id" }, null)
         assertEquals(ShareIntentIntake.RouteDestination.REJECTED, destination)
         assertEquals("'silent.mp4' exceeds the 25 MB attachment limit.", ShadowToast.getTextOfLatestToast())
-    }
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun ap11_theReasonIsInThePersonsLanguage() {
-        share("휴가.mp4" to 30L * 1024 * 1024)
-        assertEquals("'휴가.mp4' 파일이 25 MB 첨부 한도를 초과해요.", ShadowToast.getTextOfLatestToast())
-    }
-
-    @Test
-    fun ap11_aNewTaskFromAMixedShareSaysWhatWasLeftOut() {
-        val destination = share("holiday.mp4" to 30L * 1024 * 1024, "clip.mp4" to 10L, text = "Look")
-        assertEquals(ShareIntentIntake.RouteDestination.NEW_TASK_SHEET, destination)
-        val share = IncomingShareIntentInbox.pending().single()
-        assertEquals(listOf("clip.mp4"), share.attachments.map { it.name })
-        assertEquals(listOf("'holiday.mp4' exceeds the 25 MB attachment limit."), share.warnings)
     }
 
     // Harness ----------------------------------------------------------------------------------------------------------

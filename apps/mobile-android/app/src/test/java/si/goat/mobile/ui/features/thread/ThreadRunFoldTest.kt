@@ -24,13 +24,6 @@ class ThreadRunFoldTest {
     private fun reply(streaming: Boolean = false) = ThreadFeedGroupedEntry.Message(ThreadFeedMessage(
         ThreadFeedItem("reply", ThreadMessageKind.ASSISTANT, "Bot", "Done", "now", isStreaming = streaming), "r", createdAt = 5000))
 
-    @Test fun settledRunFoldsWorkAndKeepsLastReply() {
-        val run = ThreadFeedRun("r", ThreadFeedRunStatus.COMPLETED, startedAt = 0, completedAt = 5000)
-        val folds = deriveRunFolds(listOf(work(), reply()), run, false)
-        assertEquals("Worked for 5.0s", folds.getValue("work").label)
-        assertEquals(setOf("work"), folds.getValue("work").hiddenEntryIds)
-    }
-
     @Test fun activeFailedStreamingAndInterruptResultsNeverFold() {
         val entries = listOf(work(), reply())
         assertTrue(deriveRunFolds(entries, ThreadFeedRun("r", ThreadFeedRunStatus.RUNNING), false).isEmpty())

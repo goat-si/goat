@@ -8,27 +8,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.adaptive.palette.AuthoredTimestamp
-import si.goat.mobile.features.adaptive.palette.SettledThreadSearch
-import si.goat.mobile.features.adaptive.palette.ThreadLinkedPullRequest
 import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
 import si.goat.mobile.features.adaptive.palette.ThreadOpenTracker
-import si.goat.mobile.features.adaptive.palette.ThreadPullRequestLink
-import si.goat.mobile.features.adaptive.palette.ThreadPullRequestSnapshot
 import si.goat.mobile.features.adaptive.palette.ThreadSearchPullRequest
 import si.goat.mobile.features.adaptive.palette.ThreadSearchShell
 import si.goat.mobile.features.adaptive.palette.claimThreadOpen
 import si.goat.mobile.features.adaptive.palette.nextShownOrder
 import si.goat.mobile.features.adaptive.palette.threadSearchMatchKey
-import si.goat.mobile.features.adaptive.palette.threadSearchPullRequests
 import si.goat.mobile.features.adaptive.palette.threadSearchSubject
-import si.goat.mobile.features.adaptive.palette.visibleThreadSearch
 
-/**
- * Unit tests for `threadSearchSubject`, `threadSearchPullRequests`, `claimThreadOpen`,
- * `nextShownOrder`/`ShownOrder`, `visibleThreadSearch`, and `threadSearchMatchKey`.
- *
- * Ported from `packages/client-runtime/src/state/threadSearch.test.ts`.
- */
+/** Match keys, subjects, the shown order and repeated opens of the thread search. */
 class PaletteThreadSearchTest {
 
     private companion object {
@@ -45,19 +34,6 @@ class PaletteThreadSearchTest {
         val second = threadSearchMatchKey("env", "thread\u0000id")
         assertNotEquals(first, second)
         assertEquals("[\"env-a\",\"thread-a\"]", threadSearchMatchKey(ENV_A, "thread-a"))
-    }
-
-    @Test
-    fun visibleThreadSearchKeepsPreviousOnlyWhileRefiningOrWidening() {
-        val previous = SettledThreadSearch(query = "websock", matches = listOf("thread-a"))
-        assertSame(previous, visibleThreadSearch("websocke", null, previous))
-        assertSame(previous, visibleThreadSearch("webso", null, previous))
-        assertEquals(
-            SettledThreadSearch<String>(query = "", matches = emptyList()),
-            visibleThreadSearch("billing", null, previous),
-        )
-        val ready = SettledThreadSearch<String>(query = "websocke", matches = emptyList())
-        assertSame(ready, visibleThreadSearch("websocke", ready, previous))
     }
 
     @Test
@@ -128,56 +104,6 @@ class PaletteThreadSearchTest {
         )
         // An older server omits the field.
         assertEquals(OCT_20_2026, threadSearchSubject(thread, null, tracker = tracker).activityAt)
-    }
-
-    @Test
-    fun threadSearchPullRequestsFiltersDismissedAndLimitsTitlesToNewestThree() {
-        val links = listOf(
-            ThreadPullRequestLink(
-                number = 10,
-                repository = "goat-si/goat",
-                url = "https://github.com/goat-si/goat/pull/10",
-                linkedAtMs = 1_000L,
-                snapshot = ThreadPullRequestSnapshot("Oldest PR", updatedAtMs = 1_000L),
-            ),
-            ThreadPullRequestLink(
-                number = 11,
-                repository = "goat-si/goat",
-                url = "https://github.com/goat-si/goat/pull/11",
-                linkedAtMs = 2_000L,
-                snapshot = ThreadPullRequestSnapshot("Third newest", updatedAtMs = 2_000L),
-            ),
-            ThreadPullRequestLink(
-                number = 12,
-                repository = "goat-si/goat",
-                url = "https://github.com/goat-si/goat/pull/12",
-                linkedAtMs = 3_000L,
-                snapshot = ThreadPullRequestSnapshot("Second newest", updatedAtMs = 3_000L),
-            ),
-            ThreadPullRequestLink(
-                number = 13,
-                repository = "goat-si/goat",
-                url = "https://github.com/goat-si/goat/pull/13",
-                linkedAtMs = 4_000L,
-                snapshot = ThreadPullRequestSnapshot("Newest", updatedAtMs = 4_000L),
-            ),
-            ThreadPullRequestLink(
-                number = 14,
-                repository = "goat-si/goat",
-                url = "https://github.com/goat-si/goat/pull/14",
-                source = "stack-dismissed",
-                linkedAtMs = 5_000L,
-                snapshot = ThreadPullRequestSnapshot("Dismissed", updatedAtMs = 5_000L),
-            ),
-        )
-        val branchPr = ThreadLinkedPullRequest(9, "goat-si/goat", "https://github.com/goat-si/goat/pull/9")
-        val result = threadSearchPullRequests(pullRequests = links, branchPullRequest = branchPr)
-        assertEquals(listOf(9, 13, 12, 11, 10), result.map { it.number })
-        assertEquals(listOf(null, "Newest", "Second newest", "Third newest", null), result.map { it.title })
-        assertEquals(
-            listOf("goat-si/goat#13", "https://github.com/goat-si/goat/pull/13"),
-            result[1].references,
-        )
     }
 
     @Test

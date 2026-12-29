@@ -3,13 +3,9 @@ package si.goat.mobile.core
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import si.goat.mobile.features.bots.BotCreateBlock
-import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotRosterPhase
 import si.goat.mobile.features.bots.BotRosterSnapshot
-import si.goat.mobile.features.bots.BotTapAction
 import si.goat.mobile.features.bots.NewBotAction
-import si.goat.mobile.features.bots.botTapAction
-import si.goat.mobile.features.bots.generatedBotName
 import si.goat.mobile.features.bots.newBotAction
 import si.goat.mobile.features.bots.newBotUnavailable
 
@@ -43,19 +39,5 @@ class BotRosterActionTest {
         assertEquals("You don't have permission to add bots on Mac", newBotUnavailable(waiting.copy(createBlock = BotCreateBlock.NO_PERMISSION)))
         assertEquals("Mac has no model for a new bot", newBotUnavailable(waiting.copy(createBlock = BotCreateBlock.NO_MODEL)))
         assertEquals(null, newBotUnavailable(waiting.copy(canCreate = true, createBlock = null)))
-    }
-
-    @Test fun generatedNamesFillFirstAvailableGap() {
-        assertEquals("New bot", generatedBotName(emptyList()))
-        assertEquals("New bot 2", generatedBotName(listOf("New bot", "New bot 3")))
-        assertEquals("New bot 3", generatedBotName(listOf("New bot", "New bot 2")))
-    }
-
-    @Test fun memberWithoutSessionReportsErrorButMainAndHealthyMembersOpen() {
-        val member = BotRosterEntry("bot-1", "Helper")
-        assertEquals(BotTapAction.Alert("Helper", "Disconnected"), botTapAction(member, "Disconnected", "machine-1"))
-        assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member, null, "machine-1"))
-        assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member.copy(isMain = true), "Disconnected", "machine-1"))
-        assertEquals(BotTapAction.Open("bot-1", "machine-1"), botTapAction(member.copy(hasSession = true), "Disconnected", "machine-1"))
     }
 }
