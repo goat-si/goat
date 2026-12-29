@@ -46,11 +46,17 @@ pub enum ToolSet {
     Merged,
 }
 
-/// The first version with [ToolSet::Merged]. A GOAT build of it sorts before the release itself.
+/// The first version with [ToolSet::Merged]. Upstream 0.87.0 dropped the split tools, whereas
+/// GOAT's 0.87.0-goat.* releases are additive dual-surface builds that keep the split tools
+/// (including `move_cursor` with macOS `window_basis`, `zoom`, and cursor theme/motion) alongside
+/// the merged tools.
 const MERGED_TOOLS_MIN_DRIVER_VERSION: &str = "0.87.0-0";
 
 impl ToolSet {
     pub fn of_version(version: &str) -> Self {
+        if version.trim().starts_with("0.87.0-goat.") {
+            return Self::Split;
+        }
         if super::desktop::input_plan::driver_version_at_least(
             version,
             MERGED_TOOLS_MIN_DRIVER_VERSION,
@@ -111,8 +117,8 @@ const MERGED_TOOLS: &[&str] = &[
     "set_agent_cursor",
 ];
 
-/// Tools GOAT added to its builds of the driver.
-const GOAT_TOOLS: &[&str] = &["menu_bar_extras", "select_text", "type_secret"];
+/// Tools GOAT added to (or preserved in) its builds of the driver.
+const GOAT_TOOLS: &[&str] = &["menu_bar_extras", "select_text", "type_secret", "zoom"];
 
 /// Strict read-only tool subset allowed under `--read-only` MCP mode: excludes every mutating
 /// input tool, `launch_app`, `run_steps`, and host-only `type_secret`.
