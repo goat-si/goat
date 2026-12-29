@@ -93,7 +93,7 @@ pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding)
                     // A failed workspace preparation ends no run (nothing reached the engine,
                     // `worktree::wiring::prepared_events`), so it is reported by itself, once per
                     // attempt. The watcher stays: a Retry that succeeds reports its run end after
-                    // it (GOAT 1 PR #4031, `preparationAttempt`).
+                    // it (`preparationAttempt`).
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
                             error,

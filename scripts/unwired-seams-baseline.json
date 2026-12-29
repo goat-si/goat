@@ -22,7 +22,7 @@
       "items": []
     },
     "ts-unreached-modules": {
-      "count": 378,
+      "count": 363,
       "description": "TypeScript modules and exported values no shipped entry point or build script reaches (tests do not count): wire the replacement into the real screen, or delete it",
       "items": [
         "export:apps/chrome-extension/src/auth.ts#validateExtensionId",
@@ -106,7 +106,6 @@
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#parseLiveHtmlFenceMeta",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#rewriteMutedTextColorCss",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#sanitizeInlineStyleText",
-        "export:apps/web/src/lib/liveVisual/liveVisualShellDocument.ts#GOAT_LIVE_VISUAL_BOOTSTRAP_HTML",
         "export:apps/web/src/lib/markdown/threadLinks.ts#resolveThreadLinkRef",
         "export:apps/web/src/lib/runOnArrival.ts#resolveMachineArrival",
         "export:apps/web/src/lib/solar/index.tsx#RocketIcon",
@@ -154,8 +153,6 @@
         "export:apps/web/src/state/checkpointRevertedState.ts#applyRevertedCheckpoint",
         "export:apps/web/src/state/pullRequests.ts#pullRequestEnvironment",
         "export:apps/web/src/state/pullRequests.ts#recordThreadPullRequestObservations",
-        "export:apps/web/src/surfaces.shell.ts#RestartActiveWorkDialog",
-        "export:apps/web/src/surfaces.shell.ts#RestartProgressOverlay",
         "export:apps/web/src/surfaces.shell.ts#V1FleetSidebar",
         "export:apps/web/src/surfaces.shell.ts#V1InboxScreen",
         "export:apps/web/src/surfaces.shell.ts#loadDeferredSurfaces",
@@ -273,10 +270,7 @@
         "export:packages/goat2-client/runtime/shared/appContextId.ts#appIdFitsContextId",
         "export:packages/goat2-client/runtime/shared/attachmentOnlyPrompt.ts#restoreAttachmentOnlyBootstrapPrompt",
         "export:packages/goat2-client/runtime/shared/attachmentOnlyPrompt.ts#stripAttachmentOnlyBootstrapPrompt",
-        "export:packages/goat2-client/runtime/shared/git.ts#canonicalRepositoryPath",
         "export:packages/goat2-client/runtime/shared/git.ts#dedupeRemoteBranchesWithLocalMatches",
-        "export:packages/goat2-client/runtime/shared/git.ts#normalizeGitRemoteUrl",
-        "export:packages/goat2-client/runtime/shared/git.ts#parseGitRemoteRepository",
         "export:packages/goat2-client/runtime/shared/goatMcpToolPresentation.ts#resolveGoatMcpToolPresentation",
         "export:packages/goat2-client/runtime/shared/htmlRender.ts#buildLiveVisualShellHtml",
         "export:packages/goat2-client/runtime/shared/htmlRender.ts#goatVizBootstrapHtml",
@@ -390,19 +384,10 @@
         "export:packages/shared/src/usageMerge.ts#sourceIdentity",
         "file:apps/web/src/agents/select.ts",
         "file:apps/web/src/providers/providerUpdateNoticeText.ts",
-        "file:packages/goat2-client/runtime/hubDevices.ts",
         "file:packages/goat2-client/runtime/providerUpdateRequiredModels.ts",
-        "file:packages/goat2-client/src/motion/shimmerArbiter.ts",
-        "file:packages/goat2-client/src/motion/tokens.ts",
         "file:packages/goat2-client/src/shared/String.ts",
-        "file:packages/goat2-client/src/shared/fleetHostHealth.ts",
-        "file:packages/goat2-client/src/shared/fleetHostHealthLinear.ts",
         "file:packages/goat2-client/src/shared/providerUpdateRequiredModels.ts",
-        "file:packages/pen-protocol/src/client/pairing.ts",
-        "file:packages/pen-protocol/src/client/pairingFlow.ts",
-        "file:packages/runtime-stamp/src/index.ts",
-        "file:packages/shared/src/usageLimitsBoard.ts",
-        "file:packages/shared/src/usageLimitsOpenCodex.ts"
+        "file:packages/runtime-stamp/src/index.ts"
       ]
     }
   }

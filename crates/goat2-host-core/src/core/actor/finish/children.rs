@@ -269,8 +269,6 @@ impl Actor {
             .await;
     }
 
-    // ------------------------------------------------------------------ stop / requests / queue
-
     pub(in crate::core::actor) fn stop_wait_children(&mut self, run_id: &RunId) {
         self.stop_wait_children_with_hold(run_id, false);
     }

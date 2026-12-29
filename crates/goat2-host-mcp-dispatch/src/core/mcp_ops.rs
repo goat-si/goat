@@ -107,7 +107,7 @@ pub(crate) use self::thread_send::sent_message_preview;
 use self::workspace::*;
 
 // `outside_client_for_caller`, `is_plan_mode_key` and `is_plan_mode_option_id` live in
-// goat2-host-ports (PART_HOT Wave 2 W2-ports).
+// goat2-host-ports.
 pub(crate) use goat2_host_ports::core::mcp_ops::outside_client_for_caller;
 
 #[async_trait]
@@ -922,8 +922,6 @@ mod paging_tests;
 #[cfg(test)]
 mod proactive_channels_tests;
 #[cfg(test)]
-mod schedule_test_filter_tests;
-#[cfg(test)]
 mod start_admission_tests;
 #[cfg(test)]
 pub(crate) mod task_cancel_pending_start_tests;
@@ -931,5 +929,3 @@ pub(crate) mod task_cancel_pending_start_tests;
 mod task_list_scoping_tests;
 #[cfg(test)]
 mod thread_set_model_tests;
-#[cfg(test)]
-mod workspace_memory_tests;

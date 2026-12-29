@@ -323,12 +323,10 @@ impl Actor {
         // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
         if let Some(fold) = self.fold() {
-            // A person's computer use card (computer_use.request foreground or app approval)
-            // outlives the normal end of its run: the agent ends its turn so the person can
-            // answer, and a report waking the thread right after must not dismiss it (owner
-            // 2026-12-10). It closes on the person's answer, the person's Stop (an
-            // interrupted run, closed here) or its expiry (bot::expiry); a late answer wakes
-            // the thread and carries to the run it starts (resolve.rs, begin_run.rs).
+            // A person's computer use card outlives a normal run end so they can answer, and a
+            // report waking the thread must not dismiss it. It closes only on answer, Stop (an
+            // interrupted run, closed here), or expiry (bot::expiry); a late answer carries into
+            // the next run (resolve.rs, begin_run.rs).
             self.push_run_end_request_cancellations(
                 &fold.open_requests,
                 &run.run_id,

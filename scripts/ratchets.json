@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 58,
+      "max": 26,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -14,7 +14,7 @@
       "description": "Rust todo! and unimplemented! outside tests"
     },
     "rust-production-unwrap-expect": {
-      "max": 1179,
+      "max": 1176,
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
@@ -134,7 +134,7 @@
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 80928,
+      "max": 80897,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "v1-seam-pkg-v1-imports": {
@@ -234,11 +234,11 @@
       "description": "// regex-linear-ok: <reason> comments in rich-content text code, each exempting one regex scripts/check-regex-linear.ts flags as super-linear (the reason says why its input is bounded or its shape is linear); the count only goes down"
     },
     "test-files-total": {
-      "max": 7805,
+      "max": 7804,
       "description": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)"
     },
     "test-lines-total": {
-      "max": 2740407,
+      "max": 2738935,
       "description": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
     },
     "test-files-over-1000": {
@@ -246,7 +246,7 @@
       "description": "Authored test files exceeding 1000 lines across TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
     },
     "comment-lines-total": {
-      "max": 374292,
+      "max": 374090,
       "description": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)"
     }
   }

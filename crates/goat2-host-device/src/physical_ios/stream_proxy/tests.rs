@@ -80,7 +80,7 @@ async fn stream_socket_flushes_9022_text_before_close_and_preserves_keyframes_un
     let (mut client_ws, _) = tokio_tungstenite::connect_async(format!("ws://{proxy_addr}/ws"))
         .await
         .unwrap();
-    // Pause briefly so upstream fills proxy queue + sends Text(9022) + Close before client reads.
+    // discipline-allow: test-fixed-sleep -- lets upstream push queued frames and Close(9022) before the client drains the WebSocket
     tokio::time::sleep(Duration::from_millis(80)).await;
 
     let mut saw_keyframe = false;
