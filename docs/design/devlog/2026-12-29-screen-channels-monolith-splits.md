@@ -3,7 +3,7 @@
 - **Branch:** `feat/screen-channels-monolith-splits`
 - **Base:** `origin/goat2` (`4bc33b8cce2`)
 - **Work Class:** C4 (security/isolation/auth-surface/attachment-safety invariants)
-- **Status:** Pre-PR C4 Review in progress
+- **Status:** Ready for Stage 1 PR (`ci:train` batch merge; do not direct-merge)
 
 ## Objective
 
@@ -43,11 +43,16 @@ Decompose 4 production Rust monoliths (5,381 lines total) into cohesive, <= 1,00
   - `cookie_guard` + `evaluate_guard` + `sinks_tests` + `contract_tests` + `ops_upload_tests` + `leapfrog::nth_first_last_and_filter_chains_pass_the_evaluate_guard`: **33/33 passed** (0 failed).
   - `direct_cdp::pierce::tests::*`: **9/9 passed** (0 failed).
   - `screen::live_control::tests::*`: **24/24 passed** (0 failed).
-  - `goat2-host-channels` `attachments` + `outbound_upload_guard` integration tests: **17/17 passed** (0 failed).
+  - `goat2-host-channels` `attachments` + `outbound_upload_guard` integration tests: **17/17 passed** (0 failed) on Windows.
+  - `NOT RUN: Unix-only #[cfg(unix)] tests in crates/goat2-host-channels/src/attachments/tests.rs (only_a_regular_file_at_the_path_itself_opens, a_staging_folder_that_is_a_link_is_refused, and the 0o600 permission assertion in cross_origin_redirect_strips_authorization_and_stages_0600_png)` — executed on a Windows host; Unix coverage runs in cross-platform CI (`ci:train` Linux/macOS runners).
 - **Full Crate Runs (Windows host notes):**
-  - `cargo test --locked -p goat2-host-channels`: 564/565 passed; 1 pre-existing Windows-only failure in untouched forbidden file `crates/goat2-host-channels/src/unified_manager_tests.rs:2242` (`PendingChannelOAuthStore::open(bad_path)` where Windows maps `ERROR_PATH_NOT_FOUND` on file-as-parent to `NotFound` instead of Unix `ENOTDIR`).
-  - `cargo test --locked -p goat2-host-screen`: 1,281/1,288 passed (1 ignored); 7 pre-existing Windows-only/headless-Chrome failures outside our 4 modules (`scripts_tests.rs:66` Windows `os error 206`, `screenshot_save.rs:122` + 2 `shot_browser_tests.rs` UNC canonicalization, 3 live-Chrome timing tests of which 2 passed on sequential re-run and `a_selector_does_not_reach_into_a_frame_an_observation_withholds` returned `navigation_failed`).
+  - `cargo test --locked -p goat2-host-channels`: 564/565 passed; 1 failure in untouched forbidden file `crates/goat2-host-channels/src/unified_manager_tests.rs:2242` (`PendingChannelOAuthStore::open(bad_path)` where Windows returns `ERROR_PATH_NOT_FOUND` -> `NotFound` on a file-as-parent path instead of Unix `ENOTDIR`).
+  - `cargo test --locked -p goat2-host-screen`: 1,281/1,288 passed (1 ignored); 7 failures in untouched files outside our 4 modules (`scripts_tests.rs:66` Windows `os error 206`, `screenshot_save.rs:122` + 2 `shot_browser_tests.rs` UNC canonicalization, and 3 live-Chrome tests of which `a_card_and_a_code_go_only_into_fields_made_for_them` and `a_page_that_changes_by_itself_can_be_captured` passed on sequential `--test-threads=1` rerun, while `direct_cdp::ops_input::tests::a_selector_does_not_reach_into_a_frame_an_observation_withholds` stopped at `navigation_failed`).
+  - `NOT RUN: origin/goat2 base-commit rerun on Windows for those out-of-scope Windows/Chrome failures` (scope guard verified 0 edits to those modules).
 
 ## Cross-Model Pre-PR C4 Review
 
-- Pending Round 1 (`codex` / `anthropic/claude-opus-5-6`, `reasoningEffort: "high"`, `runtimeMode: "full-access"`).
+- **Round 1 (`codex` / `anthropic/claude-opus-5-6`, `reasoningEffort: "high"`, `runtimeMode: "full-access"`):** **APPROVE** on `999ece7cc51` (`0 P0`, `0 P1`, `2 P2`, `3 P3`).
+  - Parity audit confirmed 195/219 original items token-identical and the remaining 24 + 7 consolidated helpers behavior-identical; exact write scope clean; largest file 655L.
+  - Addressed P2-1 (explicit `NOT RUN:` for `#[cfg(unix)]` attachment tests on Windows), P2-2 (factual wording + `NOT RUN:` for base rerun on out-of-scope Windows failures), P3-1 (updated devlog status/review record), and P3-3 (tightened `aliases/tokens.rs` `is_member_name` to private `fn`).
+  - P3-2 (`scripts/ratchets.json` ceiling `118 -> 113`) intentionally deferred to follow-up/train per exact write scope.

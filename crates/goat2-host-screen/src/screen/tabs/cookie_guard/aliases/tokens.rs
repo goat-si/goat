@@ -339,7 +339,7 @@ pub(in super::super) fn is_spread(tokens: &Toks, pos: usize) -> bool {
 }
 
 /// Whether the word at `pos` is a member or a private name (`o.class`, `this.#class`), so never a keyword.
-pub(in super::super) fn is_member_name(tokens: &Toks, pos: usize) -> bool {
+fn is_member_name(tokens: &Toks, pos: usize) -> bool {
     pos.checked_sub(1)
         .is_some_and(|p| matches!(tokens[p], EvalTok::Dot | EvalTok::OptDot | EvalTok::Hash))
 }
