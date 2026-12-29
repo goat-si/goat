@@ -10,6 +10,7 @@ mkdir -p "$(dirname "$policy")"
 mkdir "$policy"
 trap 'rm -rf "$policy"' EXIT
 git archive "$base" scripts patches apps/web/v1-lift-manifest.json package.json pnpm-workspace.yaml pnpm-lock.yaml | tar -xf - -C "$policy"
+git show "$head:tsconfig.base.json" > "$policy/tsconfig.base.json"
 (cd "$policy" && pnpm --filter @goat2/monorepo install --frozen-lockfile --ignore-scripts)
 node "$policy/scripts/check-discipline.ts" "$base" "$head"
 node --input-type=module - "$policy" <<'JS'
