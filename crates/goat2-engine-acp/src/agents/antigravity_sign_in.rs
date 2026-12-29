@@ -21,8 +21,9 @@ use goat2_contracts::{
     CredentialOwner, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
     ProviderAuthResponse, ProviderAuthState, ProviderSetup,
 };
+use goat2_engine_api::process::{CappedLine, drain_to_eof, read_capped_line};
 use goat2_engine_api::{EngineError, ProviderTarget};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use super::antigravity::AntigravityInstallation;
@@ -63,64 +64,6 @@ const CODE_LOGIN_URL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum wait for `agy acp --login` to finish exchanging the code and exit after stdin closes.
 const CODE_LOGIN_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 const CODE_LOGIN_TIMED_OUT: &str = "Antigravity sign-in timed out. Start sign-in again.";
-
-#[derive(Debug, PartialEq, Eq)]
-enum CappedLine {
-    Line(String),
-    TooLong,
-    Eof,
-}
-
-/// Read one `\n`-terminated line up to `max_bytes` without allocating past `max_bytes`.
-/// Returns `CappedLine::TooLong` as soon as more than `max_bytes` arrive before a newline (even
-/// when no newline is ever sent), keeping memory strictly bounded.
-async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> std::io::Result<CappedLine> {
-    let mut buf = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            if buf.is_empty() {
-                return Ok(CappedLine::Eof);
-            }
-            if buf.len() > max_bytes {
-                return Ok(CappedLine::TooLong);
-            }
-            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
-        }
-        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
-            let mut content = &available[..nl];
-            if content.last() == Some(&b'\r') {
-                content = &content[..content.len() - 1];
-            } else if nl == 0 && buf.last() == Some(&b'\r') {
-                buf.pop();
-            }
-            if buf.len() + content.len() > max_bytes {
-                reader.consume(nl + 1);
-                return Ok(CappedLine::TooLong);
-            }
-            buf.extend_from_slice(content);
-            reader.consume(nl + 1);
-            return Ok(CappedLine::Line(String::from_utf8_lossy(&buf).into_owned()));
-        }
-        // Allow one extra trailing `\r` in case the next chunk begins with `\n` (`\r\n` split).
-        let limit = if available.last() == Some(&b'\r') {
-            max_bytes + 1
-        } else {
-            max_bytes
-        };
-        if buf.len() + available.len() > limit {
-            let n = available.len();
-            reader.consume(n);
-            return Ok(CappedLine::TooLong);
-        }
-        buf.extend_from_slice(available);
-        let n = available.len();
-        reader.consume(n);
-    }
-}
 
 /// v1 setup for the Antigravity driver (`canAuthenticate: true`; GOAT 2 installs no runtime).
 pub fn setup() -> ProviderSetup {
@@ -536,10 +479,7 @@ async fn code_login_with_timeouts(
     // The rest of stdout is drained with a fixed 4 KiB buffer so the runtime never blocks on a
     // full pipe and unbounded no-newline output cannot grow memory; the drain ends when the group
     // is gone.
-    tokio::spawn(async move {
-        let mut discard = [0u8; 4096];
-        while matches!(reader.read(&mut discard).await, Ok(n) if n > 0) {}
-    });
+    tokio::spawn(drain_to_eof(reader));
     let mut message = CODE_MESSAGE;
     let response = loop {
         let code = flow
