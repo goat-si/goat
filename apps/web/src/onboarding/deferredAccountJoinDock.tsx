@@ -7,8 +7,8 @@ import { useOptionalHostClient } from "../host/HostProvider";
 import { ApprovalLoadFailed } from "./ApprovalLoadFailed.tsx";
 import { approvalsStore } from "./accountJoinApprovals.ts";
 import { useJoinUndos } from "./joinUndoStore.ts";
-import { phoneAccountAdmitsStore } from "./phoneAccountAdmitsStore.ts";
-import { phoneSignKeyBindsStore } from "./phoneSignKeyBindsStore.ts";
+import { phoneAccountAdmitsStoreFor } from "./phoneAccountAdmitsStore.ts";
+import { phoneSignKeyBindsStoreFor } from "./phoneSignKeyBindsStore.ts";
 
 export const DeferredAccountJoinDock = deferredSurface<object>(
   () => import("./AccountJoinDock.tsx").then((m) => m.AccountJoinDock),
@@ -18,9 +18,11 @@ export const DeferredAccountJoinDock = deferredSurface<object>(
 export function AccountJoinDock() {
   const client = useOptionalHostClient();
   const approvals = approvalsStore(client);
+  const phoneAdmits = phoneAccountAdmitsStoreFor(client);
+  const signKeyBinds = phoneSignKeyBindsStoreFor(client);
   const requests = useSyncExternalStore(approvals.subscribe, approvals.get, approvals.get);
-  const phones = useSyncExternalStore(phoneAccountAdmitsStore.subscribe, phoneAccountAdmitsStore.getSnapshot, phoneAccountAdmitsStore.getSnapshot);
-  const keys = useSyncExternalStore(phoneSignKeyBindsStore.subscribe, phoneSignKeyBindsStore.getSnapshot, phoneSignKeyBindsStore.getSnapshot);
+  const phones = useSyncExternalStore(phoneAdmits.subscribe, phoneAdmits.getSnapshot, phoneAdmits.getSnapshot);
+  const keys = useSyncExternalStore(signKeyBinds.subscribe, signKeyBinds.getSnapshot, signKeyBinds.getSnapshot);
   const undos = useJoinUndos();
   const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true) && (s.data?.fleetResetDisplaced ?? null) !== null, client !== null);
   // An answer the dock remembers is over once its request left the list, so an empty list has nothing to keep it mounted for.

@@ -19,10 +19,18 @@ pub fn group_identity(pgid: i32) -> Option<String> {
     u32::try_from(pgid).ok().and_then(process_identity)
 }
 
+struct EngineWriterState {
+    seq: u64,
+    engines: Vec<i32>,
+    /// Latest un-written engine snapshot awaiting the single coalesced writer thread.
+    pending: Option<(u64, Vec<i32>)>,
+    /// True while the coalesced writer thread is alive and draining `pending`.
+    worker_running: bool,
+}
+
 pub struct GroupFeed {
     snapshots: Arc<HostJsonSnapshots>,
-    /// (last snapshot number, the engine groups the host reported last)
-    state: Mutex<(u64, Vec<i32>)>,
+    state: Mutex<EngineWriterState>,
 }
 
 /// The engine groups with their current identities, then every owned group not already listed.
@@ -56,7 +64,12 @@ impl GroupFeed {
         goat2_engine_api::owned_groups::set_identity_reader(group_identity);
         let feed = Arc::new(Self {
             snapshots,
-            state: Mutex::new((0, Vec::new())),
+            state: Mutex::new(EngineWriterState {
+                seq: 0,
+                engines: Vec::new(),
+                pending: None,
+                worker_running: false,
+            }),
         });
         let subscription = {
             let feed = feed.clone();
@@ -66,17 +79,64 @@ impl GroupFeed {
         (feed, subscription)
     }
 
-    /// The host's engine groups changed (written on a thread).
-    pub fn engines(&self, groups: Vec<i32>) {
-        let mut state = self.state.lock().expect("group feed");
-        state.0 += 1;
-        state.1 = groups;
-        let (seq, engines) = (state.0, state.1.clone());
-        let owned = goat2_engine_api::owned_groups::snapshot();
-        let snapshots = self.snapshots.clone();
-        std::thread::spawn(move || {
-            snapshots.write(seq, records(engines, owned));
-        });
+    /// The host's engine groups changed (coalesced onto at most one background writer thread that
+    /// exits as soon as no newer snapshot is pending).
+    pub fn engines(self: &Arc<Self>, groups: Vec<i32>) {
+        let should_spawn = {
+            let mut state = self.state.lock().expect("group feed");
+            state.seq += 1;
+            state.engines = groups.clone();
+            state.pending = Some((state.seq, groups));
+            if state.worker_running {
+                false
+            } else {
+                state.worker_running = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let feed = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("goat2-group-feed".into())
+            .spawn(move || feed.drain_engine_writes());
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "group feed writer thread did not start");
+            let mut state = self.state.lock().expect("group feed");
+            state.worker_running = false;
+        }
+    }
+
+    fn drain_engine_writes(&self) {
+        struct UnwindGuard<'a>(&'a GroupFeed);
+        impl Drop for UnwindGuard<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking()
+                    && let Ok(mut state) = self.0.state.lock()
+                {
+                    state.worker_running = false;
+                }
+            }
+        }
+        let _guard = UnwindGuard(self);
+        loop {
+            let next = {
+                let Ok(mut state) = self.state.lock() else {
+                    return;
+                };
+                match state.pending.take() {
+                    Some(item) => item,
+                    None => {
+                        state.worker_running = false;
+                        return;
+                    }
+                }
+            };
+            let (seq, engines) = next;
+            let owned = goat2_engine_api::owned_groups::snapshot();
+            self.snapshots.write(seq, records(engines, owned));
+        }
     }
 
     /// The owned groups changed: written now. Returns whether `host.json` holds them.
@@ -84,10 +144,10 @@ impl GroupFeed {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        state.0 += 1;
+        state.seq += 1;
         let owned = goat2_engine_api::owned_groups::snapshot();
         self.snapshots
-            .write(state.0, records(state.1.clone(), owned))
+            .write(state.seq, records(state.engines.clone(), owned))
     }
 }
 
@@ -108,7 +168,12 @@ mod tests {
         ));
         let feed = GroupFeed {
             snapshots,
-            state: Mutex::new((0, Vec::new())),
+            state: Mutex::new(EngineWriterState {
+                seq: 0,
+                engines: Vec::new(),
+                pending: None,
+                worker_running: false,
+            }),
         };
         std::thread::scope(|scope| {
             let result = scope
@@ -212,5 +277,39 @@ mod tests {
         drop(subscription);
         let _ = engine.kill();
         let _ = engine.wait();
+    }
+
+    #[test]
+    fn engines_burst_coalesces_to_latest_snapshot() {
+        let dir = goat2_host_testkit::private_tempdir();
+        let path = dir.path().join("host.json");
+        let snapshots = Arc::new(HostJsonSnapshots::new(path.clone(), HostJson::default()));
+        let (mut first, mut last) = (sleeper(), sleeper());
+        let (first_pgid, last_pgid) = (first.id() as i32, last.id() as i32);
+        let feed = Arc::new(GroupFeed {
+            snapshots,
+            state: Mutex::new(EngineWriterState {
+                seq: 0,
+                engines: Vec::new(),
+                pending: None,
+                worker_running: false,
+            }),
+        });
+        for i in 0..32 {
+            let group = if i == 31 { last_pgid } else { first_pgid };
+            feed.engines(vec![group]);
+        }
+        assert!(
+            eventually(|| listed(&path, last_pgid) && !listed(&path, first_pgid)),
+            "coalesced writer must converge on the latest engine snapshot"
+        );
+        assert!(
+            eventually(|| !feed.state.lock().unwrap().worker_running),
+            "coalesced writer thread must exit once pending queue drains"
+        );
+        let _ = first.kill();
+        let _ = first.wait();
+        let _ = last.kill();
+        let _ = last.wait();
     }
 }

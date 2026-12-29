@@ -16,7 +16,7 @@ export function RightPanelResizeHandle({ handlers, className }: Props) {
       aria-orientation="vertical"
       data-resize-handle="vertical"
       className={cn(
-        "group absolute inset-y-0 -left-1 z-40 w-2.5 cursor-col-resize touch-none select-none any-pointer-coarse:w-4",
+        "group absolute inset-y-0 -left-1 z-40 w-2.5 cursor-col-resize touch-none select-none [-webkit-app-region:no-drag] any-pointer-coarse:w-4",
         className,
       )}
       {...handlers}

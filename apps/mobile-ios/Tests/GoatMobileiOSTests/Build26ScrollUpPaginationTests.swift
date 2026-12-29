@@ -485,7 +485,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
     }
 
     func testPagesWithoutRowsStopAtALimit() async throws {
-        let log = PagedLog(SlowNetHost.messages(1...8_000))
+        let log = PagedLog(SlowNetHost.messages(1...14_000))
         let (_, vm) = try await open(log)
         log.forget()
         await vm.loadOlderHistory { .sameRows }

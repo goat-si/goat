@@ -425,10 +425,16 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
 
+  const [pausedAll, setPausedAll] = useState<PausedAll | null>(null);
+  const needsLiveLines =
+    canReadSnapshot &&
+    ((props.automations === undefined && storedItems.length === 0) ||
+      (pausedAll !== null && pausedAll.thread === threadKey));
+
   const liveLines = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
+    needsLiveLines ? client.subscribe : NO_SUBSCRIBE,
     () =>
-      canReadSnapshot
+      needsLiveLines
         ? (client.getSnapshot().state.threads[threadKey]?.lines ?? EMPTY_LINES)
         : EMPTY_LINES,
     () => EMPTY_LINES,
@@ -438,7 +444,6 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     props.automations === undefined && storedItems.length === 0
       ? extractThreadAutomationsFromLines(liveLines, threadKey)
       : EMPTY_AUTOMATIONS;
-  const [pausedAll, setPausedAll] = useState<PausedAll | null>(null);
   const items = withPausedAll(
     props.automations ?? (storedItems.length > 0 ? storedItems : liveItems),
     pausedAll,
@@ -472,7 +477,8 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     await client.command({ type: "pause_thread_automations", threadId: threadKey }).then(
       (result) => {
         const ids = result.ok ? result.value?.pausedScheduledTaskIds : undefined;
-        if (ids) setPausedAll({ thread: threadKey, ids: new Set(ids), lineCount: liveLines.length });
+        const lineCount = client.getSnapshot().state.threads[threadKey]?.lines.length ?? 0;
+        if (ids) setPausedAll({ thread: threadKey, ids: new Set(ids), lineCount });
         else setActionError(result.error?.message ?? t("automations.error.update"));
       },
       () => setActionError(t("automations.error.update")),

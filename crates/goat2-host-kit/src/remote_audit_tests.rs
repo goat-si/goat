@@ -365,3 +365,117 @@ fn audit_log_rotates_atomically_with_4mib_x_5_defaults_and_caps_at_5_private_fil
     assert!(fresh_text.contains("node-post-4mib"), "{fresh_text}");
     assert!(private_fs::is_private(logger_4m.active_path()).unwrap());
 }
+
+#[test]
+fn offloaded_writer_batches_read_only_polls_without_per_call_sync_and_preserves_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let writer = std::thread::spawn(move || run_audit_writer_counted(rx, Duration::from_secs(60)));
+
+    for i in 0..20u32 {
+        let record = RemoteAuditRecord::from_input(RemoteAuditInput {
+            surface: RemoteAuditSurface::PeerRpc,
+            caller_node_id: format!("node-ro-{i:02}"),
+            caller_role: "peer".into(),
+            action: "list_threads".into(),
+            target_thread_id: None,
+            target_project_id: None,
+            outcome: RemoteAuditOutcome::Ok,
+            error_code: None,
+        });
+        assert!(is_read_only_audit_action(&record.action));
+        tx.send(AuditCommand::Append {
+            data_dir: dir.path().to_path_buf(),
+            record,
+            sync_now: false,
+        })
+        .unwrap();
+    }
+
+    // Enqueue a mutating record after 20 read-only polls to prove:
+    // 1. Read-only polls did not perform 20 per-call sync_data() barriers.
+    // 2. The mutating record triggers a durable sync while preserving FIFO ordering.
+    let mutating = RemoteAuditRecord::from_input(RemoteAuditInput {
+        surface: RemoteAuditSurface::ThreadDispatch,
+        caller_node_id: "node-mut-20".into(),
+        caller_role: "peer".into(),
+        action: "send_thread".into(),
+        target_thread_id: Some("thr_mut".into()),
+        target_project_id: None,
+        outcome: RemoteAuditOutcome::Ok,
+        error_code: None,
+    });
+    assert!(!is_read_only_audit_action(&mutating.action));
+    tx.send(AuditCommand::Append {
+        data_dir: dir.path().to_path_buf(),
+        record: mutating,
+        sync_now: true,
+    })
+    .unwrap();
+    drop(tx);
+    let syncs = writer.join().unwrap();
+
+    assert_eq!(
+        syncs, 1,
+        "expected exactly 1 sync_data() (triggered by the mutating record) across 20 read-only + 1 mutating record, got {syncs}"
+    );
+
+    let raw = fs::read_to_string(remote_audit_log_path(dir.path())).unwrap();
+    let records: Vec<RemoteAuditRecord> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(records.len(), 21);
+    for (i, rec) in records.iter().take(20).enumerate() {
+        assert_eq!(rec.caller_node_id, format!("node-ro-{i:02}"));
+    }
+    assert_eq!(records[20].caller_node_id, "node-mut-20");
+    assert!(private_fs::is_private(&remote_audit_log_path(dir.path())).unwrap());
+}
+
+#[tokio::test]
+async fn durable_async_and_best_effort_audit_offload_preserve_durability_and_order() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8u32 {
+        record_remote_audit_best_effort(
+            dir.path(),
+            RemoteAuditInput {
+                surface: RemoteAuditSurface::PeerRpc,
+                caller_node_id: format!("caller-{i:02}"),
+                caller_role: "peer".into(),
+                action: "status_thread".into(),
+                target_thread_id: Some(format!("thr_{i:02}")),
+                target_project_id: None,
+                outcome: RemoteAuditOutcome::Ok,
+                error_code: None,
+            },
+        );
+    }
+    record_remote_audit_durable_async(
+        dir.path().to_path_buf(),
+        RemoteAuditInput {
+            surface: RemoteAuditSurface::PeerRpc,
+            caller_node_id: "caller-vault".into(),
+            caller_role: "vault_owner".into(),
+            action: "vault_transfer:person".into(),
+            target_thread_id: Some("thr_vault".into()),
+            target_project_id: None,
+            outcome: RemoteAuditOutcome::Ok,
+            error_code: None,
+        },
+    )
+    .await;
+
+    // Immediately visible on disk after durable_async returns, with all preceding FIFO records.
+    let raw = fs::read_to_string(remote_audit_log_path(dir.path())).unwrap();
+    let records: Vec<RemoteAuditRecord> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(records.len(), 9);
+    for (i, rec) in records.iter().take(8).enumerate() {
+        assert_eq!(rec.caller_node_id, format!("caller-{i:02}"));
+    }
+    assert_eq!(records[8].caller_node_id, "caller-vault");
+    assert_eq!(records[8].action, "vault_transfer:person");
+}

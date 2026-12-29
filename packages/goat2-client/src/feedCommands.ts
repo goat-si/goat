@@ -510,6 +510,11 @@ export interface StartThreadSlot {
   readonly listeners: Set<() => void>;
 }
 
+/** Max uncertain start_thread fingerprints retained per client session (LRU evicted). */
+export const MAX_UNCERTAIN_STARTS = 64;
+/** Max uncertain mutation fingerprints retained per client session (LRU evicted; active pending entries are never evicted). */
+export const MAX_UNCERTAIN_MUTATIONS = 128;
+
 /**
  * start_thread once per draft: the same draft joins the pending start, another draft is refused while one is pending,
  * and a draft whose start had an unknown outcome is refused for good (the wire does not identify a host process, so
@@ -537,7 +542,13 @@ export function startThreadOnce<B>(
     current.pending = null;
     const error = result.error;
     if (error && isUnknownOutcome(result)) {
+      slot.uncertain.delete(fingerprint);
       slot.uncertain.set(fingerprint, current.id);
+      while (slot.uncertain.size > MAX_UNCERTAIN_STARTS) {
+        const oldest = slot.uncertain.keys().next().value;
+        if (oldest === undefined) break;
+        slot.uncertain.delete(oldest);
+      }
       result = { ...result, error: { ...error, code: "unknown_outcome", message: uncertainStartMessage(current.id), retryable: false } };
     }
     slot.attempt = null;
@@ -571,8 +582,27 @@ export function trackedMutationOnce<B>(
   attempts.set(fingerprint, attempt);
   const pending = deps.command(body, attempt.id).then((result) => {
     attempt.pending = null;
-    if (isUnknownOutcome(result)) attempt.uncertain = true;
-    else attempts.delete(fingerprint);
+    if (isUnknownOutcome(result)) {
+      attempt.uncertain = true;
+      attempts.delete(fingerprint);
+      attempts.set(fingerprint, attempt);
+      let uncertainCount = 0;
+      for (const entry of attempts.values()) {
+        if (entry.uncertain && entry.pending === null) uncertainCount += 1;
+      }
+      if (uncertainCount > MAX_UNCERTAIN_MUTATIONS) {
+        let toDrop = uncertainCount - MAX_UNCERTAIN_MUTATIONS;
+        for (const [key, entry] of attempts) {
+          if (toDrop <= 0) break;
+          if (entry.uncertain && entry.pending === null) {
+            attempts.delete(key);
+            toDrop -= 1;
+          }
+        }
+      }
+    } else {
+      attempts.delete(fingerprint);
+    }
     return result;
   });
   attempt.pending = pending;

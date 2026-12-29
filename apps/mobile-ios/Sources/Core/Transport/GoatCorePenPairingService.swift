@@ -206,7 +206,11 @@ public final class GoatCorePenPairingService: PenPairingService {
     ) async throws -> PenPairingView? {
         let attempt = invalidateCurrentAttemptSynchronously()
         let box = generationBox
-        onView(.dialling(replacing: false))
+        let isReplacing: Bool = {
+            guard let liveClient = unwrapLiveClient(client), case .penQR(let qr) = PairingLinkParser.tryParse(payload) else { return false }
+            return liveClient.directPairedMachinesSnapshot().contains { $0.penNodeID == qr.nodeID || $0.nodeId == qr.nodeID }
+        }()
+        onView(.dialling(replacing: isReplacing))
         onView(.requesting)
         do {
             let machine: MachineSummary
@@ -335,8 +339,12 @@ public final class GoatCorePenPairingService: PenPairingService {
             throw PairingFailureReason.classify(error, direct: [], inviteVersion: PairingFailureReason.inviteVersion(in: payload)) ?? .codeDamaged
         }
         guard case .penQR(let qr) = parsed else { throw PenPairingFailure.decode(.link) }
-        if let firstDirect = qr.direct.first, let host = URL(string: firstDirect)?.host, !host.isEmpty {
-            return host
+        if let firstDirect = qr.direct.first?.trimmingCharacters(in: .whitespacesAndNewlines), !firstDirect.isEmpty {
+            let candidate = firstDirect.contains("://") ? firstDirect : "http://\(firstDirect)"
+            if let host = URLComponents(string: candidate)?.host, !host.isEmpty {
+                return host
+            }
+            return firstDirect
         }
         return qr.nodeID
     }
@@ -364,7 +372,7 @@ public final class GoatCorePairingHubStore: PairingHubStore {
     }
 }
 
-private func unwrapLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+func unwrapLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
     var current: any GoatCoreClientProtocol = client
     while let gated = current as? CutoverGatedGoatCoreClient {
         guard gated.cutoverGate.allowsClientStartupSync else { return nil }

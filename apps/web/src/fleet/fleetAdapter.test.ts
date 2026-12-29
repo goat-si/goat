@@ -372,4 +372,32 @@ describe("Fleet: a machine switched Off (#4778)", () => {
     expect(view.snapshot.machines[0]!.answering).toBe(true);
     expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Syncing…");
   });
+
+  it("infers provider drivers for remote numbered accounts (antigravity-3, codex-2, claude-2) missing from local catalog", () => {
+    const view = createGoat2FleetAdapter(() => 1)(
+      {
+        machines: [
+          machine("lidge", {
+            work: {
+              running: 3,
+              attention: 0,
+              agents: [
+                { instanceId: "antigravity-3", running: 1, attention: 0 },
+                { instanceId: "codex-2", running: 1, attention: 0 },
+                { instanceId: "claude-2", running: 1, attention: 0 },
+              ],
+            },
+          }),
+        ],
+      },
+      true,
+      false,
+      [],
+    );
+    expect(view.snapshot.machines[0]!.agents.map((a) => [a.key, a.driver])).toEqual([
+      ["antigravity-3", "antigravity"],
+      ["codex-2", "codex"],
+      ["claude-2", "claudeAgent"],
+    ]);
+  });
 });

@@ -690,6 +690,31 @@ pub async fn check_grok_provider_status(
         };
     }
 
+    // Short-circuit immediately when unauthenticated: do not spawn drift `--version` probes,
+    // SHA-256 hash binaries on disk, or boot a 9-20s `grok agent stdio` ACP session only to
+    // discard `drift_note` and return `Unauthenticated`.
+    if auth.status == ServerProviderAuthStatus::Unauthenticated {
+        let live_catalog = !cli_models.models.is_empty();
+        let models = if cli_models.models.is_empty() {
+            fallback
+        } else {
+            grok_models_from_settings(&config.custom_models, cli_models.models)
+        };
+        return snapshot.build(
+            true,
+            Some(ServerProviderCli::Present),
+            version,
+            ServerProviderState::Error,
+            auth,
+            Some(
+                "Grok CLI is installed but not logged in. Add an xAI API key, or run `grok login`."
+                    .into(),
+            ),
+            Some(models),
+            live_catalog,
+        );
+    }
+
     // Deduplicate grok / cursor-agent / agent symlinks by canonical realpath + SHA-256 and detect
     // stale `~/.grok/bin/grok` version drift without touching `acp_initialize_only`.
     // A configured path has no PATH contenders. A fallback already tested all
@@ -748,21 +773,6 @@ pub async fn check_grok_provider_status(
     } else {
         None
     };
-    if auth.status == ServerProviderAuthStatus::Unauthenticated {
-        return snapshot.build(
-            true,
-            Some(ServerProviderCli::Present),
-            version,
-            ServerProviderState::Error,
-            auth,
-            Some(
-                "Grok CLI is installed but not logged in. Add an xAI API key, or run `grok login`."
-                    .into(),
-            ),
-            Some(models),
-            live_catalog,
-        );
-    }
     let final_message = match (incomplete.map(str::to_owned), drift_note) {
         (Some(inc), Some(drift)) => Some(format!("{inc} {drift}")),
         (Some(inc), None) => Some(inc),

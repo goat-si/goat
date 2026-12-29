@@ -179,6 +179,9 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   watchFleet(cb: (feed: FleetFeed) => void): () => void { return Feeds.watchReplayedFeed(this.feedSlots.fleet, this.feedSlots.link, "fleet", cb); }
   protected subscribeFleet() { Feeds.subscribeReplayedFeed(this.feedSlots.fleet, this.feedSlots.link, "fleet"); }
   protected publishFleet(feed: FleetFeed) { Feeds.publishReplayedFeed(this.feedSlots.fleet, feed); }
+  /** Compact fleet summary (`subscribe_fleet_summary` -> `fleet_summary`/`fleet_delta`) for shell consumers that do not
+   * need per-machine telemetry samples, alerts, or offload plans. Falls back to `subscribe_fleet` on older hosts. */
+  watchFleetSummary(cb: (feed: FleetFeed) => void): () => void { return this.fleetSummaryFeed.watch(cb); }
   /** Every machine's provider limits (subscribe_fleet_usage, fleetUsageFeed.ts); the latest feed is replayed to a new
    * watcher. An offline machine keeps its last readings with its state and lastSeenAt. */
   watchFleetUsage(cb: (feed: FleetUsageFeed) => void): () => void { return this.fleetUsageFeed.watch(cb); }

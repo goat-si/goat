@@ -396,9 +396,15 @@ export function SettingsScopeProvider({
             setRemoteSettingsSupported(enabled);
           })
         : () => {};
+    const watchFleet =
+      typeof client.watchFleetSummary === "function"
+        ? client.watchFleetSummary.bind(client)
+        : typeof client.watchFleet === "function"
+          ? client.watchFleet.bind(client)
+          : null;
     const stopFleet =
-      typeof client.watchFleet === "function"
-        ? client.watchFleet((feed) => {
+      watchFleet !== null
+        ? watchFleet((feed) => {
             if (feed.snapshot !== null) {
               setFleetSnapshot(feed.snapshot);
               setFleetLoaded(true);

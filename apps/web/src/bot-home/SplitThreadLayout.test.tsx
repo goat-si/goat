@@ -131,4 +131,20 @@ describe("split thread layout", () => {
     key(document.body, "+", { ...mod, shiftKey: true, code: "Equal" });
     expect(now()).toBe("720");
   });
+  it("collapses data-split-main to 0 without unmounting chat when chatAway is true", () => {
+    act(() => root.render(<SplitThreadLayout split={false} chatAway onClose={close} chat={<input aria-label="draft" defaultValue="kept" />} panel={<div data-panel="" />} />));
+    const main = host.querySelector<HTMLElement>("[data-split-main]")!;
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="draft"]')!;
+    expect(input.value).toBe("kept");
+    expect(main.getAttribute("data-chat-column-maximized-away")).toBe("true");
+    expect(main.hasAttribute("inert")).toBe(true);
+    expect(main.style.flexGrow).toBe("0");
+    expect(main.style.flexShrink).toBe("0");
+    expect(main.style.width).toBe("0px");
+    act(() => root.render(<SplitThreadLayout split={false} chatAway={false} onClose={close} chat={<input aria-label="draft" defaultValue="kept" />} panel={<div data-panel="" />} />));
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="draft"]')).toBe(input);
+    expect(main.getAttribute("data-chat-column-maximized-away")).toBeNull();
+    expect(main.hasAttribute("inert")).toBe(false);
+    expect(main.style.width).toBe("");
+  });
 });

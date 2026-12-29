@@ -88,7 +88,40 @@ pub(super) async fn failure_after_version(
 
 /// `codex --version` in its own process group, ended on every outcome (v1 runs it scoped with
 /// a forced kill). `Err(())` = the command is missing; `Ok(None)` = no usable answer.
+/// Native executable version answers are memoized via `VersionCache` so repeated probes,
+/// session starts, and text-generation calls do not re-spawn `codex --version`.
 pub(crate) async fn cli_version(
+    options: &CodexEngineOptions,
+    program: &Path,
+    cwd: &Path,
+    binary_path: Option<&str>,
+) -> Result<Option<String>, ()> {
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<String> = VersionCache::empty();
+
+    let resolve = || {
+        binary_path
+            .map(PathBuf::from)
+            .or_else(|| resolve_binary(program, options).map(PathBuf::from))
+    };
+    let probe = async {
+        match cli_version_uncached(options, program, cwd, binary_path).await {
+            Ok(Some(version)) => Ok(version),
+            Ok(None) => Err(Some(())),
+            Err(()) => Err(None),
+        }
+    };
+    match VERSIONS
+        .probe(resolve, (program, &options.env_set), Some(()), probe)
+        .await
+    {
+        Ok(version) => Ok(Some(version)),
+        Err(Some(())) => Ok(None),
+        Err(None) => Err(()),
+    }
+}
+
+async fn cli_version_uncached(
     options: &CodexEngineOptions,
     program: &Path,
     cwd: &Path,

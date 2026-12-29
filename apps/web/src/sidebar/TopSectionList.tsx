@@ -4,6 +4,7 @@ import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models"
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
+import { resolveSidebarProviderEntry } from "../components/chat/providerIconUtils.ts";
 import type { SidebarProviderEntry, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
 import {
@@ -255,7 +256,11 @@ interface SectionRowProps {
 function SectionRow({ id, thread, card, keyOf, actions, active, compact }: SectionRowProps) {
   const t = useWebT();
   const key = keyOf(thread);
-  const provider = actions?.providers.get(thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId);
+  const provider = resolveSidebarProviderEntry(actions?.providers, {
+    providerInstanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
+    providerName: thread.runtime?.providerName,
+    model: thread.modelSelection.model,
+  }).entry;
   const project = (actions?.projectName(thread, card) || cardProjectLabel(card) || t("sidebar.projects.noProject"))
     + (card.machine ? " · " + card.machine.name : "");
   const menuAt = (position: { x: number; y: number }) => actions?.menu(key, position, "section");
@@ -288,7 +293,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
       <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
         {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
           accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
-          acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
+          acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" tooltip={false} /> : null}
         <span dir="auto" className={"min-w-0 flex-1 truncate " + (card.status === "running" ? "font-normal text-sidebar-muted-foreground" : "font-semibold")}>{thread.title}</span>
         <TopSectionRowStatus thread={thread} card={card} threadKey={key} childAttention={actions?.childAttention?.(key)} />
       </span>

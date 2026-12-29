@@ -448,7 +448,7 @@ impl ChildProcess {
         self.signal_group(GroupSignal::Kill);
         self.tree.kill(&mut self.child);
         #[cfg(unix)]
-        if let Some(record) = self.launch_record.clone() {
+        if let Some(record) = self.launch_record.take() {
             record.kill_in_background();
         }
     }

@@ -19,17 +19,19 @@ function setup() {
   return { wc, store, control: createControlSessions({ port, store }), drop: () => { attached = false; listeners.get("detach")?.(); } };
 }
 
-it("freezes idle hidden tabs and resumes on show and demand", async () => {
+it("freezes idle hidden tabs, purges renderer memory on freeze, and resumes on show and demand", async () => {
   const { wc, control } = setup();
   await control.restoreControlSession("tab", wc as never);
   await control.setTabHidden("tab", wc as never, true);
   assert.ok(wc.debugger.sendCommand.mock.calls.some(({ arguments: args }) => args[0] === "Page.setWebLifecycleState" && (args[1] as {state: string}).state === "frozen"));
+  assert.ok(wc.debugger.sendCommand.mock.calls.some(({ arguments: args }) => args[0] === "Memory.purgeMemory"));
   await control.setTabHidden("tab", wc as never, false);
   await control.setTabHidden("tab", wc as never, true);
   await control.ensureControlSession(wc as never);
   await control.setTabHidden("tab", wc as never, true);
   await control.leaveBusyPage(wc as never);
   assert.equal(wc.debugger.sendCommand.mock.calls.filter(({ arguments: args }) => args[0] === "Page.setWebLifecycleState" && (args[1] as {state: string}).state === "active").length, 3);
+  assert.equal(wc.debugger.sendCommand.mock.calls.filter(({ arguments: args }) => args[0] === "Memory.purgeMemory").length, 3);
 });
 
 it("does not freeze busy tabs and restores a dropped hidden debugger lazily", async () => {

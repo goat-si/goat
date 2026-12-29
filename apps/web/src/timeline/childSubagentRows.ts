@@ -1,6 +1,7 @@
 // Pure projection helpers and host-card selector for app-owned child subagent timeline rows
 // (`child.started` / `child.reported`) and quiet delegated-task completion notifications.
 import { useRef, useSyncExternalStore } from "react";
+import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, matchesThreadParent, threadKeyParts } from "../host/threadIdentity.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
@@ -330,7 +331,9 @@ export function selectChildCardsForThread(
   let result: Record<string, ChildCardMeta> | null = null;
   const parentCard = findThreadCard(cards, threadId);
   const threadNodeId = parentCard?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId ?? null;
-  for (const card of Object.values(cards)) {
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card) continue;
     if (!card.parent && card.launchedBy?.via !== "delegate_task") continue;
     if (!matchesThreadParent(card, threadId, cards, { parentCard, matchMode: "direct_or_delegated", localNodeId })) continue;
     if (!result) result = {};
@@ -416,6 +419,40 @@ export function useChildCardsForThread(
       prev.localNodeId === localNodeId
     ) {
       return prev.value;
+    }
+    if (
+      prev.cards !== null &&
+      prev.threadId === threadId &&
+      prev.providers === providers &&
+      prev.threadMachineProviders === threadMachineProviders &&
+      prev.localNodeId === localNodeId
+    ) {
+      const delta = changedCardKeys(prev.cards, cards);
+      if (delta !== null) {
+        const bareThreadId = threadKeyParts(threadId)?.threadId ?? threadId;
+        let relevant = false;
+        for (const key of delta) {
+          const before = prev.cards[key];
+          const after = cards[key];
+          if (before === after) continue;
+          if (
+            before?.machine?.nodeId !== after?.machine?.nodeId ||
+            before?.id === bareThreadId ||
+            after?.id === bareThreadId ||
+            before?.parent?.threadId === bareThreadId ||
+            after?.parent?.threadId === bareThreadId ||
+            (before?.launchedBy?.via === "delegate_task" && before.launchedBy.threadId === bareThreadId) ||
+            (after?.launchedBy?.via === "delegate_task" && after.launchedBy.threadId === bareThreadId)
+          ) {
+            relevant = true;
+            break;
+          }
+        }
+        if (!relevant) {
+          prev.cards = cards;
+          return prev.value;
+        }
+      }
     }
     const next = selectChildCardsForThread(cards, threadId, providers, threadMachineProviders, localNodeId);
     if (childCardsEqual(prev.value, next)) {

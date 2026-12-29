@@ -176,9 +176,10 @@ function ComputerUseHistoryContent({
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
 
+  const needsLines = canReadSnapshot && explicitEntries === undefined;
   const lines = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
-    () => (canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
+    needsLines ? client.subscribe : NO_SUBSCRIBE,
+    () => (needsLines ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
   );
 
   const entries = explicitEntries ?? extractComputerUseHistory(lines, locale);

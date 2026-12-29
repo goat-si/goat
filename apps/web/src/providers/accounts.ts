@@ -142,5 +142,12 @@ export function modelLimited(e: ServerProviderEntry, model: string, now: number)
     : bucket.startsWith("provider:") ? id.startsWith(bucket.slice("provider:".length) + "/")
     : bucket.startsWith("seven_day_") && id.includes(bucket.slice("seven_day_".length));
   if (covers && !over(e.accountHealth?.cooldownUntil)) return true;
-  return e.usage?.status === undefined && e.usage?.windows?.some((w) => w.modelIds?.includes(model) === true && w.exhausted === true && !over(w.resetsAt)) === true;
+  return (
+    e.usage !== undefined &&
+    e.usage.status === undefined &&
+    Array.isArray(e.usage.windows) &&
+    quotaWindowsForModel(e.driver, e.usage.windows, model).some(
+      (w) => w.modelIds?.includes(model) === true && w.exhausted === true && !over(w.resetsAt),
+    )
+  );
 }

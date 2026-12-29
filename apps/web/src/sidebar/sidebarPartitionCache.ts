@@ -11,7 +11,9 @@ import {
   type ThreadPriorityRank,
 } from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
+import { changedCardKeys } from "../host/cardRevisions.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import type { ThreadCard } from "../host/wire.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import {
   buildSidebarSubagentIndex,
@@ -51,7 +53,7 @@ export interface SidebarShellsData {
    * holds no reference to that derivation or its cards map: through the shells cache (a WeakMap keyed by cards maps) a
    * reference would keep every earlier 10,000-card derivation alive (light check round 2, P1). */
   readonly delta?: { readonly previousGeneration: number; readonly changedKeys: ReadonlySet<string> };
-  readonly cardList: readonly Goat2SidebarCard[];
+  readonly cardCount: number;
   readonly shells: readonly EnvironmentThreadShell[];
   readonly subagentShells: readonly EnvironmentThreadShell[];
   readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
@@ -174,19 +176,36 @@ function shellsDelta(
 ): SidebarShellsData | null {
   const before = previous.cards;
   const changed: Goat2SidebarCard[] = [];
-  let count = 0;
-  for (const k in cards) {
-    count++;
-    const card = cards[k];
-    const old = before[k];
-    if (card === undefined || old === undefined) return null;
-    if (card === old) continue;
-    if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
-    if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
-    changed.push(card);
+  const deltaKeys = changedCardKeys(
+    before as Readonly<Record<string, ThreadCard>>,
+    cards as Readonly<Record<string, ThreadCard>>,
+  );
+  if (deltaKeys !== null) {
+    if (deltaKeys.length > Math.max(8, previous.cardCount * MAX_DELTA_SHARE)) return null;
+    for (const k of deltaKeys) {
+      const card = cards[k];
+      const old = before[k];
+      if (card === undefined || old === undefined) return null;
+      if (card === old) continue;
+      if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+      if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
+      changed.push(card);
+    }
+  } else {
+    let count = 0;
+    for (const k in cards) {
+      count++;
+      const card = cards[k];
+      const old = before[k];
+      if (card === undefined || old === undefined) return null;
+      if (card === old) continue;
+      if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+      if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
+      changed.push(card);
+    }
+    for (const _k in before) count--;
+    if (count !== 0 || changed.length > Math.max(8, previous.cardCount * MAX_DELTA_SHARE)) return null;
   }
-  for (const _k in before) count--;
-  if (count !== 0 || changed.length > Math.max(8, previous.cardList.length * MAX_DELTA_SHARE)) return null;
   const shells = [...previous.shells];
   const changedCards = new Map<string, Goat2SidebarCard>();
   const changedShells = new Map<string, EnvironmentThreadShell>();
@@ -206,7 +225,7 @@ function shellsDelta(
   const shellByKey = withRows(previous.shellByKey, changedShells);
   const changedKeys = new Set(changedShells.keys());
   const allShells = previous.subagentShells.length === 0 ? shells : [...shells, ...previous.subagentShells];
-  return { ...previous, cards, cardList: Object.values(cards), shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
+  return { ...previous, cards, shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
 }
 
 /** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference; incremental from the last one.
@@ -261,7 +280,7 @@ export function deriveSidebarShells(
     linkedCards: linkedCardsOf(cards, relatedIds),
     relatedIds,
     indexByKey,
-    cardList,
+    cardCount: cardList.length,
     shells,
     subagentShells,
     cardByKey,

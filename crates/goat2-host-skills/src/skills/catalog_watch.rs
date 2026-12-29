@@ -157,9 +157,66 @@ impl Place {
     }
 }
 
+/// High-churn database / runtime data directory markers. Installing an OS watch directly on
+/// `<dataDir>` (e.g. `~/.goat2`) as the parent of `<dataDir>/skills` wakes `notify-rs` on every
+/// SQLite WAL/SHM/journal and `host.json` write (measured 51.8 wakeups/sec on Linux inotify).
+fn is_high_churn_data_dir(dir: &Path) -> bool {
+    const MARKERS: [&str; 5] = [
+        "store.lock",
+        "threads.sqlite",
+        "threads.sqlite-wal",
+        "search.sqlite",
+        "host.json",
+    ];
+    MARKERS.iter().any(|name| dir.join(name).exists())
+}
+
+fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.is_char_boundary(s.len() - suffix.len())
+        && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// Fast-path filename filter for SQLite database/sidecar and lock/temp files that can never be a
+/// valid skill folder (`^[a-z0-9][a-z0-9-]{0,63}$`) or `SKILL.md`. Every matched suffix contains
+/// `.` so hyphenated skill folders like `daily-journal` or `sqlite-wal` are never dropped.
+fn is_sqlite_or_temp_noise(path: &Path) -> bool {
+    const SUFFIXES: [&str; 16] = [
+        ".sqlite-wal",
+        ".sqlite-shm",
+        ".sqlite-journal",
+        ".sqlite3-wal",
+        ".sqlite3-shm",
+        ".sqlite3-journal",
+        ".db-wal",
+        ".db-shm",
+        ".db-journal",
+        ".db3-wal",
+        ".db3-shm",
+        ".db3-journal",
+        ".sqlite",
+        ".sqlite3",
+        ".tmp",
+        ".lock",
+    ];
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    SUFFIXES.iter().any(|s| ends_with_ascii_ci(name, s))
+}
+
 /// The real parent folder of a root, inside its confinement folder.
+///
+/// Once an unconfined root inside a high-churn host data directory (e.g. `~/.goat2/skills`)
+/// exists (`key.real().is_some()`), stop watching `<dataDir>` itself so SQLite WAL/SHM/host.json
+/// writes do not wake inotify at 50+ Hz. While the root does not exist yet, keep watching the
+/// parent so creating `<dataDir>/skills` later still wakes the watcher and drops the parent watch
+/// immediately after.
 fn parent_of(key: &RootKey) -> Option<PathBuf> {
     let parent = std::fs::canonicalize(key.path.parent()?).ok()?;
+    if key.confinement.is_none() && key.real().is_some() && is_high_churn_data_dir(&parent) {
+        return None;
+    }
     match &key.confinement {
         Some(boundary) => parent
             .starts_with(std::fs::canonicalize(boundary).ok()?)
@@ -177,9 +234,13 @@ fn relevant(event: &notify::Event, places: &[Place]) -> Option<Vec<PathBuf>> {
     if event.flag() == Some(Flag::Rescan) || event.paths.is_empty() {
         return Some(Vec::new());
     }
+    if event.paths.iter().all(|path| is_sqlite_or_temp_noise(path)) {
+        return None;
+    }
     let paths: Vec<PathBuf> = event
         .paths
         .iter()
+        .filter(|path| !is_sqlite_or_temp_noise(path))
         .filter(|path| places.iter().any(|place| place.touched_by(path)))
         .cloned()
         .collect();

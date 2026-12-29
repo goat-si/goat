@@ -61,9 +61,14 @@ export type BotWorkOwner =
  * when the lineage reaches no such card (a person's own thread, or a chain whose cards this client does not hold).
  */
 export function botWorkOwnerOf(card: ThreadCard, cards: Cards, localNodeId?: string | null): BotWorkOwner | null {
-  let current: ThreadCard | undefined = card;
-  const seen = new Set<string>();
-  for (let depth = 0; current !== undefined && depth < MAX_LINEAGE_DEPTH; depth++) {
+  if (card.kind === "bot") return { kind: "bot", card };
+  if (card.botWorkKind !== undefined) return { kind: card.botWorkKind === "coding" ? "coding" : "general", card };
+  const firstUp = upKey(card, cards, localNodeId);
+  if (firstUp === null) return null;
+  let current: ThreadCard | undefined = cards[firstUp];
+  if (current === undefined) return null;
+  const seen = new Set<string>([threadKey(card.id, card.machine)]);
+  for (let depth = 1; current !== undefined && depth < MAX_LINEAGE_DEPTH; depth++) {
     const key = threadKey(current.id, current.machine);
     if (seen.has(key)) return null;
     seen.add(key);

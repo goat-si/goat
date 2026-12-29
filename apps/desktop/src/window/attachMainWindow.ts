@@ -176,6 +176,7 @@ export function attachPreviewWebviews(
       return;
     }
     webPreferences.preload = guestPreload;
+    webPreferences.backgroundThrottling = true;
     webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
@@ -222,6 +223,7 @@ export function attachMainWindowBounds(
   const { windowStateFile, log, displayBounds, shouldPersist } = deps;
   // v1 persists main window bounds (debounced, flushed on close) and restores them on display changes.
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPersistedKey: string | null = null;
   const persistBounds = () => {
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = null;
@@ -230,16 +232,18 @@ export function attachMainWindowBounds(
     const bounds = maximized
       ? normalBoundsOnWindowDisplay(win.getNormalBounds(), win.getBounds(), displayBounds())
       : win.getBounds();
+    const x = Math.round(bounds.x);
+    const y = Math.round(bounds.y);
+    const width = Math.max(MIN_MAIN_WINDOW_WIDTH, Math.round(bounds.width));
+    const height = Math.max(MIN_MAIN_WINDOW_HEIGHT, Math.round(bounds.height));
+    const key = `${x},${y},${width},${height},${maximized ? 1 : 0}`;
+    if (key === lastPersistedKey) return;
     try {
-      DesktopAppSettings.writeMainWindowState(windowStateFile, {
-        mainWindowBounds: {
-          x: Math.round(bounds.x),
-          y: Math.round(bounds.y),
-          width: Math.max(MIN_MAIN_WINDOW_WIDTH, Math.round(bounds.width)),
-          height: Math.max(MIN_MAIN_WINDOW_HEIGHT, Math.round(bounds.height)),
-        },
+      const ok = DesktopAppSettings.writeMainWindowState(windowStateFile, {
+        mainWindowBounds: { x, y, width, height },
         mainWindowMaximized: maximized,
       });
+      if (ok) lastPersistedKey = key;
     } catch (error) {
       log(`failed to save window bounds: ${String(error)}`);
     }

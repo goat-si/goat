@@ -374,6 +374,9 @@ impl RelayHooks for Relays {
     fn note_member_relay(&self, _core: &Core, url: &str) {
         self.0.note_member_relay(url);
     }
+    fn redial_disconnected(&self, core: &Core) {
+        self.0.redial_disconnected(core);
+    }
 }
 
 /// `service.dial*` in the daemon: the sessions lane's race, held at the daemon's admission gate; a member that

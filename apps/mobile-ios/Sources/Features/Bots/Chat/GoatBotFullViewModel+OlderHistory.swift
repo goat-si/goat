@@ -2,9 +2,9 @@ import Foundation
 
 /// Scrolling up: the pages before the ones on screen.
 extension GoatBotFullViewModel {
-    /// Pages read in one go while none of them shows a message. A long turn is hundreds of lines behind one reply, and a page of
-    /// those changes nothing the reader could scroll to. The next scroll goes on from there.
-    static let maxPagesWithoutRows = 12
+    /// Pages read in one go while none of them shows a message. A long turn or backup/audit burst can be hundreds or thousands
+    /// of hidden lines behind one reply, and a page of those changes nothing the reader could scroll to. The next scroll goes on from there.
+    static let maxPagesWithoutRows = 24
     private static let largestPage = 500
 
     /// Loads the next older page of the chat. The messages on screen stay, and the spinner always ends.
@@ -54,6 +54,11 @@ extension GoatBotFullViewModel {
                 hasLoadedOlderPages = true
                 oldestSeq = nextCursor
                 hasMoreHistory = older.hasMoreHistory && nextCursor > 1
+            } else if older.hasNoLines, beforeSeq > 1 {
+                // Undecodable page with more history behind it: step past the undecodable boundary instead of silently truncating.
+                hasLoadedOlderPages = true
+                oldestSeq = beforeSeq - 1
+                hasMoreHistory = beforeSeq - 1 > 1
             } else {
                 // Guard against empty pages or stalled cursors so pull/scroll never spins forever.
                 hasMoreHistory = false

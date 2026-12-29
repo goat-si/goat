@@ -13,10 +13,13 @@ let support: boolean | null = true;
 let batch = false;
 let hostCards: Record<string, ThreadCard> = {};
 const listeners = new Set<() => void>();
+const hostStatusListeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
+const notifyHostStatus = () => { for (const listener of hostStatusListeners) listener(); };
 const fakeClient = {
   getSnapshot: () => ({ state: { cards: hostCards } }),
   subscribe: (callback: () => void) => { listeners.add(callback); return () => listeners.delete(callback); },
+  watchHostStatus: (callback: () => void) => { hostStatusListeners.add(callback); return () => hostStatusListeners.delete(callback); },
   command: (body: CommandBody) => {
     sent.push(body);
     return new Promise<CommandResult>((resolve) => answers.push(resolve));
@@ -208,5 +211,67 @@ it("retries only the offline owner of a shared thread id when the timer expires"
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();
+  }
+});
+
+it("keeps zero background timers when idle and disarms the retry timer once retries confirm", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-06T00:00:00Z"));
+  const key = threadKey("idle-timer", { nodeId: "idle-peer" });
+  hostCards = { [key]: { ...card("idle-timer"), machine: { nodeId: "idle-peer", name: "Peer" } } };
+  const positions = { [key]: { seq: 5, excerpt: "" } };
+  function Shell() { useRemoteReadSync(positions); return null; }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Shell)));
+    // In-flight request succeeded: zero retry timers should be armed.
+    const answer1 = answers.shift();
+    expect(answer1).toBeDefined();
+    await act(async () => answer1!({ type: "command_result", reqId: "ok", ok: true }));
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Trigger a new position that fails so a single retry timer is armed.
+    const nextPositions = { [key]: { seq: 6, excerpt: "" } };
+    function ShellNext() { useRemoteReadSync(nextPositions); return null; }
+    await act(async () => root.render(createElement(ShellNext)));
+    const answerFail = answers.shift();
+    expect(answerFail).toBeDefined();
+    await act(async () => answerFail!({
+      type: "command_result",
+      reqId: "fail",
+      ok: false,
+      error: { code: "unavailable", reason: "peer_unreachable", message: "", retryable: true },
+    }));
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Retry fires after REMOTE_READ_RETRY_MS, succeeds, and leaves zero timers behind.
+    await act(async () => vi.advanceTimersByTimeAsync(REMOTE_READ_RETRY_MS));
+    expect(sent).toHaveLength(3);
+    const answerRecovered = answers.shift();
+    expect(answerRecovered).toBeDefined();
+    await act(async () => answerRecovered!({ type: "command_result", reqId: "rec", ok: true }));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("wakes immediately via watchHostStatus when remoteMarkRead transitions from null to true without card changes", async () => {
+  const key = threadKey("status-wake", { nodeId: "status-peer" });
+  hostCards = { [key]: { ...card("status-wake"), machine: { nodeId: "status-peer", name: "Peer" } } };
+  const positions = { [key]: { seq: 4, excerpt: "" } };
+  support = null;
+  function Shell() { useRemoteReadSync(positions); return null; }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Shell)));
+    expect(sent).toHaveLength(0);
+    support = true;
+    act(notifyHostStatus);
+    expect(sent).toEqual([expect.objectContaining({ type: "mark_read", threadId: "status-wake", seq: 4 })]);
+  } finally {
+    act(() => root.unmount());
+    expect(hostStatusListeners.size).toBe(0);
   }
 });

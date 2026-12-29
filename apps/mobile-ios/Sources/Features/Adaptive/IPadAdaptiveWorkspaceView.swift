@@ -430,7 +430,7 @@ public struct IPadAdaptiveWorkspaceView<
                 } else {
                     AdaptiveFloatingHeaderButton(
                         systemName: layout.sidebarToggleSymbol,
-                        accessibilityLabel: layout.sidebarToggleLabel
+                        accessibilityLabel: layout.sidebarToggleLabel(locale: effectiveLocale)
                     ) {
                         state.toggleSidebar(in: viewport)
                     }

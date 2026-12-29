@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
 import { HTML_PARSER_MISSING } from "../../lib/markdown/markdownPipeline.ts";
 
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
@@ -35,6 +36,12 @@ const mounted = new Map<string, { readonly element: ReactElement; users: number 
 const unmounted = new Map<string, ReactElement>();
 let unmountedBytes = 0;
 let nextRendererId = 0;
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  unmounted.clear();
+  unmountedBytes = 0;
+});
 
 function forget(key: string) {
   if (unmounted.delete(key)) unmountedBytes -= entryBytes(key);

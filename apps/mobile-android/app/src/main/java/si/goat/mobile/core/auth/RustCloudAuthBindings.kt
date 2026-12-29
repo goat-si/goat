@@ -111,7 +111,7 @@ object RustCloudAuthManagerAdapter {
     private const val MIN_OAUTH_STATE_LEN = 16
     private const val RUST_DEFAULT_VAULT_NAMESPACE = "goat.cloud.default"
     private val VAULT_NAMESPACE_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
-    private val ALLOWED_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
+    internal val ALLOWED_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
 
     @Volatile
     private var factoryOverride: ((RustSecretStoreBridge, RustDpopSignerBridge, FfiCloudAuthConfig) -> RustCloudAuthManagerBinding)? = null
@@ -168,10 +168,14 @@ object RustCloudAuthManagerAdapter {
         if (!isAllowedRedirectUri(expectedRedirectUri) || expectedState.length < MIN_OAUTH_STATE_LEN || hasCtrl(expectedState)) {
             throw FfiCloudAuthException.InvalidCallback("Invalid OAuth session parameters.")
         }
-        val parsed = runCatching { URI(callbackUrl) }.getOrNull() ?: throw FfiCloudAuthException.InvalidCallback("Malformed OAuth callback URL.")
+        val parsed = runCatching { URI(callbackUrl.trim()) }.getOrNull() ?: throw FfiCloudAuthException.InvalidCallback("Malformed OAuth callback URL.")
         val expected = runCatching { URI(expectedRedirectUri) }.getOrNull() ?: throw FfiCloudAuthException.InvalidCallback("Invalid OAuth redirect URI.")
+        if (!parsed.rawFragment.isNullOrEmpty()) {
+            throw FfiCloudAuthException.InvalidCallback("OAuth callback included an unexpected URL fragment.")
+        }
+        val normalizedPath = if (parsed.path == "/callback/") "/callback" else parsed.path
         if (!parsed.scheme.equals(expected.scheme, true) || !parsed.host.equals(expected.host, true) ||
-            parsed.path != expected.path || parsed.rawUserInfo != null || parsed.port != -1 || parsed.rawFragment != null
+            normalizedPath != expected.path || parsed.rawUserInfo != null || parsed.port != -1
         ) throw FfiCloudAuthException.InvalidCallback("OAuth callback did not match the allowlisted app redirect URI.")
 
         val seen = HashMap<String, String>()

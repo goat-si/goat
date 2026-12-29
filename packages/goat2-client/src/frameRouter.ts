@@ -112,12 +112,24 @@ export function terminalErrorNotice(frame: HostFrame): { readonly terminalId: st
   return { terminalId: frame.message.slice(0, separator), overflowed: frame.message.slice(separator) === TERMINAL_INPUT_OVERFLOW };
 }
 
+/** Max visible agent cursor entries retained if a hidden/yielded frame is missed (LRU evicted). */
+export const MAX_AGENT_CURSORS = 64;
+
 /** The agent cursor event every overlay listener hears; lastCursors (by thread and target) keeps the visible ones. */
 export function agentCursorEvent(frame: FrameOf<HostFrame, "agent_cursor">, lastCursors: Map<string, AgentCursorFrameEvent>): AgentCursorFrameEvent {
   const event: AgentCursorFrameEvent = { threadId: frame.threadId, snapshot: frame.snapshot, subId: frame.subId, ...(frame.machine !== undefined ? { machine: frame.machine } : {}) };
   const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
-  if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") lastCursors.delete(key);
-  else lastCursors.set(key, event);
+  if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
+    lastCursors.delete(key);
+  } else {
+    lastCursors.delete(key);
+    lastCursors.set(key, event);
+    while (lastCursors.size > MAX_AGENT_CURSORS) {
+      const oldest = lastCursors.keys().next().value;
+      if (oldest === undefined) break;
+      lastCursors.delete(oldest);
+    }
+  }
   return event;
 }
 

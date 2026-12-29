@@ -2,6 +2,7 @@ const NORMAL = 16 * 1024;
 const BURST = 256 * 1024;
 const BACKGROUND_MS = 200;
 const encoder = new TextEncoder();
+const EMPTY_CHUNK = new Uint8Array(0);
 
 /**
  * Returns a cut point in `[offset, limit]` that avoids splitting a UTF-8 multi-byte character
@@ -140,7 +141,7 @@ export class OutputPacer {
       this.returningBytes = Math.max(0, this.returningBytes - written);
       this.offset = end;
       if (this.offset === chunk.byteLength) {
-        this.queue[this.head++] = new Uint8Array(0);
+        this.queue[this.head++] = EMPTY_CHUNK;
         this.offset = 0;
       }
     }

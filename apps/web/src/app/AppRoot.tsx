@@ -117,7 +117,8 @@ export function WithProviders({ children }: { children: ReactNode }) {
       isOpen: () => client.getSnapshot().connection === "open",
       subscribeOpen: (listener) => {
         let prev = client.getSnapshot().connection;
-        return client.subscribe(() => {
+        const sub = client.subscribeConnection ?? client.subscribe;
+        return sub(() => {
           const next = client.getSnapshot().connection;
           if (next === "open" && prev !== "open") listener();
           prev = next;

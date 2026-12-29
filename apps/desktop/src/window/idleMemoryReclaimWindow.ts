@@ -71,6 +71,8 @@ export interface IdleMemoryReclaimOptions<E extends ReclaimIpcEvent> {
   readonly sendProbe: (contents: ReclaimWebContentsLike, request: ReclaimProbeRequest) => void;
   /** Optional hook fired after a renderer completes a full reclaim pass (coordinates main V8 reclaim). */
   readonly onFullReclaim?: () => void;
+  /** Optional hook fired when an attached app window hides or minimizes (coordinates main V8 reclaim). */
+  readonly onWindowHidden?: () => void;
   readonly clock?: IdleReclaimClock;
 }
 
@@ -223,8 +225,12 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       };
       entries.set(contents, entry);
       const { reclaimer } = entry;
-      win.on("hide", () => reclaimer.candidate("window-hidden"));
-      win.on("minimize", () => reclaimer.candidate("window-hidden"));
+      const onHidden = () => {
+        reclaimer.candidate("window-hidden");
+        options.onWindowHidden?.();
+      };
+      win.on("hide", onHidden);
+      win.on("minimize", onHidden);
       win.on("blur", () => reclaimer.candidate("window-blur"));
       for (const shown of ["show", "restore", "focus"] as const) win.on(shown, () => reclaimer.setHidden(false));
       contents.on("input-event", () => reclaimer.recordUserInput());

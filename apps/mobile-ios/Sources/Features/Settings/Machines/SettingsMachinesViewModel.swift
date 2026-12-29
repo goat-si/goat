@@ -20,6 +20,8 @@ public final class SettingsMachinesViewModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     /// The pairing lane's fleet sheet (RN FleetSwitcherSheet). Nil until it is mounted: the pill is then a summary.
     @ObservationIgnored private let onOpenFleet: (@MainActor () -> Void)?
+    /// Selects a standby machine as the active machine on the client when switching off an offline Hub.
+    @ObservationIgnored private let onSelectMachine: (@MainActor (String) async -> Void)?
     /// Whether a route's screen exists. Pairing opens Add Environment (another lane's screen); while it is not
     /// registered the pairing controls are hidden, never replaced by another screen.
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -39,7 +41,8 @@ public final class SettingsMachinesViewModel {
         overridesStore: SettingsMachineDeviceOverridesStore = .shared,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
-        onOpenFleet: (@MainActor () -> Void)? = nil
+        onOpenFleet: (@MainActor () -> Void)? = nil,
+        onSelectMachine: (@MainActor (String) async -> Void)? = nil
     ) {
         self.client = client
         self.hostExecutionService = hostExecution
@@ -48,6 +51,7 @@ public final class SettingsMachinesViewModel {
         self.preferredHubID = overridesStore.selectedHubID
         self.onOpen = onOpen
         self.onOpenFleet = onOpenFleet
+        self.onSelectMachine = onSelectMachine
         self.canOpen = canOpen
     }
 
@@ -61,6 +65,58 @@ public final class SettingsMachinesViewModel {
             records = []
             catalogReady = false
             actionError = SettingsHostErrorText.message(error)
+        }
+        if let hostExecutionService {
+            executionSnapshot = try? await hostExecutionService.load()
+        }
+        if let routingService {
+            routingMachines = (try? await routingService.load()) ?? []
+        }
+    }
+
+    private struct HostTopologyEntry: Equatable {
+        let id: String
+        let label: String
+        let status: MachineConnectionStatus
+        let routeKind: ConnectionRouteKind?
+        let hostAddress: String
+        let enabled: Bool
+    }
+
+    private static func topologySignature(_ machines: [SettingsMachineRecord]) -> [HostTopologyEntry] {
+        machines.map {
+            HostTopologyEntry(
+                id: $0.id, label: $0.label, status: $0.status,
+                routeKind: $0.routeKind, hostAddress: $0.hostAddress, enabled: $0.enabled
+            )
+        }
+    }
+
+    /// Passive workspace refresh that checks local snapshot topology first (zero network RPCs)
+    /// and skips remote probes and execution/routing RPCs when host topology is unchanged.
+    public func refreshMachinesIfChanged() async {
+        preferredHubID = overridesStore.selectedHubID
+        guard let localNext = try? await client.loadMachines(includeRemoteProbes: false) else { return }
+        let changed = !catalogReady || Self.topologySignature(localNext) != Self.topologySignature(records)
+        guard changed else { return }
+        let previouslyOnline = Set(records.filter(\.isOnline).map(\.id))
+        let priorComputerUseByID = Dictionary(uniqueKeysWithValues: records.compactMap { rec in
+            rec.computerUse.map { (rec.id, $0) }
+        })
+        let mergedLocal = localNext.map { rec -> SettingsMachineRecord in
+            var copy = rec
+            if copy.isOnline, copy.computerUse == nil {
+                copy.computerUse = priorComputerUseByID[copy.id]
+            }
+            return copy
+        }
+        let anyBecameOnline = mergedLocal.contains { $0.isOnline && !previouslyOnline.contains($0.id) }
+        records = mergedLocal
+        catalogReady = true
+        reconcileStandbyFailback()
+        if anyBecameOnline, let probed = try? await client.loadMachines(includeRemoteProbes: true) {
+            records = probed
+            reconcileStandbyFailback()
         }
         if let hostExecutionService {
             executionSnapshot = try? await hostExecutionService.load()
@@ -104,6 +160,9 @@ public final class SettingsMachinesViewModel {
         guard records.contains(where: { $0.id == environmentID && $0.enabled && $0.isOnline }) else { return }
         activeStandbyHubID = environmentID
         hubFailedOver = true
+        if let onSelectMachine {
+            Task { await onSelectMachine(environmentID) }
+        }
     }
 
     public func promoteToHub(_ environmentID: String) {

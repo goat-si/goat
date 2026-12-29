@@ -10,6 +10,7 @@ import {
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import { isBrowserPartition } from "../preview/BrowserSession.ts";
 import {
+  DOC_VIEWER_MAX_REFUSED_URLS,
   DOC_VIEWER_WEB_PREFERENCES,
   classifyDocViewerRequest,
   createDocViewerIsolation,
@@ -84,10 +85,14 @@ function setup() {
   const all = new Map<number, DocViewerContentsLike>();
   const logs: string[] = [];
   const timers: Array<() => void> = [];
+  const cancelledTimers: number[] = [];
   let seq = 0;
   const pointerGuarded: number[] = [];
   const isolation = createDocViewerIsolation({
-    schedule: (run) => void timers.push(run),
+    schedule: (run) => {
+      const idx = timers.push(run) - 1;
+      return () => cancelledTimers.push(idx);
+    },
     onGuest: (guest) => void pointerGuarded.push(guest.id),
     fromPartition: (partition) => {
       partitions.push(partition);
@@ -101,7 +106,7 @@ function setup() {
   all.set(1, owner.contents);
   const guest = fakeContents(7, { session, hostWebContents: owner.contents });
   all.set(7, guest.contents);
-  return { isolation, state, partitions, owner, guest, all, logs, session, timers, pointerGuarded };
+  return { isolation, state, partitions, owner, guest, all, logs, session, timers, cancelledTimers, pointerGuarded };
 }
 
 function request(state: ReturnType<typeof fakeSession>["state"], url: string, resourceType: string, webContentsId?: number) {
@@ -208,6 +213,7 @@ describe("document viewer desktop isolation", () => {
     assert.equal(prefs.sandbox, true);
     assert.equal(prefs.webSecurity, true);
     assert.equal(prefs.allowRunningInsecureContent, false);
+    assert.equal(prefs.backgroundThrottling, true);
   });
 
   it("claims only guests of its own session and guards them", () => {
@@ -370,5 +376,30 @@ describe("document viewer desktop isolation", () => {
     assert.equal(env.isolation.blockedCount(second), 0);
     assert.equal(env.isolation.open(fresh.contents, "x".repeat(65 * 1024 * 1024)), null);
     assert.equal(env.isolation.open(fresh.contents, 42), null);
+  });
+
+  it("cancels expiry timers on close, bind, and eviction and bounds refused-URL tracking", () => {
+    const env = setup();
+    const closedUrl = env.isolation.open(env.owner.contents, "<p>close-me</p>");
+    assert.ok(closedUrl);
+    env.isolation.close(1, closedUrl);
+    assert.deepEqual(env.cancelledTimers, [0]);
+
+    const { url: boundUrl } = attached(env);
+    assert.deepEqual(env.cancelledTimers, [0, 1], "binding a guest cancels the unclaimed expiry timer");
+
+    for (let i = 0; i < DOC_VIEWER_MAX_REFUSED_URLS + 50; i += 1) {
+      assert.equal(request(env.state, `https://tracker.example/pixel-${i}.png`, "image", 7), "cancel");
+    }
+    assert.equal(env.isolation.blockedCount(boundUrl), DOC_VIEWER_MAX_REFUSED_URLS);
+
+    // Evicting an unclaimed large document cancels its expiry timer immediately.
+    const fresh = fakeContents(4);
+    env.all.set(4, fresh.contents);
+    const big = "x".repeat(60 * 1024 * 1024);
+    assert.ok(env.isolation.open(fresh.contents, big));
+    assert.ok(env.isolation.open(fresh.contents, big));
+    assert.ok(env.isolation.open(fresh.contents, big));
+    assert.ok(env.cancelledTimers.includes(2), "evicted document expiry timer is cancelled");
   });
 });

@@ -1,19 +1,17 @@
-use std::collections::HashMap;
-
-use super::super::tree_state::DesktopTreeState;
 use super::*;
 
-/// The host's own diff of a whole tree against the last one the agent was shown, when that is the
-/// observation this read names as its base.
-fn diff_against_shown(
-    shown: Option<&host_diff::ShownTree>,
-    base_id: Option<&str>,
-    tree: &DesktopTreeState,
-) -> Option<host_diff::HostDiff> {
-    let base = shown.filter(|t| t.shown && Some(t.observation_id.as_str()) == base_id)?;
-    let current = host_diff::tree_rows(&tree.shown_text, &tree.shown)?;
-    host_diff::compare(&base.rows, &current, tree.shown_text.len()).ok()
-}
+mod depth;
+mod diff;
+mod screenshot;
+mod windows;
+
+use depth::{DepthRead, cut_to_depth};
+use diff::{
+    DiffShown, FullRead, delta_base_of, diff_against_shown, diff_text_shown, focus_note,
+    full_read_reason,
+};
+use screenshot::record_screenshot;
+use windows::{other_windows, window_title_of};
 
 /// v1 runDesktopObserve.
 pub async fn run_observe(
@@ -300,32 +298,10 @@ pub async fn run_observe(
     } else {
         bound.window_bounds
     };
-    // The app's other windows on screen, such as a chat an input opened or an alert in front, as
-    // they stand at this read. The cell's own listing can be from before the window opened (a
-    // bind in an earlier cell, an input's after-list) or absent (a launch binds without one), so
-    // the read lists the app again while time allows and keeps the cell's listing as fallback.
-    let other_windows: Vec<Value> = if capture {
+    let other_windows = if capture {
         Vec::new()
     } else {
-        // Optional: bounded so it never spends the reserve the rest of the cell needs.
-        let list_deadline_ms = call.deadline_ms - CELL_RESERVE_MS;
-        let fresh = if list_deadline_ms - driver.now_ms() >= MIN_CALL_MS {
-            listed_windows(driver, bound.pid, list_deadline_ms).await?
-        } else {
-            None
-        };
-        // A listing without the window this read just described is not trusted over the cell's.
-        let fresh = fresh.filter(|list| {
-            list.iter()
-                .any(|w| w.window_id == expected_window_id || w.window_id == bound.window_id)
-        });
-        other_windows_of(
-            fresh.as_deref().or(deps.known_windows),
-            &[bound.window_id, expected_window_id],
-        )
-        .into_iter()
-        .map(|(id, title)| json!({"window_id": id, "title": title}))
-        .collect()
+        other_windows(driver, deps.known_windows, bound, call, expected_window_id).await?
     };
     let len = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len());
     if !capture && tree_not_ready(&state) {
@@ -369,46 +345,22 @@ pub async fn run_observe(
             && !window_switched
             && matches!(current_status.as_deref(), Some("diff" | "no_change"))
             && diff_text.is_some();
-        let fallback_reason: Option<String> = if mode != Some("diff") || is_diff {
+        let fallback_reason = if mode != Some("diff") || is_diff {
             None
-        } else if too_many_moved {
-            Some("full read: too many rows moved".into())
-        } else if needs_full_for_names
-            || (since.is_none()
-                && base_observation_id.is_some()
-                && base_observation_id == bound.observation_id
-                && text_named_baseline)
-        {
-            Some("full read: rows named by their text".into())
-        } else if window_switched {
-            Some("full read: window changed".into())
-        } else if reader.retired && !retired_before_sheet {
-            Some("full read: sheet probe retired the previous observation".into())
-        } else if since.is_none() {
-            Some(
-                if base_observation_id.is_some() && base_observation_id == bound.observation_id {
-                    if bound.last_read_cut {
-                        "full read: the last read was cut"
-                    } else if compared_here {
-                        "full read: toggles or tabs"
-                    } else {
-                        "full read: scope changed"
-                    }
-                } else {
-                    "full read: observation expired"
-                }
-                .into(),
-            )
-        } else if current_status.as_deref() == Some("unknown_snapshot") {
-            Some("full read: snapshot expired".into())
         } else {
-            Some(format!(
-                "full read: {}",
-                current_status
-                    .as_deref()
-                    .unwrap_or("diff unavailable")
-                    .replace('_', " ")
-            ))
+            Some(full_read_reason(&FullRead {
+                too_many_moved,
+                needs_full_for_names,
+                since: since.is_some(),
+                same_base: base_observation_id.is_some()
+                    && base_observation_id == bound.observation_id,
+                text_named_baseline,
+                window_switched,
+                retired_by_sheet: reader.retired && !retired_before_sheet,
+                last_read_cut: bound.last_read_cut,
+                compared_here,
+                status: current_status.as_deref(),
+            }))
         };
         let rows = if is_diff {
             model_diff_rows(diff_text.as_deref().unwrap_or(""))
@@ -416,83 +368,26 @@ pub async fn run_observe(
             String::new()
         };
         let focus = if current_status.as_deref() == Some("no_change") {
-            diff_text
-                .as_deref()
-                .and_then(|d| {
-                    let at = d.find("; focused element is [")?;
-                    let rest = &d[at + "; focused element is [".len()..];
-                    let end = rest.find(|c: char| !c.is_ascii_digit())?;
-                    (end > 0 && rest[end..].starts_with(']'))
-                        .then(|| d[at..at + "; focused element is [".len() + end + 1].to_owned())
-                })
-                .unwrap_or_default()
+            focus_note(diff_text.as_deref().unwrap_or(""))
         } else {
             String::new()
         };
         let raw = strip_partial_note(string(state.get("tree_markdown")).unwrap_or(""));
-        let mut tree_state = state.clone();
-        let mut depth_cut = None;
-        let mut used_structured_depth = false;
-        if let Some(depth) = depth {
-            let state_entries = entries_of(&state);
-            let problem = if is_diff {
-                Some("it came back as a diff")
-            } else {
-                structure_problem(&raw.tree, &listed_of(&state_entries))
-            };
-            if let Some(problem) = problem {
-                if problem == "some text in this window spans lines"
-                    && let Some(cut) = structured_tree_to_depth(&state_entries, depth)
-                {
-                    tree_state.insert("tree_markdown".into(), json!(cut.text));
-                    tree_state.insert(
-                        "elements".into(),
-                        Value::Array(kept_elements(&state, &cut.kept_indices)),
-                    );
-                    tree_state.insert(
-                        "elements_complete".into(),
-                        json!(
-                            state.get("elements_complete") == Some(&Value::Bool(true))
-                                && !cut.dropped
-                                && !raw.cut
-                        ),
-                    );
-                    depth_cut = Some(super::super::observe_depth::ToDepth {
-                        text: cut.text,
-                        counts: cut.counts,
-                        dropped: cut.dropped,
-                    });
-                    used_structured_depth = true;
-                } else {
+        let DepthRead {
+            state: tree_state,
+            cut: depth_cut,
+            structured: used_structured_depth,
+        } = match depth {
+            None => DepthRead::whole(&state),
+            Some(depth) => match cut_to_depth(&state, &raw, depth, is_diff) {
+                Ok(read) => read,
+                Err(error) => {
                     reader.retired = true;
                     retire(bound, deps.observations);
-                    let mut error = err(
-                        "unsupported",
-                        format!(
-                            "This window was read, but {problem}, so it cannot be shown by depth. Use observe(), observe({{after}}) or observe({{query}})."
-                        ),
-                    );
-                    error.error.public_message = Some(public_structure_reason(problem));
                     return Err(error);
                 }
-            } else {
-                let cut = tree_to_depth(&raw.tree, depth);
-                tree_state.insert("tree_markdown".into(), json!(cut.text));
-                tree_state.insert(
-                    "elements".into(),
-                    Value::Array(kept_elements(&state, &numbers_in(&cut.text))),
-                );
-                tree_state.insert(
-                    "elements_complete".into(),
-                    json!(
-                        state.get("elements_complete") == Some(&Value::Bool(true))
-                            && !cut.dropped
-                            && !raw.cut
-                    ),
-                );
-                depth_cut = Some(cut);
-            }
-        }
+            },
+        };
         let tree = parse_desktop_tree_state_structured(
             &tree_state,
             filtered,
@@ -611,34 +506,16 @@ pub async fn run_observe(
         };
         let snapshot_id = string(state.get("snapshot_id")).map(str::to_owned);
         let snapshot_budget = snapshot_id.as_ref().map_or(0, |id| len(&json!(id)) + 12);
-        let shown_text = if let Some(diff) = &host_diff {
-            let base = base_observation_id.as_deref().unwrap_or("");
-            if diff.text.is_empty() {
-                format!("no change since {base}; numbers as in that observation")
-            } else {
-                format!(
-                    "{}\nother numbers unchanged since {base}; observe({{diff:false}}) lists every current number",
-                    diff.text
-                )
-            }
-        } else if is_diff {
-            let base = base_observation_id.as_deref().unwrap_or("");
-            if current_status.as_deref() == Some("no_change") {
-                if numbers_changed {
-                    format!("no change since {base}; numbers as in that observation{focus}")
-                } else {
-                    format!("no change; numbers unchanged{focus}")
-                }
-            } else if numbers_changed {
-                format!(
-                    "{rows}\nother numbers unchanged since {base}; observe({{diff:false}}) lists every current number"
-                )
-            } else {
-                format!(
-                    "{rows}\nother numbers unchanged; latest full observation is {}",
-                    bound.full_observation_id.as_deref().unwrap_or("")
-                )
-            }
+        let shown_text = if is_diffed {
+            diff_text_shown(&DiffShown {
+                host_diff: host_diff.as_ref(),
+                base: base_observation_id.as_deref().unwrap_or(""),
+                latest_full: bound.full_observation_id.as_deref().unwrap_or(""),
+                no_change: current_status.as_deref() == Some("no_change"),
+                numbers_changed,
+                rows: &rows,
+                focus: &focus,
+            })
         } else {
             tree_text.clone()
         };
@@ -758,28 +635,12 @@ pub async fn run_observe(
                 .map(str::to_owned);
             bound.read_person_inputs = Some(call.person_inputs);
             bound.delta_base = comparable.then(|| {
-                let guards = bound.elements_by_token.as_ref();
-                let entries: HashMap<&str, &Map<String, Value>> = tree
-                    .elements
-                    .iter()
-                    .filter_map(|e| Some((e.get("element_token")?.as_str()?, e)))
-                    .collect();
-                delta::DeltaBase::new(
+                delta_base_of(
                     &id,
-                    &tree.shown,
-                    (!is_diff).then_some(tree.shown_text.as_str()),
+                    &tree,
+                    is_diff,
                     started_at,
-                    |row| {
-                        let entry = entries.get(row.driver_token.as_str());
-                        let state = |key| entry.and_then(|e| e.get(key)).cloned();
-                        delta::NodeState {
-                            subrole: guards
-                                .and_then(|g| g.get(&row.driver_token))
-                                .map(|g| g.subrole.as_str()),
-                            toggle: state("toggle_state").filter(|v| !v.is_null()),
-                            expanded: state("expanded").filter(|v| !v.is_null()),
-                        }
-                    },
+                    bound.elements_by_token.as_ref(),
                 )
             });
             let reason = if state.get("degraded") == Some(&Value::Bool(true)) {
@@ -911,14 +772,11 @@ pub async fn run_observe(
             if delta_only {
                 delta::fit(&mut value, raw_budget + delta_bytes + warning_bytes);
             }
-            let window_title = string(state.get("window_title"))
-                .or_else(|| string(state.get("title")))
-                .map(str::to_owned);
             return Ok(ObserveOutcome {
                 value: with_timing(Value::Object(value), &timing, raw_budget.min(128 * 1024)),
                 receipt: read_receipt(reason),
                 image: None,
-                window_title,
+                window_title: window_title_of(&state),
             });
         }
     }
@@ -930,88 +788,20 @@ pub async fn run_observe(
     let Some(observation_id) = observation_id else {
         return Err(err("downstream_failure", OBSERVE_AND_RETRY));
     };
-    let integer = |key: &str| {
-        state
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= 9_007_199_254_740_991.0)
-    };
-    let shot_bounds = state
-        .get("window_bounds")
-        .filter(|b| b.is_object())
-        .and_then(bounds_of);
-    if let Some(shot_bounds) = shot_bounds {
-        bound.window_bounds = Some(shot_bounds);
-        // Once shown wrong, the basis stays dropped until the next tree read.
-        if bound
-            .frames_basis
-            .is_some_and(|b| !same_rect(b, shot_bounds))
-        {
-            bound.frames_basis = None;
-        }
-    }
-    // A capture is built from the reply's picture; a reply without one fails like a capture
-    // that could not be built.
-    let Some(picture) = reply.images.first().cloned() else {
-        return Err(err("downstream_failure", OBSERVE_AND_RETRY));
-    };
-    let part = ImagePart {
-        width: f64::from(picture.width),
-        height: f64::from(picture.height),
-        mime_type: picture.mime_type.clone(),
-        bytes: String::new(),
-    };
-    let mut next_id = || uuid::Uuid::new_v4().to_string();
-    let Some(captured) = build_screenshot_capture(
-        ScreenshotInput {
-            call_id: call.call_id,
-            target_id: &bound.target_id,
-            observation_id: &observation_id,
-            state: &state,
-            image_part: Some(&part),
-            width: integer("screenshot_width"),
-            height: integer("screenshot_height"),
-            window: i64::try_from(bound.pid)
-                .ok()
-                .map(|pid| (pid, bound.window_id)),
-        },
-        &mut next_id,
-    ) else {
-        return Err(err("downstream_failure", OBSERVE_AND_RETRY));
-    };
-    let mut metadata = captured.metadata;
-    let ephemeral = crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(args);
-    if ephemeral {
-        // Ephemeral final window screenshots are single-use visual verification frames: never
-        // populate `observations.index` (`cached_zoom`), `bound.screenshots`, `bound.latest_screenshot`,
-        // or `bound.last_screenshot_hash`.
-        if let Some(map) = metadata.as_object_mut() {
-            map.insert("ephemeral".into(), json!(true));
-        }
-    } else {
-        put_window_region(
-            deps.observations,
-            &bound.target_id,
-            &observation_id,
-            &metadata,
-        );
-        bound.screenshots.insert(
-            captured.shot_basis.region_id.clone(),
-            captured.shot_basis.clone(),
-        );
-        bound.latest_screenshot = Some(captured.shot_basis);
-        bound.latest_not_clickable = false;
-        bound.points_stale = None;
-        note_occluded_web_area(bound, &state, &mut metadata);
-    }
+    let (picture, metadata) = record_screenshot(
+        deps.observations,
+        bound,
+        call,
+        args,
+        &state,
+        &observation_id,
+        reply.images.first(),
+    )?;
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
-    let window_title = string(state.get("window_title"))
-        .or_else(|| string(state.get("title")))
-        .map(str::to_owned);
     Ok(ObserveOutcome {
         value: with_timing(metadata.clone(), &timing, call.return_bytes),
         receipt: read_receipt(None),
         image: Some((picture, metadata)),
-        window_title,
+        window_title: window_title_of(&state),
     })
 }

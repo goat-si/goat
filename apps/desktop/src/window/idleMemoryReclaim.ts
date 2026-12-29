@@ -39,6 +39,10 @@ export const IDLE_RECLAIM = Object.freeze({
   heapGrowthBytes: 16 * MiB,
   blinkGrowthBytes: 4 * MiB,
   webCacheBytes: 4 * MiB,
+  /** Bounded heap-growth fallback: never defer full GC forever while hidden+busy once heap grows past this ceiling. */
+  maxDeferredHeapGrowthBytes: 128 * MiB,
+  /** Bounded absolute JS heap fallback: override hidden+busy deferral once renderer JS heap reaches this ceiling. */
+  maxDeferredHeapUsedBytes: 512 * MiB,
 });
 
 /** What may arm the reclaim timer. */
@@ -107,7 +111,9 @@ export function reclaimGates(sample: RendererMemorySample, baseline: ReclaimBase
 
 /**
  * A heap or Blink gate asks for a full reclaim; the WebCache gate alone only clears the WebCache (no GC pause). Hidden
- * while streaming, the full reclaim is deferred and only the WebCache is cleared.
+ * while streaming, the full reclaim is deferred and only the WebCache is cleared — up to the bounded heap ceiling
+ * (`maxDeferredHeapGrowthBytes` / `maxDeferredHeapUsedBytes`), beyond which full reclaim runs anyway so long-running
+ * hidden streams cannot balloon memory unboundedly.
  */
 export function decideReclaim(
   sample: RendererMemorySample,
@@ -117,7 +123,10 @@ export function decideReclaim(
   const gates = reclaimGates(sample, baseline);
   const wantsFull = gates.some((gate) => gate !== "web-cache");
   const wantsWebCache = gates.includes("web-cache");
-  if (wantsFull && state.hidden && state.busy) {
+  const exceedsDeferCeiling =
+    sample.heapUsedBytes - baseline.heapUsedBytes >= IDLE_RECLAIM.maxDeferredHeapGrowthBytes ||
+    sample.heapUsedBytes >= IDLE_RECLAIM.maxDeferredHeapUsedBytes;
+  if (wantsFull && state.hidden && state.busy && !exceedsDeferCeiling) {
     return { action: wantsWebCache ? "web-cache" : "none", gates, deferFull: true };
   }
   if (wantsFull) return { action: "full", gates, deferFull: false };

@@ -2,7 +2,7 @@
 // machine whose card the host relays under its machine-scoped key (L1 S2). A host label resolves the way the host
 // resolves a host argument (extra_dispatch.rs select_ssh_host_match): an exact node id, else one machine by name in any
 // case; a name two machines share resolves to none.
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type { FleetSnapshot, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat2/contracts";
@@ -38,43 +38,89 @@ export interface KnownMachines {
 
 const NONE: TurnThreadCardLookup = { key: null, machine: null, ambiguous: false };
 
+const cardMachinesCache = new WeakMap<Cards, ReadonlyMap<string, MachineRef>>();
+
+function cardMachinesByNode(cards: Cards): ReadonlyMap<string, MachineRef> {
+  const cached = cardMachinesCache.get(cards);
+  if (cached !== undefined) return cached;
+  const byNode = new Map<string, MachineRef>();
+  for (const key in cards) {
+    const machine = cards[key]?.machine;
+    if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
+  }
+  cardMachinesCache.set(cards, byNode);
+  return byNode;
+}
+
+function findMachineByNode(cardByNode: ReadonlyMap<string, MachineRef>, known: KnownMachines | undefined, nodeId: string): MachineRef | undefined {
+  if (known !== undefined) {
+    for (const machine of known.machines) {
+      if (machine.nodeId === nodeId) return machine;
+    }
+  }
+  return cardByNode.get(nodeId);
+}
+
+function findMachineByName(
+  cardByNode: ReadonlyMap<string, MachineRef>,
+  known: KnownMachines | undefined,
+  wanted: string,
+): MachineRef | "ambiguous" | null {
+  let match: MachineRef | null = null;
+  let knownIds: Set<string> | null = null;
+  if (known !== undefined && known.machines.length > 0) {
+    knownIds = new Set<string>();
+    for (const machine of known.machines) {
+      if (knownIds.has(machine.nodeId)) continue;
+      knownIds.add(machine.nodeId);
+      if (machine.name.trim().toLowerCase() === wanted) {
+        if (match !== null) return "ambiguous";
+        match = machine;
+      }
+    }
+  }
+  for (const [nodeId, machine] of cardByNode) {
+    if (knownIds !== null && knownIds.has(nodeId)) continue;
+    if (machine.name.trim().toLowerCase() === wanted) {
+      if (match !== null) return "ambiguous";
+      match = machine;
+    }
+  }
+  return match;
+}
+
 /** The machine a place names, as the fleet and cards this app holds know it (`"local"` when it names this host). */
 function placeMachine(
   cards: Cards,
   place: TurnThreadPlace,
   known?: KnownMachines,
 ): MachineRef | "local" | "ambiguous" | null {
-  const byNode = new Map<string, MachineRef>();
-  if (known !== undefined) {
-    for (const machine of known.machines) {
-      if (!byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
-    }
-  }
-  for (const key in cards) {
-    const machine = cards[key]?.machine;
-    if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
-  }
+  const cardByNode = cardMachinesByNode(cards);
   const classify = (machine: MachineRef): MachineRef | "local" =>
     known?.localNodeId != null && machine.nodeId === known.localNodeId ? "local" : machine;
-  const wanted = place.host?.trim().toLowerCase() || null;
-  const named = wanted === null ? [] : [...byNode.values()].filter((machine) => machine.name.trim().toLowerCase() === wanted);
   if (place.nodeId !== null) {
     if (known?.localNodeId != null && place.nodeId === known.localNodeId) return "local";
-    const exactNode = byNode.get(place.nodeId);
+    const exactNode = findMachineByNode(cardByNode, known, place.nodeId);
     if (exactNode) return classify(exactNode);
     // A launch names its peer by Pen 2 node id; cards may hold that machine under another id. The host label then
     // names it, if exactly one machine has that name (field P0, 2026-12-06).
-    const namedByNode = named[0];
-    if (named.length === 1 && namedByNode !== undefined) return classify(namedByNode);
-    if (named.length > 1) return "ambiguous";
+    const wanted = place.host?.trim().toLowerCase() || null;
+    if (wanted !== null) {
+      const named = findMachineByName(cardByNode, known, wanted);
+      if (named === "ambiguous") return "ambiguous";
+      if (named !== null) return classify(named);
+    }
     return { nodeId: place.nodeId, name: place.host?.trim() || place.nodeId };
   }
   if (place.host === null) return null;
   if (known?.localNodeId != null && place.host === known.localNodeId) return "local";
-  const exact = byNode.get(place.host);
+  const exact = findMachineByNode(cardByNode, known, place.host);
   if (exact) return classify(exact);
-  const namedByHost = named[0];
-  return named.length === 1 && namedByHost !== undefined ? classify(namedByHost) : named.length > 1 ? "ambiguous" : null;
+  const wanted = place.host.trim().toLowerCase() || null;
+  if (wanted === null) return null;
+  const named = findMachineByName(cardByNode, known, wanted);
+  if (named === "ambiguous") return "ambiguous";
+  return named !== null ? classify(named) : null;
 }
 
 export function lookupTurnThreadCard(
@@ -117,14 +163,34 @@ const NO_SUBSCRIBE = () => () => {};
  * names a thread on that machine first (lookupTurnThreadCard), never a same-id thread here. */
 export const TurnThreadContextNode = createContext<string | null>(null);
 
+const knownMachinesCache = new WeakMap<FleetSnapshot, KnownMachines>();
+
 function knownMachinesOfFleet(snapshot: FleetSnapshot | null): KnownMachines | undefined {
   if (snapshot === null) return undefined;
+  const cached = knownMachinesCache.get(snapshot);
+  if (cached !== undefined) return cached;
   const local = findLocalFleetMachine(snapshot);
-  return {
+  const built: KnownMachines = {
     localNodeId: local?.status.machine.nodeId ?? null,
     machines: snapshot.machines.map((machine) => machine.status.machine),
   };
+  knownMachinesCache.set(snapshot, built);
+  return built;
 }
+
+function lookupEqual(a: TurnThreadCardLookup, b: TurnThreadCardLookup): boolean {
+  return (
+    a.key === b.key &&
+    a.ambiguous === b.ambiguous &&
+    (a.machine === b.machine ||
+      (a.machine !== null &&
+        b.machine !== null &&
+        a.machine.nodeId === b.machine.nodeId &&
+        a.machine.name === b.machine.name))
+  );
+}
+
+const READ_NONE = () => NONE;
 
 export interface TurnThreadCardPlace extends TurnThreadCardLookup {
   /** The ref useQuietThreadShell reads, or null when this app holds no card for the thread. */
@@ -148,14 +214,19 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
     () => null,
   );
   const known = knownMachinesOfFleet(fleetSnapshot);
-  // A primitive snapshot: the card re-renders when its key or machine changes, not on every card frame.
-  const token = useSyncExternalStore(
-    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
-    () => (client && present ? JSON.stringify(lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId, known)) : null),
-    () => null,
+  const lookupCacheRef = useRef<TurnThreadCardLookup>(NONE);
+  // Reference-stable snapshot: the card re-renders only when its resolved key, machine, or ambiguity changes.
+  const lookup = useSyncExternalStore(
+    client && present ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
+    () => {
+      if (!client || !present) return NONE;
+      const next = lookupTurnThreadCard(client.getSnapshot().state.cards, { threadId, host, nodeId }, contextNodeId, known);
+      if (lookupEqual(lookupCacheRef.current, next)) return lookupCacheRef.current;
+      lookupCacheRef.current = next;
+      return next;
+    },
+    READ_NONE,
   );
-  // Fresh objects each render are fine: useQuietThreadShell and useMachineInterest compare by value.
-  const lookup: TurnThreadCardLookup = token === null ? NONE : (JSON.parse(token) as TurnThreadCardLookup);
   // Another machine's card stays live only while this connection holds interest in it: at summary the host drops the
   // link (pen_links.rs), so hold it while the card is shown, and while it has not arrived so the host links it.
   useMachineInterest(lookup.machine, "visible", { open: true });

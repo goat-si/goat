@@ -103,6 +103,12 @@ class MultiMachineProviderTransport implements Transport {
       );
       return;
     }
+    if (frame.type === "subscribe_fleet_summary") {
+      queueMicrotask(() =>
+        this.emit({ type: "error", subId: frame.subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame),
+      );
+      return;
+    }
     if (frame.type === "subscribe_fleet") {
       this.fleetSubId = frame.subId;
       queueMicrotask(() =>

@@ -941,10 +941,12 @@ impl ControlPlaneHandle {
         if control_plane.is_auto() {
             let current = Arc::downgrade(links);
             let memory = Arc::downgrade(memory);
+            let dialer = control_plane.dialer.clone();
             control_plane.set_auto_peer_policy(move |machine| {
                 let links = current.upgrade()?.lock().ok()?.clone()?;
                 let access = memory.upgrade()?.peer_access()?;
                 let watch = access.subscribe_members();
+                dialer.set_policy_watch(watch.clone());
                 let pen = links.resolve_bound_device(machine)?;
                 access.fleet_hub_mesh(&pen)?;
                 (links.is_authorized_bound_peer(&pen)

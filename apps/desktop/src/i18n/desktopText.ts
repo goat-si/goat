@@ -369,10 +369,25 @@ export type DesktopTranslator = (id: DesktopTextId, vars?: DesktopTextVars) => s
 const maxDesktopTextEntries = Object.keys(DESKTOP_TEXT_EN).length;
 const locales = new Set(["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]);
 let current: Partial<Record<DesktopTextId, string>> = {};
+let currentCount = 0;
 let currentLocale = "en";
+let uiStringsRevision = 0;
+let cachedPluralLocale = "";
+let cachedPluralRules: Intl.PluralRules | null = null;
+const sourcePlaceholderCache = new Map<DesktopTextId, string>();
+const extractPlaceholders = (text: string): string => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join("\0");
+const sourcePlaceholdersFor = (id: DesktopTextId): string => {
+  let cached = sourcePlaceholderCache.get(id);
+  if (cached === undefined) {
+    cached = extractPlaceholders(DESKTOP_TEXT_EN[id]);
+    sourcePlaceholderCache.set(id, cached);
+  }
+  return cached;
+};
 export type DesktopUiStringsSnapshot = Readonly<Partial<Record<DesktopTextId, string>>>;
 const listeners = new Set<(previous: DesktopUiStringsSnapshot) => void>();
 export function subscribeDesktopUiStrings(listener: (previous: DesktopUiStringsSnapshot) => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
+export function desktopUiStringsVersion(): number { return uiStringsRevision; }
 
 /** Reject untrusted renderer data, unknown ids, oversized values and malformed placeholders. */
 export function setDesktopUiStrings(value: unknown): boolean {
@@ -382,7 +397,9 @@ export function setDesktopUiStrings(value: unknown): boolean {
   const next: Partial<Record<DesktopTextId, string>> = {};
   const strings = data.strings as Record<string, unknown>;
   let count = 0;
+  let ownedCount = 0;
   let total = 0;
+  let identical = data.locale === currentLocale;
   for (const id in strings) {
     if (++count > maxDesktopTextEntries) return false;
     if (!Object.hasOwn(strings, id)) continue;
@@ -391,14 +408,18 @@ export function setDesktopUiStrings(value: unknown): boolean {
     if (typeof translated !== "string" || translated.length === 0 || translated.length > 4096) return false;
     total += id.length + translated.length;
     if (total > 262144) return false;
-    const source = DESKTOP_TEXT_EN[id as DesktopTextId];
-    const placeholders = (text: string) => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort().join("\0");
-    if (placeholders(translated) !== placeholders(source)) return false;
-    next[id as DesktopTextId] = translated;
+    const key = id as DesktopTextId;
+    if (extractPlaceholders(translated) !== sourcePlaceholdersFor(key)) return false;
+    next[key] = translated;
+    ownedCount += 1;
+    if (identical && current[key] !== translated) identical = false;
   }
+  if (identical && ownedCount === currentCount) return true;
   const previous = current;
   current = next;
+  currentCount = ownedCount;
   currentLocale = data.locale;
+  uiStringsRevision += 1;
   for (const listener of listeners) listener(previous);
   return true;
 }
@@ -406,7 +427,11 @@ export function getDesktopLocale(): string { return currentLocale; }
 
 /** Languages with more than two forms use count-neutral Other translations. */
 export function desktopPluralId(base: "quitCount" | "hostBusy" | "trayNeedsYou" | "trayRunning" | "trayStopComputerUse" | "hudAppActive", count: number): DesktopTextId {
-  const form = new Intl.PluralRules(currentLocale).select(count);
+  if (cachedPluralRules === null || cachedPluralLocale !== currentLocale) {
+    cachedPluralLocale = currentLocale;
+    cachedPluralRules = new Intl.PluralRules(currentLocale);
+  }
+  const form = cachedPluralRules.select(count);
   const one = `${base}One` as DesktopTextId;
   return form === "one" && (count === 1 || DESKTOP_TEXT_EN[one].includes("{count}")) ? one : `${base}Other` as DesktopTextId;
 }

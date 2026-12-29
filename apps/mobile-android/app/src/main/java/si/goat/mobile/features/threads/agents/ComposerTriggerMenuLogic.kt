@@ -152,6 +152,9 @@ object ComposerTriggerMenuLogic {
         offersSecret: Boolean = false,
         place: RustSkillContext = RustSkillContext(providerDriver),
     ): List<TriggerMenuSection> {
+        val visibleSkillNames = skills.mapNotNullTo(HashSet()) { candidate ->
+            candidate.title.trim().removePrefix("$").removePrefix("/").lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+        }
         val commandSeeds = buildSlashSeeds(
             context = context,
             providerOffersPlan = providerOffersPlan,
@@ -161,6 +164,7 @@ object ComposerTriggerMenuLogic {
             hasThread = hasThread,
             providerDriver = providerDriver,
             offersSecret = offersSecret,
+            visibleSkillNames = visibleSkillNames,
         )
         val order = DirectSlashRankingUniFfi.rankSlashMenu(
             query,
@@ -246,6 +250,7 @@ object ComposerTriggerMenuLogic {
         hasThread: Boolean,
         providerDriver: String?,
         offersSecret: Boolean,
+        visibleSkillNames: Set<String> = emptySet(),
     ): List<SlashSeed> {
         val seeds = ArrayList<SlashSeed>()
         fun add(
@@ -284,9 +289,11 @@ object ComposerTriggerMenuLogic {
                 if (context.offersSideChat) { add("side"); add("btw") }
                 if (context.offersPlanMode && providerOffersPlan) { add("plan"); add("default") }
             }
+            val seenProviderCommands = HashSet<String>()
             for (command in context.providerCommands) {
                 val lower = command.name.trim().lowercase(Locale.ROOT)
-                if (lower.isEmpty() || lower in reserved) continue
+                if (lower.isEmpty() || lower in reserved || lower in visibleSkillNames) continue
+                if (!seenProviderCommands.add(lower)) continue
                 if (lower == "compact" && !hasCompactableConversation) continue
                 if (lower == "usage-limits" && offersUsageLimits && !hasThread) continue
                 if (!hasThread && providerDriver.equals("codex", ignoreCase = true) && lower == "feedback") continue

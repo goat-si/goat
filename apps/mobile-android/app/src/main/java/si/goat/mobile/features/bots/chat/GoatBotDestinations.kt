@@ -198,9 +198,17 @@ internal fun goatBotRichContentScope(
         threadId = tid,
         machineLabel = snapshot?.machineName.orEmpty(),
         canOperateHost = online && env.isNotBlank(),
-        onVisualFollowUp = if (online) { prompt, _ -> viewModel.sendFollowUp(prompt) } else null,
+        onVisualFollowUp = if (online) { prompt, _ ->
+            if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(prompt).isEmpty()) {
+                viewModel.sendFollowUp(prompt)
+            }
+        } else null,
         onGenUiOpenFile = openFile,
-        onGenUiFollowUp = if (online) { text -> viewModel.sendFollowUp(text) } else null,
+        onGenUiFollowUp = if (online) { text ->
+            if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(text).isEmpty()) {
+                viewModel.sendFollowUp(text)
+            }
+        } else null,
         onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = true) },
     )
 }

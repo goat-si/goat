@@ -235,7 +235,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     }
     // The fold's own resend request (fold.rs ensure_resend: an unknown run or delivery, pending steers at a run's end)
     // has no request.opened line: it shows like one, opened at this line.
-    if (line.type !== "request.opened") {
+    if (line.type !== "request.opened" && after.openRequests !== before.openRequests && after.openRequests.length > 0) {
       for (const r of after.openRequests) {
         if (requests.has(r.requestId) || before.openRequests.some((b) => b.requestId === r.requestId)) continue;
         const at = r.openedAt ?? line.at;
@@ -245,8 +245,13 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
     }
     // An input the fold puts back in the queue (declined, resent, a run that never reached the engine) is waiting again.
-    const waitingBefore = pendingIds(before);
-    for (const id of pendingIds(after)) if (!waitingBefore.has(id)) unmarkDelivered(id);
+    if (
+      after.queuedInputs.length > 0 &&
+      (after.queuedInputs !== before.queuedInputs || after.activeRunInputIds !== before.activeRunInputIds)
+    ) {
+      const waitingBefore = pendingIds(before);
+      for (const id of pendingIds(after)) if (!waitingBefore.has(id)) unmarkDelivered(id);
+    }
     switch (line.type) {
       case "input.accepted": {
         const source = line.from.kind;

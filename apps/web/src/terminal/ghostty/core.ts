@@ -158,6 +158,7 @@ export interface GhosttyMouseInput {
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const encoder = new TextEncoder();
+const EMPTY_DIRTY_ROWS: ReadonlySet<number> = new Set();
 
 function sameColor(left: GhosttyColor, right: GhosttyColor): boolean {
   return left.r === right.r && left.g === right.g && left.b === right.b;
@@ -227,6 +228,15 @@ export class GhosttyTerminalCore {
   private graphemes = 0;
   private graphemeCapacity = 0;
   private style = 0;
+  private styleSize = 0;
+  private styleInverseAt = 0;
+  private styleFaintAt = 0;
+  private styleBoldAt = 0;
+  private styleItalicAt = 0;
+  private styleInvisibleAt = 0;
+  private styleStrikeAt = 0;
+  private styleOverlineAt = 0;
+  private styleUnderlineAt = 0;
   private cellQuery = 0;
   private scrollbar = 0;
   private rows: GhosttyRow[] = [];
@@ -355,8 +365,17 @@ export class GhosttyTerminalCore {
     formatView.setUint8(this.selectionFormatOptions + 8, 1);
     formatView.setUint8(this.selectionFormatOptions + 9, 1);
     formatView.setUint32(this.selectionFormatOptions + 12, 0, true);
-    const styleSize = this.runtime.layout("GhosttyStyle").size;
+    const { size: styleSize, fields: styleFields } = this.runtime.layout("GhosttyStyle");
     this.style = this.runtime.alloc(styleSize);
+    this.styleSize = styleSize;
+    this.styleInverseAt = this.style + (styleFields.inverse?.offset ?? 0);
+    this.styleFaintAt = this.style + (styleFields.faint?.offset ?? 0);
+    this.styleBoldAt = this.style + (styleFields.bold?.offset ?? 0);
+    this.styleItalicAt = this.style + (styleFields.italic?.offset ?? 0);
+    this.styleInvisibleAt = this.style + (styleFields.invisible?.offset ?? 0);
+    this.styleStrikeAt = this.style + (styleFields.strikethrough?.offset ?? 0);
+    this.styleOverlineAt = this.style + (styleFields.overline?.offset ?? 0);
+    this.styleUnderlineAt = this.style + (styleFields.underline?.offset ?? 0);
     this.runtime.setField(this.style, "GhosttyStyle", "size", styleSize);
     this.cellQuery = this.runtime.alloc(CELL_QUERY.size);
     const queryView = this.runtime.memoryDataView();
@@ -978,8 +997,10 @@ export class GhosttyTerminalCore {
       }
     }
 
-    const dirtyRows = new Set<number>();
+    let dirtyRows: ReadonlySet<number> = EMPTY_DIRTY_ROWS;
     if (dirty !== 0) {
+      const mutableDirtyRows = new Set<number>();
+      dirtyRows = mutableDirtyRows;
       this.assertSuccess(
         "ghostty_render_state_get(row iterator)",
         this.runtime.call(
@@ -998,7 +1019,7 @@ export class GhosttyTerminalCore {
         const rowDirty = dirty === 2 || this.getRowBool(iterator, ROW_DATA.dirty);
         if (rowDirty) {
           this.rows[rowIndex] = this.readRow(iterator, cols, foreground, background);
-          dirtyRows.add(rowIndex);
+          mutableDirtyRows.add(rowIndex);
           this.runtime.memoryBytes()[this.scratch] = 0;
           this.runtime.call("ghostty_render_state_row_set", iterator, 0, this.scratch);
         }
@@ -1223,13 +1244,17 @@ export class GhosttyTerminalCore {
       ),
     );
     const cellsIterator = this.runtime.readPointer(this.rowCellsSlot);
-    const { size: styleSize, fields: styleFields } = this.runtime.layout("GhosttyStyle");
+    const styleSize = this.styleSize;
     const cellsNext = this.runtime.fn("ghostty_render_state_row_cells_next");
     const cellsGetMulti = this.runtime.fn("ghostty_render_state_row_cells_get_multi");
-    const flag = (name: string) => this.style + (styleFields[name]?.offset ?? 0);
-    const [inverseAt, faintAt, boldAt] = [flag("inverse"), flag("faint"), flag("bold")];
-    const [italicAt, invisibleAt, strikeAt] = [flag("italic"), flag("invisible"), flag("strikethrough")];
-    const [overlineAt, underlineAt] = [flag("overline"), flag("underline")];
+    const inverseAt = this.styleInverseAt;
+    const faintAt = this.styleFaintAt;
+    const boldAt = this.styleBoldAt;
+    const italicAt = this.styleItalicAt;
+    const invisibleAt = this.styleInvisibleAt;
+    const strikeAt = this.styleStrikeAt;
+    const overlineAt = this.styleOverlineAt;
+    const underlineAt = this.styleUnderlineAt;
     const plainForeground = rgbOf(defaultForeground);
     const plainBackground = rgbOf(defaultBackground);
     const cells: GhosttyCell[] = [];

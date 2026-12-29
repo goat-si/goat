@@ -375,7 +375,7 @@ internal class LiveGoatCoreClientFleetState(
             .ifEmpty { directRoute?.optNonNullString("url").orEmpty().trim() }
         val routeKind = when {
             !isOnline -> ConnectionRouteKind.OFFLINE
-            directEndpoint.startsWith("100.") -> ConnectionRouteKind.TAILSCALE
+            si.goat.mobile.core.transport.PairingHostPersistence.isTailscaleEndpoint(directEndpoint) -> ConnectionRouteKind.TAILSCALE
             pathRaw == "direct" || directEndpoint.isNotEmpty() -> ConnectionRouteKind.DIRECT_LAN
             else -> ConnectionRouteKind.PEN_RELAY
         }

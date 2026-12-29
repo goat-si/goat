@@ -37,11 +37,28 @@ export function replyCaptionFor(attachmentId: string, captions: ReadonlyMap<stri
   return captions.get(attachmentId.slice(REPLY_CAPTION_PREFIX.length)) ?? null;
 }
 
-/** The timeline's rows filter with caption rows added after it; the same filter when there are no captions. */
+type RowsFilter = (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
+const NO_BASE_FILTER = {};
+const replyCaptionFilterCache = new WeakMap<
+  object,
+  WeakMap<ReadonlyMap<string, ReactNode>, RowsFilter>
+>();
+
+/** The timeline's rows filter with caption rows added after it; memoized on (filter, captions) identity. */
 export function withReplyCaptionRows(
-  filter: ((rows: MessagesTimelineRow[]) => MessagesTimelineRow[]) | undefined,
+  filter: RowsFilter | undefined,
   captions: ReadonlyMap<string, ReactNode> | undefined,
-): ((rows: MessagesTimelineRow[]) => MessagesTimelineRow[]) | undefined {
+): RowsFilter | undefined {
   if (!captions || captions.size === 0) return filter;
-  return (rows) => insertReplyCaptionRows(filter ? filter(rows) : rows, captions);
+  const baseKey: object = filter ?? NO_BASE_FILTER;
+  let byCaptions = replyCaptionFilterCache.get(baseKey);
+  const hit = byCaptions?.get(captions);
+  if (hit !== undefined) return hit;
+  const wrapped: RowsFilter = (rows) => insertReplyCaptionRows(filter ? filter(rows) : rows, captions);
+  if (!byCaptions) {
+    byCaptions = new WeakMap();
+    replyCaptionFilterCache.set(baseKey, byCaptions);
+  }
+  byCaptions.set(captions, wrapped);
+  return wrapped;
 }

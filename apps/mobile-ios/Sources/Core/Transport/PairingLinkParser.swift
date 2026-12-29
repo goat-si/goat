@@ -29,7 +29,10 @@ public struct ParsedPenQrPayload: Sendable, Equatable, Hashable {
     }
 
     public var inferredRouteKind: ConnectionRouteKind {
-        if direct.contains(where: { $0.hasPrefix("100.") || $0.hasPrefix("[fd7a:") }) {
+        if direct.contains(where: {
+            let lower = $0.lowercased()
+            return lower.hasPrefix("100.") || lower.hasPrefix("[fd7a:") || lower.hasPrefix("fd7a:") || lower.contains(".ts.net")
+        }) {
             return .tailscaleDirect
         }
         if !direct.isEmpty {

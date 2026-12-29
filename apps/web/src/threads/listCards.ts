@@ -90,7 +90,7 @@ export function listCardsOf(cards: Cards, ui: ListReadState, manual: ReadonlySet
 
 interface LastList extends ListProjection {
   readonly cards: Cards;
-  readonly readFromDisplayedCards: boolean;
+  readonly live: Cards;
   readonly marks: ReadMarks;
   readonly threadId: string | null;
   readonly manual: ReadonlySet<string>;
@@ -107,20 +107,30 @@ function sameListLineage(a: ThreadCard, b: ThreadCard): boolean {
 }
 
 // A visibility change may reposition a row. A lineage change can affect unchanged descendants.
-function updateList(last: LastList, keys: readonly string[], cards: Cards, ui: ListReadState) {
+function updateList(last: LastList, keys: readonly string[], cards: Cards, live: Cards, ui: ListReadState) {
   let rows = last.rows;
+  let changed: Set<string> | null = null;
+  const sameLive = live === cards;
   for (const key of keys) {
     const before = last.cards[key];
     const after = cards[key];
-    if (!before || !after || threadKey(after.id, after.machine) !== key || !sameListLineage(before, after)) return null;
-    const row = listCardOf(after, ui, last.marks, last.manual, last.show, cards, after, last.foldKeys, last.localNodeId);
+    if (!before || !after) {
+      // Only a live-only or threadId-switch key that does not exist in `cards` can be skipped safely.
+      if (before === undefined && after === undefined) continue;
+      return null;
+    }
+    if (threadKey(after.id, after.machine) !== key || !sameListLineage(before, after)) return null;
+    const liveCard = sameLive ? after : (live[key] ?? after);
+    const row = listCardOf(after, ui, last.marks, last.manual, last.show, cards, liveCard, last.foldKeys, last.localNodeId);
     if ((row === null) !== (last.rows[key] === undefined)) return null;
     if (row !== null && row !== last.rows[key]) {
       if (rows === last.rows) rows = { ...rows };
       rows[key] = row;
+      changed ??= new Set();
+      changed.add(key);
     }
   }
-  return { rows, canonicalKeys: true };
+  return { rows, canonicalKeys: true, changed };
 }
 
 /** One mounted list keeps only its current inputs and rows. Skipped publications use the full pass. */
@@ -128,20 +138,42 @@ export function createListCardsProjector(readChanges: (previous: Cards, next: Ca
   let last: LastList | undefined;
   return (cards: Cards, ui: ListReadState, manual: ReadonlySet<string>, show: boolean, live: Cards, foldKeys?: ReadonlySet<string>, localNodeId?: string | null) => {
     const marks = marksOf(ui);
-    const readFromDisplayedCards = live === cards;
     let projection: ListProjection | null = null;
-    if (last?.canonicalKeys && last.readFromDisplayedCards && readFromDisplayedCards &&
-        last.manual === manual && last.show === show && last.foldKeys === foldKeys && last.localNodeId === localNodeId && last.threadId === ui.threadId &&
+    if (last?.canonicalKeys &&
+        last.manual === manual && last.show === show && last.foldKeys === foldKeys && last.localNodeId === localNodeId &&
         last.marks.positions === marks.positions && last.marks.firstSeen === marks.firstSeen &&
         last.marks.hostReadState === marks.hostReadState) {
-      const keys = readChanges(last.cards, cards);
-      if (keys) {
-        projection = updateList(last, keys, cards, ui);
-        if (projection && projection.rows !== last.rows) publishCardRevision(last.rows, projection.rows, new Set(keys));
+      const cardKeys = cards === last.cards ? [] : readChanges(last.cards, cards);
+      const liveKeys =
+        live === last.live
+          ? []
+          : live === cards && last.live === last.cards
+            ? cardKeys
+            : changedCardKeys(last.live, live);
+      if (cardKeys !== null && liveKeys !== null) {
+        let keys: readonly string[];
+        if (last.threadId === ui.threadId && (liveKeys.length === 0 || liveKeys === cardKeys)) {
+          keys = cardKeys;
+        } else if (last.threadId === ui.threadId && cardKeys.length === 0) {
+          keys = liveKeys;
+        } else {
+          const union = new Set<string>(cardKeys);
+          for (const key of liveKeys) union.add(key);
+          if (last.threadId !== ui.threadId) {
+            if (last.threadId !== null) union.add(last.threadId);
+            if (ui.threadId !== null) union.add(ui.threadId);
+          }
+          keys = [...union];
+        }
+        const updated = keys.length === 0 ? { rows: last.rows, canonicalKeys: true, changed: null } : updateList(last, keys, cards, live, ui);
+        if (updated) {
+          projection = { rows: updated.rows, canonicalKeys: updated.canonicalKeys };
+          if (updated.changed && updated.rows !== last.rows) publishCardRevision(last.rows, updated.rows, updated.changed);
+        }
       }
     }
     projection ??= rebuildList(cards, ui, marks, manual, show, live, foldKeys, localNodeId);
-    last = { ...projection, cards, readFromDisplayedCards, marks, threadId: ui.threadId, manual, show, foldKeys, localNodeId };
+    last = { ...projection, cards, live, marks, threadId: ui.threadId, manual, show, foldKeys, localNodeId };
     return projection.rows;
   };
 }

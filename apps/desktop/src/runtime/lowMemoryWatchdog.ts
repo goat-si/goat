@@ -109,6 +109,9 @@ export interface LowMemoryWatchdogOptions {
   readonly enabled: boolean;
   readonly platform?: NodeJS.Platform;
   readonly intervalMs?: number;
+  /** Periodic check interval while on battery power (default: max(intervalMs, 180_000)). */
+  readonly batteryIntervalMs?: number;
+  readonly initiallyOnBattery?: boolean;
   readonly thresholds?: Partial<LowMemoryWatchdogThresholds>;
   readonly now?: () => number;
   readonly readLinuxMemInfo?: () => string | null;
@@ -128,6 +131,10 @@ export interface LowMemoryWatchdogOptions {
 
 export interface LowMemoryWatchdog {
   evaluateNow(trigger: string): Promise<DesktopMemoryWatchdogEvent>;
+  /** Pauses or resumes the periodic interval (e.g., during OS suspend/resume). */
+  setPaused(paused: boolean): void;
+  /** Switches periodic interval cadence between AC power and battery power. */
+  setPowerMode(mode: "ac" | "battery"): void;
   status(): LowMemoryWatchdogStatus;
   dispose(): void;
 }
@@ -446,16 +453,47 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
   };
 
   const intervalMs = options.intervalMs ?? 60_000;
+  const batteryIntervalMs = Math.max(intervalMs, options.batteryIntervalMs ?? 180_000);
+  let paused = false;
+  let powerMode: "ac" | "battery" = options.initiallyOnBattery === true ? "battery" : "ac";
   let timer: ReturnType<typeof setInterval> | null = null;
-  if (options.enabled && intervalMs > 0) {
+  let activeIntervalMs: number | null = null;
+
+  const stopTimer = (): void => {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+      activeIntervalMs = null;
+    }
+  };
+  const syncTimer = (): void => {
+    if (!options.enabled || disposed || paused || intervalMs <= 0) {
+      stopTimer();
+      return;
+    }
+    const desiredMs = powerMode === "battery" ? batteryIntervalMs : intervalMs;
+    if (timer !== null && activeIntervalMs === desiredMs) return;
+    stopTimer();
+    activeIntervalMs = desiredMs;
     timer = setInterval(() => {
-      if (!disposed) void evaluateNow("periodic");
-    }, intervalMs);
+      if (!disposed && !paused) void evaluateNow("periodic");
+    }, desiredMs);
     if (typeof timer.unref === "function") timer.unref();
-  }
+  };
+  syncTimer();
 
   return {
     evaluateNow,
+    setPaused(nextPaused: boolean) {
+      if (paused === nextPaused) return;
+      paused = nextPaused;
+      syncTimer();
+    },
+    setPowerMode(nextMode: "ac" | "battery") {
+      if (powerMode === nextMode) return;
+      powerMode = nextMode;
+      syncTimer();
+    },
     status() {
       return {
         enabled: options.enabled,
@@ -472,10 +510,7 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     },
     dispose() {
       disposed = true;
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
+      stopTimer();
     },
   };
 }

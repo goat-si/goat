@@ -184,16 +184,41 @@ struct WorkspacePadShell: View {
 
     private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
 
+    /// Whether the primary sidebar is effectively shown right now (not suppressed by inspector and not `.detailOnly`).
+    private var isSidebarShown: Bool {
+        let suppressed = sidebarAnswers.isCurrentlySuppressed(viewModel.inspectorSuppressesSidebar, isKept: isNarrow && !collapsed)
+        let effective = lateAnswer ?? WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed)
+        return effective != .detailOnly
+    }
+
+    private func togglePadSidebarNow() {
+        let visible = isSidebarShown
+        let suppressed = sidebarAnswers.isCurrentlySuppressed(viewModel.inspectorSuppressesSidebar, isKept: isNarrow && !collapsed)
+        let decision = WorkspacePadSidebarTogglePolicy.nextState(
+            currentlyShown: visible,
+            suppressedByInspector: suppressed
+        )
+        lateAnswer = nil
+        if decision.clearsInspector {
+            viewModel.filesInspectorPreferredVisible = false
+        }
+        withAnimation { columnVisibility = decision.visibility }
+    }
+
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button {
-                withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
-            } label: {
-                Image(systemName: "sidebar.left")
+        let visible = isSidebarShown
+        if WorkspacePadSidebarTogglePolicy.showsToolbarButton(
+            isListRoot: viewModel.navigator.path.isEmpty,
+            sidebarVisible: visible
+        ) {
+            ToolbarItem(placement: .navigation) {
+                Button(action: togglePadSidebarNow) {
+                    Image(systemName: WorkspaceSidebarTogglePresentation.symbol(sidebarVisible: visible))
+                }
+                .tint(palette.icon.color)
+                .accessibilityLabel(WorkspaceSidebarTogglePresentation.label(sidebarVisible: visible, locale: effectiveLocale))
             }
-            .tint(palette.icon.color)
-            .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar", locale: effectiveLocale))
         }
         if canOpenNewWindow, sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil {
             ToolbarItem(placement: .primaryAction) {
@@ -234,7 +259,12 @@ struct WorkspacePadShell: View {
         case .ignored, .handled:
             break
         case .toggleSidebar:
-            withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
+            if WorkspacePadSidebarTogglePolicy.showsToolbarButton(
+                isListRoot: viewModel.navigator.path.isEmpty,
+                sidebarVisible: isSidebarShown
+            ) {
+                togglePadSidebarNow()
+            }
         case .togglePalette:
             viewModel.navigator.effects.dismissKeyboard()
             commandPalette = WorkspaceCommandPaletteModel(items: WorkspaceCommandPalette.items(
@@ -242,6 +272,7 @@ struct WorkspacePadShell: View {
             ))
         case .focusSearch:
             if !collapsed, viewModel.inspectorSuppressesSidebar || columnVisibility == .detailOnly {
+                lateAnswer = nil
                 withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
             }
             Task { await viewModel.focusThreadsSearch(collapsed: collapsed) }
@@ -266,8 +297,8 @@ struct WorkspacePadShell: View {
         Binding(
             get: { answer ?? WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
             set: {
-                // Folding into one column is no choice of the person.
-                guard !collapsed else { return }
+                // Folding into one column or waiting for files-inspector teardown is never a user sidebar toggle.
+                guard !collapsed, !holdsFilesColumn else { return }
                 // Nor is an answer to a change of the window, which can come when the files column no longer needs the room.
                 if sidebarAnswers.areExpected {
                     let shown = WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed)
@@ -432,6 +463,27 @@ struct WorkspacePadShell: View {
     }
 }
 
+/// Pure toggle policy for `WorkspacePadShell`: never offers maximizing an empty detail root (1:1 parity
+/// with Android `isListPinned`), and resolves the next visibility from what is currently shown so a transient
+/// `lateAnswer` can never invert user intent.
+enum WorkspacePadSidebarTogglePolicy {
+    struct NextState: Equatable {
+        let visibility: NavigationSplitViewVisibility
+        let clearsInspector: Bool
+    }
+
+    static func showsToolbarButton(isListRoot: Bool, sidebarVisible: Bool) -> Bool {
+        !isListRoot || !sidebarVisible
+    }
+
+    static func nextState(currentlyShown: Bool, suppressedByInspector: Bool) -> NextState {
+        if suppressedByInspector || !currentlyShown {
+            return NextState(visibility: WorkspaceSidebarChoice.visible, clearsInspector: suppressedByInspector)
+        }
+        return NextState(visibility: .detailOnly, clearsInspector: false)
+    }
+}
+
 /// Whether the list column is on the screen, and whether it is about to be: holding Back jumps over the pages to the list, which
 /// appears just after SwiftUI answers. A list that appears because the columns fold or unfold is no such jump. A plain object, so
 /// that it draws nothing again.
@@ -464,7 +516,13 @@ private final class WorkspaceSidebarAnswers {
         return isSuppressed
     }
 
-    func expect() { expectedUntil = .now + .seconds(1) }
+    func isCurrentlySuppressed(_ suppressed: Bool, isKept: Bool) -> Bool {
+        isKept ? isSuppressed : suppressed
+    }
+
+    /// Exceeds `WorkspacePageMotion.untilFilesColumnIsGone` (2 s) so a slow UIKit column transition never
+    /// overwrites the user's explicit sidebar preference.
+    func expect() { expectedUntil = .now + .milliseconds(2500) }
 
     var areExpected: Bool { expectedUntil.map { .now < $0 } ?? false }
 }

@@ -3,11 +3,6 @@
   "guards": {
     "sqlite-wal-missing-pragmas": [
       {
-        "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
-        "site": "crates/goat2-host-memory/src/memory/bot_notes/index.rs#wal:open_and_init_db:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init_db missing PRAGMA journal_size_limit write)"
-      },
-      {
         "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
         "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:auto_vacuum",
         "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA auto_vacuum write)"
@@ -41,16 +36,6 @@
         "file": "crates/goat2-host-store/src/artifacts/sqlite.rs",
         "site": "crates/goat2-host-store/src/artifacts/sqlite.rs#wal:configure:auto_vacuum",
         "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/index.rs",
-        "site": "crates/goat2-memory/src/index.rs#wal:open_and_init:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/sync_db/state.rs",
-        "site": "crates/goat2-memory/src/sync_db/state.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
       },
       {
         "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
@@ -179,11 +164,6 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
       },
       {
-        "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
-        "site": "apps/web/src/sidebar/sidebarPartitionCache.ts#sync:<top>:delta:shellsDelta#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (shellsDelta))"
-      },
-      {
         "file": "apps/web/src/state/decisionInbox.ts",
         "site": "apps/web/src/state/decisionInbox.ts#sync:threadShellsAtom:Atom.make#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
@@ -192,11 +172,6 @@
         "file": "apps/web/src/state/pullRequests.ts",
         "site": "apps/web/src/state/pullRequests.ts#sync:detailAtomFamily:Atom.make#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
-      },
-      {
-        "file": "apps/web/src/timeline/childSubagentRows.ts",
-        "site": "apps/web/src/timeline/childSubagentRows.ts#sync:useChildCardsForThread:useSyncExternalStore#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
       },
       {
         "file": "apps/web/src/voice/liveVoiceContext.ts",
@@ -305,11 +280,6 @@
         "file": "apps/web/src/terminal/ghostty/surfacePointer.ts",
         "site": "apps/web/src/terminal/ghostty/surfacePointer.ts#interval:SurfacePointer>setSelectionAutoscroll:setInterval#1",
         "reason": "Runs only during a pointer drag past the edge of the terminal."
-      },
-      {
-        "file": "apps/web/src/threads/useRemoteReadSync.ts",
-        "site": "apps/web/src/threads/useRemoteReadSync.ts#interval:useRemoteReadSync>useEffect:setInterval#1",
-        "reason": "Resends read marks another machine has not confirmed, which has to finish after the page is hidden."
       },
       {
         "file": "apps/web/src/timeline/proofTimelineStore.ts",

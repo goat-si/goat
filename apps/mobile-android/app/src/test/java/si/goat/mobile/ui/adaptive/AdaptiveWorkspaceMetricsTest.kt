@@ -42,12 +42,14 @@ class AdaptiveWorkspaceMetricsTest {
     }
 
     @Test
-    fun compactFoldableSidebarIsThirtyPercentClampedTo204Through212() {
-        assertEquals(210f, deriveAndroidLayout(700f, 800f, 0f, 52f).listPaneWidth!!, 0f)
-        assertEquals(212f, deriveAndroidLayout(749f, 832f, 0f, 52f).listPaneWidth!!, 0f)
-        assertEquals(204f, deriveAndroidLayout(600f, 800f, 0f, 52f).listPaneWidth!!, 0f)
-        // Fold4 inner display, 690 wide: round(207) stays inside the band.
-        assertEquals(207f, deriveAndroidLayout(690f, 829f, 0f, 52f).listPaneWidth!!, 0f)
+    fun compactFoldableSidebarIsFortyPercentClampedTo228Through296WhileKeepingMinDetail() {
+        assertEquals(280f, deriveAndroidLayout(700f, 800f, 0f, 52f).listPaneWidth!!, 0f)
+        assertEquals(296f, deriveAndroidLayout(749f, 832f, 0f, 52f).listPaneWidth!!, 0f)
+        assertEquals(228f, deriveAndroidLayout(600f, 800f, 0f, 52f).listPaneWidth!!, 0f)
+        // Fold4 inner display, 690 wide: round(276) gives readable sidebar + 362dp detail.
+        assertEquals(276f, deriveAndroidLayout(690f, 829f, 0f, 52f).listPaneWidth!!, 0f)
+        // Fold5/6 inner display, 673 wide: round(269) gives readable sidebar + 352dp detail.
+        assertEquals(269f, deriveAndroidLayout(673f, 841f, 0f, 52f).listPaneWidth!!, 0f)
     }
 
     @Test

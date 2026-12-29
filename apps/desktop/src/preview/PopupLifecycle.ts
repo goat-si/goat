@@ -612,6 +612,7 @@ export const createPreviewPopupLifecycle = (
         // Never carry the guest's pick/annotation/passkey bridge in: their own
         // preload restores window.prompt() and nothing else.
         preload: options?.popupPreload,
+        backgroundThrottling: true,
         additionalArguments: [],
         contextIsolation: true,
         nodeIntegration: false,

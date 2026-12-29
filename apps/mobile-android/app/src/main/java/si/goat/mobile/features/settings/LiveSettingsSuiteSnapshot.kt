@@ -183,7 +183,7 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         environments = envs,
         hasCloudConfig = account.signedIn || account.meshBound,
         projectGroups = buildProjectGroups(ws),
-        hubInputs = SettingsHubInputs(pairedCount, maxOf(pairedCount, runtime.frames.fleetState.allMachines().size, ws.hosts.size)),
+        hubInputs = SettingsHubInputs(pairedCount, maxOf(pairedCount, ws.hosts.size)),
         account = account,
         devices = buildDevices(ws),
         machines = machines,

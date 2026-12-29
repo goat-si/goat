@@ -387,7 +387,7 @@ export function useThreadSearch(
   const port = usePalettePort();
   const client = useOptionalHostClient();
   const clientConnected = useSyncExternalStore(
-    client ? client.subscribe : NO_HOST_SUBSCRIBE,
+    client ? (typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe) : NO_HOST_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_HOST_DISCONNECTED,
     READ_HOST_DISCONNECTED,
   );

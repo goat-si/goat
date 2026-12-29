@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
@@ -100,6 +101,7 @@ internal fun PullRequestFileRow(
     directory: String?,
     enabled: Boolean,
     onClick: () -> Unit,
+    onToggleViewed: (() -> Unit)? = null,
 ) {
     val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
@@ -155,7 +157,28 @@ internal fun PullRequestFileRow(
                 }
             }
             PullRequestDiffStats(additions = file.additions, deletions = file.deletions, compact = true)
-            if (viewed) {
+            if (onToggleViewed != null) {
+                val toggleLabel = if (viewed) {
+                    tr("Viewed, ${file.path}")
+                } else {
+                    tr("Mark ${file.path} as viewed")
+                }
+                Box(
+                    modifier = Modifier
+                        .size(GoatTokens.MinTouchTarget)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Checkbox, onClick = onToggleViewed)
+                        .semantics { contentDescription = toggleLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (viewed) Icons.Rounded.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (viewed) colors.statusOnline else colors.foregroundMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else if (viewed) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = null,

@@ -10,6 +10,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type HostStatusEntry, type HostStatusMetrics } from "@goat2/contracts";
 import type { FleetAgent, FleetMachine, FleetSnapshot } from "@goat2/client/runtime/state/fleet";
 import { resolveProviderInstanceDisplayName } from "@goat2/client/runtime/state/providerInstanceDisplay";
+import { driverNamedByInstance } from "@goat2/client/subagents";
 import { UNKNOWN_FLEET_CONNECTION, type FleetConnection } from "@goat2/client/fleet-connection";
 import { fleetMachineHeat, NO_FLEET_HEAT, type FleetMachineHeat } from "@goat2/client/runtime/state/fleetHeat";
 import {
@@ -189,14 +190,18 @@ function machineOf(
     reported: 0,
     // v1 rule (fleet.ts:617-690): one node per provider instance with counted threads; a ready provider without
     // work gets none. The host sends exactly those rows.
-    agents: (work?.agents ?? []).map((agent) => ({
-      key: agent.instanceId,
-      label: providers.get(agent.instanceId)?.label ?? agent.instanceId,
-      driver: providers.get(agent.instanceId)?.driver ?? null,
-      running: agent.running,
-      attention: agent.attention,
-      reported: 0,
-    })),
+    agents: (work?.agents ?? []).map((agent) => {
+      const known = providers.get(agent.instanceId);
+      const inferred = known ? null : driverNamedByInstance(agent.instanceId);
+      return {
+        key: agent.instanceId,
+        label: known?.label ?? agent.instanceId,
+        driver: known?.driver ?? (inferred !== null ? ProviderDriverKind.make(inferred) : null),
+        running: agent.running,
+        attention: agent.attention,
+        reported: 0,
+      };
+    }),
   };
 }
 

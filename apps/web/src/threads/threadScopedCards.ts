@@ -1,3 +1,4 @@
+import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { ThreadCard } from "../host/wire.ts";
 
 type Cards = Readonly<Record<string, ThreadCard>>;
@@ -23,21 +24,54 @@ type Cards = Readonly<Record<string, ThreadCard>>;
  * sidebar subscribes on its own, ThreadSidebarCards in ThreadMode.tsx).
  */
 export function threadScopedCardsEqual(selected: ThreadCard | null): (prev: Cards, next: Cards) => boolean {
+  if (selected === null) return (prev, next) => prev === next;
+  const selectedId = selected.id;
+  const named = new Set<string>([selectedId]);
+  for (const id of [selected.parent?.threadId, selected.launchedBy?.threadId, selected.forkedFrom?.threadId, selected.sideChatOf]) {
+    if (id) named.add(id);
+  }
+  const hasAnyLink = (card: ThreadCard) =>
+    card.parent != null || card.launchedBy != null || card.sideChatOf !== undefined;
   return (prev, next) => {
     if (prev === next) return true;
-    if (selected === null) return false;
-    const named = new Set<string>([selected.id]);
-    for (const id of [selected.parent?.threadId, selected.launchedBy?.threadId, selected.forkedFrom?.threadId, selected.sideChatOf]) if (id) named.add(id);
-    const owners = new Set<string>([selected.id]);
-    for (const key in next) {
-      const card = next[key];
-      if (card?.sideChatOf === selected.id) owners.add(card.id);
+    let ownersCache: Set<string> | null = null;
+    const ownersOf = () => {
+      if (ownersCache !== null) return ownersCache;
+      const set = new Set<string>([selectedId]);
+      for (const key in next) {
+        const card = next[key];
+        if (card?.sideChatOf === selectedId) set.add(card.id);
+      }
+      ownersCache = set;
+      return set;
+    };
+    const isRelated = (card: ThreadCard): boolean => {
+      if (named.has(card.id)) return true;
+      if (card.sideChatOf === selectedId || card.parent?.threadId === selectedId || card.launchedBy?.threadId === selectedId) return true;
+      if (!hasAnyLink(card)) return false;
+      const owners = ownersOf();
+      return owners.has(card.id) ||
+        (card.parent != null && owners.has(card.parent.threadId)) ||
+        (card.launchedBy != null && owners.has(card.launchedBy.threadId)) ||
+        (card.sideChatOf !== undefined && owners.has(card.sideChatOf));
+    };
+    const ownedOnly = (card: ThreadCard): boolean => {
+      if (named.has(card.id)) return false;
+      return !ownersOf().has(card.id);
+    };
+    const changed = changedCardKeys(prev, next);
+    if (changed !== null) {
+      for (const key of changed) {
+        const before = prev[key];
+        const after = next[key];
+        if (before === after) continue;
+        if (before === undefined || after === undefined) return false;
+        if (!isRelated(before) && !isRelated(after)) continue;
+        if (ownedOnly(after) && sameApartFromStreaming(before, after)) continue;
+        return false;
+      }
+      return true;
     }
-    const related = (card: ThreadCard) => named.has(card.id) || owners.has(card.id) ||
-      (card.parent != null && owners.has(card.parent.threadId)) ||
-      (card.launchedBy != null && owners.has(card.launchedBy.threadId)) ||
-      (card.sideChatOf !== undefined && owners.has(card.sideChatOf));
-    const ownedOnly = (card: ThreadCard) => !named.has(card.id) && !owners.has(card.id);
     let count = 0;
     for (const key in next) {
       count++;
@@ -45,7 +79,7 @@ export function threadScopedCardsEqual(selected: ThreadCard | null): (prev: Card
       const after = next[key];
       if (before === after) continue;
       if (before === undefined || after === undefined) return false;
-      if (!related(before) && !related(after)) continue;
+      if (!isRelated(before) && !isRelated(after)) continue;
       if (ownedOnly(after) && sameApartFromStreaming(before, after)) continue;
       return false;
     }

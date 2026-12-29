@@ -353,6 +353,7 @@ export const createControlSessions = (deps: {
       try {
         await control.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" });
         state.frozen = true;
+        void control.debugger.sendCommand("Memory.purgeMemory").catch(() => undefined);
       } catch { /* unsupported or destroyed */ }
       return false;
     });

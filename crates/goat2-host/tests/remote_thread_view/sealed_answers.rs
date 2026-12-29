@@ -637,33 +637,44 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
     let dir = asked.mesh.b._dir.path();
     assert!(files_containing(dir, SECRET_CANARY).is_empty());
 
-    let source = concat!(
+    let source = std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../goat2-contracts/src/subscribe"
-    );
+    ));
     let mut in_contracts = BTreeSet::new();
-    for file in std::fs::read_dir(source).unwrap() {
-        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
-        for line in text.lines() {
-            let Some(name) = line
-                .strip_prefix("            ")
-                .and_then(|l| l.strip_suffix(" {"))
-            else {
+    let mut pending_dirs = vec![source];
+    while let Some(dir) = pending_dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending_dirs.push(path);
                 continue;
-            };
-            let is_name =
-                name.chars().all(char::is_alphanumeric) && name.starts_with(char::is_uppercase);
-            if is_name
-                && (name.contains("Secret") || name.contains("Vault") || name == "MachineCheck")
-            {
-                let snake = name.chars().fold(String::new(), |mut out, c| {
-                    if c.is_uppercase() && !out.is_empty() {
-                        out.push('_');
-                    }
-                    out.extend(c.to_lowercase());
-                    out
-                });
-                in_contracts.insert(snake);
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                let Some(name) = line
+                    .strip_prefix("            ")
+                    .and_then(|l| l.strip_suffix(" {"))
+                else {
+                    continue;
+                };
+                let is_name =
+                    name.chars().all(char::is_alphanumeric) && name.starts_with(char::is_uppercase);
+                if is_name
+                    && (name.contains("Secret") || name.contains("Vault") || name == "MachineCheck")
+                {
+                    let snake = name.chars().fold(String::new(), |mut out, c| {
+                        if c.is_uppercase() && !out.is_empty() {
+                            out.push('_');
+                        }
+                        out.extend(c.to_lowercase());
+                        out
+                    });
+                    in_contracts.insert(snake);
+                }
             }
         }
     }

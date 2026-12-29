@@ -95,12 +95,22 @@ export function threadProjectScriptsOf(
 }
 
 // A failed run, per thread (v1 setThreadError): shown by the thread's terminal mount until the next run or a dismiss.
+export const MAX_RUN_ERRORS = 64;
 const runErrors = new Map<string, string>();
 const runErrorListeners = new Set<() => void>();
 export function setProjectScriptRunError(threadId: string, error: string | null) {
   if ((runErrors.get(threadId) ?? null) === error) return;
-  if (error === null) runErrors.delete(threadId);
-  else runErrors.set(threadId, error);
+  if (error === null) {
+    runErrors.delete(threadId);
+  } else {
+    runErrors.delete(threadId);
+    runErrors.set(threadId, error);
+    while (runErrors.size > MAX_RUN_ERRORS) {
+      const oldest = runErrors.keys().next().value;
+      if (oldest === undefined) break;
+      runErrors.delete(oldest);
+    }
+  }
   for (const listener of runErrorListeners) listener();
 }
 export const projectScriptRunErrors = {

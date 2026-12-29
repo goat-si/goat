@@ -494,7 +494,9 @@ function getLiveViewBucket(client: HostClient): LiveViewControlBucket {
             created.states.set(controlKey, control);
             notifyLiveViewBucket(created);
           });
-          created.offConn = client.subscribe(() => {
+          const subscribeConn =
+            typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe;
+          created.offConn = subscribeConn(() => {
             const epoch = typeof client.getPreviewDisconnectEpoch === "function" ? client.getPreviewDisconnectEpoch() : 0;
             const open = client.getSnapshot().connection === "open";
             if (!open || epoch !== created.lastEpoch) {

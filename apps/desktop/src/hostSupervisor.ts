@@ -73,7 +73,7 @@ export class HostSupervisor {
   #looking = false;
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
-  #clearWatch: (() => void) | null = null;
+  #clearWatch: ((stopOptions?: { readonly keepStderr?: boolean }) => void) | null = null;
   #watchMod: typeof import("./hostErrorRedaction.ts") | null = null;
   #watchLoading: Promise<typeof import("./hostErrorRedaction.ts")> | null = null;
   #timedOutGeneration: number | null = null;
@@ -255,23 +255,28 @@ export class HostSupervisor {
     }, this.#opts.attachWatchMs ?? 5_000);
   }
 
-  #clearReadyTimer(): void {
-    this.#clearWatch?.();
-    this.#clearWatch = null;
+  #clearReadyTimer(keepStderr = false): void {
+    this.#clearWatch?.(keepStderr ? { keepStderr: true } : undefined);
+    if (!keepStderr) this.#clearWatch = null;
   }
 
   #watchStart(generation: number, child: ChildProcess): void {
     let cancelled = false;
+    let keepStderrOnCancel = false;
     const chunks: string[] = [];
     let ended = false;
     const onData = (b: Buffer) => chunks.push(b.toString("utf8"));
     const onEnd = () => { ended = true; };
     const offEarly = () => { child.stderr?.off("data", onData); child.stderr?.off("end", onEnd); };
-    this.#clearWatch = () => { cancelled = true; offEarly(); };
+    this.#clearWatch = (stopOptions) => {
+      cancelled = true;
+      keepStderrOnCancel = stopOptions?.keepStderr === true;
+      if (!keepStderrOnCancel) offEarly();
+    };
     const attach = (mod: typeof import("./hostErrorRedaction.ts"), early: string[]) => {
-      if (generation !== this.#generation) return;
+      if (generation !== this.#generation || (cancelled && !keepStderrOnCancel)) return;
       const clearTimer = mod.attachHostStartWatch({
-        stderr: child.stderr, earlyChunks: early, isCurrent: () => generation === this.#generation,
+        stderr: ended ? null : child.stderr, earlyChunks: early, isCurrent: () => generation === this.#generation,
         activeToken: () => this.#state.token, onError: (line) => this.#set({ lastError: line }),
         readyTimeoutMs: cancelled ? 0 : (this.#opts.readyTimeoutMs ?? 30_000),
         onTimeout: (fallback) => {
@@ -288,7 +293,12 @@ export class HostSupervisor {
           }
         },
       });
-      if (cancelled) clearTimer(); else this.#clearWatch = clearTimer;
+      if (cancelled) {
+        clearTimer(keepStderrOnCancel ? { keepStderr: true } : undefined);
+        if (keepStderrOnCancel) this.#clearWatch = clearTimer;
+      } else {
+        this.#clearWatch = clearTimer;
+      }
     };
     if (this.#watchMod !== null) { attach(this.#watchMod, []); return; }
     child.stderr?.on("data", onData);
@@ -763,8 +773,12 @@ export class HostSupervisor {
     }
     this.#watchStart(generation, child);
     let pending = "";
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (this.#state.announce !== null || generation !== this.#generation) return;
+    const onStdout = (chunk: Buffer) => {
+      if (this.#state.announce !== null || generation !== this.#generation) {
+        pending = "";
+        child.stdout?.off("data", onStdout);
+        return;
+      }
       pending += chunk.toString("utf8");
       let newline = pending.indexOf("\n");
       while (newline !== -1) {
@@ -772,6 +786,7 @@ export class HostSupervisor {
         pending = pending.slice(newline + 1);
         if (announce !== null) {
           pending = "";
+          child.stdout?.off("data", onStdout);
           this.#log(`host announced ${announce.wsUrl}`);
           this.#set({ announce });
           void this.#waitReady(generation, announce);
@@ -780,7 +795,8 @@ export class HostSupervisor {
         newline = pending.indexOf("\n");
       }
       if (pending.length > 64 * 1024) pending = "";
-    });
+    };
+    child.stdout?.on("data", onStdout);
     // EPIPE on our end of stdin after the host exits must not crash the shell.
     child.stdin?.on("error", () => {});
     let settled = false;
@@ -871,13 +887,13 @@ export class HostSupervisor {
 
   #onExit(generation: number, reason: string, pid: number | null): void {
     if (generation !== this.#generation) return;
-    this.#clearReadyTimer();
+    const wasUp = this.#reachedReady;
+    this.#clearReadyTimer(!wasUp);
     if (this.#timedOutGeneration === generation) {
       this.#child = null;
       this.#set({ lastExit: reason, pid: null });
       return;
     }
-    const wasUp = this.#reachedReady;
     this.#child = null;
     this.#log(`host exited ${reason}`);
     if (this.#stopping) {

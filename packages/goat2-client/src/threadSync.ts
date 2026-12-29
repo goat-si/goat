@@ -101,8 +101,39 @@ export function keepTail(stream: StreamBuffer, max: number): StreamBuffer {
   return { base: stream.base + cut, text: stream.text.slice(cut) };
 }
 
+function isStrictlyAscendingBySeq(lines: ReadonlyArray<LogLine>): boolean {
+  for (let i = 1; i < lines.length; i += 1) {
+    if ((lines[i] as LogLine).seq <= (lines[i - 1] as LogLine).seq) return false;
+  }
+  return true;
+}
+
 /** Merges two log-line lists by `seq` (deduped, ascending). Entries in `b` win on equal `seq`. */
 export function mergeLines(a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>): LogLine[] {
+  if (a.length === 0 && b.length === 0) return [];
+  if (isStrictlyAscendingBySeq(a) && isStrictlyAscendingBySeq(b)) {
+    const out: LogLine[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      const la = a[i] as LogLine;
+      const lb = b[j] as LogLine;
+      if (la.seq < lb.seq) {
+        out.push(la);
+        i += 1;
+      } else if (lb.seq < la.seq) {
+        out.push(lb);
+        j += 1;
+      } else {
+        out.push(lb);
+        i += 1;
+        j += 1;
+      }
+    }
+    while (i < a.length) out.push(a[i++] as LogLine);
+    while (j < b.length) out.push(b[j++] as LogLine);
+    return out;
+  }
   const bySeq = new Map<number, LogLine>();
   for (const line of a) bySeq.set(line.seq, line);
   for (const line of b) bySeq.set(line.seq, line);

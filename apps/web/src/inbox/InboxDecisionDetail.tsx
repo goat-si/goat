@@ -82,9 +82,19 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
         : null,
     () => null,
   );
+  const connected = useSyncExternalStore(
+    subscribe,
+    () => (hostClient ? hostClient.getSnapshot().connection === "open" : false),
+    () => false,
+  );
   const derived = deriveThreadCached(threadView?.caughtUp ? threadView : undefined);
   const hasOlder = threadView?.hasOlder === true;
-  const itemCount = threadView?.lines.length ?? 0;
+  const pageReqId = threadView?.pageReqId ?? null;
+  const pageError = threadView?.pageError ?? null;
+  const oldestSeq = threadView?.lines[0]?.seq ?? 0;
+  const inheritedCursor = threadView?.inherited?.nextCursor
+    ? `${threadView.inherited.nextCursor.segment}:${threadView.inherited.nextCursor.through}`
+    : "";
   const openDock =
     derived.openRequests.length > 0
       ? dockRequests(
@@ -99,12 +109,12 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
 
   // ratchet-allow react-effect-hooks -- pages older lines once per unloaded request set if an open request's waiting item is outside the tail window
   useEffect(() => {
-    if (!unloadedKey || !hasOlder || !hostClient || !threadId) return;
-    const requestKey = `${threadId}\0${unloadedKey}\0${itemCount}`;
+    if (!unloadedKey || !hasOlder || !hostClient || !threadId || !connected || pageReqId !== null || pageError !== null) return;
+    const requestKey = `${threadId}\0${unloadedKey}\0${oldestSeq}\0${inheritedCursor}`;
     if (lastReadOlderRef.current === requestKey) return;
     lastReadOlderRef.current = requestKey;
-    hostClient.readOlder(threadId);
-  }, [hasOlder, hostClient, itemCount, threadId, unloadedKey]);
+    hostClient.readOlder(threadId, 250);
+  }, [connected, hasOlder, hostClient, inheritedCursor, oldestSeq, pageError, pageReqId, threadId, unloadedKey]);
 
   return { derived, card, decisionFreeText, openDock };
 }

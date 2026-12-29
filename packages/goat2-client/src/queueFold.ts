@@ -336,9 +336,54 @@ function applyEvent(w: Work, line: LogLine): void {
   }
 }
 
+function needsFoldNormalization(fold: Fold): boolean {
+  if (fold.steeredInputs !== undefined && fold.steeredInputs.length === 0) return true;
+  if (fold.pendingSteers !== undefined && fold.pendingSteers.length === 0) return true;
+  if (fold.startingInputIds !== undefined) {
+    if (fold.startingInputIds.length === 0) return true;
+    for (const id of fold.startingInputIds) {
+      if (!fold.queuedInputs.some((q) => q.inputId === id) || fold.activeRunInputIds.includes(id)) return true;
+    }
+  }
+  return false;
+}
+
 /** Applies one log line to the queue fields of a `Fold` (fold.rs apply). Returns a new Fold; the input is not changed. */
 export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
   if (line.type === "checkpoint") return line.fold;
+  // Fast paths for the high-frequency lines that never mutate queue arrays: avoids cloning 6+ arrays per line.
+  if (!needsFoldNormalization(fold)) {
+    switch (line.type) {
+      case "item.completed": {
+        const reached =
+          fold.activeRunReachedEngine ||
+          (line.runId !== null && line.runId !== undefined && fold.activeRunId === line.runId);
+        return {
+          ...fold,
+          activeRunReachedEngine: reached,
+          counters: { ...fold.counters, items: fold.counters.items + 1 },
+        };
+      }
+      case "run.accepted": {
+        if (fold.activeRunReachedEngine || line.runId === null || line.runId === undefined || fold.activeRunId !== line.runId) {
+          return fold;
+        }
+        return { ...fold, activeRunReachedEngine: true };
+      }
+      case "input.steering":
+      case "input.steer_read":
+      case "input.accepted":
+      case "input.changed":
+      case "input.delivered":
+      case "run.started":
+      case "request.opened":
+      case "request.resolved":
+      case "run.finished":
+        break;
+      default:
+        return fold;
+    }
+  }
   const w: Work = {
     activeRunId: fold.activeRunId,
     activeRunStartedAt: fold.activeRunStartedAt,

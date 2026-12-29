@@ -304,7 +304,14 @@ struct ThreadPendingApprovalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
+            if let codeCell = approval.codeCell {
+                ThreadCodeCellApprovalView(approval: codeCell)
+                if codeCell.isArgumentsCut {
+                    Text(GoatL10n.sourceText("Some arguments are truncated above. Review carefully before approving.", locale: locale))
+                        .font(.caption)
+                        .foregroundStyle(palette.warning.color)
+                }
+            }
             if !approval.canRespond {
                 Text(GoatL10n.sourceText("The provider process for this request is no longer available. Interrupt or restart the run to continue.", locale: locale))
                     .font(.subheadline)

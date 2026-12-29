@@ -18,6 +18,7 @@ import {
   type TerminalCwdState,
 } from "@goat2/client";
 import { terminalFocusedAndVisible } from "./terminalSurfaces";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
 export type TerminalRuntimeStatus = "starting" | "running" | "exited" | "error";
 
@@ -49,15 +50,91 @@ export const EMPTY_TERMINAL_RUNTIME: TerminalRuntime = {
 
 /** Raw output kept per terminal for "Attach last 50 lines" and the waiting-for-input check. */
 export const TERMINAL_TAIL_CHARS = 32 * 1024;
+/** Max terminal runtime entries retained in memory (LRU evicted, preferring non-running entries). */
+export const MAX_TERMINAL_RUNTIME_ENTRIES = 128;
+/** Minimum interval between lastActivityAt-only store emits so 100-500Hz PTY bursts do not thrash subscribers. */
+export const TERMINAL_ACTIVITY_EMIT_INTERVAL_MS = 1_000;
 export const MANUAL_TITLES_KEY = "goat:terminal-titles:v1";
 
 interface Entry {
   runtime: TerminalRuntime;
   readonly scanner: OscScanner;
-  tail: string;
+  /** Chunk ring buffer for the bounded output tail (avoids copying 32 KiB strings on every PTY chunk). */
+  tailChunks: string[];
+  tailHead: number;
+  tailChars: number;
+  /** Exact timestamp of the latest live output chunk (used for quiet prompt detection even when emit is coalesced). */
+  lastOutputAt: number | null;
   commandStartedAt: number | null;
   gate: NeedsYouPaneState;
   quietTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+function clearTail(target: Entry): void {
+  target.tailChunks = [];
+  target.tailHead = 0;
+  target.tailChars = 0;
+}
+
+function appendTail(target: Entry, data: string): void {
+  if (data.length === 0) return;
+  if (data.length >= TERMINAL_TAIL_CHARS) {
+    target.tailChunks = [data.slice(-TERMINAL_TAIL_CHARS)];
+    target.tailHead = 0;
+    target.tailChars = TERMINAL_TAIL_CHARS;
+    return;
+  }
+  target.tailChunks.push(data);
+  target.tailChars += data.length;
+  while (target.tailHead < target.tailChunks.length - 1) {
+    const first = target.tailChunks[target.tailHead] as string;
+    if (target.tailChars - first.length < TERMINAL_TAIL_CHARS) break;
+    target.tailChars -= first.length;
+    target.tailChunks[target.tailHead] = "";
+    target.tailHead += 1;
+  }
+  if (target.tailHead >= 32 && target.tailHead * 2 >= target.tailChunks.length) {
+    target.tailChunks = target.tailChunks.slice(target.tailHead);
+    target.tailHead = 0;
+  }
+}
+
+function materializeTail(target: Entry): string {
+  const count = target.tailChunks.length - target.tailHead;
+  if (count <= 0) return "";
+  if (count === 1) {
+    const only = target.tailChunks[target.tailHead] as string;
+    return only.length > TERMINAL_TAIL_CHARS ? only.slice(-TERMINAL_TAIL_CHARS) : only;
+  }
+  const joined = (target.tailHead === 0 ? target.tailChunks : target.tailChunks.slice(target.tailHead)).join("");
+  const capped = joined.length > TERMINAL_TAIL_CHARS ? joined.slice(-TERMINAL_TAIL_CHARS) : joined;
+  target.tailChunks = capped.length > 0 ? [capped] : [];
+  target.tailHead = 0;
+  target.tailChars = capped.length;
+  return capped;
+}
+
+function tailSuffix(target: Entry, maxChars: number): string {
+  const count = target.tailChunks.length - target.tailHead;
+  if (count <= 0) return "";
+  if (count === 1) {
+    const only = target.tailChunks[target.tailHead] as string;
+    return only.length > maxChars ? only.slice(-maxChars) : only;
+  }
+  const parts: string[] = [];
+  let need = maxChars;
+  for (let i = target.tailChunks.length - 1; i >= target.tailHead && need > 0; i -= 1) {
+    const chunk = target.tailChunks[i] as string;
+    if (chunk.length >= need) {
+      parts.push(chunk.slice(-need));
+      need = 0;
+    } else if (chunk.length > 0) {
+      parts.push(chunk);
+      need -= chunk.length;
+    }
+  }
+  parts.reverse();
+  return parts.join("");
 }
 
 export interface TerminalNeedsYouEvent extends TerminalNeedsYou {
@@ -100,14 +177,45 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     return manualTitles;
   }
 
+  function evictOneBeforeInsert(): void {
+    while (entries.size >= MAX_TERMINAL_RUNTIME_ENTRIES) {
+      let victimKey: string | undefined;
+      for (const [k, candidate] of entries) {
+        if (candidate.runtime.status !== "running") {
+          victimKey = k;
+          break;
+        }
+      }
+      if (victimKey === undefined) {
+        victimKey = entries.keys().next().value;
+      }
+      if (victimKey === undefined) break;
+      const victim = entries.get(victimKey);
+      if (victim) clearTimeout(victim.quietTimer);
+      entries.delete(victimKey);
+    }
+  }
+
   function entry(threadId: string, terminalId: string): Entry {
     const key = keyOf(threadId, terminalId);
     let found = entries.get(key);
     if (!found) {
+      // Evict before inserting so a brand-new "starting" entry can never self-evict when all slots are "running".
+      if (entries.size >= MAX_TERMINAL_RUNTIME_ENTRIES) evictOneBeforeInsert();
       found = {
         runtime: { ...EMPTY_TERMINAL_RUNTIME, manualTitle: titles()[key] ?? null },
-        scanner: createOscScanner(), tail: "", commandStartedAt: null, gate: NEEDS_YOU_INITIAL, quietTimer: undefined,
+        scanner: createOscScanner(),
+        tailChunks: [],
+        tailHead: 0,
+        tailChars: 0,
+        lastOutputAt: null,
+        commandStartedAt: null,
+        gate: NEEDS_YOU_INITIAL,
+        quietTimer: undefined,
       };
+      entries.set(key, found);
+    } else {
+      entries.delete(key);
       entries.set(key, found);
     }
     return found;
@@ -142,8 +250,8 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     return true;
   }
 
-  function lastLine(tail: string): string {
-    const lines = stripAnsi(tail.slice(-1024)).split("\n");
+  function lastLine(target: Entry): string {
+    const lines = stripAnsi(tailSuffix(target, 1024)).split("\n");
     return lines[lines.length - 1] ?? "";
   }
 
@@ -152,8 +260,8 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     target.quietTimer = setTimeout(() => {
       target.quietTimer = undefined;
       if (target.runtime.status !== "running") return;
-      const quietMs = deps.now() - (target.runtime.lastActivityAt ?? deps.now());
-      if (signal(threadId, terminalId, target, { kind: "quiet_prompt", quietMs, lastLine: lastLine(target.tail) }, false)) emit();
+      const quietMs = deps.now() - (target.lastOutputAt ?? target.runtime.lastActivityAt ?? deps.now());
+      if (signal(threadId, terminalId, target, { kind: "quiet_prompt", quietMs, lastLine: lastLine(target) }, false)) emit();
     }, NEEDS_YOU_QUIET_MS);
   }
 
@@ -180,15 +288,23 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
       const target = entry(threadId, terminalId);
       if (replay) {
         target.scanner.reset();
-        target.tail = "";
+        clearTail(target);
         // An older prompt check must not fire against replayed history.
         clearTimeout(target.quietTimer);
         target.quietTimer = undefined;
       }
-      target.tail = (target.tail + data).slice(-TERMINAL_TAIL_CHARS);
+      appendTail(target, data);
       const now = deps.now();
+      if (!replay) target.lastOutputAt = now;
       // A replay is old output: the idle clock starts when this window first sees the terminal, not at each reattach.
-      const lastActivityAt = replay ? target.runtime.lastActivityAt ?? now : now;
+      // Live chunks coalesce lastActivityAt updates to at most once per TERMINAL_ACTIVITY_EMIT_INTERVAL_MS so
+      // 100-500Hz PTY bursts do not re-render every subscriber on every chunk.
+      const prevActivity = target.runtime.lastActivityAt;
+      const lastActivityAt = replay
+        ? (prevActivity ?? now)
+        : prevActivity === null || now - prevActivity >= TERMINAL_ACTIVITY_EMIT_INTERVAL_MS
+          ? now
+          : prevActivity;
       let changed = set(target, { status: "running", everLive: true, exitCode: null, signal: null, lastActivityAt });
       for (const event of target.scanner.scan(data)) {
         switch (event.kind) {
@@ -246,7 +362,23 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     },
     /** The raw output tail (ANSI included): the chat bridge strips and caps it. */
     tail(threadId: string, terminalId: string): string {
-      return entries.get(keyOf(threadId, terminalId))?.tail ?? "";
+      const found = entries.get(keyOf(threadId, terminalId));
+      return found ? materializeTail(found) : "";
+    },
+    /** Reclaims output tails of exited/error terminals (or all tails under severe memory pressure). */
+    reclaimIdleTails(aggressive = false): number {
+      let reclaimed = 0;
+      for (const target of entries.values()) {
+        if (target.tailChars === 0) continue;
+        if (!aggressive && target.runtime.status === "running") continue;
+        clearTail(target);
+        reclaimed += 1;
+      }
+      return reclaimed;
+    },
+    /** Number of terminal runtime entries currently retained (for diagnostics & tests). */
+    size(): number {
+      return entries.size;
     },
     /** The terminal is gone (closed here): forget it. */
     forget(threadId: string, terminalId: string) {
@@ -266,4 +398,8 @@ export const terminalRuntime: TerminalRuntimeStore = createTerminalRuntimeStore(
   now: () => Date.now(),
   focusedAndVisible: terminalFocusedAndVisible,
   storage: browserStorage(),
+});
+
+registerIdleReclaimer((pass) => {
+  terminalRuntime.reclaimIdleTails(pass.reason === "memory-watchdog");
 });

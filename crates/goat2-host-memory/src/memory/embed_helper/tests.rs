@@ -1329,3 +1329,181 @@ async fn h23_watchdog_unloads_warm_worker_suppresses_prewarm_and_keeps_exact_fts
     assert_eq!(after_rebuild.state, MemorySemanticState::ReadyUnloaded);
     assert_eq!(backend.spawn_count(), spawns_before);
 }
+
+#[test]
+fn helper_idle_unload_env_parses_positive_override_and_defaults_to_60s() {
+    assert_eq!(HELPER_IDLE_UNLOAD, Duration::from_secs(60));
+    assert_eq!(helper_idle_unload_from_env(None), Duration::from_secs(60));
+    assert_eq!(
+        helper_idle_unload_from_env(Some("")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some("0")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some("invalid")),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        helper_idle_unload_from_env(Some(" 45 ")),
+        Duration::from_secs(45)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_background_with_up_to_date_vectors_spawns_zero_embed_workers() {
+    let data = tempfile::tempdir().expect("tempdir");
+    // Phase 1: create one memory file and build its vector index cleanly.
+    {
+        let fake = Fake::new("ok");
+        let backend = fake.backend();
+        let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+        let svc = super::super::service::MemoryService::open_with_model_manager(
+            data.path().to_path_buf(),
+            "home-mac",
+            true,
+            false,
+            Arc::clone(&mm),
+        )
+        .expect("open service");
+        svc.write_file(goat2_memory::EditRequest {
+            path: "concepts/lazy-boot.md".to_owned(),
+            content: "# Lazy Boot\n\n## Current\n- Startup must not spawn an idle ONNX worker when vectors are current.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write");
+        let rebuilt = svc
+            .handle_semantic_action("rebuild")
+            .await
+            .expect("rebuild");
+        assert!(rebuilt.indexed_chunks > 0);
+        svc.shutdown();
+    }
+
+    // Phase 2: reopen and run `start_background()` on the already up-to-date vault.
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("reopen service");
+    svc.start_background();
+
+    // Wait for the startup vector sync task to finish checking the index.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if mm.status().indexed_chunks > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(
+        backend.spawn_count(),
+        0,
+        "idle startup with up-to-date vectors must not spawn --memory-embed-worker"
+    );
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(backend.worker_pid(), None);
+    svc.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clean_recycle_during_search_does_not_immediately_respawn_worker() {
+    use goat2_memory::search::HybridSearchV2Request;
+
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("recycle_after_embed");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/recycle-search.md".to_owned(),
+        content: "# Recycle\n\n## Current\n- Semantic search stays lazy after a planned recycle.\n"
+            .to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    let rebuilt = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild");
+    assert!(rebuilt.indexed_chunks > 0);
+    assert_eq!(
+        svc.handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm")
+            .state,
+        MemorySemanticState::ReadyWarm
+    );
+    let spawns_before_search = backend.spawn_count();
+
+    // Search embeds the query and the worker cleanly recycles on that response (`recycling: true`).
+    let res = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "planned recycle".to_owned(),
+            time_budget_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await
+        .expect("search");
+    assert!(res.used_semantic);
+    assert!(!res.hits.is_empty());
+
+    // Wait briefly to confirm NO immediate background respawn happened right after the clean recycle.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        backend.spawn_count(),
+        spawns_before_search,
+        "search must not immediately respawn a worker that cleanly recycled"
+    );
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+
+    // A subsequent search lazily respawns the worker on demand.
+    let _ = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "planned recycle".to_owned(),
+            time_budget_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await
+        .expect("second search");
+    let b = Arc::clone(&backend);
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "lazy respawn on next search",
+            Duration::from_secs(10),
+            || b.spawn_count() > spawns_before_search,
+        )
+    })
+    .await
+    .expect("wait");
+    svc.shutdown();
+}

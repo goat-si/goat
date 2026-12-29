@@ -61,13 +61,16 @@ function sameCards(a: Readonly<Record<string, ThreadCard>>, b: Readonly<Record<s
 /** The fleet's online and offline node ids, as one string ("" until the feed answers; unchanged sets re-render nothing). */
 function useFleetKey(client: HostClient): string {
   const [key, setKey] = useState("");
-  // ratchet-allow react-effect-hooks -- follows the host's fleet feed for which machines are online
-  useEffect(() => client.watchFleet((feed) => {
-    if (!feed.snapshot) return;
-    const machines = feed.snapshot.machines;
-    const ids = (online: boolean) => machines.filter((m) => fleetMachineOnline(m.status) === online).map((m) => m.status.machine.nodeId).sort().join(",");
-    setKey("known|" + ids(true) + "|" + ids(false));
-  }), [client]);
+  // ratchet-allow react-effect-hooks -- follows the host's fleet summary feed for which machines are online
+  useEffect(() => {
+    const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+    return watch((feed) => {
+      if (!feed.snapshot) return;
+      const machines = feed.snapshot.machines;
+      const ids = (online: boolean) => machines.filter((m) => fleetMachineOnline(m.status) === online).map((m) => m.status.machine.nodeId).sort().join(",");
+      setKey("known|" + ids(true) + "|" + ids(false));
+    });
+  }, [client]);
   return key;
 }
 

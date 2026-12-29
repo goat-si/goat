@@ -423,12 +423,19 @@ internal object LiveGoatCoreClientRuntimeRouting {
             knownIds.add(host.environmentId)
             knownIds.add(host.nodeId)
             val online = rt.attachedSockets.containsKey(host.environmentId)
+            val observedPath = rt.activeTransportPathByEnv[host.environmentId]
+            val effectiveRouteKind = when {
+                !online -> ConnectionRouteKind.OFFLINE
+                observedPath == "RELAY" -> ConnectionRouteKind.PEN_RELAY
+                observedPath == "DIRECT" && host.routeKind == ConnectionRouteKind.PEN_RELAY -> ConnectionRouteKind.DIRECT_LAN
+                else -> host.routeKind
+            }
             val localFleet = localFleetByHub[host.environmentId]
             summaries.add(
                 HostConnectionSummary(
                     id = host.environmentId,
                     name = host.label,
-                    routeKind = if (online) host.routeKind else ConnectionRouteKind.OFFLINE,
+                    routeKind = effectiveRouteKind,
                     endpointSummary = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
                     isActive = host.environmentId == activeId,
                     isOnline = online,

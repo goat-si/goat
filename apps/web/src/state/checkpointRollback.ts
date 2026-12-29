@@ -161,20 +161,17 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   bumpDiffEpoch: (threadId) =>
     set((state) => ({ diffEpochByThread: withNextEpoch(state.diffEpochByThread, threadId) })),
   setReverting: (threadId, reverting) =>
-    set((state) => ({
-      revertingByThread: {
-        ...state.revertingByThread,
-        [threadId]: reverting,
-      },
-    })),
+    set((state) => {
+      if (state.revertingByThread[threadId] === reverting) return state;
+      return {
+        revertingByThread: withNewestThread(state.revertingByThread, threadId, reverting),
+      };
+    }),
   setUndoAvailable: (threadId, undo) =>
     set((state) => {
       const { [threadId]: _undismissed, ...restDismissed } = state.dismissedUndoByThread;
       return {
-        undoByThread: {
-          ...state.undoByThread,
-          [threadId]: undo,
-        },
+        undoByThread: withNewestThread(state.undoByThread, threadId, undo),
         dismissedUndoByThread: restDismissed,
       };
     }),
@@ -868,7 +865,10 @@ export function useThreadCheckpoints(input: {
   const lastRunning = useRef(running);
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
   // Read again on reconnect and when the window comes back, without showing the list as loading then.
-  const connectionOpen = useSyncExternalStore(client?.subscribe ?? noConnection, () => client?.getSnapshot().connection === "open");
+  const connectionOpen = useSyncExternalStore(
+    client ? (typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe) : noConnection,
+    () => client?.getSnapshot().connection === "open",
+  );
   const windowReturn = useSyncExternalStore(subscribeWindowReturns, () => windowReturns, () => 0);
   const loadKey = useRef<string | null>(null);
 

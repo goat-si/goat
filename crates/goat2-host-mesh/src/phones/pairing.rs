@@ -388,7 +388,12 @@ impl Phones {
                         .sign_key_binds
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
+                    let before_binds = binds.len();
                     binds.retain(|_, b| b.phone_id != accepted.device_id);
+                    if binds.len() != before_binds {
+                        drop(binds);
+                        self.notify_sign_key_binds_changed();
+                    }
                 }
                 if revoke_noise_pub {
                     self.flush_room_revocations_later();

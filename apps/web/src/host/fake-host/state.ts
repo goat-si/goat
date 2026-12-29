@@ -105,6 +105,7 @@ export abstract class FakeHostState {
   cancelProjectCloneHandler: ((frame: Extract<ClientFrame, { type: "cancel_project_clone" }>) => Omit<CommandResult, "reqId">) | null = null;
   protected hostStatusSubs = new Set<string>();
   protected fleetSubs = new Set<string>();
+  protected fleetSummarySubs = new Map<string, number>();
   protected usageSubs = new Set<string>();
   protected previewFrameSubs = new Map<string, { readonly threadId: string; readonly bundleId?: string; readonly target?: string }>();
   protected usageLedgerOverride: UsageLedgerSnapshot | null = null;

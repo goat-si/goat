@@ -478,6 +478,62 @@ fn open_reindexing_on_mismatched_index_does_not_clobber_pre_rebuild_backup() {
     assert_eq!(version, 77);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn power_loss_boot_id_mismatch_rebuilds_and_settles_active_run_even_if_wal_dirty_mark_rolled_back()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let tid = {
+        let (store, _) = open(dir.path());
+        let card = store
+            .create_thread(None, created("power-loss-thread", "/work"))
+            .unwrap();
+        store
+            .append(
+                &card.id,
+                vec![input("in-1", "hello"), started("run-1", &["in-1"])],
+            )
+            .unwrap();
+        let tid = card.id.clone();
+        testing::crash(store);
+        tid
+    };
+
+    // Simulate OS power loss where unsynced `synchronous=NORMAL` WAL marks rolled back
+    // (`dirty = 0, active_run = 0`) while `unclean_boot_id` still names the previous OS boot.
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE cards SET dirty = 0, active_run = 0 WHERE id = ?1",
+            [tid.as_str()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('unclean_boot_id', 'prior-boot-before-power-loss')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+
+    let (store, report) = open(dir.path());
+    assert!(
+        matches!(report.index, IndexOutcome::Rebuilt { complete: true, .. }),
+        "unclean boot ID mismatch must trigger full rebuild from canonical goat.jsonl: {:?}",
+        report.index
+    );
+    assert!(
+        report
+            .settled
+            .iter()
+            .any(|s| s.thread_id == tid.as_str() && s.run_id == "run-1"),
+        "active run from canonical goat.jsonl must be settled after power-loss rebuild: {:?}",
+        report.settled
+    );
+    let card = store.card(&tid).unwrap().expect("rebuilt card present");
+    assert_eq!(card.id, tid);
+}
+
 fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
     for entry in std::fs::read_dir(src).unwrap() {
         let entry = entry.unwrap();

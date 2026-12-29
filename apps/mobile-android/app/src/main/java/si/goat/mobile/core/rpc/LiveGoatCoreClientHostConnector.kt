@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.app.GoatAndroidLifecycleDriver
+import si.goat.mobile.app.GoatBackgroundSyncScheduler
+import si.goat.mobile.app.GoatLifecycleParticipant
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
 import si.goat.mobile.core.auth.CoreActionResult
@@ -63,11 +66,17 @@ internal class LiveGoatCoreClientHostConnector(
     private val isVisible: () -> Boolean,
     private val clockMs: () -> Long,
     private val sealedPush: SealedPushProvisioner? = null,
+    private val isPowerSaveMode: () -> Boolean = { isPowerSaveForWorkspace(workspaceFlow) },
+    private val lifecycleDriverOverride: (() -> GoatAndroidLifecycleDriver?)? = null,
 ) {
     /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
     private val phoneKeyProblems = ConcurrentHashMap<String, String>()
     private val savedHostsLock = Any()
     private var savedHostsRead = false
+    private var cachedSavedActiveHostId: String? = null
+    private var startupDialDone = false
+    @Volatile private var deferredStartupDial = false
+    private var foregroundDialParticipant: GoatLifecycleParticipant? = null
     private val cleanup = LiveGoatCoreClientMachineCleanup(
         runtime, application = ::application,
     )
@@ -105,24 +114,86 @@ internal class LiveGoatCoreClientHostConnector(
         }
     }
 
+    private fun lifecycleDriver(): GoatAndroidLifecycleDriver? =
+        lifecycleDriverOverride?.invoke() ?: (application() as? GoatNativeApplication)?.lifecycleDriver
+
+    private fun canAutoDialInForeground(): Boolean {
+        if (!isVisible()) return false
+        val driver = lifecycleDriver()
+        return driver == null || driver.isForeground
+    }
+
+    private fun unregisterDeferredForegroundDial() {
+        val participant = synchronized(savedHostsLock) {
+            foregroundDialParticipant.also { foregroundDialParticipant = null }
+        } ?: return
+        lifecycleDriver()?.unregisterLifecycleParticipant(participant)
+    }
+
+    private fun registerDeferredForegroundDialIfNeeded() {
+        val driver = lifecycleDriver() ?: return
+        val selfRef = WeakReference(this)
+        val participant = synchronized(savedHostsLock) {
+            if (foregroundDialParticipant != null) return
+            val created = object : GoatLifecycleParticipant {
+                override fun willResignActive() = Unit
+                override fun didEnterBackground() = Unit
+                override fun willEnterForeground() = resumeDeferredStartupDial(selfRef, driver)
+                override fun didBecomeActive() = resumeDeferredStartupDial(selfRef, driver)
+            }
+            foregroundDialParticipant = created
+            created
+        }
+        driver.registerLifecycleParticipant(participant)
+        // Close the narrow race where the process entered foreground between check and registration.
+        if (deferredStartupDial && canAutoDialInForeground()) {
+            resumeDeferredStartupDial(selfRef, driver)
+        }
+    }
+
     /**
-     * Reads the saved computers and dials them, once. False while the encrypted storage cannot be read: opening the
-     * app and pulling to refresh try again.
+     * Reads the saved computers and dials them once when the app is in the foreground. Background
+     * wakes (e.g. 15-minute widget/notification sync) load the cached host list without opening
+     * sockets and defer startup dialing until foreground. Subsequent refreshes never redial
+     * user-disconnected or revoked hosts.
      */
-    private fun readAndDialSavedHosts(): Boolean {
+    internal fun readAndDialSavedHosts(): Boolean {
         val pairing = pairingControllerProvider()
-        val (loaded, saved) = synchronized(savedHostsLock) {
-            if (savedHostsRead) return true
-            try {
-                (pairing.loadPersistedHosts() to pairing.loadSavedActiveHostId()).also { savedHostsRead = true }
-            } catch (failure: HostStorageFailure) {
-                workspaceFlow.update {
-                    it.copy(connectionState = CoreConnectionState.Error(failure.message.orEmpty()), isOffline = true)
+        val foregroundNow = canAutoDialInForeground()
+        val (hosts, saved) = synchronized(savedHostsLock) {
+            if (savedHostsRead && startupDialDone) {
+                return true
+            }
+            if (!savedHostsRead) {
+                try {
+                    val persisted = pairing.loadPersistedHosts()
+                    val activeId = pairing.loadSavedActiveHostId()
+                    savedHostsRead = true
+                    cachedSavedActiveHostId = activeId
+                    if (foregroundNow || persisted.isEmpty()) {
+                        startupDialDone = true
+                        deferredStartupDial = false
+                    }
+                    persisted to activeId
+                } catch (failure: HostStorageFailure) {
+                    workspaceFlow.update {
+                        it.copy(connectionState = CoreConnectionState.Error(failure.message.orEmpty()), isOffline = true)
+                    }
+                    return false
                 }
-                return false
+            } else {
+                val activeId = runCatching { pairing.loadSavedActiveHostId() }
+                    .getOrElse { cachedSavedActiveHostId ?: runtime.activeEnvironmentId }
+                cachedSavedActiveHostId = activeId
+                if (foregroundNow) {
+                    startupDialDone = true
+                    deferredStartupDial = false
+                }
+                pairing.allHosts() to activeId
             }
         }
-        if (loaded.isEmpty()) {
+        if (hosts.isEmpty()) {
+            unregisterDeferredForegroundDial()
             workspaceFlow.update {
                 if (it.connectionState is CoreConnectionState.Error) it.copy(connectionState = CoreConnectionState.Disconnected) else it
             }
@@ -130,15 +201,31 @@ internal class LiveGoatCoreClientHostConnector(
             runtime.rebuildHostList()
             return true
         }
-        val hosts = loaded.sortedByDescending { it.environmentId == saved }
+        val sortedHosts = hosts.sortedByDescending { it.environmentId == saved }
         if (runtime.activeEnvironmentId == null) {
-            runtime.activeEnvironmentId = hosts.firstOrNull { it.isEnabled }?.environmentId
+            runtime.activeEnvironmentId = sortedHosts.firstOrNull { it.isEnabled }?.environmentId
         }
         runtime.rebuildHostList()
         runtime.paintHotShellFromCache()
+        if (!foregroundNow) {
+            deferredStartupDial = true
+            registerDeferredForegroundDialIfNeeded()
+            return true
+        }
+        unregisterDeferredForegroundDial()
+        val powerSave = isPowerSaveMode()
         // First wave (active host + up to 3 peers) dials immediately; larger fleets stagger in waves
-        // so 21+ paired machines never burst Pen socket handshakes simultaneously.
-        val waiting = hosts.filter { it.isEnabled && !runtime.isDirectlyConnected(it.environmentId) && !runtime.hasPendingSocket(it.environmentId) }
+        // so 21+ paired machines never burst Pen socket handshakes simultaneously. In Power Saver,
+        // only the primary active host dials automatically; peers wait for explicit user demand.
+        val primaryHost = sortedHosts.firstOrNull { it.isEnabled }
+        val candidates = if (powerSave) listOfNotNull(primaryHost) else sortedHosts
+        val waiting = candidates.filter {
+            it.isEnabled &&
+                !runtime.isDirectlyConnected(it.environmentId) &&
+                !runtime.hasPendingSocket(it.environmentId) &&
+                !runtime.reconnect.isUserDisconnected(it.environmentId) &&
+                !runtime.reconnect.isRevoked(it.environmentId)
+        }
         waiting.forEachIndexed { index, host ->
             val staggerMs = LiveGoatCoreClientReconnect.computeWaveStaggerDelayMs(index)
             if (staggerMs <= 0L) {
@@ -146,7 +233,8 @@ internal class LiveGoatCoreClientHostConnector(
             } else {
                 runtime.scope.launch {
                     delay(staggerMs)
-                    if (isVisible() &&
+                    if (canAutoDialInForeground() &&
+                        !isPowerSaveMode() &&
                         pairing.getHost(host.environmentId)?.isEnabled == true &&
                         !runtime.isConnected(host.environmentId) &&
                         !runtime.hasPendingSocket(host.environmentId) &&
@@ -498,6 +586,22 @@ internal class LiveGoatCoreClientHostConnector(
 
         /** The app of each client, by its workspace: drafts of new tasks are kept per app. */
         private val applicationByWorkspace = WeakHashMap<MutableStateFlow<WorkspaceSnapshot>, Context>()
+
+        private fun isPowerSaveForWorkspace(workspaceFlow: MutableStateFlow<WorkspaceSnapshot>): Boolean {
+            val ctx = synchronized(connectorByRuntimeLock) { applicationByWorkspace[workspaceFlow] } ?: return false
+            val driver = (ctx.applicationContext as? GoatNativeApplication)?.lifecycleDriver
+            return driver?.isPowerSaveMode ?: GoatBackgroundSyncScheduler.isDevicePowerSaveMode(ctx)
+        }
+
+        private fun resumeDeferredStartupDial(
+            connectorRef: WeakReference<LiveGoatCoreClientHostConnector>,
+            driver: GoatAndroidLifecycleDriver,
+        ) {
+            val connector = connectorRef.get() ?: return
+            if (!connector.deferredStartupDial || !connector.canAutoDialInForeground()) return
+            connector.unregisterDeferredForegroundDial()
+            connector.runtime.scope.launch { connector.readAndDialSavedHosts() }
+        }
 
         suspend fun setHostEnabledForRuntime(
             runtime: LiveGoatCoreClientRuntime,

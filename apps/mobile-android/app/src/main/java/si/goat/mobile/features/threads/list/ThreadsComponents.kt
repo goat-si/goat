@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.compose.ui.draw.alpha
+import si.goat.mobile.features.threads.ThreadListStatus
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,6 +50,7 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.adaptive.LocalAdaptiveDetailState
 import si.goat.mobile.navigation.LocalThreadBesideList
 
 private const val ROW_NESTING_INDENT_DP = 16
@@ -259,6 +262,9 @@ private fun ThreadListV2CardRow(
 ) {
     val colors = GoatTheme.colors
     val isOpen = entry.thread.isBesideList()
+    val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..310f } == true
+    val horizontalPad = if (narrowSidebar) 12.dp else 20.dp
+    val isReceded = !isOpen && (entry.status == ThreadListStatus.WORKING || entry.status == ThreadListStatus.WAITING)
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
@@ -273,6 +279,7 @@ private fun ThreadListV2CardRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .alpha(if (isReceded) 0.55f else 1f)
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .combinedClickable(
                     role = Role.Button,
@@ -281,7 +288,7 @@ private fun ThreadListV2CardRow(
                 )
                 .semantics { if (isOpen) selected = true }
                 .describeHiddenSlots(slots, entry, prControl, onOpenPullRequest)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = horizontalPad, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (slots != null) {
@@ -303,7 +310,11 @@ private fun ThreadListV2CardRow(
                 Text(
                     text = entry.thread.title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (entry.isUnread) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = when {
+                            isReceded -> FontWeight.Normal
+                            entry.isUnread -> FontWeight.SemiBold
+                            else -> FontWeight.Medium
+                        },
                     ),
                     color = colors.foreground,
                     maxLines = 1,
@@ -323,11 +334,12 @@ private fun ThreadListV2CardRow(
                 prControl = prControl,
                 colors = colors,
                 onOpenPullRequest = onOpenPullRequest,
+                narrowSidebar = narrowSidebar,
             )
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 20.dp),
+                modifier = Modifier.padding(start = horizontalPad),
                 thickness = GoatTokens.BorderWidth,
                 color = colors.divider,
             )
@@ -400,7 +412,9 @@ private fun CardTrailingCluster(
 
             entry.statusWord != null -> {
                 val startedAt = entry.thread.activeRunStartedAtMs
-                val effectiveDuration = if (liveTickNowMs != null && startedAt != null) {
+                val effectiveDuration = if (!entry.isMachineOnline) {
+                    null
+                } else if (liveTickNowMs != null && startedAt != null) {
                     formatVisibleElapsedDuration(startedAt, liveTickNowMs)
                 } else {
                     entry.workingDurationLabel
@@ -409,6 +423,7 @@ private fun CardTrailingCluster(
                     word = entry.statusWord,
                     durationLabel = effectiveDuration,
                     colors = colors,
+                    machineReachability = entry.machineReachability,
                 )
             }
 
@@ -433,6 +448,8 @@ private fun ThreadListV2SlimRow(
 ) {
     val colors = GoatTheme.colors
     val isOpen = entry.thread.isBesideList()
+    val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..310f } == true
+    val horizontalPad = if (narrowSidebar) 12.dp else 20.dp
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
 
@@ -452,7 +469,7 @@ private fun ThreadListV2SlimRow(
                     onLongClick = onLongPress,
                 )
                 .semantics { if (isOpen) selected = true }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = horizontalPad, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -490,11 +507,11 @@ private fun ThreadListV2SlimRow(
                     )
                 }
             }
-            CardMetadataLine(entry, null, colors, NoOpOpenPullRequest, showMachine = false)
+            CardMetadataLine(entry, null, colors, NoOpOpenPullRequest, showMachine = false, narrowSidebar = narrowSidebar)
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 20.dp),
+                modifier = Modifier.padding(start = horizontalPad),
                 thickness = GoatTokens.BorderWidth,
                 color = colors.divider,
             )

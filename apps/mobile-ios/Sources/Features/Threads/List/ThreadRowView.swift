@@ -41,6 +41,15 @@ public struct ThreadRowStatusPresentation: Sendable, Equatable {
         }
     }
 
+    public static func offlinePresentation(locale: Locale = GoatL10n.activeLocale) -> ThreadRowStatusPresentation {
+        .init(
+            label: GoatL10n.sourceText("Offline", ko: "오프라인", locale: locale),
+            systemImage: "wifi.slash",
+            tone: .muted,
+            showsSpinner: false
+        )
+    }
+
     func color(_ palette: GoatColorPalette) -> Color {
         switch tone {
         case .warning: return palette.warning.color
@@ -110,6 +119,13 @@ public enum ThreadRowEmphasis {
     }
 }
 
+/// Fail-closed host reachability for a thread row so offline/unknown hosts never spin "Working".
+public enum ThreadRowMachineReachability: Sendable, Equatable {
+    case online
+    case connectingOrUnknown
+    case offline
+}
+
 /// RN `ThreadListV2Row`: a card row (title, status or time, origin line) or a slim settled/snoozed row,
 /// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
 struct ThreadRowView: View, Equatable {
@@ -138,9 +154,22 @@ struct ThreadRowView: View, Equatable {
         status.showsSpinner && isMachineOnline && ticks
     }
 
-    /// A machine that the list does not know counts as online.
+    /// Fail-closed host reachability: only an explicitly online/degraded match counts as `.online`.
+    /// Empty catalogs (cold start) map to `.connectingOrUnknown` (no spinner, no premature "Offline" flash);
+    /// missing IDs against a populated catalog map to `.offline`.
+    static func machineReachability(_ id: String?, in machines: [MachineSummary]) -> ThreadRowMachineReachability {
+        guard !machines.isEmpty else { return .connectingOrUnknown }
+        guard let id, !id.isEmpty, let match = machines.first(where: { $0.id == id }) else {
+            return .offline
+        }
+        if match.status.countsAsOnline { return .online }
+        if match.status == .connecting { return .connectingOrUnknown }
+        return .offline
+    }
+
+    /// Fail-closed: only a machine explicitly known to be online/degraded returns `true`.
     static func isMachineOnline(_ id: String?, in machines: [MachineSummary]) -> Bool {
-        machines.first { $0.id == id }?.status.countsAsOnline ?? true
+        machineReachability(id, in: machines) == .online
     }
 
     private var shouldTick: Bool {
@@ -161,6 +190,12 @@ struct ThreadRowView: View, Equatable {
     var showsMachineLabel = true
     /// False while the row's machine is away. The row keeps its last status, and nothing in it turns.
     var isMachineOnline = true
+    /// Optional tri-state host reachability; falls back to `isMachineOnline` when omitted.
+    var machineReachability: ThreadRowMachineReachability? = nil
+
+    private var effectiveReachability: ThreadRowMachineReachability {
+        machineReachability ?? (isMachineOnline ? .online : .offline)
+    }
     /// The row can mark its wake read (the Woke label's dismiss action).
     var canDismissWoke = false
     /// Open beside the list: filled, and never receding (RN `shouldRecedeThreadRow`).
@@ -184,6 +219,7 @@ struct ThreadRowView: View, Equatable {
             && lhs.pullRequest?.route == rhs.pullRequest?.route
             && lhs.showsMachineLabel == rhs.showsMachineLabel
             && lhs.isMachineOnline == rhs.isMachineOnline
+            && lhs.machineReachability == rhs.machineReachability
             && lhs.canDismissWoke == rhs.canDismissWoke
             && lhs.isSelected == rhs.isSelected
             && lhs.showsTrailingDivider == rhs.showsTrailingDivider
@@ -233,7 +269,7 @@ struct ThreadRowView: View, Equatable {
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minWidth: 56, maxWidth: .infinity, alignment: .leading)
                             if row.lifecycle.autoReviewActive {
                                 ThreadAutoReviewBadgeView(active: true)
                             }
@@ -245,6 +281,7 @@ struct ThreadRowView: View, Equatable {
                                     .font(.footnote)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .lineLimit(1)
+                                    .frame(maxWidth: 108, alignment: .trailing)
                             }
                         }
                     }
@@ -369,7 +406,13 @@ struct ThreadRowView: View, Equatable {
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityLabel(ThreadRowCopy.pinned(effectiveLocale))
             }
-            switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: resolvedSnoozeWakeLabel, canDismissWoke: canDismissWoke) {
+            switch ThreadRowTrailing.resolve(
+                row,
+                snoozeWakeLabel: resolvedSnoozeWakeLabel,
+                canDismissWoke: canDismissWoke,
+                machineReachability: effectiveReachability,
+                locale: effectiveLocale
+            ) {
             case .wake(let label):
                 if let until = row.lifecycle.snoozedUntil, shouldTick {
                     TimelineView(ThreadSnoozeWakeSchedule(until: until)) { context in
@@ -390,7 +433,7 @@ struct ThreadRowView: View, Equatable {
                 HStack(spacing: 4) {
                     Text(status.label)
                         .font(.footnote.weight(.bold))
-                    if Self.turnsSpinner(status, isMachineOnline: isMachineOnline, ticks: shouldTick) {
+                    if Self.turnsSpinner(status, isMachineOnline: effectiveReachability == .online, ticks: shouldTick) {
                         // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
                         // The hidden icon keeps the row's baseline; the spinner draws over it.
                         Image(systemName: status.systemImage)
@@ -526,6 +569,7 @@ struct ThreadRowView: View, Equatable {
             row,
             timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,
+            machineReachability: effectiveReachability,
             locale: effectiveLocale
         )
         guard row.lifecycle.autoReviewActive else { return base }

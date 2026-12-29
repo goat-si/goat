@@ -40,6 +40,7 @@ impl Core {
             return None;
         }
         st.fail_closed = Some(reason.to_owned());
+        self.hub.mark_fail_closed();
         Some(st.take_all())
     }
 

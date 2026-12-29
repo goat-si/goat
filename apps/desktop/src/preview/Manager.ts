@@ -64,7 +64,6 @@ export * from "./ManagerErrors.ts";
 
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
-/** How long full accessibility mode stays on after an observe, so the next observe reuses the tree. */
 /** How long a tab's AX tree stays warm between observe calls before disabling Accessibility (reduces SPA thrash). */
 const ACCESSIBILITY_WARM_MS = 30_000;
 
@@ -113,8 +112,11 @@ export const createPreviewManager = (
     store.emitIfCurrent(tabId, next);
   };
   const idleThrottle = createAgentTabIdleThrottle({ port, store, busy: (tabId) => input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId) });
+  const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const clearAgentActivity = (tabId: string, emitFalse = false): void => {
     idleThrottle.forget(tabId);
+    const axTimer = axWarm.get(tabId);
+    if (axTimer !== undefined) { clearTimeout(axTimer); axWarm.delete(tabId); }
     const timer = agentRenderingGraceTimers.get(tabId);
     if (timer !== undefined) {
       port.clearTimeout(timer);
@@ -379,8 +381,6 @@ export const createPreviewManager = (
   };
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
-  // getFullAXTree turns full accessibility mode on until Accessibility.disable; back-to-back observes keep it warm.
-  const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
     onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
@@ -707,12 +707,11 @@ export const createPreviewManager = (
         } finally {
           // getFullAXTree leaves full accessibility mode on for the page until disabled (review P2 on 1058fc1); the
           // disable waits out a short warm window so an observe burst does not rebuild the tree on every call.
-          const timer = setTimeout(() => {
-            axWarm.delete(tabId);
-            if (!wc.isDestroyed()) void send("Accessibility.disable").catch(() => undefined);
-          }, ACCESSIBILITY_WARM_MS);
-          timer.unref?.();
-          axWarm.set(tabId, timer);
+          if (!wc.isDestroyed()) {
+            const timer = setTimeout(() => { axWarm.delete(tabId); if (!wc.isDestroyed()) void send("Accessibility.disable").catch(() => undefined); }, ACCESSIBILITY_WARM_MS);
+            timer.unref?.();
+            axWarm.set(tabId, timer);
+          }
         }
       },
     },
@@ -786,7 +785,7 @@ export const createPreviewManager = (
   };
 
   const destroy = async (): Promise<void> => {
-    for (const tabId of new Set([...agentRenderingActiveTabs, ...agentRenderingGraceTimers.keys(), ...agentThrottlingHolds.keys()])) {
+    for (const tabId of new Set([...agentRenderingActiveTabs, ...agentRenderingGraceTimers.keys(), ...agentThrottlingHolds.keys(), ...axWarm.keys()])) {
       clearAgentActivity(tabId);
     }
     tabs.disposeReservations();

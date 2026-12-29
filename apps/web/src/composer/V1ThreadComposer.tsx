@@ -1,3 +1,4 @@
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { useWebLocale, useWebT } from "../i18n/index";
@@ -88,7 +89,7 @@ function useActiveThreadEngineMeta(threadId: string | null): ActiveThreadEngineM
     typeof client.getSnapshot === "function";
   const lastRef = useRef<ActiveThreadEngineMeta>(EMPTY_ENGINE_META);
 
-  const subscribe = hasStore ? client.subscribe : NOOP_SUBSCRIBE;
+  const subscribe = hasStore ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE;
   const getSnapshot = (): ActiveThreadEngineMeta => {
     if (!hasStore) return EMPTY_ENGINE_META;
     const card = client.getSnapshot()?.state?.cards?.[threadId];

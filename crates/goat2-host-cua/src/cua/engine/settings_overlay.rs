@@ -263,12 +263,24 @@ impl CuaAppEngine {
         }
         #[cfg(not(test))]
         {
-            SecureWatch::start_latched(
-                move || {
-                    driver_flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
-                },
-                rises,
-            )
+            #[cfg(target_os = "macos")]
+            {
+                SecureWatch::start_latched(
+                    move || {
+                        driver_flag.load(std::sync::atomic::Ordering::Acquire)
+                            || secure_input_active()
+                    },
+                    rises,
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                // On Linux and Windows `secure_input_active()` is always false and driver
+                // secure-input transitions increment `secure_input_rises` atomically, so no
+                // 200 Hz polling OS thread is needed.
+                let initial = driver_flag.load(std::sync::atomic::Ordering::Acquire);
+                SecureWatch::start_latched_passive(initial, rises)
+            }
         }
     }
 

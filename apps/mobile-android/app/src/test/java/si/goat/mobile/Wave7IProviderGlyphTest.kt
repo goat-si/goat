@@ -152,6 +152,44 @@ class Wave7IProviderGlyphTest {
     }
 
     @Test
+    fun remoteNumberedProviderAccountsResolveWithoutCatalogEntry() {
+        val cases = listOf(
+            "antigravity-2" to GoatProviderKind.ANTIGRAVITY,
+            "antigravity-3" to GoatProviderKind.ANTIGRAVITY,
+            "antigravity_3" to GoatProviderKind.ANTIGRAVITY,
+            "antigravity3" to GoatProviderKind.ANTIGRAVITY,
+            "codex-2" to GoatProviderKind.CODEX,
+            "codex2" to GoatProviderKind.CODEX,
+            "claude-2" to GoatProviderKind.CLAUDE,
+            "claudeAgent-2" to GoatProviderKind.CLAUDE,
+            "claudeCloud-2" to GoatProviderKind.CLAUDE,
+            "devinCloud-2" to GoatProviderKind.DEVIN,
+            "acpRegistry-2" to GoatProviderKind.ACP,
+            "grok-2" to GoatProviderKind.GROK,
+            "opencode-2" to GoatProviderKind.OPENCODE,
+            "aside-2" to GoatProviderKind.ASIDE,
+            "pi-2" to GoatProviderKind.PI,
+            "muse-2" to GoatProviderKind.MUSE,
+            "fx-2" to GoatProviderKind.FX,
+            "omo-2" to GoatProviderKind.OMO,
+            "mhc-2" to GoatProviderKind.MHC,
+        )
+        cases.forEach { (raw, expected) ->
+            assertEquals("Expected '$raw' to resolve to $expected", expected, GoatProviderKind.resolve(raw))
+        }
+        for (retired in listOf("cursor-2", "cursor2", "gemini-cli-2", "geminiCli2")) {
+            assertEquals("Retired '$retired' must remain GENERIC", GoatProviderKind.GENERIC, GoatProviderKind.resolve(retired))
+        }
+        assertEquals(GoatProviderKind.GENERIC, GoatProviderKind.resolve("cursor-2", "claude-opus-4"))
+        assertEquals(GoatProviderKind.GENERIC, GoatProviderKind.resolve("gemini-cli-2", "gemini-2.5-pro"))
+        assertEquals(GoatProviderKind.GENERIC, GoatProviderKind.resolveInstance(null, "cursor-2", "Claude", "gpt-5"))
+        assertEquals(
+            GoatProviderKind.GENERIC,
+            GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_gemini-2", "Gemini CLI 2"),
+        )
+    }
+
+    @Test
     fun asideProviderKindResolvesAndExposesOfficial138x138VectorAsset() {
         assertEquals(GoatProviderKind.ASIDE, GoatProviderKind.resolve("aside"))
         assertEquals("Aside", GoatProviderKind.ASIDE.displayName)

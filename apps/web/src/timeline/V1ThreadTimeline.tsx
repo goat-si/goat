@@ -113,7 +113,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
   readonly footer?: ReactNode;
   /** Older log pages the host can still send (v1 TimelineHistoryControl). */
-  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
+  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly progressKey?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
   /** The thread's working directory, for markdown file links and workspace assets. */
   readonly cwd?: string | undefined;
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
@@ -435,12 +435,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
     const childProjection = historyProjection.childProjection(inheritedProjection !== null, threadId, lines, childProjected, streaming, running);
     const composed = historyProjection.combine(inheritedProjection, childProjection);
+    const decorationKeys = composed?.decorationKeys ?? null;
     return {
       childProjection,
       composed,
       projected: historyProjection.project(childProjected, composed, threadId),
-      historyScreenCellImages: historyProjection.images(composed, inherited, screenCellImages, threadId, lines),
-      historyToolDecorations: historyProjection.decorations(composed, inherited, toolRowDecorations, threadId),
+      historyScreenCellImages: historyProjection.images(decorationKeys, inherited, screenCellImages, threadId, lines),
+      historyToolDecorations: historyProjection.decorations(decorationKeys, inherited, toolRowDecorations, threadId),
     };
   });
   useHistoryAddresses(client, threadId, composed);
@@ -771,8 +772,12 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const steerFacts = projection.steerFacts(threadId, lines, projectedLines.itemOwners, projectedLines.activeRunId, running, firstSeen, composed ? inheritedSegments : null);
   const entries = projection.steerOrdered(derivedEntries, steerFacts, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
+  const inheritedCursorKey = inherited?.nextCursor
+    ? `${inherited.nextCursor.segment}:${inherited.nextCursor.through}`
+    : inherited?.status ?? "";
+  const historyProgressKey = `${lines[0]?.seq ?? "none"}:${history?.hasOlder ? 1 : 0}:${inheritedCursorKey}`;
   const historyControls: MessagesTimelineHistoryControls | undefined = history
-    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
+    ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, progressKey: history.progressKey ?? historyProgressKey, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }
     : undefined;
   const undecodable = projected.undecodable.length;
 
@@ -802,7 +807,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread || isCloudSession ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client && !isCloudSession ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread || isCloudSession ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client && !isCloudSession ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} inheritedCursorKey={inheritedCursorKey} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">

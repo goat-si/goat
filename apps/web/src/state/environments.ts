@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
@@ -129,7 +130,7 @@ export function useEnvironments() {
   const palettePort = usePalettePort();
   const fleet = useOptionalFleetFeed();
   const hostCards = useSyncExternalStore(
-    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );

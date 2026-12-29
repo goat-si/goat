@@ -107,12 +107,17 @@ test("validated renderer payload localizes native tray, dialog and update menu t
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
 
-test("only an accepted catalog update notifies native consumers", async () => {
-  const { setDesktopUiStrings, subscribeDesktopUiStrings } = await import("./i18n/desktopText.ts");
+test("only an accepted catalog update notifies native consumers and skips identical re-sends", async () => {
+  const { desktopUiStringsVersion, setDesktopUiStrings, subscribeDesktopUiStrings } = await import("./i18n/desktopText.ts");
   let calls = 0;
   const unsubscribe = subscribeDesktopUiStrings(() => { calls += 1; });
   try {
+    const v0 = desktopUiStringsVersion();
     assert.equal(setDesktopUiStrings({ locale: "ko", strings: { file: "파일" } }), true);
+    const v1 = desktopUiStringsVersion();
+    assert.equal(v1, v0 + 1);
+    assert.equal(setDesktopUiStrings({ locale: "ko", strings: { file: "파일" } }), true);
+    assert.equal(desktopUiStringsVersion(), v1, "identical catalog must not bump revision or trigger menu rebuild");
     assert.equal(setDesktopUiStrings({ locale: "ko", strings: { unknown: "x" } }), false);
     assert.equal(calls, 1);
   } finally { unsubscribe(); setDesktopUiStrings({ locale: "en", strings: {} }); }

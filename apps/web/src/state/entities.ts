@@ -85,7 +85,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
-    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
@@ -130,7 +130,7 @@ export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThread
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
   const hostCards = useSyncExternalStore(
-    enabled && client ? client.subscribe : NO_SUBSCRIBE,
+    enabled && client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     enabled && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
@@ -208,6 +208,7 @@ function launcherCardOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
 }
 
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
+  if (!card.parent) return card.id;
   let at = card;
   const seen = new Set<string>();
   while (at.parent && !seen.has(at.id)) {
@@ -427,6 +428,9 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     readonly client: HostClient | null;
     readonly environmentId: EnvironmentId | null;
     readonly threadId: string | null;
+    readonly localNodeId: string | null;
+    readonly card: ThreadCard | null;
+    readonly cards: Readonly<Record<string, ThreadCard>> | null;
     readonly key: QuietCardKey | null;
     readonly shell: EnvironmentThreadShell | null;
   } | null>(null);
@@ -444,27 +448,40 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
       ) {
         return null;
       }
-      cacheRef.current = { client, environmentId: null, threadId: null, key: null, shell: null };
+      cacheRef.current = { client, environmentId: null, threadId: null, localNodeId, card: null, cards: null, key: null, shell: null };
       return null;
     }
     const { environmentId, threadId } = activeRef;
     const cards = client.getSnapshot().state.cards;
     const card = cardForRef(cards, activeRef);
+    const prev = cacheRef.current;
     if (!card || !matchesRefEnvironment(activeRef, card)) {
       if (
-        cacheRef.current !== null &&
-        cacheRef.current.client === client &&
-        cacheRef.current.environmentId === environmentId &&
-        cacheRef.current.threadId === threadId &&
-        cacheRef.current.key === null
+        prev !== null &&
+        prev.client === client &&
+        prev.environmentId === environmentId &&
+        prev.threadId === threadId &&
+        prev.key === null
       ) {
-        return cacheRef.current.shell;
+        return prev.shell;
       }
-      cacheRef.current = { client, environmentId, threadId, key: null, shell: null };
+      cacheRef.current = { client, environmentId, threadId, localNodeId, card: null, cards, key: null, shell: null };
       return null;
     }
+    // O(1) fast path: when this card's object identity did not change (another thread updated), skip allocating a
+    // 45-field QuietCardKey whenever either the cards map itself is unchanged or this card has no parent/launcher dependency.
+    if (
+      prev !== null &&
+      prev.client === client &&
+      prev.environmentId === environmentId &&
+      prev.threadId === threadId &&
+      prev.localNodeId === localNodeId &&
+      prev.card === card &&
+      (prev.cards === cards || (card.parent === null && launcherIdOf(card) === null))
+    ) {
+      return prev.shell;
+    }
     const key = quietCardKeyOf(card, cards, localNodeId);
-    const prev = cacheRef.current;
     if (
       prev !== null &&
       prev.client === client &&
@@ -473,6 +490,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
       prev.key !== null &&
       quietKeyEqual(prev.key, key)
     ) {
+      cacheRef.current = { client, environmentId, threadId, localNodeId, card, cards, key: prev.key, shell: prev.shell };
       return prev.shell;
     }
     const decoded = cardShell(card, lookupCardsFor(card, cards, localNodeId), localNodeId);
@@ -480,7 +498,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     // effective cwd changes even if the decoded v1 shell itself is otherwise identical.
     const shell = decoded !== null && prev?.shell === decoded && prev.key?.effectiveCwd !== key.effectiveCwd
       ? { ...decoded } : decoded;
-    cacheRef.current = { client, environmentId, threadId, key, shell };
+    cacheRef.current = { client, environmentId, threadId, localNodeId, card, cards, key, shell };
     return shell;
   };
 

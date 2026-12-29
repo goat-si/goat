@@ -200,6 +200,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "fleet", subId: frame.subId, snapshot: this.fleetSnapshot() });
         return;
       }
+      case "subscribe_fleet_summary": {
+        this.fleetSummarySubs.set(frame.subId, 1);
+        this.emitFleetSummary(frame.subId, this.fleetSnapshot());
+        return;
+      }
       case "subscribe_fleet_usage": {
         if (this.fleetUsageMachines === null) {
           this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "the fleet usage feed is off" });

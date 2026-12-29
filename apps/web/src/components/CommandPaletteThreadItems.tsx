@@ -10,7 +10,9 @@ import {
 } from "~/threads/threadSearch.ts";
 import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
 import { PALETTE_MESSAGE_LIMIT, pickedQuery, rankMessageMatches } from "@goat2/client/runtime/shared/paletteRanking";
-import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type ThreadId } from "@goat2/contracts";
+import { resolveProviderInstanceDisplayName } from "@goat2/client/runtime/state/providerInstanceDisplay";
+import { resolveFallbackProviderDriver } from "@goat2/client/subagents";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { MessageSquareIcon } from "~/components/solar";
@@ -150,6 +152,26 @@ function useThreadActionItems(input: {
       const providerEntry =
         providerEntryByEnvironmentAndInstanceId.get(`${thread.environmentId}:${modelInstanceId}`) ??
         null;
+      const fallbackDriver =
+        providerEntry === null
+          ? resolveFallbackProviderDriver({
+              providerInstanceId: modelInstanceId,
+              providerName: thread.runtime?.providerName,
+              model: thread.modelSelection.model,
+            })
+          : null;
+      const fallbackDriverKind =
+        fallbackDriver !== null ? ProviderDriverKind.make(fallbackDriver) : null;
+      const fallbackDisplayName =
+        fallbackDriverKind !== null
+          ? resolveProviderInstanceDisplayName({
+              instanceId: ProviderInstanceId.make(modelInstanceId.trim() || fallbackDriverKind),
+              driver: fallbackDriverKind,
+              ...(thread.runtime?.providerName?.trim()
+                ? { displayName: thread.runtime.providerName.trim() }
+                : {}),
+            })
+          : null;
       return (
         <ThreadCommandSubtitle
           project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
@@ -162,9 +184,12 @@ function useThreadActionItems(input: {
           isCurrent={
             thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
           }
-          driverKind={providerEntry?.driverKind ?? null}
+          driverKind={providerEntry?.driverKind ?? fallbackDriverKind}
           providerDisplayName={
-            thread.runtime?.providerName ?? providerEntry?.displayName ?? modelInstanceId
+            thread.runtime?.providerName ??
+            providerEntry?.displayName ??
+            fallbackDisplayName ??
+            modelInstanceId
           }
           acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
           acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}

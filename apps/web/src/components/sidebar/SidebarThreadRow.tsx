@@ -124,7 +124,7 @@ import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
+import { getTriggerDisplayModelName, resolveSidebarProviderEntry } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
@@ -199,7 +199,14 @@ export function SidebarThreadTooltip({
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
 }) {
-  const driverKind = providerEntry?.driverKind ?? null;
+  const resolvedTooltipProvider =
+    providerEntry ??
+    resolveSidebarProviderEntry(providerEntryByInstanceId, {
+      providerInstanceId: modelInstanceId,
+      providerName: thread.runtime?.providerName,
+      model: thread.modelSelection?.model,
+    }).entry;
+  const driverKind = resolvedTooltipProvider?.driverKind ?? null;
   const t = useWebT();
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
@@ -252,15 +259,16 @@ export function SidebarThreadTooltip({
             <ProviderInstanceIcon
               driverKind={driverKind}
               displayName={
-                providerEntry?.displayName ?? thread.runtime?.providerName ?? modelInstanceId
+                resolvedTooltipProvider?.displayName ?? thread.runtime?.providerName ?? modelInstanceId
               }
-              accentColor={providerEntry?.accentColor}
-              acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
-              acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
-              showBadge={showInstanceBadge && providerEntry?.accentColor !== undefined}
+              accentColor={resolvedTooltipProvider?.accentColor}
+              acpRegistryAgentId={resolvedTooltipProvider?.acpRegistryAgentId}
+              acpRegistryIconUrl={resolvedTooltipProvider?.acpRegistryIconUrl}
+              showBadge={showInstanceBadge && resolvedTooltipProvider?.accentColor !== undefined}
               badgeContent="none"
               badgeClassName="h-2 min-w-2 px-0"
               iconClassName="size-3 shrink-0 grayscale opacity-60"
+              tooltip={false}
             />
             <div className="min-w-0 truncate text-foreground/75">
               {showInstanceBadge && providerEntry
@@ -708,8 +716,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider);
 
   const modelInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-  const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
+  const resolvedProvider = resolveSidebarProviderEntry(props.providerEntryByInstanceId, {
+    providerInstanceId: modelInstanceId,
+    providerName: thread.runtime?.providerName,
+    model: thread.modelSelection.model,
+  });
+  const providerEntry = resolvedProvider.entry;
   const showInstanceBadge =
+    resolvedProvider.fromCatalog &&
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
   const selectedModel = providerEntry?.models.find(
@@ -1489,6 +1503,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       badgeClassName="h-2 min-w-2 px-0"
       iconClassName="size-3.5 shrink-0 opacity-60"
       cloudBadge={!providerEntry.plainMark}
+      tooltip={false}
     />
   ) : null;
   const projectLabel =
@@ -1725,8 +1740,14 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     currentGitBranch: visibleGitStatus?.refName ?? null,
   });
   const modelInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-  const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
+  const resolvedProvider = resolveSidebarProviderEntry(props.providerEntryByInstanceId, {
+    providerInstanceId: modelInstanceId,
+    providerName: thread.runtime?.providerName,
+    model: thread.modelSelection.model,
+  });
+  const providerEntry = resolvedProvider.entry;
   const showInstanceBadge =
+    resolvedProvider.fromCatalog &&
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
   const selectedModel = providerEntry?.models.find(

@@ -557,42 +557,46 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     });
   });
 
-  it("defers subscribe_fleet until popover open, shows live local machine name & Connected state, avoids re-subscribing on theme clicks, and caches across close/reopen", async () => {
+  it("defers subscribe_fleet_summary until popover open, shows live local machine name & Connected state, avoids re-subscribing on theme clicks, and caches across close/reopen", async () => {
     installMatchMediaMock(false);
     const transport = new MockTransport("open");
     const { host } = renderMenuWithHost(transport);
 
-    // Closed at mount: must NOT emit subscribe_fleet at app boot.
-    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(0);
+    // Closed at mount: must NOT emit subscribe_fleet or subscribe_fleet_summary at app boot.
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet" || f.type === "subscribe_fleet_summary")).toHaveLength(0);
 
-    // Open popover -> emits exactly one subscribe_fleet; shows Local host · Connected before snapshot arrives.
+    // Open popover -> emits exactly one subscribe_fleet_summary (never full subscribe_fleet); shows Local host · Connected before snapshot arrives.
     await openMenu(host);
-    const fleetSubs = transport.sent.filter((f) => f.type === "subscribe_fleet");
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(0);
+    const fleetSubs = transport.sent.filter((f) => f.type === "subscribe_fleet_summary");
     expect(fleetSubs).toHaveLength(1);
-    const subId = (fleetSubs[0] as Extract<ClientFrame, { type: "subscribe_fleet" }>).subId;
+    const subId = (fleetSubs[0] as Extract<ClientFrame, { type: "subscribe_fleet_summary" }>).subId;
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
     expect(
       document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
     ).toBe("connected");
 
-    // Host replies with FleetSnapshot -> updates live to real local machine name.
-    const snapshot: FleetSnapshot = {
-      machines: [makeMockFleetMachine("mac-studio", "online")],
-    } as unknown as FleetSnapshot;
+    // Host replies with fleet_summary -> updates live to real local machine name.
     await act(async () => {
-      transport.emitFrame({ type: "fleet", subId, snapshot } as unknown as HostFrame);
+      transport.emitFrame({
+        type: "fleet_summary",
+        subId,
+        seq: 1,
+        alertCount: 0,
+        machines: [{ machine: { nodeId: "node-mac-studio", name: "mac-studio" }, state: "online" }],
+      } as unknown as HostFrame);
     });
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("mac-studio");
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
 
-    // Interacting with Theme radio inside open menu must NOT churn subscribe_fleet.
+    // Interacting with Theme radio inside open menu must NOT churn subscribe_fleet_summary.
     await act(async () => {
       document.body.querySelector<HTMLElement>('[data-rail-account-theme="dark"]')!.click();
     });
-    expect(transport.sent.filter((f) => f.type === "subscribe_fleet")).toHaveLength(1);
+    expect(transport.sent.filter((f) => f.type === "subscribe_fleet_summary")).toHaveLength(1);
 
-    // Dismissing popover unsubscribes fleet; reopening renders cached "mac-studio" immediately.
+    // Dismissing popover unsubscribes fleet summary; reopening renders cached "mac-studio" immediately.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await Promise.resolve();
@@ -601,6 +605,72 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     await openMenu(host);
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("mac-studio");
+  });
+
+  it("does not re-render when repeated fleet summary frames carry an unchanged local machine", async () => {
+    installMatchMediaMock(false);
+    const transport = new MockTransport("open");
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    let renderCount = 0;
+    function CountingMenu() {
+      renderCount += 1;
+      return createElement(RailAccountMenu, {
+        active: false,
+        build: "b4fa7e2 · goat2",
+        platform: "MacIntel",
+        onOpen: () => {},
+      });
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, rawTransport: transport, now: () => new Date(), desktop: false, build: null },
+          children: createElement(CountingMenu),
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+
+    await openMenu(host);
+    const fleetSub = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => f.type === "subscribe_fleet_summary",
+    )!;
+    await act(async () => {
+      transport.emitFrame({
+        type: "fleet_summary",
+        subId: fleetSub.subId,
+        seq: 1,
+        alertCount: 0,
+        machines: [{ machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online" }],
+      } as unknown as HostFrame);
+    });
+    const afterInitial = renderCount;
+
+    // Emit multiple fleet deltas for remote peers (rebuilding local machine object refs) with unchanged local name/state.
+    await act(async () => {
+      transport.emitFrame({
+        type: "fleet_delta",
+        subId: fleetSub.subId,
+        seq: 2,
+        updated: [
+          { machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online", running: 2 },
+          { machine: { nodeId: "node-peer", name: "peer-1" }, state: "online", path: "direct", running: 1 },
+        ],
+      } as unknown as HostFrame);
+      transport.emitFrame({
+        type: "fleet_delta",
+        subId: fleetSub.subId,
+        seq: 3,
+        updated: [{ machine: { nodeId: "node-mac", name: "mac-studio" }, state: "online", running: 3 }],
+      } as unknown as HostFrame);
+    });
+    expect(renderCount).toBe(afterInitial);
   });
 
   it("reflects live connection transitions and fleet machine attention states, and respects explicit identity overrides", async () => {
@@ -615,7 +685,7 @@ describe("U-26: RailAccountMenu honest local account header", () => {
       document.body.querySelector("[data-rail-account-connection]")?.getAttribute("data-rail-account-connection"),
     ).toBe("connecting");
 
-    // Transition to open -> Connected, fleet subscribes and delivers blocked machine -> Needs attention.
+    // Transition to open -> Connected, fleet summary subscribes and delivers blocked machine -> Needs attention.
     const flushFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await act(async () => {
       transport.setState("open");
@@ -623,14 +693,16 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     });
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
     const fleetSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
+      (f): f is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => f.type === "subscribe_fleet_summary",
     );
     expect(fleetSub).toBeDefined();
     await act(async () => {
       transport.emitFrame({
-        type: "fleet",
+        type: "fleet_summary",
         subId: fleetSub!.subId,
-        snapshot: { machines: [makeMockFleetMachine("pen-macbook", "blocked")] },
+        seq: 1,
+        alertCount: 0,
+        machines: [{ machine: { nodeId: "node-pen-macbook", name: "pen-macbook" }, state: "blocked" }],
       } as unknown as HostFrame);
     });
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("pen-macbook");
@@ -642,9 +714,10 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     // Machine switches to update_needed -> Connected · Update available.
     await act(async () => {
       transport.emitFrame({
-        type: "fleet",
+        type: "fleet_delta",
         subId: fleetSub!.subId,
-        snapshot: { machines: [makeMockFleetMachine("pen-macbook", "update_needed")] },
+        seq: 2,
+        updated: [{ machine: { nodeId: "node-pen-macbook", name: "pen-macbook" }, state: "update_needed" }],
       } as unknown as HostFrame);
     });
     expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe(
@@ -690,13 +763,15 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     const first = renderMenuWithHost(demoTransport, { demo: "demo" });
     await openMenu(first.host);
     const demoSub = demoTransport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
+      (f): f is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => f.type === "subscribe_fleet_summary",
     )!;
     await act(async () => {
       demoTransport.emitFrame({
-        type: "fleet",
+        type: "fleet_summary",
         subId: demoSub.subId,
-        snapshot: { machines: [makeMockFleetMachine("This device", "online")] },
+        seq: 1,
+        alertCount: 0,
+        machines: [{ machine: { nodeId: "node-demo", name: "This device" }, state: "online" }],
       } as unknown as HostFrame);
     });
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("This device");
@@ -855,52 +930,47 @@ describe("U-26: RailAccountMenu honest local account header", () => {
 
     await openMenu(host);
     const fleetSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
+      (f): f is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => f.type === "subscribe_fleet_summary",
     );
     expect(fleetSub).toBeDefined();
 
-    const remoteMachine: FleetMachine = {
-      status: {
-        machine: { nodeId: "node-remote-0", name: "Remote Build Box" },
-        state: "online",
-        path: "direct",
-        directRoute: null,
-        lastSeenAt: "2026-12-01T12:00:00.000Z",
-        version: "0.2.0",
-      },
-      sample: null,
+    const remoteSummary = {
+      machine: { nodeId: "node-remote-0", name: "Remote Build Box" },
+      state: "online",
+      path: "direct",
+      lastSeenAt: "2026-12-01T12:00:00.000Z",
+      version: "0.2.0",
     };
-    const localMachine: FleetMachine = {
-      status: {
-        machine: { nodeId: "node-local-1", name: "My Local Mac" },
-        state: "online",
-        path: null,
-        directRoute: null,
-        lastSeenAt: null,
-        version: "0.2.0",
-      },
-      sample: null,
+    const localSummary = {
+      machine: { nodeId: "node-local-1", name: "My Local Mac" },
+      state: "online",
+      path: null,
+      lastSeenAt: null,
+      version: "0.2.0",
     };
 
     // Index 0 is a remote peer, index 1 is the local machine -> must pick "My Local Mac".
     await act(async () => {
       if (fleetSub) {
         transport.emitFrame({
-          type: "fleet",
+          type: "fleet_summary",
           subId: fleetSub.subId,
-          snapshot: { machines: [remoteMachine, localMachine] },
+          seq: 1,
+          alertCount: 0,
+          machines: [remoteSummary, localSummary],
         } as unknown as HostFrame);
       }
     });
     expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("My Local Mac");
 
-    // Snapshot containing ONLY remote peers -> clears stale local name and falls back to "Local host".
+    // Delta removing local machine -> clears stale local name and falls back to "Local host".
     await act(async () => {
       if (fleetSub) {
         transport.emitFrame({
-          type: "fleet",
+          type: "fleet_delta",
           subId: fleetSub.subId,
-          snapshot: { machines: [remoteMachine] },
+          seq: 2,
+          removed: ["node-local-1"],
         } as unknown as HostFrame);
       }
     });

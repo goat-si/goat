@@ -1116,5 +1116,12 @@
         <item>Aprovado automaticamente</item>
         <item>Recusado automaticamente</item>
         <item>Enviado para revisão</item>
+        <item>Este código QR não é um convite de pareamento Pen válido.</item>
+        <item>Este código QR pertence a outro computador.</item>
+        <item>O link de pareamento não contém dados binários Pen QR. Escaneie o código QR exibido no computador.</item>
+        <item>O pareamento HTTP/HTTPS direto requer um código Pen QR do GOAT2 gerado no computador.</item>
+        <item>O pareamento expirou aguardando confirmação no computador.</item>
+        <item>O computador retornou uma resposta de pareamento incompleta.</item>
+        <item>O GOAT não conseguiu ler um link da área de transferência. Copie o link de pareamento novamente ou cole-o manualmente em Avançado.</item>
     </string-array>
 </resources>

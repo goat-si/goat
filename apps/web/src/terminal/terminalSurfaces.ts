@@ -26,12 +26,30 @@ export interface TerminalSurfaceHandle {
   onOutput(listener: () => void): () => void;
 }
 
+export const MAX_FOCUSED_AT_ENTRIES = 256;
 const surfaces = new Map<string, TerminalSurfaceHandle[]>();
 const focusedAt = new Map<string, number>();
 const listeners = new Set<() => void>();
 let version = 0;
 
 const keyOf = (threadId: string, terminalId: string) => threadId + "\n" + terminalId;
+
+function recordFocusedAt(key: string, at: number): void {
+  focusedAt.delete(key);
+  focusedAt.set(key, at);
+  while (focusedAt.size > MAX_FOCUSED_AT_ENTRIES) {
+    let victim: string | undefined;
+    for (const candidate of focusedAt.keys()) {
+      if (!surfaces.has(candidate)) {
+        victim = candidate;
+        break;
+      }
+    }
+    if (victim === undefined) victim = focusedAt.keys().next().value;
+    if (victim === undefined) break;
+    focusedAt.delete(victim);
+  }
+}
 
 function emit() {
   version += 1;
@@ -41,7 +59,7 @@ function emit() {
 export function registerTerminalSurface(threadId: string, terminalId: string, handle: TerminalSurfaceHandle): () => void {
   const key = keyOf(threadId, terminalId);
   surfaces.set(key, [...(surfaces.get(key) ?? []), handle]);
-  const onFocus = () => { focusedAt.set(key, Date.now()); };
+  const onFocus = () => { recordFocusedAt(key, Date.now()); };
   handle.element.addEventListener("focusin", onFocus);
   emit();
   return () => {

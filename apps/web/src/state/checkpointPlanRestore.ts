@@ -7,6 +7,7 @@ import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreR
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { webT } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import {
@@ -37,7 +38,7 @@ const NO_SUBSCRIBE = () => () => {};
 /** checkpointPlanServed while rendering: follows both the host's status and the thread's card. */
 export function useCheckpointPlanServed(client: HostClient | null | undefined, threadId: string | null): boolean | null {
   const read = () => (client && threadId !== null ? checkpointPlanServed(client, threadId) : null);
-  useSyncExternalStore(client?.subscribe ?? NO_SUBSCRIBE, read, () => null);
+  useSyncExternalStore(client ? cardsSubscribeOf(client) : NO_SUBSCRIBE, read, () => null);
   return useHostStatusFlag(client, read);
 }
 

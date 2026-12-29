@@ -51,6 +51,93 @@ export function findMatchingCrashpadPids(
   return pids;
 }
 
+const CRASHPAD_VERSION_FLAG_RE = /(?:^|\s)--annotation=_version=(\S+)/;
+
+/**
+ * Pure parser for `/bin/ps -axwwo pid=,command=` output: returns PIDs of stale `chrome_crashpad_handler`
+ * daemons bound strictly to one of `crashDirs` via `--database=<dir>` whose `--annotation=_version=<ver>`
+ * is present and differs from `currentVersion`. Fails closed: returns `[]` if `currentVersion` is blank,
+ * skips processes missing `_version`, and never matches wrapper commands or unrelated apps/directories.
+ */
+export function findStaleCrashpadPids(
+  psOutput: string,
+  crashDirs: readonly string[],
+  currentVersion: string,
+  ownPid = process.pid,
+): number[] {
+  const expectedVersion = currentVersion.trim();
+  if (crashDirs.length === 0 || expectedVersion.length === 0) return [];
+  const patterns = crashDirs
+    .filter((dir) => dir.length > 0)
+    .map((dir) => new RegExp(`(?:^|\\s)--database=${escapeRegExp(dir)}(?=$|\\s--)`));
+  if (patterns.length === 0) return [];
+  const pids: number[] = [];
+  for (const rawLine of psOutput.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const spaceIdx = trimmed.search(/\s/);
+    if (spaceIdx <= 0) continue;
+    const pid = Number.parseInt(trimmed.slice(0, spaceIdx), 10);
+    if (!Number.isFinite(pid) || pid <= 1 || pid === ownPid) continue;
+    const cmd = trimmed.slice(spaceIdx).trimStart();
+    const flagIdx = cmd.indexOf(" --");
+    if (flagIdx <= 0) continue;
+    const execPath = cmd.slice(0, flagIdx).trimEnd();
+    if (execPath !== "chrome_crashpad_handler" && !execPath.endsWith("/chrome_crashpad_handler")) continue;
+    const argsStr = cmd.slice(flagIdx + 1);
+    if (!patterns.some((re) => re.test(argsStr))) continue;
+    const versionMatch = CRASHPAD_VERSION_FLAG_RE.exec(argsStr);
+    if (!versionMatch || !versionMatch[1]) continue;
+    if (versionMatch[1] !== expectedVersion) pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Safely sweeps orphaned macOS `chrome_crashpad_handler` daemons left behind after an auto-update whose
+ * `--database=<dataDir>/crashes` belongs to this instance and whose `--annotation=_version` differs from
+ * `currentVersion`. Never touches the current app's handler or unrelated processes, and never throws.
+ */
+export function sweepStaleMacCrashpadHandlers(
+  dataDir: string | undefined,
+  currentVersion: string,
+  log: (line: string) => void,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (platform !== "darwin" || !dataDir || currentVersion.trim().length === 0) return 0;
+  const crashDir = join(dataDir, "crashes");
+  const dirs = new Set<string>([crashDir]);
+  try {
+    const resolved = realpathSync(crashDir);
+    if (resolved) dirs.add(resolved);
+  } catch {
+    // Directory may not exist yet; keep the literal path.
+  }
+  let psOutput: string;
+  try {
+    psOutput = execFileSync("/bin/ps", ["-axwwo", "pid=,command="], {
+      encoding: "utf8",
+      timeout: CRASHPAD_PS_TIMEOUT_MS,
+      maxBuffer: CRASHPAD_PS_MAX_BUFFER,
+      windowsHide: true,
+    });
+  } catch {
+    return 0;
+  }
+  const pids = findStaleCrashpadPids(psOutput, [...dirs], currentVersion, process.pid);
+  let stopped = 0;
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+      stopped += 1;
+    } catch {
+      // Process may have already exited (ESRCH) or be inaccessible (EPERM).
+    }
+  }
+  if (stopped > 0) log(`startup: stopped ${stopped} stale crashpad handler(s)`);
+  return stopped;
+}
+
 /**
  * Stops `chrome_crashpad_handler` daemons bound to this instance's `<dataDir>/crashes` database on macOS before
  * `app.exit(0)`. Detached children (`goat2-host`, update swap helper) inherit Mach task exception ports across

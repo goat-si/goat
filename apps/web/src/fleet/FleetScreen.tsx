@@ -192,7 +192,7 @@ const emptyCards = () => EMPTY_CARDS;
 function useOptionalHostCards(enabled: boolean): Readonly<Record<string, ThreadCard>> {
   const client = useOptionalHostClient();
   return useSyncExternalStore(
-    enabled && client ? client.subscribe : NO_SUBSCRIBE,
+    enabled && client ? (client.subscribeCards ?? client.subscribe) : NO_SUBSCRIBE,
     () => (enabled && client ? client.getSnapshot().state.cards : EMPTY_CARDS),
     emptyCards,
   );

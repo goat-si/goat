@@ -139,6 +139,7 @@ impl Phones {
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
             sign_key_binds: Mutex::new(BTreeMap::new()),
+            sign_key_binds_watch: watch::channel(0).0,
             machine_checks: std::sync::OnceLock::new(),
             offline_unrevoked: Mutex::new(Vec::new()),
             last_seen_persist: Mutex::new(LastSeenPersist::default()),

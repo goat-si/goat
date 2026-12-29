@@ -355,6 +355,16 @@ interface NativeClientBridge {
         platform: String = "android",
     ): String = throw UnsupportedOperationException("PenPairingService.requestAccountPhoneAdmit unavailable")
 
+    fun fetchAccountRoomKey(
+        dial: PenPairingDialRequest,
+    ): String = throw UnsupportedOperationException("PenPairingService.fetchAccountRoomKey unavailable")
+
+    fun pairReadFirstFrame(
+        dial: PenPairingDialRequest,
+        wsPath: String = "/ws",
+        timeoutMs: Long = 10_000L,
+    ): String = throw UnsupportedOperationException("PenPairingService.pairReadFirstFrame unavailable")
+
     fun registerPushDevice(
         noiseKeyB64: String,
         baseUrl: String,

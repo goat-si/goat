@@ -28,6 +28,7 @@ import { useSyncExternalStore } from "react";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { getActiveHostClient } from "../host/HostProvider.tsx";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
 import { readDeviceRequestError } from "./deviceRequestError.ts";
@@ -83,7 +84,7 @@ export function readProjectAgentAccess(
 /** Reactive project id for `threadId` from the active HostClient (null when unbound or outside HostProvider). */
 export function useThreadDeviceProjectId(threadId: string): string | null {
   const client = getActiveHostClient();
-  const subscribe = client ? client.subscribe : NOOP_UNSUB;
+  const subscribe = client ? cardsSubscribeOf(client) : NOOP_UNSUB;
   const getSnapshot = () => {
     const active = getActiveHostClient();
     const card = active?.getSnapshot().state.cards[threadId];
@@ -355,6 +356,9 @@ function runSerialDetailLane<T>(environmentId: string, task: () => Promise<T>): 
   const previous = detailLanes.get(environmentId) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(task);
   detailLanes.set(environmentId, next);
+  void next.finally(() => {
+    if (detailLanes.get(environmentId) === next) detailLanes.delete(environmentId);
+  }).catch(() => undefined);
   return next;
 }
 

@@ -52,10 +52,13 @@ export function watchUpdateWindow(openDate: () => string | null, updates: Update
   let tried: string | null = null;
   let looking = false;
   const look = async (): Promise<void> => {
-    const date = openDate();
+    if (looking) return;
     const version = updates.getState().downloadedVersion;
+    if (version === null) return;
+    const date = openDate();
+    if (date === null) return;
     const attempt = `${version} ${date}`;
-    if (looking || date === null || version === null || attempt === tried) return;
+    if (attempt === tried) return;
     looking = true;
     try {
       if (await updates.installInWindow()) tried = attempt;

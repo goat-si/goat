@@ -320,36 +320,53 @@ pub(crate) fn encode_live_jpeg_with_cap(
     let source_dpr = (f64::from(rgb.width()) / css_width).max(f64::MIN_POSITIVE);
     let css_height = f64::from(rgb.height()) / source_dpr;
     let max_scale = requested_dpr.min(source_dpr);
-    let encode = |scale: f64, quality: u8| -> Option<LiveJpeg> {
+    let encode_at_scale = |scale: f64, qualities: &[u8], jpeg: &mut Vec<u8>| -> Option<LiveJpeg> {
         let width = ((css_width * scale).round() as u32).max(1);
         let height = ((css_height * scale).round() as u32).max(1);
-        let scaled = if (width, height) == rgb.dimensions() {
-            rgb.clone()
+        let resized;
+        let surface = if (width, height) == rgb.dimensions() {
+            &rgb
         } else {
-            image::imageops::resize(&rgb, width, height, image::imageops::FilterType::Triangle)
+            resized =
+                image::imageops::resize(&rgb, width, height, image::imageops::FilterType::Triangle);
+            &resized
         };
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
-            .encode_image(&scaled)
-            .ok()?;
-        Some(LiveJpeg {
-            jpeg,
+        let mut last_ok = false;
+        for &q in qualities {
+            jpeg.clear();
+            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *jpeg, q)
+                .encode_image(surface)
+                .is_err()
+            {
+                return None;
+            }
+            last_ok = true;
+            if jpeg.len() <= byte_limit {
+                return Some(LiveJpeg {
+                    jpeg: std::mem::take(jpeg),
+                    width,
+                    height,
+                });
+            }
+        }
+        last_ok.then(|| LiveJpeg {
+            jpeg: std::mem::take(jpeg),
             width,
             height,
         })
     };
     let mut scale = (max_width as f64 / css_width).min(max_scale);
-    let mut quality = quality.clamp(1, 100);
-    let mut frame = encode(scale, quality)?;
+    let initial_quality = quality.clamp(1, 100);
+    let mut quality_ladder = Vec::with_capacity(4);
+    quality_ladder.push(initial_quality);
     for lower in [55, 40, 28] {
-        if frame.jpeg.len() <= byte_limit {
-            break;
-        }
-        if lower < quality {
-            quality = lower;
-            frame = encode(scale, quality)?;
+        if lower < *quality_ladder.last().unwrap_or(&0) {
+            quality_ladder.push(lower);
         }
     }
+    let lowest_quality = *quality_ladder.last().unwrap_or(&initial_quality);
+    let mut scratch = Vec::new();
+    let mut frame = encode_at_scale(scale, &quality_ladder, &mut scratch)?;
     for _ in 0..4 {
         if frame.jpeg.len() <= byte_limit {
             break;
@@ -359,7 +376,8 @@ pub(crate) fn encode_live_jpeg_with_cap(
             break;
         }
         scale = next;
-        frame = encode(scale, quality)?;
+        scratch = frame.jpeg;
+        frame = encode_at_scale(scale, &[lowest_quality], &mut scratch)?;
     }
     (frame.jpeg.len() <= byte_limit).then_some(frame)
 }

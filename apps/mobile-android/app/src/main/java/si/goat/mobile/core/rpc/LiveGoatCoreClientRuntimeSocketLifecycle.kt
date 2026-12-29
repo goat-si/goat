@@ -89,7 +89,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.reconnect.bindClock(rt.clockMs)
         val nowMs = rt.clockMs()
         val requested = consumeExplicitDemand(rt, host.environmentId)
-        val explicitDemand = requested || (rt.activeEnvironmentId == host.environmentId && !rt.attachedSockets.containsKey(host.environmentId))
+        val explicitDemand = requested
         val decision = if (requested && !rt.reconnect.isForeground() && !rt.isConnected(host.environmentId)) {
             // For an answer from a notification, or for a new push token (BackgroundSocketClose). The supervisor dials nothing in the
             // background, and what the person looks at stays as it is.

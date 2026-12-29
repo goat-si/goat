@@ -42,11 +42,25 @@ public enum ProviderAccountIdentity {
     /// are read only when the driver is missing or unknown. A registry agent may use the brand its name says.
     public static func kind(driver: String?, instanceID: String?, label: String?) -> GoatProviderKind {
         let compact = { (value: String?) in (value ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
-        if ["cursor", "cursorcloud", "cursoragent", "geminicli"].contains(compact(driver)) ||
-            (driver == registryDriver && (["gemini", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli")) { return .generic }
+        let stripped = { (value: String) -> String in
+            var end = value.endIndex
+            while end > value.startIndex {
+                let prev = value.index(before: end)
+                if value[prev].isASCII && value[prev].isNumber { end = prev } else { break }
+            }
+            return String(value[..<end])
+        }
+        let matches = { (value: String?, targets: Set<String>) -> Bool in
+            let c = compact(value)
+            return !c.isEmpty && (targets.contains(c) || targets.contains(stripped(c)))
+        }
+        let retiredDrivers: Set<String> = ["cursor", "cursorcloud", "cursoragent", "geminicli"]
+        let retiredInstances: Set<String> = ["cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini"]
+        if matches(driver, retiredDrivers) ||
+            (driver == registryDriver && (matches(instanceID, ["gemini", "acpregistrygemini"]) || matches(label, ["geminicli"]))) { return .generic }
         let byDriver = GoatProviderKind.resolve(driver)
         if byDriver != .generic, byDriver != .acp { return byDriver }
-        if ["cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli" { return .generic }
+        if matches(instanceID, retiredInstances) || matches(label, ["geminicli"]) { return .generic }
         for raw in [instanceID, label] {
             let kind = GoatProviderKind.resolve(raw)
             if kind != .generic, kind != .acp { return kind }

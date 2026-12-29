@@ -380,6 +380,7 @@ export function createProofTimelineController(
         stopTimer();
         return;
       }
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       stepNext();
     }, stepMs);
   };

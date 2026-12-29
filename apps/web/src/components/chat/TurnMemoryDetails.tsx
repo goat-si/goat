@@ -15,6 +15,7 @@ import { WorkLogRow, WorkLogDetails } from "./WorkLog";
 import { createTurnMemoryViewScheduler, turnMemoryKey } from "./turnMemoryViewScheduler.ts";
 import { findHistoryAddress } from "../../timeline/hostItems.ts";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim.ts";
 import { recallActivity } from "./recallActivity.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { asRecord, asNonEmptyString as readString } from "~/lib/records.ts";
@@ -52,7 +53,6 @@ export interface TurnMemoryProvenance {
 
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
-const EMPTY_RECEIPTS = new Map();
 export const TurnMemoryViewContext = createContext<ReturnType<typeof createTurnMemoryViewScheduler> | null>(null);
 
 /** Resolve the same source identity used by the memory row, including forked history. */
@@ -218,13 +218,52 @@ function classifyMemoryToolName(name: string): TurnMemoryEntryKind | null {
   return null;
 }
 
-function extractFromLogLines(lines: ReadonlyArray<LogLine>, runId: string | null | undefined): TurnMemoryEntry[] {
-  if (!runId || lines.length === 0) return [];
-  const entries: TurnMemoryEntry[] = [];
+const EMPTY_MEMORY_ENTRIES: ReadonlyArray<TurnMemoryEntry> = [];
+const MAX_CACHED_RUN_MEMORY_ENTRIES = 256;
+let logMemoryIndex = new WeakMap<ReadonlyArray<LogLine>, ReadonlyMap<string, ReadonlyArray<TurnMemoryEntry>>>();
+const stableRunMemoryEntries = new Map<string, ReadonlyArray<TurnMemoryEntry>>();
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  logMemoryIndex = new WeakMap();
+  stableRunMemoryEntries.clear();
+});
+
+function sameTurnMemoryEntries(a: ReadonlyArray<TurnMemoryEntry>, b: ReadonlyArray<TurnMemoryEntry>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y) return false;
+    if (
+      x.id !== y.id ||
+      x.kind !== y.kind ||
+      x.query !== y.query ||
+      x.scope !== y.scope ||
+      x.source !== y.source ||
+      x.revisionId !== y.revisionId ||
+      x.excerpt !== y.excerpt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Indexes memory tool entries across all runs in a log array once per array reference, preserving
+ * per-run array identity across appends so historical TurnMemoryGroups rows never re-render when
+ * later turns append new log lines.
+ */
+function memoryEntriesByRun(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, ReadonlyArray<TurnMemoryEntry>> {
+  const hit = logMemoryIndex.get(lines);
+  if (hit !== undefined) return hit;
+  const grouped = new Map<string, TurnMemoryEntry[]>();
   for (const line of lines) {
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
-    if ((item.runId ?? line.runId) !== runId) continue;
+    const lineRunId = item.runId ?? line.runId;
+    if (!lineRunId) continue;
     if (item.type !== "dynamic_tool" || !item.toolName) continue;
     const rawInput = asRecord(item.input);
     let kind = classifyMemoryToolName(item.toolName);
@@ -247,23 +286,48 @@ function extractFromLogLines(lines: ReadonlyArray<LogLine>, runId: string | null
       readString(innerArgs?.[field]) ??
       (isGoatCall && field === "path" ? null : readString(rawInput?.[field]));
     const scopeValue = innerArgs?.scope ?? rawInput?.scope;
-    entries.push({
+    const entry: TurnMemoryEntry = {
       id: item.id,
       kind,
       query: readArg("query"),
       scope: readScopeLabel(scopeValue),
       source: readArg("path") ?? readArg("memoryId") ?? effectiveName,
       excerpt: readArg("sentence") ?? null,
-    });
+    };
+    const bucket = grouped.get(lineRunId);
+    if (bucket) bucket.push(entry);
+    else grouped.set(lineRunId, [entry]);
   }
-  return entries;
+  const result = new Map<string, ReadonlyArray<TurnMemoryEntry>>();
+  for (const [runId, entries] of grouped) {
+    const cacheKey = `${runId}\0${entries[0]?.id ?? ""}`;
+    const cached = stableRunMemoryEntries.get(cacheKey);
+    if (cached && sameTurnMemoryEntries(cached, entries)) {
+      stableRunMemoryEntries.delete(cacheKey);
+      stableRunMemoryEntries.set(cacheKey, cached);
+      result.set(runId, cached);
+    } else {
+      stableRunMemoryEntries.delete(cacheKey);
+      stableRunMemoryEntries.set(cacheKey, entries);
+      if (stableRunMemoryEntries.size > MAX_CACHED_RUN_MEMORY_ENTRIES) {
+        const oldest = stableRunMemoryEntries.keys().next().value;
+        if (oldest !== undefined) stableRunMemoryEntries.delete(oldest);
+      }
+      result.set(runId, entries);
+    }
+  }
+  logMemoryIndex.set(lines, result);
+  return result;
 }
 
-/** Extracts turn memory provenance from a user message row (and optionally its run's log lines). */
-export function extractTurnMemoryProvenance(
+function extractFromLogLines(lines: ReadonlyArray<LogLine>, runId: string | null | undefined): ReadonlyArray<TurnMemoryEntry> {
+  if (!runId || lines.length === 0) return EMPTY_MEMORY_ENTRIES;
+  return memoryEntriesByRun(lines).get(runId) ?? EMPTY_MEMORY_ENTRIES;
+}
+
+function mergeRowAndLogProvenance(
   row: Extract<TimelineRow, { kind: "message" }>,
-  logLines: ReadonlyArray<LogLine> = EMPTY_LINES,
-  sourceRunId: string | null | undefined = row.message.runId,
+  logEntries: ReadonlyArray<TurnMemoryEntry>,
 ): TurnMemoryProvenance | null {
   const inputIntent = row.message.inputIntent;
   if (inputIntent === "steer" || inputIntent === "promoted_queued_to_steer") {
@@ -293,7 +357,7 @@ export function extractTurnMemoryProvenance(
     }
   }
 
-  for (const entry of extractFromLogLines(logLines, sourceRunId)) {
+  for (const entry of logEntries) {
     if (seen.has(entry.id)) continue;
     seen.add(entry.id);
     entries.push(entry);
@@ -301,6 +365,19 @@ export function extractTurnMemoryProvenance(
 
   if (entries.length === 0 && !truncated && !incomplete) return null;
   return { entries, truncated, incomplete };
+}
+
+/** Extracts turn memory provenance from a user message row (and optionally its run's log lines or pre-indexed log entries). */
+export function extractTurnMemoryProvenance(
+  row: Extract<TimelineRow, { kind: "message" }>,
+  logLines: ReadonlyArray<LogLine> = EMPTY_LINES,
+  sourceRunId: string | null | undefined = row.message.runId,
+  preExtractedEntries?: ReadonlyArray<TurnMemoryEntry>,
+): TurnMemoryProvenance | null {
+  return mergeRowAndLogProvenance(
+    row,
+    preExtractedEntries ?? extractFromLogLines(logLines, sourceRunId),
+  );
 }
 
 const ENTRY_KIND_LABEL_KEY: Readonly<Record<TurnMemoryEntryKind, WebTranslationKey>> = {
@@ -328,8 +405,13 @@ function summaryKey(group: MemoryGroup, count: number): WebTranslationKey {
   return SUMMARY_KEYS[group];
 }
 
+const READ_EMPTY_MEMORY_ENTRIES = () => EMPTY_MEMORY_ENTRIES;
+const READ_NO_RECEIPT = () => undefined;
+
 export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineRow, { kind: "message" }> }) {
-  if (useContext(TurnMemoryHiddenContext)) return null;
+  const hidden = useContext(TurnMemoryHiddenContext);
+  const inputIntent = row.message.inputIntent;
+  if (hidden || inputIntent === "steer" || inputIntent === "promoted_queued_to_steer") return null;
   return <TurnMemoryGroups row={row} />;
 }
 
@@ -349,19 +431,32 @@ function TurnMemoryGroups({ row }: { readonly row: Extract<TimelineRow, { kind: 
     () => threadId && runId ? recallActivity.getSnapshot(threadId, runId) : null,
   );
   const receiptKey = threadId && runId ? turnMemoryKey({ threadId, turnId: runId }) : null;
-  const canReadSnapshot = client !== null && threadId !== null &&
-    typeof client.subscribe === "function" && typeof client.getSnapshot === "function";
-  const logLines = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
-    () => canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES,
+  const receipt = useSyncExternalStore(
+    scheduler && receiptKey ? scheduler.subscribe : NO_SUBSCRIBE,
+    scheduler && receiptKey ? () => scheduler.getSnapshot().get(receiptKey) : READ_NO_RECEIPT,
+    READ_NO_RECEIPT,
   );
-  const receipts = useSyncExternalStore(scheduler?.subscribe ?? NO_SUBSCRIBE, scheduler?.getSnapshot ?? (() => EMPTY_RECEIPTS));
-  const inputIntent = row.message.inputIntent;
-  const isSteer = inputIntent === "steer" || inputIntent === "promoted_queued_to_steer";
-  const receipt = receiptKey ? receipts.get(receiptKey) : undefined;
   const remoteProvenance = receipt ? turnMemoryProvenanceFromReceipt(receipt) : null;
-  if (isSteer) return null;
-  const local = extractTurnMemoryProvenance(row, remoteProvenance ? EMPTY_LINES : logLines, runId);
+  const canReadLogEntries =
+    remoteProvenance === null &&
+    client !== null &&
+    threadId !== null &&
+    runId != null &&
+    typeof client.subscribe === "function" &&
+    typeof client.getSnapshot === "function";
+  const logMemoryEntries = useSyncExternalStore(
+    canReadLogEntries ? client.subscribe : NO_SUBSCRIBE,
+    canReadLogEntries
+      ? () => extractFromLogLines(client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES, runId)
+      : READ_EMPTY_MEMORY_ENTRIES,
+    READ_EMPTY_MEMORY_ENTRIES,
+  );
+  const local = extractTurnMemoryProvenance(
+    row,
+    EMPTY_LINES,
+    runId,
+    remoteProvenance ? EMPTY_MEMORY_ENTRIES : logMemoryEntries,
+  );
   const entries = [...(local?.entries ?? [])];
   const seen = new Set(entries.map((entry) => entry.id));
   for (const entry of remoteProvenance?.entries ?? []) {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { publishCardRevision } from "../host/cardRevisions.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { blankCard } from "../host/fakeHost.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";
@@ -68,5 +69,21 @@ describe("threadScopedCardsEqual", () => {
   });
   it("updates for every change on the new-thread draft", () => {
     expect(threadScopedCardsEqual(null)(base, change("other"))).toBe(false);
+  });
+
+  it("uses the O(k) changedCardKeys fast path without enumerating unrelated cards", () => {
+    const big: Record<string, ThreadCard> = { open };
+    for (let i = 0; i < 200; i += 1) big[`u-${i}`] = card(`u-${i}`);
+    let ownKeysCalls = 0;
+    const nextRaw = { ...big, "u-42": touched(big["u-42"]!) };
+    const nextProxy = new Proxy(nextRaw, {
+      ownKeys(target) {
+        ownKeysCalls += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    publishCardRevision(big, nextProxy, new Set(["u-42"]));
+    expect(equal(big, nextProxy)).toBe(true);
+    expect(ownKeysCalls).toBe(0);
   });
 });

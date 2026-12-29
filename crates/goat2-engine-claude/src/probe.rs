@@ -652,6 +652,123 @@ fn usage_result_to_update(
     }
 }
 
+/// Bounded per-config-dir memory of recent `Unauthenticated` probes so repeated background
+/// probes of a signed-out `claudeAgent` do not speculatively spawn a `stream-json initialize`
+/// subprocess (and contend on the per-home rotation lock) before `auth status` confirms login.
+/// Invalidated immediately if the config directory metadata or env-key state changes, or as soon
+/// as `auth status` reports `Authenticated`.
+mod unauth_hint {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant, SystemTime};
+
+    use crate::launch::LaunchOptions;
+
+    const MAX_ENTRIES: usize = 32;
+    const HINT_TTL: Duration = Duration::from_secs(30 * 60);
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct Stamp {
+        dir_mtime: Option<SystemTime>,
+        creds_mtime: Option<SystemTime>,
+        has_env_key: bool,
+    }
+
+    struct Entry {
+        stamp: Stamp,
+        recorded_at: Instant,
+    }
+
+    static RECENT_UNAUTH: LazyLock<Mutex<HashMap<PathBuf, Entry>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    fn config_dir_key(options: &LaunchOptions) -> Option<PathBuf> {
+        super::env_value(options, "CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                super::selected_home(
+                    super::env_value(options, "HOME"),
+                    super::env_value(options, "USERPROFILE"),
+                )
+                .map(|h| h.join(".claude"))
+            })
+    }
+
+    fn current_stamp(dir: &std::path::Path, options: &LaunchOptions) -> Stamp {
+        let dir_mtime = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+        let creds_mtime = std::fs::metadata(dir.join(".credentials.json"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        Stamp {
+            dir_mtime,
+            creds_mtime,
+            has_env_key: super::has_env_api_key(options),
+        }
+    }
+
+    pub(super) fn skip_speculative_init(options: &LaunchOptions) -> bool {
+        if super::has_env_api_key(options) {
+            return false;
+        }
+        let Some(dir) = config_dir_key(options) else {
+            return false;
+        };
+        let stamp = current_stamp(&dir, options);
+        let mut map = RECENT_UNAUTH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match map.get(&dir) {
+            Some(entry) if entry.recorded_at.elapsed() < HINT_TTL && entry.stamp == stamp => true,
+            Some(_) => {
+                map.remove(&dir);
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn record_unauthenticated(options: &LaunchOptions) {
+        let Some(dir) = config_dir_key(options) else {
+            return;
+        };
+        let stamp = current_stamp(&dir, options);
+        let mut map = RECENT_UNAUTH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= MAX_ENTRIES && !map.contains_key(&dir) {
+            let now = Instant::now();
+            map.retain(|_, v| now.saturating_duration_since(v.recorded_at) < HINT_TTL);
+            if map.len() >= MAX_ENTRIES
+                && let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.recorded_at)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(
+            dir,
+            Entry {
+                stamp,
+                recorded_at: Instant::now(),
+            },
+        );
+    }
+
+    pub(super) fn clear(options: &LaunchOptions) {
+        let Some(dir) = config_dir_key(options) else {
+            return;
+        };
+        RECENT_UNAUTH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&dir);
+    }
+}
+
 pub(crate) async fn probe_with_usage_budget(
     options: &LaunchOptions,
     instance_id: &ProviderInstanceId,
@@ -664,11 +781,13 @@ pub(crate) async fn probe_with_usage_budget(
     let mut pinned = options.clone();
 
     // Start the isolated `initialize` capabilities probe concurrently with `--version` whenever a
-    // single existing CLI binary is unambiguously resolved. If `--version` fails, cancel the
+    // single existing CLI binary is unambiguously resolved AND this config dir was not already
+    // observed unauthenticated with unchanged credentials/env. If `--version` fails, cancel the
     // speculative probe immediately before returning.
-    let speculative_candidate = (envelope >= MIN_CONTROL_BUDGET)
-        .then(|| select::single_existing_candidate(&pinned))
-        .flatten();
+    let speculative_candidate = (envelope >= MIN_CONTROL_BUDGET
+        && !unauth_hint::skip_speculative_init(&pinned))
+    .then(|| select::single_existing_candidate(&pinned))
+    .flatten();
     let (mut init_cancel_tx, mut init_handle) = if let Some(candidate) = speculative_candidate {
         let mut candidate_opts = pinned.clone();
         candidate_opts.binary = candidate;
@@ -717,6 +836,9 @@ pub(crate) async fn probe_with_usage_budget(
         build_probe_after_version(&pinned, checked_at, version, auth_result, skills);
 
     if !probe.installed || probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+        if probe.installed && probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+            unauth_hint::record_unauthenticated(&pinned);
+        }
         if let Some(child) = init_outcome.and_then(|o| o.child) {
             child.close().await;
         }
@@ -740,6 +862,7 @@ pub(crate) async fn probe_with_usage_budget(
             mandatory_thinking: BTreeSet::new(),
         };
     }
+    unauth_hint::clear(&pinned);
 
     let init_outcome = match init_outcome {
         Some(outcome) => outcome,

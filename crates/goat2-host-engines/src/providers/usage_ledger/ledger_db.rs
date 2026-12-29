@@ -119,19 +119,18 @@ fn now_secs() -> u64 {
 
 /// Reads a single key from the SQLite `meta` table.
 pub(super) fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
-        row.get(0)
-    })
-    .optional()
+    conn.prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([key], |row| row.get(0))
+        .optional()
 }
 
 /// Inserts or updates a single key in the SQLite `meta` table.
 pub(super) fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    )?;
+    )?
+    .execute(params![key, value])?;
     Ok(())
 }
 
@@ -204,6 +203,10 @@ pub(crate) struct LedgerDb {
     /// A failed scan could not reload the committed state: the in-memory store may hold row ids and
     /// offsets of a rolled-back transaction and must be reloaded before the next scan.
     poisoned: bool,
+    /// True until a legacy `auto_vacuum = NONE` database has been converted to `INCREMENTAL`
+    /// (or marked skipped in `meta`) so the first post-open scan still runs hygiene even when no
+    /// log files changed.
+    needs_legacy_auto_vacuum_check: bool,
     /// Whether opening this connection ran `PRAGMA quick_check`.
     #[cfg(test)]
     checked_on_open: bool,

@@ -36,7 +36,8 @@ export function setGoat2RefsClient(client: HostClient | null): void {
   for (const listener of [...vcsClientListeners]) listener();
   if (client === null) return;
   let open = client.getSnapshot().connection === "open";
-  stopWatchingConnection = client.subscribe(() => {
+  const subscribeConn = typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe;
+  stopWatchingConnection = subscribeConn(() => {
     const now = client.getSnapshot().connection === "open";
     if (now && !open) bumpGoat2Refs();
     open = now;

@@ -40,9 +40,19 @@ enum ThreadRowTrailing: Equatable {
         _ row: ThreadListRowModel,
         timeLabel: String,
         snoozeWakeLabel: String? = nil,
+        machineReachability: ThreadRowMachineReachability = .online,
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
         let resolved = effectiveStatus(row)
+        if resolved == .working, machineReachability == .offline {
+            let offlineWord = ThreadRowStatusPresentation.offlinePresentation(locale: locale).label
+            let base = ThreadRowVoiceOver.label(row, timeLabel: timeLabel, snoozeWakeLabel: snoozeWakeLabel, locale: locale)
+            let workingWord = ThreadRowStatusPresentation.presentation(for: .working, locale: locale)?.label ?? "Working"
+            if base.contains(workingWord) {
+                return base.replacingOccurrences(of: workingWord, with: offlineWord)
+            }
+            return "\(base), \(offlineWord)"
+        }
         guard resolved != ThreadRowVoiceOver.status(row) else {
             return ThreadRowVoiceOver.label(row, timeLabel: timeLabel, snoozeWakeLabel: snoozeWakeLabel, locale: locale)
         }
@@ -69,14 +79,23 @@ enum ThreadRowTrailing: Equatable {
         return ThreadRowVoiceOver.label(alignedRow, timeLabel: timeLabel, snoozeWakeLabel: snoozeWakeLabel, locale: locale)
     }
 
-    static func resolve(_ row: ThreadListRowModel, snoozeWakeLabel: String?, canDismissWoke: Bool) -> ThreadRowTrailing {
+    static func resolve(
+        _ row: ThreadListRowModel,
+        snoozeWakeLabel: String?,
+        canDismissWoke: Bool,
+        machineReachability: ThreadRowMachineReachability = .online,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> ThreadRowTrailing {
         if row.snoozed, let snoozeWakeLabel { return .wake(snoozeWakeLabel) }
         let status = effectiveStatus(row)
         // RN: `showsWoke ? Woke : statusLabel ? status : timeLabel` on a card (`thread-list-v2-items.tsx:1106-1191`).
         if row.variant != .slim, showsWoke(row) {
             return .woke(dismissible: canDismissWoke)
         }
-        if row.variant != .slim, let presentation = ThreadRowStatusPresentation.presentation(for: status) {
+        if row.variant != .slim, status == .working, machineReachability == .offline {
+            return .status(ThreadRowStatusPresentation.offlinePresentation(locale: locale))
+        }
+        if row.variant != .slim, let presentation = ThreadRowStatusPresentation.presentation(for: status, locale: locale) {
             return .status(presentation)
         }
         if showsRelativeTime(row) { return .time }

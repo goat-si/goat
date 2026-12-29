@@ -7,7 +7,7 @@ import {
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { collectLimitAccounts } from "./usageLimits.ts";
+import { collectLimitAccounts, collectLimitPools, displayLimitWindows } from "./usageLimits.ts";
 
 const window = {
   id: "five_hour",
@@ -82,5 +82,44 @@ describe("pools", () => {
     );
     expect(accounts).toHaveLength(1);
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(30);
+  });
+
+  it("suppresses Aside built-in subscription windows in displayLimitWindows while keeping other drivers", () => {
+    const asideDriver = ProviderDriverKind.make("aside");
+    const asideProvider = provider({
+      driver: asideDriver,
+      instanceId: ProviderInstanceId.make("aside"),
+      usageLimits: {
+        checkedAt,
+        windows: [{ ...window, id: "weekly", kind: "weekly", label: "Free · Weekly", usedPercent: 100 }],
+      },
+    });
+    const codexProvider = provider({
+      usageLimits: {
+        checkedAt,
+        windows: [{ ...window, usedPercent: 60 }],
+      },
+    });
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [asideProvider, codexProvider],
+              usageLimitSources: [],
+            },
+          },
+        ],
+      ]),
+    );
+    const pools = collectLimitPools(accounts, Date.parse(checkedAt));
+    const asidePool = pools.find((pool) => pool.driver === asideDriver);
+    const codexPool = pools.find((pool) => pool.driver === ProviderDriverKind.make("codex"));
+    expect(asidePool).toBeDefined();
+    expect(displayLimitWindows(asidePool!)).toEqual([]);
+    expect(codexPool).toBeDefined();
+    expect(displayLimitWindows(codexPool!).map((w) => w.id)).toEqual(["session"]);
   });
 });

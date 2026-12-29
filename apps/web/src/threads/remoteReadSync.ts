@@ -124,8 +124,12 @@ export class RemoteReadSync {
   /** Records a failure; returns the notice to show, once per machine and kind. */
   failed(key: string, machine: { readonly nodeId: string; readonly name: string }, failure: RemoteReadFailure, now: number, seq: number): string | null {
     this.sending.delete(key);
-    this.failedAt.set(key, now);
-    if (failure === "pending") this.machineFailedAt.set(machine.nodeId, now);
+    if (failure === "pending") {
+      this.failedAt.set(key, now);
+      this.machineFailedAt.set(machine.nodeId, now);
+    } else {
+      this.failedAt.delete(key);
+    }
     if (failure === "local_only") this.outdated.add(machine.nodeId);
     if (failure === "failed") this.refused.set(key, Math.max(seq, this.refused.get(key) ?? -1));
     const tag = machine.nodeId + ":" + failure;

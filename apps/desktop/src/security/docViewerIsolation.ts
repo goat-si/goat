@@ -23,9 +23,12 @@ export const DOC_VIEWER_MAX_REGISTERED_BYTES = 64 * 1024 * 1024;
 export const DOC_VIEWER_MAX_WINDOW_BYTES = 128 * 1024 * 1024;
 /** A registered document no guest has loaded by then is released (its view went away before the <webview> attached). */
 export const DOC_VIEWER_UNCLAIMED_TTL_MS = 60_000;
+/** Cap distinct blocked URLs remembered per document so a looping script cannot grow main-process heap. */
+export const DOC_VIEWER_MAX_REFUSED_URLS = 512;
 
 /** The guest's preferences, whatever the <webview> element asked for. */
 export const DOC_VIEWER_WEB_PREFERENCES = Object.freeze({
+  backgroundThrottling: true,
   contextIsolation: true,
   nodeIntegration: false,
   nodeIntegrationInSubFrames: false,
@@ -84,6 +87,8 @@ interface RegisteredDocument {
   guestId: number | null;
   /** URLs the session or the guest guards refused (network cancels, navigations, window opens). */
   readonly refused: Set<string>;
+  /** Cancels the unclaimed-document expiry timer once claimed or released so the body is not pinned for 60s. */
+  cancelExpiry?: (() => void) | undefined;
   /** The bootstrap's own running counts (loads its CSP blocked; scripts it removed). */
   reported: number;
   scripts: number;
@@ -131,8 +136,8 @@ export interface DocViewerIsolationDeps {
   readonly onGuest?: (guest: DocViewerContentsLike) => void;
   readonly log: (line: string) => void;
   readonly newId?: () => string;
-  /** Schedules the unclaimed-document release (tests run it by hand). */
-  readonly schedule?: (run: () => void, ms: number) => void;
+  /** Schedules the unclaimed-document release (tests run it by hand); optional cancel releases the timer early. */
+  readonly schedule?: (run: () => void, ms: number) => void | (() => void);
 }
 
 export interface DocViewerIsolation {
@@ -163,7 +168,9 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
   const schedule =
     deps.schedule ??
     ((run: () => void, ms: number) => {
-      setTimeout(run, ms).unref?.();
+      const timer = setTimeout(run, ms);
+      timer.unref?.();
+      return () => clearTimeout(timer);
     });
 
   const emit = (entry: RegisteredDocument, message: unknown) => {
@@ -173,9 +180,21 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
   };
   const emitCount = (entry: RegisteredDocument) =>
     emit(entry, { type: DOC_VIEWER_BLOCKED_TYPE, count: blockedTotal(entry), scripts: entry.scripts });
+  const dropAdmitted = (ownerId: number, url: string) => {
+    const urls = admitted.get(ownerId);
+    if (urls === undefined) return;
+    urls.delete(url);
+    if (urls.size === 0) admitted.delete(ownerId);
+  };
+  const cancelExpiry = (entry: RegisteredDocument) => {
+    const cancel = entry.cancelExpiry;
+    entry.cancelExpiry = undefined;
+    cancel?.();
+  };
   const release = (entry: RegisteredDocument) => {
+    cancelExpiry(entry);
     documents.delete(entry.url);
-    admitted.get(entry.ownerId)?.delete(entry.url);
+    dropAdmitted(entry.ownerId, entry.url);
     if (entry.guestId !== null) byGuest.delete(entry.guestId);
   };
   /** Binds a guest to the document its main frame loads, when its own window registered and admitted it. */
@@ -187,7 +206,8 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
     if (entry === undefined || entry.guestId !== null || ownerId !== entry.ownerId || admitted.get(ownerId)?.has(url) !== true) {
       return undefined;
     }
-    admitted.get(ownerId)?.delete(url);
+    dropAdmitted(ownerId, url);
+    cancelExpiry(entry);
     entry.guestId = guest.id;
     byGuest.set(guest.id, entry);
     return entry;
@@ -203,9 +223,9 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
   const refuse = (guestId: number | undefined, url: string) => {
     const entry = guestId === undefined ? undefined : byGuest.get(guestId);
     if (entry === undefined) return;
-    const before = entry.refused.size;
+    if (entry.refused.has(url) || entry.refused.size >= DOC_VIEWER_MAX_REFUSED_URLS) return;
     entry.refused.add(url);
-    if (entry.refused.size !== before) emitCount(entry);
+    emitCount(entry);
   };
 
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -319,9 +339,11 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
       if (!DOC_VIEWER_URL_PATTERN.test(url)) return null;
       const entry: RegisteredDocument = { url, ownerId: owner.id, body: document, bytes, guestId: null, refused: new Set(), reported: 0, scripts: 0 };
       documents.set(url, entry);
-      schedule(() => {
+      const cancel = schedule(() => {
+        entry.cancelExpiry = undefined;
         if (entry.guestId === null && documents.get(url) === entry) release(entry);
       }, DOC_VIEWER_UNCLAIMED_TTL_MS);
+      if (typeof cancel === "function") entry.cancelExpiry = cancel;
       if (!watchedOwners.has(owner.id)) {
         watchedOwners.add(owner.id);
         owner.once("destroyed", () => {

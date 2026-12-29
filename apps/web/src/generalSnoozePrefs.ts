@@ -129,7 +129,8 @@ export function connectSnoozeSettings(client: HostClient): () => void {
     hostValue = fromHost(settings);
     setStore(hostValue);
   });
-  const stopConnection = client.subscribe(() => {
+  const subscribeConn = client.subscribeConnection ?? client.subscribe;
+  const stopConnection = subscribeConn(() => {
     if (client.getSnapshot().connection !== "open" && store.status === "live") setStore({ ...store, status: "unavailable" });
   });
   return () => {

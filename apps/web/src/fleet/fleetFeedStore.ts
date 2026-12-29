@@ -12,6 +12,7 @@ const READ_FALSE = () => false;
 export interface FleetClient {
   watchFleet(cb: (feed: FleetFeed) => void): () => void;
   subscribe?(cb: () => void): () => void;
+  subscribeConnection?(cb: () => void): () => void;
   getSnapshot?(): { readonly connection: string };
 }
 
@@ -74,7 +75,7 @@ export function useOptionalFleetFeed(): FleetFeed & { readonly live: boolean } {
   const store = client ? getFleetStore(client) : EMPTY_STORE;
   const feed = useSyncExternalStore(store.subscribe, store.getSnapshot, () => EMPTY_FLEET_FEED);
   const live = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? (client.subscribeConnection ?? client.subscribe) : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
     READ_FALSE,
   );

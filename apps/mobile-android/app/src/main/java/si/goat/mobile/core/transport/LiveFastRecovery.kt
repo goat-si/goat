@@ -87,10 +87,10 @@ internal class LiveFastRecovery(
     fun dialTimeoutMs(environmentId: String): Long =
         (DIAL_TIMEOUT_MS shl (stalledDials[environmentId] ?: 0).coerceAtMost(MAX_SHIFT)).coerceAtMost(MAX_DIAL_TIMEOUT_MS)
 
-    /** A dial got no answer in [dialTimeoutMs]. The way it took can be what is wrong, so the next one looks for its own. */
+    /** A dial got no answer in [dialTimeoutMs]. Reset global paths only when no other host is live. */
     fun onDialStalled(environmentId: String) {
         stalledDials.merge(environmentId, 1, Int::plus)
-        runCatching(forgetPaths)
+        if (rt.attachedSockets.isEmpty()) runCatching(forgetPaths)
     }
 
     fun onConnected(environmentId: String) {

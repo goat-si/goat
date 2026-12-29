@@ -1,4 +1,5 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { cacheLast } from "../lib/cacheLast.ts";
 import { useComposerIssueSource } from "./useComposerIssueSource.ts";
 import type { buildIssueItems } from "./composerIssueItems.ts";
@@ -162,7 +163,7 @@ const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_CARDS = () => EMPTY_CARDS;
 
 function hostCardsSource(client: NonNullable<ReturnType<typeof useOptionalHostClient>>): MenuCardsSource {
-  return createMenuCardsSource(client.subscribe, () => client.getSnapshot()?.state?.cards ?? EMPTY_CARDS);
+  return createMenuCardsSource(cardsSubscribeOf(client), () => client.getSnapshot()?.state?.cards ?? EMPTY_CARDS);
 }
 
 /** Subscribes to HostClient cards ONLY while an `@` mention trigger is open and no override is supplied.
@@ -192,7 +193,7 @@ function useOptionalHostBots(enabled: boolean): HostState["bots"] {
   const client = useOptionalHostClient();
   const live = enabled && client !== null && typeof client.subscribe === "function" && typeof client.getSnapshot === "function" ? client : null;
   return useSyncExternalStore(
-    live ? live.subscribe : NOOP_SUBSCRIBE,
+    live ? cardsSubscribeOf(live) : NOOP_SUBSCRIBE,
     live ? () => live.getSnapshot()?.state?.bots ?? EMPTY_BOTS : GET_EMPTY_BOTS,
     GET_EMPTY_BOTS,
   );

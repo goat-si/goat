@@ -38,15 +38,21 @@ export interface HostStartWatchOptions {
   readonly onTimeout: (fallbackReason: string) => void;
 }
 
-export function attachHostStartWatch(opts: HostStartWatchOptions): () => void {
+export interface HostStartWatchStopOptions {
+  /** Keep draining stderr until stream end (used when a child exits before ready so exit diagnostics still land). */
+  readonly keepStderr?: boolean;
+}
+
+export function attachHostStartWatch(opts: HostStartWatchOptions): (stopOptions?: HostStartWatchStopOptions) => void {
   let pending = "";
+  let stopped = false;
   const emitLine = (text: string) => {
-    if (!opts.isCurrent()) return;
+    if (stopped || !opts.isCurrent()) return;
     const sanitized = sanitizeHostErrorLine(text, opts.activeToken());
     if (sanitized !== null) opts.onError(sanitized);
   };
   const push = (text: string) => {
-    if (!opts.isCurrent()) return;
+    if (stopped || !opts.isCurrent()) return;
     pending += text;
     let nl = pending.indexOf("\n");
     while (nl !== -1) {
@@ -56,26 +62,45 @@ export function attachHostStartWatch(opts: HostStartWatchOptions): () => void {
     }
     if (pending.length > 4096) pending = pending.slice(-1024);
   };
+  const onData = (chunk: Buffer | string) => push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+  const detachStderr = () => {
+    if (opts.stderr === null) return;
+    const emitter = opts.stderr as NodeJS.ReadableStream & { off?: (e: string, fn: (...args: any[]) => void) => void };
+    if (typeof emitter.off === "function") {
+      emitter.off("data", onData);
+      emitter.off("end", onEnd);
+    } else {
+      opts.stderr.removeListener("data", onData);
+      opts.stderr.removeListener("end", onEnd);
+    }
+  };
+  const onEnd = () => {
+    if (pending.length > 0) emitLine(pending);
+    pending = "";
+    detachStderr();
+  };
   for (const chunk of opts.earlyChunks) push(chunk);
   if (opts.stderr !== null) {
-    opts.stderr.on("data", (chunk: Buffer | string) => push(typeof chunk === "string" ? chunk : chunk.toString("utf8")));
-    opts.stderr.once("end", () => {
-      if (pending.length > 0) emitLine(pending);
-      pending = "";
-    });
+    opts.stderr.on("data", onData);
+    opts.stderr.once("end", onEnd);
   }
   let timer: ReturnType<typeof setTimeout> | null = null;
   if (opts.readyTimeoutMs > 0) {
     timer = setTimeout(() => {
       timer = null;
-      if (!opts.isCurrent()) return;
+      if (stopped || !opts.isCurrent()) return;
       opts.onTimeout(`Host did not become ready within ${Math.max(1, Math.round(opts.readyTimeoutMs / 1000))}s`);
     }, opts.readyTimeoutMs);
   }
-  return () => {
+  return (stopOptions) => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
+    }
+    if (stopOptions?.keepStderr !== true) {
+      stopped = true;
+      pending = "";
+      detachStderr();
     }
   };
 }

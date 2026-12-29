@@ -27,7 +27,10 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.pairing.pairing.AccountBrowserFlow
+import si.goat.mobile.features.pairing.pairing.AccountMachine
 import si.goat.mobile.features.pairing.pairing.AccountPendingApproval
+import si.goat.mobile.features.pairing.pairing.AccountRoomState
 import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
@@ -190,6 +193,35 @@ class PairingContactSheetTest {
                     ),
                 ),
             )
+            pairing(
+                "account-signin-error-recovery",
+                dark,
+                SceneHost(
+                    environments = listOf(HUB),
+                    account = AccountSessionSnapshot(
+                        status = AccountSessionStatus.SIGNED_OUT,
+                        browserFlow = AccountBrowserFlow.NONE,
+                        error = "OAuth state mismatch. Please try signing in again.",
+                    ),
+                ),
+            )
+            pairing(
+                "account-machines-online",
+                dark,
+                SceneHost(
+                    environments = listOf(HUB),
+                    account = AccountSessionSnapshot(
+                        status = AccountSessionStatus.SIGNED_IN,
+                        accountId = "acct-1",
+                        email = "jun@trygoat.ai",
+                        roomState = AccountRoomState.CONNECTED,
+                        machines = listOf(
+                            AccountMachine("node-studio", "Mac Studio", online = true),
+                            AccountMachine("node-mbp", "MacBook Pro", online = true),
+                        ),
+                    ),
+                ),
+            )
             capture("scan-card-camera-denied", dark) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     PairingScanCard(
@@ -214,7 +246,7 @@ class PairingContactSheetTest {
                 ConnectionsRouteScreen(host = SceneHost(), onBack = {}, onAddConnection = {})
             }
         }
-        assertTrue(written.size == 28 && written.all { it.length() > 0 })
+        assertTrue(written.size == 32 && written.all { it.length() > 0 })
     }
 
     private fun pairing(

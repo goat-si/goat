@@ -111,12 +111,14 @@ export function buildDelegatedTaskSource(records: readonly DelegatedTaskWakeReco
     : { kind: "delegated_task", taskIds };
 }
 
-/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`, `aside-2`), as v1 ProviderDriverKind. */
+/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`, `aside-2`, `antigravity-3`), as v1 ProviderDriverKind. */
 const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["claudecloud", "claudeCloud"],
   ["claude-cloud", "claudeCloud"],
   ["claude_cloud", "claudeCloud"],
   ["claudeagent", "claudeAgent"],
+  ["claude-agent", "claudeAgent"],
+  ["claude_agent", "claudeAgent"],
   ["claude", "claudeAgent"],
   ["codex", "codex"],
   ["antigravity", "antigravity"],
@@ -132,6 +134,8 @@ const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["cursorcloud", "cursor"],
   ["cursor", "cursor"],
   ["geminicli", "gemini"],
+  ["gemini-cli", "gemini"],
+  ["gemini_cli", "gemini"],
   ["gemini", "gemini"],
   ["opencode", "opencode"],
   ["muse", "muse"],
@@ -141,16 +145,89 @@ const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["fx", "fx"],
 ];
 const INSTANCE_DRIVER_SEPARATORS = new Set(["-", "_", ":"]);
+const DIGITS_ONLY_RE = /^\d+$/;
+const MODEL_VENDOR_PREFIX_RE = /^(?:anthropic|openai|xai|google|opencodex)\//;
+const ANTIGRAVITY_MODEL_RE = /^(?:gemini-4-(?:neon|carbon|helium|hydrogen|argon)|orchestrator-(?:neon|carbon))(?:[-_.\s]|$)/;
+const CLAUDE_MODEL_RE = /^claude(?:[-_.\s]|$)/;
+const CODEX_MODEL_RE = /^(?:gpt|o1|o3|o4|codex)(?:[-_.\s]|$)/;
+const GROK_MODEL_RE = /^grok(?:[-_.\s]|$)/;
 
 export function driverNamedByInstance(providerInstanceId: string): string | null {
   const normalized = providerInstanceId.trim().toLowerCase();
   for (const [prefix, driver] of INSTANCE_DRIVER_PREFIXES) {
     if (normalized === prefix) return driver;
-    if (normalized.startsWith(prefix) && INSTANCE_DRIVER_SEPARATORS.has(normalized.charAt(prefix.length))) {
-      return driver;
+    if (normalized.startsWith(prefix)) {
+      const rest = normalized.slice(prefix.length);
+      if (INSTANCE_DRIVER_SEPARATORS.has(rest.charAt(0)) || DIGITS_ONLY_RE.test(rest)) {
+        return driver;
+      }
     }
   }
   return null;
+}
+
+/** Infers a built-in provider driver from a model slug when neither catalog nor instance id names one. */
+export function driverNamedByModel(model: string | null | undefined): string | null {
+  const normalized = model?.trim().toLowerCase() ?? "";
+  if (!normalized) return null;
+  if (normalized.startsWith("ag/")) return "antigravity";
+  const bare = normalized.replace(MODEL_VENDOR_PREFIX_RE, "");
+  if (ANTIGRAVITY_MODEL_RE.test(bare)) return "antigravity";
+  if (CLAUDE_MODEL_RE.test(bare)) return "claudeAgent";
+  if (CODEX_MODEL_RE.test(bare)) return "codex";
+  if (GROK_MODEL_RE.test(bare)) return "grok";
+  return null;
+}
+
+const RETIRED_PROVIDER_COMPACTS = new Set([
+  "cursor",
+  "cursorcloud",
+  "cursoragent",
+  "geminicli",
+  "acpregistrygemini",
+]);
+
+function isRetiredProviderSlug(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!compact) return false;
+  const stripped = compact.replace(/\d+$/, "");
+  return RETIRED_PROVIDER_COMPACTS.has(compact) || RETIRED_PROVIDER_COMPACTS.has(stripped);
+}
+
+/**
+ * Resolves a canonical provider driver when a thread's provider instance is absent from the local catalog
+ * (for example, a remote machine's numbered `antigravity-3` or custom-named account).
+ * Priority: explicit `driver` > `providerInstanceId` prefix > `providerName` prefix > `model` inference.
+ */
+export function resolveFallbackProviderDriver(input: {
+  readonly driver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
+  readonly providerInstanceId?: string | null | undefined;
+  readonly providerName?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}): string | null {
+  if (input.driver !== null && input.driver !== undefined) {
+    if (typeof input.driver === "object" && "acpRegistry" in input.driver) {
+      return "acpRegistry";
+    }
+    if (typeof input.driver === "string") {
+      const trimmed = input.driver.trim();
+      if (trimmed.length > 0) {
+        if (isRetiredProviderSlug(trimmed)) return null;
+        return driverNamedByInstance(trimmed) ?? trimmed;
+      }
+    }
+  }
+  if (isRetiredProviderSlug(input.providerInstanceId)) return null;
+  const byInstance = input.providerInstanceId ? driverNamedByInstance(input.providerInstanceId) : null;
+  if (byInstance !== null) return byInstance;
+  if (input.providerName) {
+    if (isRetiredProviderSlug(input.providerName)) return null;
+    const normalizedName = input.providerName.trim().replace(/\s+/g, "-");
+    const byName = normalizedName ? driverNamedByInstance(normalizedName) : null;
+    if (byName !== null) return byName;
+  }
+  return driverNamedByModel(input.model);
 }
 
 /** Guard against zero/negative elapsed durations when `child.reported` carries a timestamp <= `child.started`. */

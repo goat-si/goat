@@ -178,8 +178,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
   useLayoutEffect(() => {
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: nextSidebarCommit() });
-    pruneProjectCache(cards, tl("sidebar.projects.noProject"), (card) => card.engine.cwd);
-  }, [cards, tl]);
+    if (shellsData.delta === undefined) pruneProjectCache(cards, tl("sidebar.projects.noProject"), (card) => card.engine.cwd);
+  }, [cards, shellsData.delta, tl]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
   const activeCard = routeOwnerId ? cards[routeOwnerId] : undefined;
   const activeKey = activeCard ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(activeCard), activeCard.id as never)) : null;

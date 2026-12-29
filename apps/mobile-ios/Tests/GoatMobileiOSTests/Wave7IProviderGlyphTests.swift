@@ -68,6 +68,38 @@ final class Wave7IProviderGlyphTests: XCTestCase {
         }
     }
 
+    func testRemoteNumberedProviderAccountsResolveWithoutCatalogEntry() {
+        let cases: [(String, GoatProviderKind)] = [
+            ("antigravity-2", .antigravity),
+            ("antigravity-3", .antigravity),
+            ("antigravity_3", .antigravity),
+            ("antigravity3", .antigravity),
+            ("codex-2", .codex),
+            ("codex2", .codex),
+            ("claude-2", .claude),
+            ("claudeAgent-2", .claude),
+            ("claudeCloud-2", .claude),
+            ("devinCloud-2", .devin),
+            ("acpRegistry-2", .acp),
+            ("grok-2", .grok),
+            ("opencode-2", .opencode),
+            ("aside-2", .aside),
+            ("pi-2", .pi),
+            ("muse-2", .muse),
+            ("fx-2", .fx),
+            ("omo-2", .omo),
+            ("mhc-2", .mhc),
+        ]
+        for (raw, expected) in cases {
+            XCTAssertEqual(GoatProviderKind.resolve(raw), expected, "Expected '\(raw)' to resolve to \(expected)")
+        }
+        for retired in ["cursor-2", "cursor2", "gemini-cli-2", "geminiCli2"] {
+            XCTAssertEqual(GoatProviderKind.resolve(retired), .generic, "Retired '\(retired)' must remain .generic")
+        }
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini-2", label: "Gemini CLI 2"), .generic)
+        XCTAssertEqual(ProviderAccountIdentity.kind(driver: nil, instanceID: "cursor-2", label: "Claude"), .generic)
+    }
+
     func testUnknownOrEmptyProviderIDsFallBackGracefullyToGenericVector() {
         for raw in [nil, "", "   ", "unknown-vendor-xyz", "custom/local-model"] {
             let resolved = GoatProviderKind.resolve(raw)

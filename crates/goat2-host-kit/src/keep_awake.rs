@@ -145,32 +145,55 @@ async fn exited(_: &mut Inhibitor) -> io::Result<ExitStatus> {
 }
 
 #[cfg(unix)]
+fn waitid_exited_nowait(pid: u32) -> io::Result<bool> {
+    loop {
+        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        // Observe without reaping: the PID stays reserved until the group is killed.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return Ok(unsafe { info.si_pid() != 0 });
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+#[cfg(unix)]
 async fn exited(inhibitor: &mut Inhibitor) -> io::Result<ExitStatus> {
-    let child = &mut inhibitor.child;
-    let pid = child
+    exited_counted(inhibitor, None).await
+}
+
+#[cfg(unix)]
+async fn exited_counted(
+    inhibitor: &mut Inhibitor,
+    probes: Option<&std::sync::atomic::AtomicUsize>,
+) -> io::Result<ExitStatus> {
+    let pid = inhibitor
+        .child
         .id()
         .ok_or_else(|| std::io::Error::other("missing child pid"))?;
+    // Subscribe to SIGCHLD BEFORE probing waitid so an exit right after the probe cannot be missed.
+    let mut sigchld = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
     loop {
-        let ready = {
-            let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
-            // Observe without reaping: the PID stays reserved until the group is killed.
-            let result = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if result != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            unsafe { info.si_pid() != 0 }
-        };
-        if ready {
+        if let Some(counter) = probes {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if waitid_exited_nowait(pid)? {
             return reap(inhibitor).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        if sigchld.recv().await.is_none() {
+            return Err(std::io::Error::other("SIGCHLD stream closed"));
+        }
     }
 }
 

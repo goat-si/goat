@@ -34,7 +34,11 @@ export function usePreviewPanelInlineSize(
   const container = options.container;
   const siblingMinWidth = options.siblingMinWidth ?? SIBLING_COLUMN_MIN_WIDTH;
   const [maxWidth, setMaxWidth] = useState(() =>
-    getPreviewPanelMaxWidth(typeof window === "undefined" ? 1280 : window.innerWidth),
+    getPreviewPanelMaxWidth(
+      typeof window === "undefined" ? 1280 : window.innerWidth,
+      container?.clientWidth,
+      siblingMinWidth,
+    ),
   );
   const { width, handlers } = useResizableWidth({
     storageKey: options.widthStorageKey ?? PREVIEW_PANEL_WIDTH_STORAGE_KEY,
@@ -74,7 +78,9 @@ export function usePreviewPanelInlineSize(
 function getPreviewPanelMaxWidth(viewportWidth: number, containerWidth?: number, siblingMinWidth = SIBLING_COLUMN_MIN_WIDTH): number {
   const fractionCap = Math.floor(viewportWidth * PREVIEW_PANEL_MAX_WIDTH_FRACTION);
   const containerCap =
-    containerWidth === undefined ? Infinity : Math.floor(containerWidth) - siblingMinWidth;
+    containerWidth === undefined || containerWidth <= 0
+      ? Infinity
+      : Math.floor(containerWidth) - siblingMinWidth;
   // Keep max >= min; an inverted clamp would overwrite the saved width on drag end.
   return Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.min(fractionCap, containerCap));
 }

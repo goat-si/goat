@@ -314,6 +314,9 @@ class UniFFINativeClientBridge internal constructor(
         session.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode, timeoutMs)
     override fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) =
         session.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
+    override fun fetchAccountRoomKey(dial: PenPairingDialRequest) = session.fetchAccountRoomKey(dial)
+    override fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long) =
+        session.pairReadFirstFrame(dial, wsPath, timeoutMs)
     override fun registerPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String, timeoutMs: Long) =
         session.registerPushDevice(noiseKeyB64, baseUrl, accountId, deviceId, platform, pushToken, environment, entitlement, timeoutMs)
     override fun unregisterPushDevice(noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String, timeoutMs: Long) =

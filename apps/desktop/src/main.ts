@@ -114,7 +114,7 @@ import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./windo
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
-import { createMainQuit } from "./mainQuit.ts";
+import { createMainQuit, sweepStaleMacCrashpadHandlers } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
 import { registerDesktopSettingsIpc } from "./mainSettingsBridge.ts";
@@ -395,7 +395,7 @@ const supervisor = new HostSupervisor({
 
 function updateTitles(state: HostState): void {
   const title = windowTitle(state, { displayName: DISPLAY_NAME, versionLabel });
-  for (const win of liveAppWindows()) win.setTitle(title);
+  for (const win of liveAppWindows()) { if (win.getTitle() !== title) win.setTitle(title); }
 }
 
 const isAppUrl = (url: string | undefined) =>
@@ -654,7 +654,11 @@ function createWindow(): BrowserWindow {
     shouldSyncBackgroundColor: () => !materialController.isTranslucentActive(),
     onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, PLATFORM),
   });
-  win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
+  let lastFocusUnlinkCheckAt = Number.NEGATIVE_INFINITY;
+  win.on("focus", () => {
+    const now = performance.now();
+    if (subsystemsInstalled && now - lastFocusUnlinkCheckAt >= 10_000) { lastFocusUnlinkCheckAt = now; desktopUpdaterBackend.checkBundleUnlinked(); }
+  });
   const developmentLoad = createDevelopmentLoadController({
     win,
     applicationUrl,
@@ -677,15 +681,15 @@ function createWindow(): BrowserWindow {
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     developmentLoad.failed(errorCode, errorDescription, validatedURL, isMainFrame);
   });
-  win.on("closed", () => developmentLoad.dispose());
+  let recoveryReloadTimer: ReturnType<typeof setTimeout> | undefined;
+  win.on("closed", () => { developmentLoad.dispose(); clearTimeout(recoveryReloadTimer); recoveryReloadTimer = undefined; });
   attachMacSwipe(win);
   const planRendererRecovery = createRendererRecovery(log);
   win.webContents.on("render-process-gone", (_event, details) => {
     const reloadInMs = planRendererRecovery(details, win.isDestroyed());
     if (reloadInMs === null) return;
-    setTimeout(() => {
-      if (!win.isDestroyed()) win.webContents.reload();
-    }, reloadInMs);
+    clearTimeout(recoveryReloadTimer);
+    recoveryReloadTimer = setTimeout(() => { recoveryReloadTimer = undefined; if (!win.isDestroyed()) win.webContents.reload(); }, reloadInMs);
   });
   attachMainWindowBounds(win, { windowStateFile, log, displayBounds: () => displayBounds(log), shouldPersist: () => !hiddenWindows.isHidden(win) });
   windowLoader.load(win);
@@ -791,7 +795,7 @@ function installSubsystems(m: Subsystems): void {
   lazy = m;
   idleReclaim = m.createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: m.idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
     sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
-    onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
+    onWindowHidden: () => desktopRuntime?.idleHeapReclaim.noteCandidate("window-hidden"), onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
   const deps = subsystemInstallDeps();
   const early = m.buildEarlyDesktopSubsystems(m, deps);
   agentTabHost = early.agentTabHost;
@@ -842,6 +846,7 @@ const boot = () => {
   if (crashDumps.dir !== null) {
     const dir = crashDumps.dir;
     afterFirstPaint.run("crash-dumps prune", () => void import("./app/localCrashDumpsPrune.ts").then((m) => m.pruneLocalCrashDumps(dir, { log })).catch((e: unknown) => log("crash reports: prune failed: " + String(e))));
+    afterFirstPaint.run("stale-crashpad sweep", () => { sweepStaleMacCrashpadHandlers(DATA_DIR, app.getVersion(), log, PLATFORM); });
   }
   // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
   const secondInstancesBeforeBoot: string[][] = [];
@@ -917,7 +922,7 @@ const boot = () => {
       powerMonitor,
       Date.now,
       (event) => {
-        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
+        for (const win of allAppWindows()) { if (!win.webContents.isDestroyed() && isAppUrl(win.webContents.getURL())) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event); }
       },
       { onSessionLockChange: (event) => cuaSafetyBridge.handlePowerEvent(event) },
     );

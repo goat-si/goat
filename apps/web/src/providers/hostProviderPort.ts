@@ -146,11 +146,21 @@ function setupActionKey(body: HostProviderCommandBody): string | null {
  * port made again): asking again reuses the key, so the target's request dedupe answers what it already did instead of
  * installing or signing out a second time. A key is reserved before the command leaves and released only by an answer
  * from the target. */
+export const MAX_PENDING_SETUP_KEYS = 128;
 const pendingSetupKeys = new WeakMap<HostClient, Map<string, string>>();
 function setupKeysOf(client: HostClient): Map<string, string> {
   let keys = pendingSetupKeys.get(client);
   if (!keys) { keys = new Map(); pendingSetupKeys.set(client, keys); }
   return keys;
+}
+function rememberSetupKey(keys: Map<string, string>, slot: string, clientRequestId: string): void {
+  keys.delete(slot);
+  keys.set(slot, clientRequestId);
+  while (keys.size > MAX_PENDING_SETUP_KEYS) {
+    const oldest = keys.keys().next().value;
+    if (oldest === undefined) break;
+    keys.delete(oldest);
+  }
 }
 
 /**
@@ -213,7 +223,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     const slot = action && targetMachine ? `${targetMachine.nodeId}:${action}` : null;
     const held = slot ? setupKeys.get(slot) : undefined;
     const clientRequestId = chosenId ?? held ?? newId();
-    if (slot) setupKeys.set(slot, clientRequestId);
+    if (slot) rememberSetupKey(setupKeys, slot, clientRequestId);
     const settle = (answered: boolean) => {
       if (slot && answered && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
     };

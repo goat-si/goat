@@ -79,21 +79,35 @@ export function installDesktopTray(deps: TrayDependencies) {
     if (!destroyed) deps.actions.openApp();
   });
   let latest = empty;
+  let lastToolTip: string | null = null;
+  const syncToolTip = (menu: TrayMenuPayload) => {
+    const nextTip = trayToolTip(deps.appName, menu);
+    if (nextTip === lastToolTip) return;
+    lastToolTip = nextTip;
+    tray.setToolTip(nextTip);
+  };
+  const sameComputerUse = (a: TrayComputerUse | null | undefined, b: TrayComputerUse | null | undefined): boolean => {
+    const left = a ?? null;
+    const right = b ?? null;
+    if (left === right) return true;
+    if (left === null || right === null) return false;
+    return left.threadCount === right.threadCount && left.appCount === right.appCount && left.statusText === right.statusText;
+  };
   const update = (menu: TrayMenuPayload) => {
     if (destroyed) return;
     latest = menu;
-    tray.setToolTip(trayToolTip(deps.appName, menu));
+    syncToolTip(menu);
     gate.update(menu);
   };
   const updateComputerUse = (computerUse: TrayComputerUse | null) => {
-    if (destroyed) return;
+    if (destroyed || sameComputerUse(latest.computerUse, computerUse)) return;
     latest = { ...latest, computerUse };
     gate.update(latest);
   };
   update(empty);
   const refresh = () => {
     if (destroyed) return;
-    tray.setToolTip(trayToolTip(deps.appName, latest));
+    syncToolTip(latest);
     gate.reapply();
   };
   const destroy = () => {

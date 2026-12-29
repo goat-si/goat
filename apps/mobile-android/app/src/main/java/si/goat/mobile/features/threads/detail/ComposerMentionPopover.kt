@@ -36,7 +36,7 @@ private val CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         description = "See and operate apps on the connected computer for this turn",
         insertText = "[@Computer](capability:computer-use) ",
         icon = ComposerPopoverIcon.COMPUTER,
-        aliases = listOf("computer", "computer-use", "desktop", "cua", "screen"),
+        aliases = listOf("computer", "computer-use", "desktop", "cua", "screen", "apps", "컴퓨터"),
     ),
     ComposerCapabilitySpec(
         id = "capability:browser",
@@ -44,7 +44,7 @@ private val CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         description = "Use the built-in browser for this turn",
         insertText = "[@Browser](capability:browser) ",
         icon = ComposerPopoverIcon.BROWSER,
-        aliases = listOf("browser", "web", "preview"),
+        aliases = listOf("browser", "web", "preview", "브라우저"),
     ),
     ComposerCapabilitySpec(
         id = "capability:phone",
@@ -52,7 +52,7 @@ private val CAPABILITIES: List<ComposerCapabilitySpec> = listOf(
         description = "See and operate a connected device or simulator for this turn",
         insertText = "[@Phone](capability:phone) ",
         icon = ComposerPopoverIcon.PHONE,
-        aliases = listOf("phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"),
+        aliases = listOf("phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile", "폰", "휴대폰"),
     ),
 )
 

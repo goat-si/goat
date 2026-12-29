@@ -68,6 +68,7 @@ export function useEarlierHistoryPrefetch(input: {
           loading: history.loading,
           failed: history.error !== null,
           oldestEntryId,
+          progressKey: history.progressKey ?? null,
         }
       : null,
   );

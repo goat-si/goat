@@ -40,7 +40,7 @@ use super::vcs_watcher::{
 #[cfg(target_os = "linux")]
 use super::vcs_watcher::{remove_linux_watches_under, watch_linux_worktree_dirs};
 
-const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
+pub(super) const LOCAL_DEBOUNCE: Duration = Duration::from_millis(300);
 const INDEX_LOCK_RETRY_BASE: Duration = Duration::from_millis(200);
 const INDEX_LOCK_RETRY_MAX: Duration = Duration::from_secs(30);
 const MAX_TRANSIENT_STATUS_RETRIES: usize = 3;

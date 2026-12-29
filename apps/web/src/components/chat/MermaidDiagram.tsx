@@ -2,6 +2,8 @@ import DOMPurify from "dompurify";
 import type { DiagramType, MathResolver } from "pele/lazy";
 import { use, useState } from "react";
 
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
+import { LRUCache } from "../../lib/lruCache";
 import { serializeCodeBlockToMarkdown } from "../../markdown-clipboard";
 import { Button } from "../ui/button";
 import "../../i18n/groups/threadView.ts";
@@ -44,28 +46,43 @@ function detectDiagramType(pele: Pele, source: string): DiagramType | null {
 }
 
 let mathLoad: Promise<MathResolver | null> | null = null;
+const MAX_DIAGRAM_MATH_ENTRIES = 256;
+const MAX_DIAGRAM_MATH_BYTES = 2 * 1024 * 1024;
+const diagramMathTypesetCache = new LRUCache<{ readonly value: ReturnType<MathResolver> }>(
+  MAX_DIAGRAM_MATH_ENTRIES,
+  MAX_DIAGRAM_MATH_BYTES,
+);
+let diagramMathProbe: HTMLDivElement | null = null;
+
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  diagramMathTypesetCache.clear();
+  if (diagramMathProbe) {
+    diagramMathProbe.remove();
+    diagramMathProbe = null;
+  }
+});
 
 // Pele has no typesetter, so $$...$$ labels go through the KaTeX the chat
 // already uses for math. It only loads for diagrams that contain math.
 function loadMath(): Promise<MathResolver | null> {
   mathLoad ??= import("katex").then(
     ({ default: katex }) => {
-      const typeset = new Map<string, ReturnType<MathResolver>>();
-      let probe: HTMLDivElement | null = null;
       // Pele calls this on every layout, including resizes.
       return (tex, size) => {
         const key = `${size}:${tex}`;
-        if (typeset.has(key)) return typeset.get(key);
+        const cached = diagramMathTypesetCache.get(key);
+        if (cached !== null) return cached.value;
         let markup: ReturnType<MathResolver> = null;
         try {
-          if (!probe) {
-            probe = document.createElement("div");
-            probe.style.cssText =
+          if (!diagramMathProbe || !diagramMathProbe.isConnected) {
+            diagramMathProbe = document.createElement("div");
+            diagramMathProbe.style.cssText =
               "position:absolute;left:-9999px;visibility:hidden;display:inline-block;white-space:nowrap";
-            document.body.append(probe);
+            document.body.append(diagramMathProbe);
           }
-          probe.style.fontSize = `${size}px`;
-          probe.innerHTML = katex.renderToString(tex, {
+          diagramMathProbe.style.fontSize = `${size}px`;
+          diagramMathProbe.innerHTML = katex.renderToString(tex, {
             displayMode: true,
             output: "mathml",
             throwOnError: true,
@@ -75,7 +92,7 @@ function loadMath(): Promise<MathResolver | null> {
             maxSize: 20,
             maxExpand: 1000,
           });
-          const expression = probe.querySelector("math");
+          const expression = diagramMathProbe.querySelector("math");
           // The annotation repeats the TeX source; the sanitizer would keep its text.
           expression?.querySelector("annotation")?.remove();
           if (expression) {
@@ -84,8 +101,12 @@ function loadMath(): Promise<MathResolver | null> {
           }
         } catch {
           // Unsupported TeX stays readable as its source.
+        } finally {
+          // Drop temporary MathML DOM immediately so probe never retains layout nodes between calls.
+          if (diagramMathProbe) diagramMathProbe.innerHTML = "";
         }
-        typeset.set(key, markup);
+        const bytes = (key.length + (markup?.html.length ?? 0)) * 2 + 64;
+        diagramMathTypesetCache.set(key, { value: markup }, bytes);
         return markup;
       };
     },

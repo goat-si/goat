@@ -11,6 +11,8 @@ use super::jpeg_encode::encode_baseline_jpeg;
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
+use sha2::{Digest, Sha256};
+
 /// Maximum pixel dimension accepted from a capture source (matches `PREVIEW_FRAME_MAX_HEIGHT`).
 const MAX_PNG_DIM: u32 = 4_096;
 /// Maximum raw uncompressed PNG payload accepted (64 MiB + filter bytes).
@@ -25,9 +27,11 @@ const MEMO_MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 /// A transcode result: the JPEG and its size, or `None` when the PNG could not be transcoded.
 type Transcoded = Option<(Vec<u8>, u32, u32)>;
 
-/// One remembered transcode: the exact PNG bytes and bounds it was made from, and its result.
+/// One remembered transcode: cryptographic SHA-256 digest + byte length of the PNG input and the
+/// bounds it was made from, plus its compact JPEG result (never retaining multi-MiB raw PNGs).
 struct MemoEntry {
-    png: Vec<u8>,
+    png_sha256: [u8; 32],
+    png_len: usize,
     max_width: u32,
     max_bytes: usize,
     result: Transcoded,
@@ -35,8 +39,8 @@ struct MemoEntry {
 
 /// Recent PNG-to-JPEG transcodes, newest last. A still window sends the same screenshot on every
 /// capture tick, and the same PNG under the same bounds always gives the same JPEG, so the decode,
-/// downscale and encode run once per distinct picture. A hit needs byte-for-byte equal PNG input,
-/// so a reused JPEG can never be another picture's.
+/// downscale and encode run once per distinct picture. Keying by SHA-256 + byte length avoids
+/// retaining up to 64 MiB of raw PNG buffers in memory while staying collision-resistant.
 pub(crate) struct TranscodeMemo {
     entries: Mutex<VecDeque<MemoEntry>>,
 }
@@ -46,6 +50,13 @@ impl TranscodeMemo {
         Self {
             entries: Mutex::new(VecDeque::new()),
         }
+    }
+
+    pub(crate) fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// [`transcode_png_to_jpeg_bounded`], reusing the result of an identical earlier call.
@@ -58,12 +69,15 @@ impl TranscodeMemo {
         if png_bytes.len() > MEMO_MAX_PNG_BYTES {
             return transcode_uncached(png_bytes, max_width, max_bytes);
         }
+        let png_sha256: [u8; 32] = Sha256::digest(png_bytes).into();
+        let png_len = png_bytes.len();
         {
             let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(at) = entries.iter().position(|entry| {
                 entry.max_width == max_width
                     && entry.max_bytes == max_bytes
-                    && entry.png.as_slice() == png_bytes
+                    && entry.png_len == png_len
+                    && entry.png_sha256 == png_sha256
             }) && let Some(entry) = entries.remove(at)
             {
                 let result = entry.result.clone();
@@ -78,7 +92,8 @@ impl TranscodeMemo {
         if entries.iter().any(|entry| {
             entry.max_width == max_width
                 && entry.max_bytes == max_bytes
-                && entry.png.as_slice() == png_bytes
+                && entry.png_len == png_len
+                && entry.png_sha256 == png_sha256
         }) {
             return result;
         }
@@ -86,7 +101,8 @@ impl TranscodeMemo {
             entries.pop_front();
         }
         entries.push_back(MemoEntry {
-            png: png_bytes.to_vec(),
+            png_sha256,
+            png_len,
             max_width,
             max_bytes,
             result: result.clone(),
@@ -97,6 +113,11 @@ impl TranscodeMemo {
 
 /// The host's shared transcode memo (live preview capture loops of every target).
 static TRANSCODE_MEMO: TranscodeMemo = TranscodeMemo::new();
+
+/// Clears the shared live-frame transcode memo when capture stops or disconnects.
+pub(crate) fn clear_transcode_memo() {
+    TRANSCODE_MEMO.clear();
+}
 
 /// Decoded 8-bit RGB image (3 bytes per pixel, row-major).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +739,9 @@ pub(super) mod tests {
         assert_eq!(memo.transcode(b"not a png at all", 480, 256 * 1024), None);
         assert_eq!(memo.transcode(b"not a png at all", 480, 256 * 1024), None);
         assert_eq!(take_transcodes(), 1);
+        memo.clear();
+        assert_eq!(memo.transcode(&pngs[1], 480, 256 * 1024), results[1]);
+        assert_eq!(take_transcodes(), 1, "clear drops cached transcodes");
     }
 
     fn crc32(bytes: &[u8]) -> u32 {

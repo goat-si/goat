@@ -13,6 +13,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { HostSettings, MachineRef, ProviderAccountEdit } from "@goat2/contracts-rs";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import { hostStatusSubscriber } from "../host/hostStatusFlag.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import "../i18n/groups/providers.ts";
 import { webT } from "../i18n/index.ts";
@@ -101,8 +102,16 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
 
   const [state, dispatch] = useReducer(providerOrderReducer, { live: null, pending: null });
   const [accountsState, dispatchAccounts] = useReducer(hostAccountsReducer, NO_HOST_ACCOUNTS);
-  const flag = useSyncExternalStore(client && typeof client.subscribe === "function" ? client.subscribe : never,
-    () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false));
+  const flagSubscribe =
+    client && typeof client.watchHostStatus === "function"
+      ? hostStatusSubscriber(client)
+      : client && typeof client.subscribe === "function"
+        ? client.subscribe
+        : never;
+  const flag = useSyncExternalStore(
+    flagSubscribe,
+    () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false),
+  );
   // The flag is unknown while the link is down; what the host said before stands until it says otherwise.
   const [keepsAccounts, setKeepsAccounts] = useState(flag);
   if (flag !== null && flag !== keepsAccounts) setKeepsAccounts(flag);
@@ -123,10 +132,16 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
     }
     if (typeof client.watchSettings !== "function") return;
     const stopSettings = client.watchSettings(onSettings);
-    if (typeof client.subscribe !== "function" || typeof client.getSnapshot !== "function") return stopSettings;
+    const subscribeConn =
+      typeof client.subscribeConnection === "function"
+        ? client.subscribeConnection
+        : typeof client.subscribe === "function"
+          ? client.subscribe
+          : null;
+    if (!subscribeConn || typeof client.getSnapshot !== "function") return stopSettings;
     const sync = () => setConnected(client.getSnapshot().connection === "open");
     sync();
-    const stopConnection = client.subscribe(sync);
+    const stopConnection = subscribeConn(sync);
     return () => {
       stopConnection();
       stopSettings();

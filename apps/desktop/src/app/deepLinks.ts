@@ -168,9 +168,21 @@ export function parseOAuthCallbackDeepLink(
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_OR_WHITESPACE.test(rawUrl)) {
     return null;
   }
+  // Canonicalize only a single bare trailing `#` (browser/Windows-shell OAuth redirect artifact).
+  // Any non-empty fragment (`#frag`, `##`, `#?state=...`) fails closed immediately.
+  const firstHashIndex = rawUrl.indexOf("#");
+  if (firstHashIndex !== -1 && firstHashIndex !== rawUrl.length - 1) {
+    return null;
+  }
+  const strippedUrl = firstHashIndex === rawUrl.length - 1 ? rawUrl.slice(0, -1) : rawUrl;
+  // Validate exact raw `/callback` or `/callback/` before `new URL()` can fold dot segments
+  // like `/callback/extra/..`, `/callback/%2e`, or `/x/../callback`.
+  if (!/^[a-zA-Z0-9-]+:\/\/[oO][aA][uU][tT][hH]\/callback\/?\?/.test(strippedUrl)) {
+    return null;
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(strippedUrl);
   } catch {
     return null;
   }
@@ -181,13 +193,14 @@ export function parseOAuthCallbackDeepLink(
   if (expectedScheme !== undefined && expectedScheme !== null && scheme !== expectedScheme) {
     return null;
   }
+  // Canonicalize only an exact trailing slash `/callback/` -> `/callback`; reject `/callback/extra` and `/callback//`.
   if (
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.port !== "" ||
     parsed.hash !== "" ||
     parsed.hostname.toLowerCase() !== "oauth" ||
-    parsed.pathname !== "/callback"
+    (parsed.pathname !== "/callback" && parsed.pathname !== "/callback/")
   ) {
     return null;
   }
@@ -222,7 +235,7 @@ export function parseOAuthCallbackDeepLink(
     ...(handoff !== undefined ? { handoff } : {}),
     ...(error !== undefined ? { error } : {}),
     ...(platform !== undefined ? { platform } : {}),
-    url: rawUrl,
+    url: `${scheme}://oauth/callback${parsed.search}`,
   };
 }
 
@@ -319,7 +332,7 @@ export function classifyIncomingDeepLink(
 ): ClassifiedIncomingLink | null {
   if (rawUrl === undefined || rawUrl.length === 0) return null;
   // Account returns carry no payload. Structured channel callbacks below still finish in Settings.
-  const focus = /^(goat2(?:-dev|-nightly|-preview)?):\/\/(?:open|app\/focus|oauth\/callback)\/?$/i.exec(rawUrl);
+  const focus = /^(goat2(?:-dev|-nightly|-preview)?):\/\/(?:open|app\/focus|oauth\/callback)\/?#?$/i.exec(rawUrl);
   if (focus?.[1] && !CONTROL_OR_WHITESPACE.test(rawUrl)) {
     return applicationUrl.toLowerCase().startsWith(focus[1].toLowerCase() + "://app/")
       ? { kind: "focus", url: rawUrl } : null;

@@ -1,5 +1,6 @@
 import type { ProviderUsageWindow, ServerProviderEntry } from "@goat2/contracts-rs";
 import { type ServerProviderUsageLimits, type ServerProviderUsageWindow } from "@goat2/contracts";
+import { shownQuotaWindows } from "@goat2/shared/usageLimits";
 
 const VALID_WINDOW_KINDS: ReadonlySet<ServerProviderUsageWindow["kind"]> = new Set([
   "session",
@@ -96,7 +97,7 @@ export function providerUsageToV1Limits(
   const checkedAt = validIso(usage.checkedAt) ?? validIso(entry.probe.checkedAt);
   if (checkedAt === undefined) return null;
 
-  const windows = mapUsageWindowsToV1(usage.windows);
+  const windows = [...shownQuotaWindows(entry.driver, mapUsageWindowsToV1(usage.windows))];
 
   const statusDetail = typeof usage.statusDetail === "string" ? usage.statusDetail.trim() : "";
 

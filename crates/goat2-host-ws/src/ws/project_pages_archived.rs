@@ -36,7 +36,7 @@ struct Held {
     /// A thread of its own, which the counts name. Side chats and subagents are not.
     thread: bool,
     /// The cards of the same machine this one names ([references]).
-    references: Vec<ThreadId>,
+    references: Box<[ThreadId]>,
 }
 
 /// The archived cards of one machine that the first answer left out.
@@ -63,7 +63,7 @@ impl Machine {
                 sent: Sent::No,
                 changed: false,
                 thread: owner(card).is_none(),
-                references: references(node, local, card),
+                references: references(node, local, card).into_boxed_slice(),
             },
         );
     }
@@ -268,6 +268,19 @@ impl ArchivedFold {
                 }
             }
             machine.arrived.clear();
+            machine.arrived.shrink_to_fit();
+            let remaining = &machine.cards;
+            machine.owned.retain(|_, children| {
+                children.retain(|id| remaining.contains_key(id));
+                if children.is_empty() {
+                    false
+                } else {
+                    children.shrink_to_fit();
+                    true
+                }
+            });
+            machine.cards.shrink_to_fit();
+            machine.owned.shrink_to_fit();
         }
         cards.retain(|card| card_of(card).is_none_or(|c| !machine.cards.contains_key(&c.id)));
         machines.insert(node.unwrap_or(LOCAL).to_owned(), machine);

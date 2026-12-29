@@ -82,6 +82,7 @@ import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
 import { ProactiveBriefingCard } from "../bot-home/deferredProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotBareHistoryFallback, useBotHistoryBridge } from "../bot-home/useBotHistoryBridge.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -625,6 +626,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     activeWork.length > 0 && bot.card && botAgentThreadKey && view
       ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced, localNodeId })
       : false;
+  const historyBridge = useBotHistoryBridge({ client, chatKey, view, hasOlder: thread.hasOlder, connected: snap.connection === "open", hasLocalActivity: outbox.length > 0 || pending.length > 0 || startingTurn || thread.openRequests.length > 0 || Object.keys(fenced ? BOT_NO_STREAMING : view?.streaming ?? BOT_NO_STREAMING).length > 0 });
   const showEmptyState = isBotChatEmpty({
     hasThread: chatKey !== null,
     caughtUp: view?.caughtUp === true,
@@ -641,14 +643,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     everConnected: Boolean(snap.everConnected),
     threadEntryCount: thread.entries.length,
   });
-  const proactiveUnreadBriefings = useHostSelector(
-    (s) => s.state.proactiveStatus?.unreadBriefings ?? 0,
-    Object.is,
-  );
-  const hasUnreadProactiveBriefing =
-    bot.role === "main" &&
-    !bot.card?.machine &&
-    proactiveUnreadBriefings > 0;
+  const proactiveUnreadBriefings = useHostSelector((s) => s.state.proactiveStatus?.unreadBriefings ?? 0, Object.is);
+  const hasUnreadProactiveBriefing = bot.role === "main" && !bot.card?.machine && proactiveUnreadBriefings > 0;
   const emptyStateNode = showEmptyState ? (
     <BotEmptyState
       bot={bot}
@@ -694,7 +690,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           isCompacting={compaction.compacting}
           awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null}
           awaitingRequestId={dock.activeRequestId}
-          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(chatKey) }}
+          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: historyBridge.loadOlder }}
           pending={pending}
           starting={startingTurn}
           locale={locale}
@@ -719,6 +715,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           }
         />
         <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
+        {historyBridge.showBareFallback ? <BotBareHistoryFallback loading={historyBridge.bridging} error={view.pageError ?? null} onLoadEarlier={historyBridge.continueFromFallback} /> : null}
       </V1Boundary>
       </BotChatTranscriptLayer></>
     ) : emptyStateNode ?? (

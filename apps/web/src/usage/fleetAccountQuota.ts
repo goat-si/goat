@@ -3,6 +3,7 @@
 // Deduplicates shared accounts across machines by (driver, normalizedAccountKey), picks the freshest reading
 // per account (never double-counting), and preserves the exact list of machines signed into each account.
 import type { MachineRef, MachineState, ServerProviderEntry } from "@goat2/contracts-rs";
+import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
 import {
   buildQuotaView,
   mapUsageWindowsToV1,
@@ -394,7 +395,7 @@ function countSignedInAccounts(entries: ReadonlyArray<ServerProviderEntry>, mach
   const keys = new Set<string>();
   for (const entry of entries) {
     if (!entry.enabled) continue;
-    const hasWindows = Array.isArray(entry.usage?.windows) && entry.usage.windows.length > 0;
+    const hasWindows = Array.isArray(entry.usage?.windows) && shownQuotaWindows(entry.driver, entry.usage.windows).length > 0;
     const isAuthenticated = entry.probe.auth.status === "authenticated";
     if (!hasWindows && !isAuthenticated) continue;
     keys.add(resolveEntryAccountIdentity(entry, machine, isLocal).dedupeKey);

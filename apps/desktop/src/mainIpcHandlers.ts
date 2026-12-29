@@ -11,7 +11,7 @@ import {
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
-import { setDesktopUiStrings } from "./i18n/desktopText.ts";
+import { desktopUiStringsVersion, setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
@@ -77,7 +77,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return mod.copyDictationWithElectron(request);
   };
   const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
-    if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
+    if (!b.trustedInvoke(event)) return;
+    const before = desktopUiStringsVersion();
+    if (!setDesktopUiStrings(payload) || desktopUiStringsVersion() === before) return;
     b.refreshApplicationMenu();
     b.syncTrayComputerUseFromSafety();
     b.desktopTray()?.refresh();
@@ -236,6 +238,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
   // not cleared while a window has focus as v1's unseen-notification count was.
   const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
+  let lastBadgeCount: number | null = null;
+  let lastBadgePng: string | null = null;
+  let badgeAppliedWindows = new WeakSet<Electron.BrowserWindow>();
   const setNotificationBadge = (event: Electron.IpcMainInvokeEvent, badge: unknown) => {
     if (!b.trustedInvoke(event)) return;
     const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
@@ -243,12 +248,27 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const png = typeof image === "string" && image.length <= 16_384 && BADGE_IMAGE.test(image) ? image : null;
     try {
       if (process.platform === "win32") {
+        const unchanged = lastBadgeCount === count && lastBadgePng === png;
+        const targets = unchanged
+          ? b.liveAppWindows().filter((win) => !badgeAppliedWindows.has(win))
+          : b.liveAppWindows();
+        if (targets.length === 0) return;
         const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
-        for (const win of b.liveAppWindows()) {
-          win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+        const effective = overlay?.isEmpty() ? null : overlay;
+        const description = count > 0 ? `${count} waiting on you` : "";
+        if (!unchanged) {
+          lastBadgeCount = count;
+          lastBadgePng = png;
+          badgeAppliedWindows = new WeakSet<Electron.BrowserWindow>();
+        }
+        for (const win of targets) {
+          win.setOverlayIcon(effective, description);
+          badgeAppliedWindows.add(win);
         }
       } else {
+        if (lastBadgeCount === count) return;
         app.setBadgeCount(count);
+        lastBadgeCount = count;
       }
     } catch (error) {
       b.log(`notification badge not set: ${String(error)}`);

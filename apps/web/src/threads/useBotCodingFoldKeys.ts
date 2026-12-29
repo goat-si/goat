@@ -9,12 +9,15 @@
 // An external store per host client (no effects): it listens to the client while React reads it, owns one timer per
 // held key, and publishes a new set only when membership changed, so a streaming frame re-renders nothing.
 import { useSyncExternalStore } from "react";
+import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
-import { BOT_CODING_HOLD_MS, runningBotCodingKeys, sameKeys } from "./botCodingFold.ts";
+import type { ThreadCard } from "../host/wire.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
+import { BOT_CODING_HOLD_MS, runningBotCodingKeys, runsAsBotCoding, sameKeys } from "./botCodingFold.ts";
 
-type Client = Pick<HostClient, "subscribe" | "getSnapshot">;
+type Client = Pick<HostClient, "subscribe" | "getSnapshot"> & { readonly subscribeCards?: HostClient["subscribeCards"] };
 type FoldKeysStore = { readonly subscribe: (listener: () => void) => () => void; readonly get: () => ReadonlySet<string> };
 
 const NO_KEYS: ReadonlySet<string> = new Set();
@@ -25,7 +28,9 @@ export function botCodingFoldKeysStore(client: Client, holdMs: number): FoldKeys
   if (!byHold) { byHold = new Map(); stores.set(client, byHold); }
   const hit = byHold.get(holdMs);
   if (hit) return hit;
+  let lastCards: Readonly<Record<string, ThreadCard>> | null = null;
   let running: readonly string[] = [];
+  let runningSet = new Set<string>();
   let settled = false;
   const held = new Map<string, ReturnType<typeof setTimeout>>();
   let keys: ReadonlySet<string> = NO_KEYS;
@@ -42,8 +47,27 @@ export function botCodingFoldKeysStore(client: Client, holdMs: number): FoldKeys
   const sync = (hold: boolean) => {
     const snapshot = client.getSnapshot();
     const cards = snapshot.state.cards;
-    const nextRunning = runningBotCodingKeys(cards);
     const nextSettled = cardsSettled(snapshot.state) && !snapshot.fromCache;
+    if (cards === lastCards && nextSettled === settled) return false;
+    const changed = lastCards !== null ? changedCardKeys(lastCards, cards) : null;
+    lastCards = cards;
+    let nextRunning: readonly string[];
+    if (changed !== null) {
+      let runningChanged = false;
+      for (const key of changed) {
+        const card = cards[key];
+        const runs = card !== undefined && runsAsBotCoding(card);
+        if (runs !== runningSet.has(key)) {
+          if (runs) runningSet.add(key);
+          else runningSet.delete(key);
+          runningChanged = true;
+        }
+      }
+      nextRunning = runningChanged ? [...runningSet].sort() : running;
+    } else {
+      nextRunning = runningBotCodingKeys(cards);
+      runningSet = new Set(nextRunning);
+    }
     // A held thread that was archived, removed or reclassified leaves at once; only a card still there is held.
     const holdable = (key: string) => {
       const card = cards[key];
@@ -79,7 +103,7 @@ export function botCodingFoldKeysStore(client: Client, holdMs: number): FoldKeys
       listeners.add(listener);
       if (stop === null) {
         sync(false);
-        stop = client.subscribe(() => { if (sync(true)) notify(); });
+        stop = cardsSubscribeOf(client)(() => { if (sync(true)) notify(); });
       }
       return () => {
         listeners.delete(listener);
@@ -89,7 +113,9 @@ export function botCodingFoldKeysStore(client: Client, holdMs: number): FoldKeys
         // Start clean next time: a hold nobody reads is forgotten with its timer, and the next reader recomputes.
         for (const timer of held.values()) clearTimeout(timer);
         held.clear();
+        lastCards = null;
         running = [];
+        runningSet = new Set();
         settled = false;
         keys = NO_KEYS;
       };

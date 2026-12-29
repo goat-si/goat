@@ -4,7 +4,7 @@
 //!
 //! Lock rules. Only `std::sync` locks, and none is held across an `.await`: readers take an `Arc<View>` or a
 //! clone and release at once, so a network wait never holds a view lock. When locks nest the order is: link
-//! lifecycle, mesh writer, hub, relay board, direct board, config. The link lifecycle lock serializes uplink starts
+//! lifecycle, mesh writer, hub, hub published-view leaf `RwLock`, relay board, direct board, config. The link lifecycle lock serializes uplink starts
 //! and stops with the board ([`super::ports::LinkDriver`] runs under it); the mesh writer serializes commits with the
 //! fail-closed transition. Ports and features are read by cloning out of their `RwLock`; apart from the link driver a
 //! port is called with no core lock held. Never enter the fail-closed state or stop uplinks from inside a commit
@@ -231,14 +231,15 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// The published view (`d.view()`): an `Arc`, so no lock outlives this call.
+    /// The published view (`d.view()`): an `Arc` read from the hub's read-optimized snapshot lock,
+    /// so readers never contend on the hub mutex and no lock outlives this call.
     pub fn view(&self) -> Arc<View> {
-        Arc::clone(&self.hub.lock().last_view)
+        self.hub.view()
     }
 
     /// Records in the mesh (`d.mesh().Len()`), as of the last publication.
     pub fn records(&self) -> usize {
-        self.hub.lock().records
+        self.hub.records()
     }
 
     /// The last failed mesh save ("" once one succeeds).
@@ -342,6 +343,9 @@ impl Core {
 
     /// The D7a fail-closed reason, if the node failed closed.
     pub fn fail_closed(&self) -> Option<String> {
+        if !self.hub.is_fail_closed() {
+            return None;
+        }
         self.hub.lock().fail_closed.clone()
     }
 

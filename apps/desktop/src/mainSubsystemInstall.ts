@@ -622,8 +622,12 @@ export function buildLateDesktopSubsystems(
   });
   const onRendererMemorySample = (event: Electron.IpcMainEvent, payload: unknown): void => windowPrivateBytes.answer(event, payload);
   ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
+  const readOnBattery = (): boolean => {
+    try { return typeof powerMonitor.isOnBatteryPower === "function" && powerMonitor.isOnBatteryPower(); } catch { return false; }
+  };
   const watchdog = m.createLowMemoryWatchdog({
     enabled: m.lowMemoryWatchdogEnabled(process.env),
+    initiallyOnBattery: readOnBattery(),
     readAppMetrics: () => app.getAppMetrics(),
     readPrivateBytes: (report) => Promise.allSettled([
       process.getProcessMemoryInfo().then((memory) => report(process.pid, memory.private * 1024)),
@@ -644,15 +648,31 @@ export function buildLateDesktopSubsystems(
   rpc.registerMethod("diagnostics.crashSummary", () => crashRecorder.summary());
   rpc.registerMethod("desktop.availableEditors", () => deps.getAvailableEditors());
 
+  const BLUR_WATCHDOG_MIN_INTERVAL_MS = 10_000;
+  let lastBlurWatchdogAt = Number.NEGATIVE_INFINITY;
   const onWindowBlur = (): void => {
     idleHeapReclaim.noteCandidate("window-blur");
+    const nowMs = performance.now();
+    if (nowMs - lastBlurWatchdogAt < BLUR_WATCHDOG_MIN_INTERVAL_MS) return;
+    lastBlurWatchdogAt = nowMs;
     void watchdog.evaluateNow("window-blur");
   };
   const onWindowFocus = (): void => {
     idleHeapReclaim.noteActivity();
   };
+  const onPowerSuspend = (): void => {
+    watchdog.setPaused(true);
+  };
   const onPowerResume = (): void => {
+    watchdog.setPowerMode(readOnBattery() ? "battery" : "ac");
+    watchdog.setPaused(false);
     void watchdog.evaluateNow("power-resume");
+  };
+  const onBatteryPower = (): void => {
+    watchdog.setPowerMode("battery");
+  };
+  const onAcPower = (): void => {
+    watchdog.setPowerMode("ac");
   };
   const onChildProcessGone = (_event: Electron.Event, details: Electron.Details): void => {
     const normalizedReason = (details.reason ?? "").trim().toLowerCase();
@@ -673,7 +693,10 @@ export function buildLateDesktopSubsystems(
   app.on("browser-window-blur", onWindowBlur);
   app.on("browser-window-focus", onWindowFocus);
   app.on("child-process-gone", onChildProcessGone);
+  powerMonitor.on("suspend", onPowerSuspend);
   powerMonitor.on("resume", onPowerResume);
+  powerMonitor.on("on-battery", onBatteryPower);
+  powerMonitor.on("on-ac", onAcPower);
 
   const desktopRuntime = {
     rpc,
@@ -685,7 +708,10 @@ export function buildLateDesktopSubsystems(
       app.removeListener("browser-window-blur", onWindowBlur);
       app.removeListener("browser-window-focus", onWindowFocus);
       app.removeListener("child-process-gone", onChildProcessGone);
+      powerMonitor.removeListener("suspend", onPowerSuspend);
       powerMonitor.removeListener("resume", onPowerResume);
+      powerMonitor.removeListener("on-battery", onBatteryPower);
+      powerMonitor.removeListener("on-ac", onAcPower);
       ipcMain.removeListener(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
       watchdog.dispose();
       desktopMemtrace.dispose();

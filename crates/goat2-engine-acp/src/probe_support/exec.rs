@@ -207,6 +207,49 @@ fn version_auth_refused(output: &CommandResult) -> bool {
     regex_is(REFUSAL, &output.stderr) || regex_is(REFUSAL, &output.stdout)
 }
 
+/// Run `<candidate> --version`, memoizing successful (`code == 0`) native-binary answers via
+/// `VersionCache` so repeated probes of unchanged CLIs never re-spawn `--version`.
+async fn cached_probe_version_candidate(
+    candidate: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    remaining: Duration,
+) -> Result<Option<CommandResult>, CliError> {
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<CommandResult> = VersionCache::empty();
+
+    let resolve = || {
+        crate::process::resolve_launch(
+            candidate,
+            &|name| env_get(env, name).map(std::ffi::OsString::from),
+            cwd,
+        )
+        .ok()
+        .and_then(|(path, lead)| lead.is_empty().then_some(path))
+    };
+    let mut non_cached_outcome: Option<Result<Option<CommandResult>, CliError>> = None;
+    let cached = VERSIONS
+        .probe(resolve, (candidate, env, cwd), (), async {
+            let result =
+                spawn_and_collect(candidate, &["--version".into()], env, cwd, remaining).await;
+            match result {
+                Ok(Some(output)) if output.code == 0 => Ok(output),
+                other => {
+                    non_cached_outcome = Some(other);
+                    Err(())
+                }
+            }
+        })
+        .await;
+    match cached {
+        Ok(output) => Ok(Some(output)),
+        Err(()) => match non_cached_outcome {
+            Some(outcome) => outcome,
+            None => spawn_and_collect(candidate, &["--version".into()], env, cwd, remaining).await,
+        },
+    }
+}
+
 /// Only the read-only version query may advance on nonzero exit. All attempts
 /// share a deadline. Timeout, I/O and output limit errors stop the search.
 pub(crate) async fn probe_version(
@@ -234,8 +277,7 @@ pub(crate) async fn probe_version(
         if remaining.is_zero() {
             return (candidate, Ok(None));
         }
-        let result =
-            spawn_and_collect(&candidate, &["--version".into()], env, cwd, remaining).await;
+        let result = cached_probe_version_candidate(&candidate, env, cwd, remaining).await;
         match &result {
             Ok(Some(output)) if output.code != 0 && !version_auth_refused(output) => {
                 if let Some(cause) = goat2_engine_api::cli::node_startup_cause(&output.stderr) {

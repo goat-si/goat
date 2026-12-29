@@ -36,6 +36,36 @@ describe("ProviderDetail UsageSection", () => {
     expect(html(claude)).toBe("");
   });
 
+  it("omits Aside built-in subscription weekly windows while still rendering spendable add-on credits", () => {
+    const weekly = { id: "weekly", kind: "weekly" as const, label: "Free · Weekly", usedPercent: 100, exhausted: true };
+    expect(
+      renderToStaticMarkup(
+        <UsageSection
+          e={{ ...entryWithUsage({ providerInstanceId: "aside", checkedAt: AT, windows: [weekly] }), instanceId: "aside", driver: "aside" }}
+          now={NOW}
+        />,
+      ),
+    ).toBe("");
+    const withCredits = renderToStaticMarkup(
+      <UsageSection
+        e={{
+          ...entryWithUsage({
+            providerInstanceId: "aside",
+            checkedAt: AT,
+            windows: [weekly],
+            credits: { hasCredits: true, unlimited: false, balance: "12.5" },
+          }),
+          instanceId: "aside",
+          driver: "aside",
+        }}
+        now={NOW}
+      />,
+    );
+    expect(withCredits).toContain("Extra credits: 12.5");
+    expect(withCredits).not.toContain("Free");
+    expect(withCredits).not.toContain("Weekly");
+  });
+
   it("omits the section cleanly when usage is absent or has no windows", () => {
     expect(renderToStaticMarkup(<UsageSection e={entryWithUsage(undefined)} now={NOW} />)).toBe("");
     expect(

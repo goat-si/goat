@@ -39,6 +39,8 @@ import si.goat.mobile.features.adaptive.WindowFoldSource
 import si.goat.mobile.designsystem.components.LocalGoatHaptics
 import si.goat.mobile.designsystem.components.RecordingGoatHapticEngine
 import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsTabHeaderTitle
+import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
 import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxScreen
 import si.goat.mobile.features.library.memory.LibraryScreen
@@ -125,8 +127,40 @@ internal class AdaptiveWorkspaceHarness(
     private fun Sidebar(tab: WorkspaceTab) {
         controller = LocalAdaptiveWorkspace.current
         val snapshot by client.workspace.collectAsStateWithLifecycle()
+        val onlineHosts = snapshot.hosts.count { it.isOnline }
         Column {
-            WorkspaceTabHeader(title = tab.name.lowercase().replaceFirstChar { it.uppercase() }, accountInitial = snapshot.accountInitial, onOpenAccount = {})
+            WorkspaceTabHeader(
+                title = tab.name.lowercase().replaceFirstChar { it.uppercase() },
+                accountInitial = snapshot.accountInitial,
+                onOpenAccount = {},
+                titleSlot = if (tab == WorkspaceTab.BOTS) {
+                    {
+                        BotsTabHeaderTitle(
+                            machineName = null,
+                            online = onlineHosts,
+                            total = snapshot.hosts.size,
+                            needsYou = snapshot.needsYouCount,
+                            active = false,
+                            onClick = {},
+                        )
+                    }
+                } else {
+                    null
+                },
+                trailingAction = if (tab == WorkspaceTab.BOTS && snapshot.hosts.isNotEmpty()) {
+                    {
+                        BotsTabHeaderTrailing(
+                            searchOpen = false,
+                            onSearch = {},
+                            showReauthDot = false,
+                            onConnectApps = {},
+                            onClick = {},
+                        )
+                    }
+                } else {
+                    null
+                },
+            )
             when (tab) {
                 WorkspaceTab.BOTS -> TestBots()
                 else -> ThreadsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })

@@ -28,6 +28,11 @@ export function projectOf(card: Goat2SidebarCard, title: string, cwd: string): E
 }
 
 export function pruneProjectCache(cards: Readonly<Record<string, Goat2SidebarCard>>, noProject: string, cwd: (card: Goat2SidebarCard) => string) {
-  const present = new Set(Object.values(cards).map((card) => projectCacheKey(card, cardProjectLabel(card) || noProject, cwd(card))));
+  if (projectCache.size === 0) return;
+  const present = new Set<string>();
+  for (const key in cards) {
+    const card = cards[key];
+    if (card !== undefined) present.add(projectCacheKey(card, cardProjectLabel(card) || noProject, cwd(card)));
+  }
   for (const key of projectCache.keys()) if (!present.has(key)) projectCache.delete(key);
 }

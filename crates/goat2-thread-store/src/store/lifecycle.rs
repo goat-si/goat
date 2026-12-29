@@ -167,6 +167,7 @@ impl Store {
                 loading: true,
             }),
             crashed: std::sync::atomic::AtomicBool::new(false),
+            cleanly_closed: std::sync::atomic::AtomicBool::new(false),
             logs_opened: std::sync::atomic::AtomicU64::new(0),
             faults: Mutex::new(initial_faults),
             index_complete: std::sync::atomic::AtomicBool::new(true),
@@ -263,6 +264,16 @@ impl Store {
                     }
                 }
             }
+        }
+
+        // Durably record the current OS boot ID before any startup settlement or hot append runs
+        // under `synchronous=NORMAL`, so an unclean OS power loss/reboot is detected on next open.
+        if store.read_only.is_none()
+            && let Some(boot_id) = index::os_boot_id()
+        {
+            lock(&store.shared)
+                .index
+                .set_meta_durable(index::META_UNCLEAN_BOOT_ID, boot_id)?;
         }
 
         store.reconcile_restore_intents(&mut report)?;
