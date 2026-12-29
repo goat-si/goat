@@ -1,33 +1,33 @@
 //! The Aside turns running on this host, and which of them a local outside client may act as.
 //!
 //! Aside takes no MCP servers per session: it only has its one registered `goat2` server, which signs in with a client
-//! token. While an Aside turn runs, and only when the person turned it on for that Aside account, a request with a
-//! full-access client token gets the grant of the running thread instead of an outside client's.
+//! token, and nothing in its requests tells its conversations apart. So GOAT gives each turn an id
+//! ([goat2_engine_api::goat_turn]), which the agent sends back with its calls. A call that names a running turn gets the
+//! grant of that turn's thread, when its token may do everything the thread may. The id alone allows nothing.
 //!
-//! Everything here is in memory. An entry lives as long as its [AsideTurnLease], which the thread's actor keeps inside
-//! the running turn: however the turn ends, dropping it takes the entry away.
+//! Everything here is in memory. An entry lives as long as its [AsideTurnLease], which the thread's actor keeps with the
+//! run: however the turn ends, dropping it takes the entry away.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use goat2_contracts::{EngineDriver, RunId};
+use goat2_contracts::RunId;
+use goat2_engine_api::goat_turn::new_goat_turn;
 
-use crate::api::{AsideTurnRef, McpGrant};
+use crate::api::{AsideTurnMatch, AsideTurnRef, McpGrant};
 use crate::auth::{AUTH_STANDARD_CLIENT_SCOPES, ClientTokenGrant, ClientTokenMode};
 
 #[derive(Default)]
 pub struct AsideTurns {
     running: Mutex<Vec<RunningTurn>>,
-    next_id: AtomicU64,
+    next_lease: AtomicU64,
 }
 
 struct RunningTurn {
     lease_id: u64,
+    goat_turn: String,
     run_id: RunId,
-    /// None: the turn's process has no grant. The turn still counts as running.
-    grant: Option<McpGrant>,
-    /// Aside sent something of this turn, so it works on it. A turn that waits for another one is silent.
-    has_output: bool,
+    grant: McpGrant,
 }
 
 /// One running Aside turn. Dropping it ends the turn for [AsideTurns].
@@ -35,15 +35,13 @@ struct RunningTurn {
 pub struct AsideTurnLease {
     turns: Arc<AsideTurns>,
     lease_id: u64,
+    goat_turn: String,
 }
 
 impl AsideTurnLease {
-    /// The engine sent output of this turn.
-    pub fn note_output(&self) {
-        let mut running = self.turns.locked();
-        if let Some(turn) = running.iter_mut().find(|t| t.lease_id == self.lease_id) {
-            turn.has_output = true;
-        }
+    /// The id for the messages of this turn.
+    pub fn goat_turn(&self) -> &str {
+        &self.goat_turn
     }
 }
 
@@ -58,56 +56,59 @@ impl AsideTurns {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes a turn that starts now. None for every engine but Aside.
-    pub fn begin(
-        self: &Arc<Self>,
-        driver: &EngineDriver,
-        run_id: &RunId,
-        grant: Option<McpGrant>,
-    ) -> Option<AsideTurnLease> {
-        if *driver != EngineDriver::Aside {
-            return None;
-        }
-        let lease_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    /// Notes a turn before its message goes out, so its first call finds it.
+    pub fn begin(self: &Arc<Self>, run_id: &RunId, grant: McpGrant) -> AsideTurnLease {
+        let lease_id = self.next_lease.fetch_add(1, Ordering::Relaxed);
+        let goat_turn = new_goat_turn();
         self.locked().push(RunningTurn {
             lease_id,
+            goat_turn: goat_turn.clone(),
             run_id: run_id.clone(),
             grant,
-            has_output: false,
         });
-        Some(AsideTurnLease {
+        AsideTurnLease {
             turns: Arc::clone(self),
             lease_id,
-        })
+            goat_turn,
+        }
     }
 
-    /// The running thread's own grant for a request of `client`, or None to leave it an outside client.
-    ///
-    /// `shares` answers whether an Aside account has the setting on. Nothing in the request tells which of several turns
-    /// is calling, so see [working_turn].
-    pub fn grant_for(
+    /// What a call of `client` that named `goat_turn` may act as. `shares` answers whether an Aside account has the
+    /// setting on.
+    pub fn named(
         &self,
+        goat_turn: &str,
         client: &ClientTokenGrant,
         shares: impl FnOnce(&str) -> bool,
-    ) -> Option<McpGrant> {
-        if !is_unrestricted(client) {
-            return None;
-        }
+    ) -> AsideTurnMatch {
         let (mut grant, turn) = {
             let running = self.locked();
-            let working = working_turn(&running)?;
+            let Some(named) = running.iter().find(|turn| turn.goat_turn == goat_turn) else {
+                return AsideTurnMatch::NotRunning;
+            };
             let turn = AsideTurnRef {
-                lease_id: working.lease_id,
-                run_id: working.run_id.clone(),
+                lease_id: named.lease_id,
+                run_id: named.run_id.clone(),
                 client_token_id: client.token_id.clone(),
             };
-            (working.grant.clone()?, turn)
+            (named.grant.clone(), turn)
         };
-        if !shares(grant.provider_instance_id.as_deref()?) {
-            return None;
+        let shared = grant.provider_instance_id.as_deref().is_some_and(shares);
+        if !shared || !is_unrestricted(client) {
+            return AsideTurnMatch::NotAllowed;
         }
         grant.aside_turn = Some(turn);
-        Some(grant)
+        AsideTurnMatch::Thread(Box::new(grant))
+    }
+
+    /// Whether a turn runs whose account has the setting on.
+    pub fn any_running(&self, shares: impl Fn(&str) -> bool) -> bool {
+        let mut accounts: Vec<String> = (self.locked().iter())
+            .filter_map(|turn| turn.grant.provider_instance_id.clone())
+            .collect();
+        accounts.sort_unstable();
+        accounts.dedup();
+        accounts.iter().any(|account| shares(account))
     }
 
     /// Whether the turn a grant was given for is still running.
@@ -118,29 +119,8 @@ impl AsideTurns {
     }
 }
 
-/// The one turn Aside works on now, or None when that is not certain.
-///
-/// Aside's bridge runs the turns of one account one after the other, so of several turns of the same account only the
-/// one with output is at work and the others wait. Turns of different accounts can really run at the same time: then
-/// nobody is picked, also when only one of the accounts shares its thread.
-fn working_turn(running: &[RunningTurn]) -> Option<&RunningTurn> {
-    if let [only] = running {
-        return Some(only);
-    }
-    let account = |turn: &RunningTurn| turn.grant.as_ref()?.provider_instance_id.clone();
-    let first = account(running.first()?)?;
-    if running
-        .iter()
-        .any(|turn| account(turn).as_ref() != Some(&first))
-    {
-        return None;
-    }
-    let mut at_work = running.iter().filter(|turn| turn.has_output);
-    at_work.next().filter(|_| at_work.next().is_none())
-}
-
 /// A full-access token that was not narrowed by scope: acting as the thread gives it nothing it was denied by name.
-fn is_unrestricted(client: &ClientTokenGrant) -> bool {
+pub fn is_unrestricted(client: &ClientTokenGrant) -> bool {
     client.mode == ClientTokenMode::FullAccess
         && AUTH_STANDARD_CLIENT_SCOPES
             .iter()

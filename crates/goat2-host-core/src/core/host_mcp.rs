@@ -149,16 +149,17 @@ impl McpState {
         &self.aside_turns
     }
 
-    /// Notes a turn that starts now with the thread's grant, when Aside runs it.
+    /// Notes a turn that is about to start with the thread's grant, when the thread's account `shares` it.
     pub(super) fn begin_aside_turn(
         &self,
         id: &ThreadId,
         run: &RunId,
-        driver: &goat2_contracts::EngineDriver,
+        shares: impl FnOnce(&str) -> bool,
     ) -> Option<AsideTurnLease> {
         let tokens = self.tokens.lock().expect("tokens");
-        let grant = tokens.values().find(|grant| &grant.thread_id == id);
-        self.aside_turns.begin(driver, run, grant.cloned())
+        let grant = tokens.values().find(|grant| &grant.thread_id == id)?;
+        let shared = grant.provider_instance_id.as_deref().is_some_and(shares);
+        shared.then(|| self.aside_turns.begin(run, grant.clone()))
     }
 
     /// The Remote MCP Connect controller.

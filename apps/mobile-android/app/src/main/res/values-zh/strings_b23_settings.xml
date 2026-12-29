@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">待处理</string>
     <string name="b23_prov_aside_uses_cli_or_token">使用你的 Aside CLI 登录（aside login）或桌面端设置中的 Remote Control API 令牌。</string>
     <string name="b23_prov_aside_share_thread">共享当前 GOAT 线程</string>
-    <string name="b23_prov_aside_share_thread_hint">Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。使用同一浏览器或完全访问 GOAT 令牌的其他程序也可以这样做。</string>
+    <string name="b23_prov_aside_share_thread_hint">Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。每个回合都有自己的 ID，因此其他对话和程序无法以该线程的身份运行。</string>
     <string name="b23_prov_aside_desktop_managed">可在 GOAT 桌面端设置中更改。</string>
 </resources>

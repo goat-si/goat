@@ -317,6 +317,7 @@ impl AcpEngineFactory {
             writable_extra_roots(spec.engine.additional_workspace_roots.as_ref(), deadline).await;
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
+            goat_turn: Mutex::default(),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),
             thread_id: spec.thread_id.clone(),
             provider_instance_id: spec.engine.provider_instance_id.clone(),

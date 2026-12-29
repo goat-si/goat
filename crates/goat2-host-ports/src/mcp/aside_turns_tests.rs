@@ -31,24 +31,22 @@ fn thread_grant(thread: &str, instance: &str) -> McpGrant {
 }
 
 fn begin(turns: &Arc<AsideTurns>, thread: &str, run: &str) -> AsideTurnLease {
-    turns
-        .begin(
-            &EngineDriver::Aside,
-            &RunId::from(run),
-            Some(thread_grant(thread, "aside")),
-        )
-        .expect("an Aside turn")
+    turns.begin(&RunId::from(run), thread_grant(thread, "aside"))
+}
+
+fn thread(found: AsideTurnMatch) -> Option<McpGrant> {
+    match found {
+        AsideTurnMatch::Thread(grant) => Some(*grant),
+        _ => None,
+    }
 }
 
 #[test]
-fn a_full_access_client_gets_the_running_threads_grant_until_the_lease_drops() {
+fn a_named_turn_gives_its_threads_grant_until_the_lease_drops() {
     let turns = Arc::new(AsideTurns::default());
-    assert!(turns.grant_for(&full(), |_| true).is_none(), "no turn runs");
-
     let lease = begin(&turns, "thr-1", "run-1");
-    let grant = turns
-        .grant_for(&full(), |id| id == "aside")
-        .expect("the running thread's grant");
+    let id = lease.goat_turn().to_owned();
+    let grant = thread(turns.named(&id, &full(), |account| account == "aside")).expect("a grant");
     assert_eq!(grant.thread_id.as_str(), "thr-1");
     assert_eq!((grant.process_generation, grant.host_generation), (3, 7));
     assert!(grant.client.is_none());
@@ -58,78 +56,77 @@ fn a_full_access_client_gets_the_running_threads_grant_until_the_lease_drops() {
 
     drop(lease);
     assert!(!turns.is_running(&turn));
-    assert!(turns.grant_for(&full(), |_| true).is_none());
-
-    // The next turn of the same thread is another lease.
-    let _next = begin(&turns, "thr-1", "run-2");
+    // The next turn of the same thread has another id, and the old one does not find it.
+    let next = begin(&turns, "thr-1", "run-2");
+    assert_ne!(next.goat_turn(), id);
     assert!(!turns.is_running(&turn));
+    let old = turns.named(&id, &full(), |_| true);
+    assert!(matches!(old, AsideTurnMatch::NotRunning));
+}
+
+#[test]
+fn the_only_running_turn_is_not_a_guess_for_another_id() {
+    let turns = Arc::new(AsideTurns::default());
+    let _lease = begin(&turns, "thr-1", "run-1");
+    for wrong in ["", "goat-turn-", "thr-1", &new_goat_turn()] {
+        let found = turns.named(wrong, &full(), |_| true);
+        assert!(matches!(found, AsideTurnMatch::NotRunning), "{wrong}");
+    }
+}
+
+#[test]
+fn each_of_a_thousand_turns_finds_its_own_thread() {
+    let turns = Arc::new(AsideTurns::default());
+    let leases: Vec<_> = (0..1000)
+        .map(|n| {
+            let grant = thread_grant(&format!("thr-{n}"), ["aside", "aside-2"][n % 2]);
+            turns.begin(&RunId::from(format!("run-{n}")), grant)
+        })
+        .collect();
+    for (n, lease) in leases.iter().enumerate() {
+        let grant = thread(turns.named(lease.goat_turn(), &full(), |_| true)).expect("a grant");
+        assert_eq!(grant.thread_id.as_str(), format!("thr-{n}"));
+    }
 }
 
 #[test]
 fn the_setting_and_the_token_decide() {
     let turns = Arc::new(AsideTurns::default());
-    let _lease = begin(&turns, "thr-1", "run-1");
-    assert!(turns.grant_for(&full(), |_| false).is_none(), "setting off");
+    let lease = begin(&turns, "thr-1", "run-1");
+    let refused = |client: ClientTokenGrant, shares: bool| {
+        let found = turns.named(lease.goat_turn(), &client, |_| shares);
+        assert!(matches!(found, AsideTurnMatch::NotAllowed), "{client:?}");
+    };
+    refused(full(), false);
     for mode in [
         ClientTokenMode::ReadOnly,
         ClientTokenMode::ApprovalRequired,
         ClientTokenMode::AutoAcceptEdits,
         ClientTokenMode::Auto,
     ] {
-        let weaker = client(mode, AUTH_STANDARD_CLIENT_SCOPES);
-        assert!(turns.grant_for(&weaker, |_| true).is_none(), "{mode:?}");
+        refused(client(mode, AUTH_STANDARD_CLIENT_SCOPES), true);
     }
     let narrowed = client(ClientTokenMode::FullAccess, &["orchestration:read"]);
-    assert!(turns.grant_for(&narrowed, |_| true).is_none());
-}
-
-fn thread_of(turns: &AsideTurns) -> Option<String> {
-    let grant = turns.grant_for(&full(), |_| true)?;
-    Some(grant.thread_id.to_string())
+    refused(narrowed, true);
 }
 
 #[test]
-fn a_queued_turn_of_the_same_account_leaves_the_working_one_alone() {
+fn only_a_turn_of_an_account_that_shares_counts_as_running() {
     let turns = Arc::new(AsideTurns::default());
-    let first = begin(&turns, "thr-1", "run-1");
-    let queued = begin(&turns, "thr-2", "run-2");
-    assert_eq!(thread_of(&turns), None, "neither has shown it works");
-    first.note_output();
-    assert_eq!(thread_of(&turns).as_deref(), Some("thr-1"));
-    queued.note_output();
-    assert_eq!(thread_of(&turns), None, "both say they work");
-    drop(first);
-    assert_eq!(thread_of(&turns).as_deref(), Some("thr-2"));
+    assert!(!turns.any_running(|_| true));
+    let _lease = begin(&turns, "thr-1", "run-1");
+    assert!(turns.any_running(|account| account == "aside"));
+    assert!(!turns.any_running(|account| account == "aside-2"));
 }
 
 #[test]
-fn turns_of_different_accounts_give_none() {
+fn a_panicking_turn_leaves_nothing_behind() {
     let turns = Arc::new(AsideTurns::default());
-    let first = begin(&turns, "thr-1", "run-1");
-    first.note_output();
-    for other in [Some(thread_grant("thr-2", "aside-2")), None] {
-        let second = turns.begin(&EngineDriver::Aside, &RunId::from("run-2"), other);
-        assert!(second.is_some());
-        assert_eq!(thread_of(&turns), None);
-        drop(second);
-        assert_eq!(thread_of(&turns).as_deref(), Some("thr-1"));
-    }
-}
-
-#[test]
-fn other_engines_and_a_panicking_turn_leave_nothing_behind() {
-    let turns = Arc::new(AsideTurns::default());
-    let grant = thread_grant("thr-1", "codex");
-    assert!(
-        turns
-            .begin(&EngineDriver::Codex, &RunId::from("run-1"), Some(grant))
-            .is_none()
-    );
     let inner = Arc::clone(&turns);
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _lease = begin(&inner, "thr-1", "run-1");
         panic!("the turn failed");
     }));
     assert!(ended.is_err());
-    assert!(turns.grant_for(&full(), |_| true).is_none());
+    assert!(!turns.any_running(|_| true));
 }

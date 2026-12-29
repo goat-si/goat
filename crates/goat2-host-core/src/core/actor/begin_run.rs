@@ -377,6 +377,16 @@ impl Actor {
             );
         }
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
+        // Before the message goes out: the agent may call as soon as it has it.
+        let aside_turn = (!card.execution_fence.is_confined())
+            .then(|| {
+                let shares =
+                    |account: &str| self.host.inner.providers.shares_active_thread(account);
+                let mcp = &self.host.inner.mcp;
+                mcp.begin_aside_turn(&self.id, &run_id, shares)
+            })
+            .flatten();
+        session.set_goat_turn(aside_turn.as_ref().map(|turn| turn.goat_turn().to_owned()));
         let binding_hints = self.screen_binding_hints(&batch);
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
@@ -728,8 +738,6 @@ impl Actor {
                 // point (EffectOutbox.ts:215-219 with RunExecutionService.ts:1900-1906
                 // @916b5ccc1b2, see RunSlot::turn_accepted). The run keeps its run slot.
                 permit.turn_accepted();
-                let mcp = &self.host.inner.mcp;
-                let aside_turn = mcp.begin_aside_turn(&self.id, &run_id, &driver);
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: Some(EngineTurnRef {
