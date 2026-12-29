@@ -127,28 +127,36 @@ export function NewThreadMachinePicker() {
   const localTitles = listedProjectsAll.filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).map((p) => p.title);
   const dispatchHighlight = useMachineDispatchHighlight();
   const machine = draft.machine;
-  // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host, hold focus interest (#5517), and discard stale replies
+  const rows = newThreadMachineRows(snapshot, live, findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null, t("newThread.thisMachine"));
+  // The chosen machine left the fleet list: it stays shown (disabled) so the control never names another machine.
+  const chosen: NewThreadMachineRow = machine
+    ? (rows.find((row) => row.key === machine.nodeId) ?? { ...rows[0], key: machine.nodeId, machine, name: machine.name || machine.nodeId, state: "offline", available: false, needsConnect: false, linkConnecting: false, running: 0, attention: 0, held: 0, health: "ok" })
+    : rows[0];
+  const chosenConfirmedOffline = snapshot !== null && machine !== null && !chosen.available;
+  const chosenStatusText = chosenConfirmedOffline ? machineStatusText(chosen, t) : null;
+  // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host, hold focus interest (#5517), clear stale options when offline, and discard stale replies
   useEffect(() => {
-    if (!machine) {
-      setError(null);
-      setRetryingReason(null);
-      setSlowLoading(false);
-      return;
-    }
+    setError(null);
+    setRetryingReason(null);
+    setSlowLoading(false);
+    if (!machine) return;
+    clearRemoteNewThreadOptions(machine);
+    if (chosenConfirmedOffline) return;
     let active = true;
     let attempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let slowTimer: ReturnType<typeof setTimeout> | undefined;
-    setError(null);
-    setRetryingReason(null);
-    setSlowLoading(false);
-    clearRemoteNewThreadOptions(machine);
     const releaseInterest = client.holdMachineInterest?.(machine, "focus", { open: true });
     const armSlowTimer = () => {
       if (slowTimer !== undefined) clearTimeout(slowTimer);
       slowTimer = setTimeout(() => {
         if (active) setSlowLoading(true);
       }, MACHINE_OPTIONS_SLOW_MS);
+    };
+    const fail = (message: string) => {
+      setRetryingReason(null);
+      setSlowLoading(false);
+      setError(message);
     };
     const fetchOptions = () => {
       armSlowTimer();
@@ -168,9 +176,7 @@ export function NewThreadMachinePicker() {
             }, retryDelay);
             return;
           }
-          setRetryingReason(null);
-          setSlowLoading(false);
-          setError(message);
+          fail(message);
           return;
         }
         setRetryingReason(null);
@@ -180,9 +186,7 @@ export function NewThreadMachinePicker() {
       }).catch((reason: unknown) => {
         if (!active) return;
         if (slowTimer !== undefined) { clearTimeout(slowTimer); slowTimer = undefined; }
-        setRetryingReason(null);
-        setSlowLoading(false);
-        setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError"));
+        fail(reason instanceof Error ? reason.message : t("newThread.machineOptionsError"));
       });
     };
     fetchOptions();
@@ -192,12 +196,7 @@ export function NewThreadMachinePicker() {
       if (slowTimer !== undefined) clearTimeout(slowTimer);
       releaseInterest?.();
     };
-  }, [client, machine?.nodeId, retry]);
-  const rows = newThreadMachineRows(snapshot, live, findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null, t("newThread.thisMachine"));
-  // The chosen machine left the fleet list: it stays shown (disabled) so the control never names another machine.
-  const chosen: NewThreadMachineRow = machine
-    ? (rows.find((row) => row.key === machine.nodeId) ?? { ...rows[0], key: machine.nodeId, machine, name: machine.name || machine.nodeId, state: "offline", available: false, needsConnect: false, linkConnecting: false, running: 0, attention: 0, held: 0, health: "ok" })
-    : rows[0];
+  }, [client, machine?.nodeId, chosenConfirmedOffline, retry]);
   const listed = machine && !rows.some((row) => row.key === machine.nodeId) ? [...rows, chosen] : rows;
   // The dispatcher targets this picker only for a user-assigned composer.cycleHost binding.
   // Read the draft at dispatch time so quick consecutive presses do not use a stale render.
@@ -298,7 +297,9 @@ export function NewThreadMachinePicker() {
           hint: selectedVolumeWarning.hint,
         })
     : null;
-  const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
+  const baseTooltip = chosenStatusText ? `${chosen.name} (${chosenStatusText})` : chosen.name;
+  const tooltip = shortcut ? baseTooltip + " · " + shortcut : baseTooltip;
+  const retryBtn = <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button>;
   return <div ref={pickerRef} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
     {draft.blocked && <ExecutionMachineNotice resolved={draft.blocked} onLocal={() => pick(rows[0])}
       onChoose={() => { openRef.current = true; setOpen(true); loadProjects(); }} />}
@@ -320,19 +321,21 @@ export function NewThreadMachinePicker() {
               render={<ComposerControl size="xs" />}
               className={cn(
                 "min-w-0 max-w-full active:scale-100",
-                chosen.machine ? "text-foreground" : undefined,
-                isHighlighted ? "ring-1 ring-ring/50" : undefined,
+                chosen.machine && !chosenConfirmedOffline && "text-foreground",
+                isHighlighted && "ring-1 ring-ring/50",
               )}
               aria-label={t("newThread.runOn")}
               data-composer-shortcut="composer.host"
               data-composer-context-control
               data-machine-highlighted={isHighlighted ? "true" : undefined}
               data-machine-remote={chosen.machine ? "true" : undefined}
+              data-machine-unavailable={chosenConfirmedOffline ? "true" : undefined}
             />
           }
         >
           <EnvironmentMachineIcon kind={chosen.machine ? "server" : "laptop"} className="size-3 shrink-0" />
-          <ComposerContextLabel collapseWhenCompact={false}>{chosen.machine ? <span className="font-medium text-foreground">{chosen.name}</span> : chosen.name}</ComposerContextLabel>
+          <ComposerContextLabel collapseWhenCompact={false}>{chosen.machine ? <span className={chosenConfirmedOffline ? "font-medium" : "font-medium text-foreground"}>{chosen.name}</span> : chosen.name}</ComposerContextLabel>
+          {chosenStatusText ? <span data-machine-trigger-status="" className="shrink-0">· {chosenStatusText}</span> : null}
           <ComposerControlChevron size="xs" />
         </TooltipTrigger>
         <TooltipPopup side="top">{tooltip}</TooltipPopup>
@@ -415,7 +418,14 @@ export function NewThreadMachinePicker() {
                     rowEntry.addProject !== false &&
                     ((activeRealProject && missesActiveProject(item.row)) || rowTitles?.length === 0);
                   return (
-                    <ComboboxItem key={item.value} hideIndicator value={item} disabled={!item.row.available} data-machine-row={item.row.key}>
+                    <ComboboxItem
+                      key={item.value}
+                      hideIndicator
+                      value={item}
+                      disabled={!item.row.available}
+                      className={cn(!item.row.available && "opacity-60")}
+                      data-machine-row={item.row.key}
+                    >
                       <span className="relative mt-0.5 inline-flex shrink-0 self-start">
                         <EnvironmentMachineIcon kind={item.row.machine ? "server" : "laptop"} className="size-4" />
                         <span aria-hidden="true" className={cn("absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-popover", statusDotClass(item.row))} />
@@ -462,12 +472,18 @@ export function NewThreadMachinePicker() {
       </ComboboxPopup>
     </Combobox>
     {isHighlighted ? <span role="status" aria-live="polite" className="sr-only">{t("newThread.machine.willRunOn", { name: chosen.name })}</span> : null}
-    {machine && error ? <span role="alert" data-machine-options-error="">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
-    {machine && !error && !draft.remoteProviders ? (
+    {chosenStatusText ? (
+      <span role="status" data-machine-offline-notice="">
+        {chosen.name}: {chosenStatusText}{" "}
+        <button type="button" onClick={() => pick(rows[0])} className="underline">{t("newThread.thisMachine")}</button>
+      </span>
+    ) : null}
+    {machine && !chosenConfirmedOffline && error ? <span role="alert" data-machine-options-error="">{error} {retryBtn}</span> : null}
+    {machine && !chosenConfirmedOffline && !error && !draft.remoteProviders ? (
       retryingReason ? (
-        <span role="status" data-machine-options-retrying="">{t("newThread.machineOptionsRetrying", { reason: retryingReason })} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span>
+        <span role="status" data-machine-options-retrying="">{t("newThread.machineOptionsRetrying", { reason: retryingReason })} {retryBtn}</span>
       ) : slowLoading ? (
-        <span role="status" data-machine-options-slow="">{t("newThread.machineOptionsSlow", { machine: chosen.name })} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span>
+        <span role="status" data-machine-options-slow="">{t("newThread.machineOptionsSlow", { machine: chosen.name })} {retryBtn}</span>
       ) : (
         <span>{t("newThread.machineOptionsLoading")}</span>
       )

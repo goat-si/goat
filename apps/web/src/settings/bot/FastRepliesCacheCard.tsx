@@ -114,7 +114,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
       : t("settings.bot.economy.summary.cacheMinutes", { minutes: cache.keepwarmWindowMinutes });
 
   return (
-    <BotCard title={t("settings.bot.economy.title")} data="fast-replies-cache">
+    <BotCard title={t("settings.bot.economy.title")} data="fast-replies-cache" unsaved={fastDirty || cacheDirty}>
       <details data-economy-details="" className="rounded-lg">
         <summary className="cursor-pointer rounded-md py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span style={text(13, INK, 500)}>{t("settings.bot.economy.summaryTitle")}</span>{" "}

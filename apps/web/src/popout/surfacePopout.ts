@@ -254,10 +254,13 @@ export async function popOutSurface(input: SurfacePopoutOpenInput): Promise<bool
 }
 
 /** Docks a standalone surface popout back to the main window on Desktop or focuses opener & closes on Web. */
-export async function returnPopoutToMain(ref: DesktopSurfacePopoutRef): Promise<void> {
+export async function returnPopoutToMain(
+  ref: DesktopSurfacePopoutRef,
+  options?: { readonly panelTab?: string | undefined },
+): Promise<void> {
   const bridge = threadPopoutsBridge();
   if (bridge !== null) {
-    await bridge.dock(ref).catch(() => undefined);
+    await bridge.dock({ ...ref, ...(options?.panelTab ? { panelTab: options.panelTab } : {}) }).catch(() => undefined);
     return;
   }
   if (typeof window === "undefined") return;

@@ -858,7 +858,7 @@ export function SlackSettingsPage({
   );
 
   return (
-    <div data-settings-page="slack" data-channel-settings-surface="" style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="slack" data-channel-settings-surface="" data-settings-unsaved-draft={isDirty ? "true" : undefined} style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>

@@ -203,10 +203,13 @@ export function DiscordSettingsPage({
     if (await copySlackText(inviteUrl)) setInviteCopied(true);
   };
 
+  const hasUnsavedDraft = botToken.trim().length > 0;
+
   return (
     <div
       data-settings-page="discord"
       data-channel-settings-surface=""
+      data-settings-unsaved-draft={hasUnsavedDraft ? "true" : undefined}
       style={{
         display: "flex",
         flex: "1 1 0%",

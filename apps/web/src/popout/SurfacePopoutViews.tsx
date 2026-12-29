@@ -2,6 +2,7 @@
 // Keeps all heavy surface viewers (FilePreviewPanel, V1ChangesSurface, TerminalViewport) strictly inside
 // the popout async chunk, and uses zero useEffect/useLayoutEffect hooks (React 19 ref cleanup callbacks +
 // synchronous idempotent adapters matching V1FilesSurface).
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { type RunId, ThreadId } from "@goat2/contracts";
 import { lazy, Suspense, useId, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { V1Boundary } from "../V1Boundary.tsx";
 import { ChatMarkdownVisualScopeContext } from "../components/chat/chatMarkdownVisualScope.ts";
 import { ThreadComposerHandleProvider } from "../composerHandleContext.ts";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "../files/hostFiles.ts";
 import { useClient, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
@@ -63,6 +65,70 @@ function buildContextLabel(project: string | null, threadTitle: string | null): 
   return project ?? threadTitle ?? null;
 }
 
+export interface PopoutCloseKeyEventLike {
+  readonly key: string;
+  readonly code?: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+}
+
+/** Whether a keydown should close a standalone popout window: Cmd+W on macOS (all surfaces) or Ctrl+W off macOS
+ * (preserving Ctrl+W for readline backward-kill-word inside non-macOS terminal popouts). */
+export function isPopoutCloseShortcut(
+  event: PopoutCloseKeyEventLike,
+  options?: { readonly platform?: string | undefined; readonly surface?: "file" | "diff" | "terminal" | undefined },
+): boolean {
+  if (event.repeat || event.altKey || event.shiftKey) return false;
+  if (isImeComposingEvent(event) || event.key === "Process") return false;
+  const lower = event.key.toLowerCase();
+  const isW = lower === "w" || (event.code === "KeyW" && !/^[a-z]$/.test(lower));
+  if (!isW) return false;
+  const platform =
+    options?.platform ??
+    (typeof window !== "undefined" ? window.goat2Desktop?.platform : undefined) ??
+    (typeof navigator !== "undefined" ? navigator.platform : "");
+  const mac = platform === "darwin" || isMacPlatform(platform);
+  if (mac) return event.metaKey && !event.ctrlKey;
+  if (options?.surface === "terminal") return false;
+  return event.ctrlKey && !event.metaKey;
+}
+
+/** Encodes a standalone File, Diff, or Terminal popout into a serialized RightPanelSurface for main-window dock handoff. */
+export function encodeSurfacePopoutPanelTab(
+  popout: DesktopSurfacePopoutRef,
+  activeFilePath?: string | null,
+): string | undefined {
+  if (popout.surface === "file") {
+    const relativePath = activeFilePath !== undefined && activeFilePath !== null ? activeFilePath : (popout.targetPath ?? "");
+    if (relativePath === "") return JSON.stringify({ id: "files", kind: "files" });
+    const revealLine = relativePath === popout.targetPath ? (popout.line ?? null) : null;
+    return JSON.stringify({
+      id: `file:${relativePath}`,
+      kind: "file",
+      relativePath,
+      revealLine,
+      revealRequestId: 1,
+    });
+  }
+  if (popout.surface === "diff") {
+    return JSON.stringify({ id: "diff", kind: "diff" });
+  }
+  const terminalId = popout.terminalId?.trim();
+  if (!terminalId) return undefined;
+  return JSON.stringify({
+    id: `terminal:${terminalId}`,
+    kind: "terminal",
+    resourceId: terminalId,
+    terminalIds: [terminalId],
+    activeTerminalId: terminalId,
+  });
+}
+
 function MissingSurfaceCard({ client, cardKey, popout, onRetry }: {
   readonly client: HostClient;
   readonly cardKey: string;
@@ -76,7 +142,7 @@ function MissingSurfaceCard({ client, cardKey, popout, onRetry }: {
   return (
     <SurfacePopoutState
       surface={popout.surface}
-      onReturnToMain={() => void returnPopoutToMain(popout)}
+      onReturnToMain={() => void returnPopoutToMain(popout, { panelTab: encodeSurfacePopoutPanelTab(popout) })}
       onClose={() => window.close()}
       {...(lookup === "failed"
         ? { kind: "error", message: t("popout.surface.failed.description"), onRetry }
@@ -140,9 +206,23 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
     .join(" · ");
 
   const documentTitle = contextLabel ? `${targetLabel} — ${contextLabel}` : targetLabel;
-  const onReturn = () => void returnPopoutToMain(popout);
+  const panelTab = encodeSurfacePopoutPanelTab(popout, activeFilePath);
+  const onReturn = () => void returnPopoutToMain(popout, { panelTab });
   const onClose = () => window.close();
   const onRetry = () => window.location.reload();
+
+  const attachPopoutCloseShortcut = (node: HTMLSpanElement | null) => {
+    if (!node || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!isPopoutCloseShortcut(event, { surface: popout.surface })) return;
+      event.preventDefault();
+      event.stopPropagation();
+      window.close();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  };
 
   const unavailable = card === undefined || Boolean(card.archivedAt);
 
@@ -275,6 +355,7 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
         <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <AppAtomRegistryProvider>
             <TimelineThreadContext.Provider value={cardKey}>
+              <span key={popout.surface} ref={attachPopoutCloseShortcut} hidden />
               <span ref={attachTimelineHost} hidden />
               <span key={`${cardKey}\0${resolvedCwd ?? ""}`} ref={attachTimelineScope} hidden />
               {body}

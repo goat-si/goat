@@ -170,6 +170,23 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     }),
   );
   contents.on("will-redirect", guard("redirect"));
+  // DesktopApplicationMenu omits CmdOrCtrl+W so the main window owns tab/panel close; standalone popout windows
+  // have no right-panel tab strip, so Cmd+W (macOS, all surfaces) and Ctrl+W (non-macOS, except terminal where
+  // Ctrl+W is readline backward-kill-word) close the popout window directly.
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isAutoRepeat || input.alt || input.shift) return;
+    if (input.isComposing === true || input.key === "Process" || input.key === "Dead") return;
+    const lower = input.key.toLowerCase();
+    const isW = lower === "w" || (input.code === "KeyW" && !/^[a-z]$/.test(lower));
+    if (!isW) return;
+    const shouldClose =
+      process.platform === "darwin"
+        ? input.meta && !input.control
+        : request.surface !== "terminal" && input.control && !input.meta;
+    if (!shouldClose) return;
+    event.preventDefault();
+    if (!win.isDestroyed()) win.close();
+  });
   installAppWindowContextMenu(win, deps.log, {
     openExternal: deps.openExternalIfSafe,
     isAppUrl: deps.isAppUrl,

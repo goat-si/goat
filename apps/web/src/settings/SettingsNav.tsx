@@ -53,6 +53,7 @@ import {
 } from "./settingsNavIcons.tsx";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { confirmWithDialogFallback, isConfirmDialogActive } from "../confirmDialog.ts";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
@@ -236,6 +237,14 @@ function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }
   return settingsSection(targetPath)?.icon ?? SettingsSlidersSvg;
 }
 
+function hasUnsavedSettingsDraft(): boolean {
+  if (typeof document === "undefined") return false;
+  for (const node of document.querySelectorAll('[data-settings-unsaved-draft="true"]')) {
+    if (node.closest("[hidden], [inert]") === null) return true;
+  }
+  return false;
+}
+
 export interface SettingsNavReturnProps {
   /** Human-readable name of the previous workspace/bot (e.g., "Threads", "Reviewer", "Fleet"). */
   readonly label: string;
@@ -305,9 +314,24 @@ export function SettingsNav({
       !inEditable &&
       !hasOpenOverlay &&
       !escapeOwnedBySettingsBanner &&
+      !isConfirmDialogActive() &&
       returnRef.current
     ) {
       e.preventDefault();
+      if (hasUnsavedSettingsDraft()) {
+        const leave = returnRef.current.onReturn;
+        void confirmWithDialogFallback(webT("settings.nav.unsavedEscapeConfirm"), {
+          variant: "destructive",
+          labels: {
+            confirm: webT("settings.nav.unsavedEscapeLeave"),
+            cancel: webT("settings.nav.unsavedEscapeStay"),
+          },
+          initialFocus: "cancel",
+        }).then((confirmed) => {
+          if (confirmed) leave();
+        });
+        return;
+      }
       returnRef.current.onReturn();
     }
   }, { capture: true });
