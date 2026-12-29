@@ -23,13 +23,13 @@ use goat2_host_assets::appearance::vscode_import::{
     ThemeImportError, import_theme_value, import_vscode_theme,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::account_http::{
-    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
-    read_bounded_body,
-};
+use crate::account_http::read_bounded_body;
 use crate::api::WsHost;
+use crate::http_common::{
+    ErrorEnvelope, HttpSurfaceGuard, allow_origin, error_json, is_authorized, ok_json, preflight,
+};
 use crate::http_guard::HttpGuard;
 
 pub const BACKGROUND_PATH: &str = "/api/appearance/themes/{theme_id}/background";
@@ -49,6 +49,17 @@ struct ThemeState {
     open_vsx: Arc<OnceLock<Result<OpenVsx, String>>>,
 }
 
+impl HttpSurfaceGuard for ThemeState {
+    const ENVELOPE: ErrorEnvelope = ErrorEnvelope::Nested;
+    const UNAUTHORIZED: &'static str = "Invalid or missing authorization token.";
+    fn http_guard(&self) -> Option<&HttpGuard> {
+        self.local.as_ref().map(|(_, guard)| guard)
+    }
+    fn ui_token(&self) -> Option<&str> {
+        self.local.as_ref().map(|(token, _)| token.as_str())
+    }
+}
+
 /// A refusal: status, code and words for the person.
 type Refusal = (StatusCode, &'static str, String);
 
@@ -56,17 +67,11 @@ pub(crate) fn router(host: Arc<dyn WsHost>, ui_token: String, guard: HttpGuard) 
     Router::new()
         .route(
             BACKGROUND_PATH,
-            put(upload).delete(remove).get(read).options(preflight),
+            put(upload).delete(remove).get(read).options(allow),
         )
-        .route(IMPORT_VSCODE_PATH, post(import_vscode).options(preflight))
-        .route(
-            OPEN_VSX_SEARCH_PATH,
-            get(search_open_vsx).options(preflight),
-        )
-        .route(
-            IMPORT_OPEN_VSX_PATH,
-            post(import_open_vsx).options(preflight),
-        )
+        .route(IMPORT_VSCODE_PATH, post(import_vscode).options(allow))
+        .route(OPEN_VSX_SEARCH_PATH, get(search_open_vsx).options(allow))
+        .route(IMPORT_OPEN_VSX_PATH, post(import_open_vsx).options(allow))
         .with_state(ThemeState {
             host,
             local: Some((ui_token, guard)),
@@ -86,19 +91,13 @@ pub(crate) fn phone_read_router(host: Arc<dyn WsHost>) -> Router {
 }
 
 impl ThemeState {
-    fn authorized(&self, headers: &HeaderMap) -> bool {
-        self.local
-            .as_ref()
-            .is_none_or(|(token, _)| auth_ok(headers, token))
-    }
-
     /// The store, once the caller proved who it is.
     fn store(&self, headers: &HeaderMap) -> Result<Arc<AppearanceStore>, Refusal> {
-        if !self.authorized(headers) {
+        if !is_authorized(self, headers) {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                "Invalid or missing authorization token.".into(),
+                Self::UNAUTHORIZED.into(),
             ));
         }
         self.host.appearance_store().ok_or_else(|| {
@@ -117,35 +116,17 @@ impl ThemeState {
             .map_err(|_| open_vsx_refusal(OpenVsxError::Unavailable))
     }
 
-    fn cors(&self, headers: &HeaderMap, response: &mut Response) {
-        if let Some((_, guard)) = &self.local {
-            attach_origin_cors(guard, headers, response);
-        }
-    }
-
     fn answer<T: Serialize>(&self, headers: &HeaderMap, result: Result<T, Refusal>) -> Response {
-        let mut response = match result {
-            Ok(value) => json_response(StatusCode::OK, value),
-            Err((status, code, message)) => {
-                json_response(status, json!({"error": {"code": code, "message": message}}))
-            }
-        };
-        attach_no_store_headers(&mut response);
-        self.cors(headers, &mut response);
-        response
+        match result {
+            Ok(value) => ok_json(self, headers, value),
+            Err((status, code, message)) => error_json(self, headers, status, code, &message),
+        }
     }
 }
 
-async fn preflight(State(state): State<ThemeState>, headers: HeaderMap) -> Response {
-    match &state.local {
-        Some((_, guard)) => cors_preflight_response(
-            guard,
-            &headers,
-            "GET, PUT, POST, DELETE, OPTIONS",
-            "authorization, content-type",
-        ),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn allow(State(state): State<ThemeState>, headers: HeaderMap) -> Response {
+    let methods = "GET, PUT, POST, DELETE, OPTIONS";
+    preflight(&state, &headers, methods, "authorization, content-type")
 }
 
 fn background_refusal(error: BackgroundError) -> Refusal {
@@ -288,7 +269,7 @@ async fn read(
 ) -> Response {
     let by_key = query.v.is_some();
     let found = match state.host.appearance_store() {
-        Some(store) if by_key || state.authorized(&headers) => {
+        Some(store) if by_key || is_authorized(&state, &headers) => {
             let key = query.v;
             tokio::task::spawn_blocking(move || store.read_background(&theme_id, key.as_deref()))
                 .await
@@ -331,7 +312,7 @@ async fn read(
             "no-store"
         }),
     );
-    state.cors(&headers, &mut response);
+    allow_origin(&state, &headers, &mut response);
     response
 }
 
