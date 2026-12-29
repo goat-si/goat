@@ -30,11 +30,11 @@ use guards::{
     refuse_hidden_bot_overwrite, refuse_hidden_memory_overwrite, refuse_hidden_routine_overwrite,
     restore_peer_hidden_mcp_values,
 };
+#[cfg(all(test, unix))]
+use peer_ops::PEER_KEY_SALT_FILE;
 use peer_ops::{
     filtered_value, peer_device_relay, peer_fleet_routing, run_filtered, scope_peer_request_id,
 };
-#[cfg(all(test, unix))]
-use peer_ops::PEER_KEY_SALT_FILE;
 #[cfg(test)]
 use {
     goat2_contracts::{HostSettings, McpServerConfig, ProviderCodeMode, ProviderInstanceId},
