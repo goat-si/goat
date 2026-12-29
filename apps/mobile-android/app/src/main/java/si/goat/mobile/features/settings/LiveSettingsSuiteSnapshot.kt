@@ -12,6 +12,8 @@ import si.goat.mobile.designsystem.theme.GoatAccessibilityColors
 import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
 import si.goat.mobile.designsystem.theme.GoatDiffColors
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.PhoneAlertPreferences
@@ -88,8 +90,53 @@ private object DiffWordBreakSetting {
 /** Days without activity before the computer settles a thread. Null turns it off, and a host may leave it out. */
 private const val AUTO_SETTLE_DAYS_KEY = "sidebarAutoSettleAfterDays"
 
+internal fun LiveSettingsSuiteService.effectiveWorkspaceHosts(ws: WorkspaceSnapshot): List<HostConnectionSummary> {
+    val byId = LinkedHashMap<String, HostConnectionSummary>(ws.hosts.size + 4)
+    val knownIds = HashSet<String>(ws.hosts.size * 2 + 8)
+    for (host in ws.hosts) {
+        byId[host.id] = host
+        knownIds.add(host.id)
+        knownIds.addAll(host.nodeIds)
+    }
+    val activeId = runtime.activeEnvironmentId
+    for (paired in runtime.allHostsProvider()) {
+        knownIds.add(paired.environmentId)
+        if (paired.nodeId.isNotBlank()) knownIds.add(paired.nodeId)
+        if (paired.environmentId in byId) continue
+        val online = runtime.isConnected(paired.environmentId)
+        byId[paired.environmentId] = HostConnectionSummary(
+            id = paired.environmentId,
+            name = paired.label.ifBlank { paired.environmentId },
+            routeKind = if (online) paired.routeKind else ConnectionRouteKind.OFFLINE,
+            endpointSummary = paired.direct.firstOrNull() ?: paired.relays.firstOrNull().orEmpty(),
+            isActive = paired.environmentId == activeId,
+            isOnline = online,
+            authExpired = runtime.reconnect.isRevoked(paired.environmentId),
+            nodeIds = setOfNotNull(paired.nodeId.takeIf { it.isNotBlank() && it != paired.environmentId }),
+        )
+    }
+    for (peer in runtime.frames.fleetState.allMachines()) {
+        if (peer.isLocalHub || peer.nodeId in knownIds || (peer.penNodeId.isNotEmpty() && peer.penNodeId in knownIds)) continue
+        knownIds.add(peer.nodeId)
+        if (peer.penNodeId.isNotEmpty()) knownIds.add(peer.penNodeId)
+        byId[peer.nodeId] = HostConnectionSummary(
+            id = peer.nodeId,
+            name = peer.name.ifBlank { peer.nodeId },
+            routeKind = peer.routeKind,
+            endpointSummary = peer.endpointSummary,
+            isActive = peer.nodeId == activeId,
+            isOnline = peer.isOnline,
+            activeThreadCount = peer.activeThreadCount,
+            nodeIds = setOfNotNull(peer.penNodeId.takeIf { it.isNotBlank() && it != peer.nodeId }),
+        )
+    }
+    return byId.values.toList()
+}
+
 internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot {
-    val ws = runtime.workspaceFlow.value
+    val rawWs = runtime.workspaceFlow.value
+    val effectiveHosts = effectiveWorkspaceHosts(rawWs)
+    val ws = if (effectiveHosts.size == rawWs.hosts.size && effectiveHosts == rawWs.hosts) rawWs else rawWs.copy(hosts = effectiveHosts)
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
     mirrorLiveHostModelFavoritesIfPresent(targetEnvId, hostSettings)
@@ -130,7 +177,8 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         statusLoading = ws.hosts.isNotEmpty() && accountStatusError == null && targetConnected,
         statusError = if (ws.hosts.isNotEmpty()) accountStatusError ?: if (!targetConnected) "Could not reach your paired computer." else null else null,
     )
-    val pairedCount = runtime.pairedHostIds().size.coerceAtLeast(ws.hosts.size)
+    val pairedIds = runtime.pairedHostIds()
+    val pairedCount = if (pairedIds.isNotEmpty()) pairedIds.size else ws.hosts.size
     return SettingsSuiteSnapshot(
         environments = envs,
         hasCloudConfig = account.signedIn || account.meshBound,

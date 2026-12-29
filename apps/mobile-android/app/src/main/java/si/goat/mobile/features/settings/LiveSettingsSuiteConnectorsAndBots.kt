@@ -5,6 +5,10 @@ import android.net.Uri
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.R
@@ -12,6 +16,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.GoatCoreClientWrapper
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
@@ -50,25 +55,44 @@ import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLoad
 internal object AttachedLiveSettings {
     @Volatile private var client: WeakReference<GoatCoreClient>? = null
     @Volatile private var live: WeakReference<LiveSettingsSuiteService>? = null
+    private val _registrations = MutableStateFlow(0L)
+    val registrations: StateFlow<Long> = _registrations.asStateFlow()
+
+    private fun unwrapLive(root: GoatCoreClient?): LiveSettingsSuiteService? {
+        var current = root
+        var depth = 0
+        while (current is GoatCoreClientWrapper && depth < 8) {
+            current = current.wrappedCoreClient
+            depth += 1
+        }
+        return current?.settingsSuite as? LiveSettingsSuiteService
+    }
 
     val service: LiveSettingsSuiteService?
         get() = when (val attached = client?.get()) {
             null -> null
-            is CutoverGatedGoatCoreClient, is HotShellOverlayGoatCoreClient -> live?.get()
+            is GoatCoreClientWrapper -> unwrapLive(attached)
             else -> attached.settingsSuite as? LiveSettingsSuiteService
         }
 
     /** The live service that [wrapper], the attached client's own settings service, stands in front of. */
     fun behind(wrapper: SettingsSuiteService): LiveSettingsSuiteService? {
         val attached = client?.get()
-        if (attached !is CutoverGatedGoatCoreClient && attached !is HotShellOverlayGoatCoreClient) return null
-        return if (attached.settingsSuite === wrapper) live?.get() else null
+        if (attached !is GoatCoreClientWrapper) return null
+        return if (attached.settingsSuite === wrapper) unwrapLive(attached) else null
     }
 
     val roster: GoatBotRosterClient? get() = if (service == null) null else client?.get() as? GoatBotRosterClient
 
-    fun register(service: LiveSettingsSuiteService) { live = WeakReference(service) }
-    fun onClientAttached(attached: GoatCoreClient) { client = WeakReference(attached) }
+    fun register(service: LiveSettingsSuiteService) {
+        live = WeakReference(service)
+        _registrations.update { it + 1L }
+    }
+    fun onClientAttached(attached: GoatCoreClient) {
+        client = WeakReference(attached)
+        _registrations.update { it + 1L }
+    }
+    fun notifyResolved() { _registrations.update { it + 1L } }
 }
 
 /** Keeps "Use computer theme" across launches: the Rust preference store starts empty every time. */
