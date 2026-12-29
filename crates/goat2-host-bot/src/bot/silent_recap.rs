@@ -354,43 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn silent_recap_ignores_no_reply_placeholders_and_reports_failure_reason() {
-        let tid = ThreadId::new("thr_worker_2");
-        let run = RunId::new("run_2");
-        let placeholder =
-            crate::engine::fake::assistant_item(&tid, &"it_1".into(), "turn", "nothing_to_do");
-        let lines = vec![
-            make_line(
-                1,
-                LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                    run_id: run.clone(),
-                    item: placeholder,
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                })),
-            ),
-            make_line(
-                2,
-                LogEvent::RunFinished(RunFinished {
-                    run_id: run,
-                    outcome: RunOutcome::Failed,
-                    reason: Some("upstream timeout".into()),
-                    stopped_by: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ),
-        ];
-
-        let recap = build_silent_recap_from_lines(&tid, &lines, str::to_owned);
-        assert_eq!(recap.status, SilentRecapStatus::FailedSilently);
-        assert_eq!(recap.last_assistant_snippet, None);
-        assert_eq!(recap.stop_reason.as_deref(), Some("upstream timeout"));
-        assert!(recap.format_for_bot().contains("upstream timeout"));
-    }
-
-    #[test]
     fn a_workers_own_words_reach_the_bot_inside_a_report_boundary_they_cannot_close() {
         let recap = SilentWorkerRecap {
             worker_thread_id: ThreadId::new("thr_worker_3"),

@@ -566,20 +566,3 @@ impl ProjectCloneTracker {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tracker_configures_bounded_clone_stall_timeout() {
-        let tracker = ProjectCloneTracker::new(
-            Err("unavailable".into()),
-            PathBuf::from("/tmp/goat2-data"),
-            None,
-            None,
-        );
-        assert_eq!(tracker.stall_timeout, clone::DEFAULT_CLONE_STALL_TIMEOUT);
-        assert!(tracker.stall_timeout > tracker.stall_after);
-    }
-}

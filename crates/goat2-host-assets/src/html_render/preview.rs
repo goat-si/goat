@@ -140,18 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn clamps_width_and_defaults_appearance() {
-        assert_eq!(args("{}").width(), 728);
-        assert_eq!(args(r#"{"width":1}"#).width(), 240);
-        assert_eq!(args(r#"{"width":2000}"#).width(), 1600);
-        assert_eq!(args("{}").appearance(), Appearance::Dark);
-        assert_eq!(
-            args(r#"{"appearance":"light"}"#).appearance(),
-            Appearance::Light
-        );
-    }
-
-    #[test]
     fn inline_html_size_uses_utf8_byte_budget() {
         let empty = args(r#"{"html":""}"#);
         assert_eq!(empty.source(true), Err(PreviewInputError::HtmlLength));

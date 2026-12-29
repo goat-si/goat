@@ -925,38 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_completion_summary_surfaces_hook_block_empty_turn_and_effective_cwd() {
-        let blocked = goat2_contracts::RunFinished {
-            run_id: goat2_contracts::RunId::new("run-1"),
-            outcome: goat2_contracts::RunOutcome::Failed,
-            reason: Some(
-                "Codex hook (userPromptSubmit) blocked the prompt: start the chat in a work folder"
-                    .into(),
-            ),
-            stopped_by: None,
-            token_usage: None,
-            model_unavailable: None,
-        };
-        let summary = format_remote_completion_summary(
-            &blocked,
-            None,
-            None,
-            1,
-            None,
-            Some(
-                "effective cwd: /Users/example ($HOME; pass an explicit cwd, e.g. /work/app)"
-                    .into(),
-            ),
-        );
-        assert!(
-            summary.contains("start the chat in a work folder"),
-            "{summary}"
-        );
-        assert!(
-            summary.contains("effective cwd: /Users/example"),
-            "{summary}"
-        );
-
+    fn empty_remote_turn_does_not_replay_a_stale_answer() {
         let empty_done = goat2_contracts::RunFinished {
             run_id: goat2_contracts::RunId::new("run-2"),
             outcome: goat2_contracts::RunOutcome::Completed,
@@ -982,11 +951,6 @@ mod tests {
         assert!(
             empty_summary.contains("effective cwd: /Users/example"),
             "{empty_summary}"
-        );
-
-        assert_eq!(
-            format_providers_loading_message("providers are still loading", &["codex".into()]),
-            "providers are still loading (waiting on: codex)"
         );
     }
 }

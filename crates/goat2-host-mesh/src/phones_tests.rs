@@ -726,11 +726,6 @@ async fn connect_guard_tracks_connected_count_and_last_seen_at_and_membership_fi
     assert!(!phones.lists(A, KEY_A));
 }
 
-#[test]
-fn invite_lifetime_is_two_minutes() {
-    assert_eq!(INVITE_LIFETIME_MS, 120_000);
-}
-
 #[tokio::test]
 async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_expiry() {
     let dir = tempfile::tempdir().unwrap();
@@ -750,8 +745,7 @@ async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_
 
     let node_expires_at_ms = op["expiresAt"].as_u64().expect("expiresAt ms sent to node");
     assert!(
-        node_expires_at_ms >= before_ms + INVITE_LIFETIME_MS
-            && node_expires_at_ms <= after_ms + INVITE_LIFETIME_MS,
+        node_expires_at_ms >= before_ms + 120_000 && node_expires_at_ms <= after_ms + 120_000,
         "invite TTL must be ~2m (not 9.5m): node_expires_at_ms={node_expires_at_ms}, before={before_ms}, after={after_ms}"
     );
     assert_eq!(

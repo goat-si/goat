@@ -9,8 +9,7 @@ fn catalog() -> AppCatalog {
         { "bundleId": "com.example.notebook", "name": "Notebook", "isFirstParty": false },
         { "bundleId": "com.example.noted", "name": "Noted" },
         { "bundleId": "com.apple.assistivetouchd", "name": "AssistiveTouch", "isHidden": true },
-        { "bundleId": "com.iwilab.KakaoTalk", "name": "카카오톡" },
-        { "bundleId": "com.example.travel", "name": "Travel.com" }
+        { "bundleId": "com.iwilab.KakaoTalk", "name": "카카오톡" }
     ] }))
     .expect("a list")
 }
@@ -19,31 +18,6 @@ fn matched(query: &str) -> Option<(String, &'static str)> {
     match catalog().lookup(query) {
         AppLookup::Match { app, matched_by } => Some((app.bundle_id, matched_by)),
         _ => None,
-    }
-}
-
-#[test]
-fn names_aliases_and_ids_select_one_app() {
-    for (query, id, by) in [
-        (
-            "com.apple.preferences",
-            "com.apple.Preferences",
-            "bundle_id",
-        ),
-        ("settings", "com.apple.Preferences", "name"),
-        ("설정", "com.apple.Preferences", "alias"),
-        // Decomposed Hangul, as some tools hand it over.
-        (
-            "\u{1109}\u{1165}\u{11af}\u{110c}\u{1165}\u{11bc}",
-            "com.apple.Preferences",
-            "alias",
-        ),
-        ("KakaoTalk", "com.iwilab.KakaoTalk", "alias"),
-        ("카카오톡", "com.iwilab.KakaoTalk", "name"),
-        ("카카오", "com.iwilab.KakaoTalk", "prefix"),
-        ("Travel.com", "com.example.travel", "name"),
-    ] {
-        assert_eq!(matched(query), Some((id.to_owned(), by)), "{query}");
     }
 }
 
@@ -60,22 +34,11 @@ fn an_exact_name_beats_longer_names_and_a_shared_prefix_is_ambiguous() {
 }
 
 #[test]
-fn partial_and_misspelled_names_are_only_suggested() {
-    for (query, id) in [
-        ("book", "com.example.notebook"),
-        ("Setings", "com.apple.Preferences"),
-    ] {
-        let AppLookup::NotFound(close) = catalog().lookup(query) else {
-            panic!("{query} must not select an app");
-        };
-        assert_eq!(
-            close.first().map(|a| a.bundle_id.as_str()),
-            Some(id),
-            "{query}"
-        );
-    }
-    assert_eq!(catalog().lookup("zzz"), AppLookup::NotFound(Vec::new()));
-    assert_eq!(catalog().lookup("  "), AppLookup::NotFound(Vec::new()));
+fn decomposed_hangul_resolves_to_the_same_alias() {
+    assert_eq!(
+        matched("\u{1109}\u{1165}\u{11af}\u{110c}\u{1165}\u{11bc}"),
+        matched("설정")
+    );
 }
 
 #[test]

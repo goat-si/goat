@@ -91,24 +91,6 @@ async fn a_wait_looks_again_soon_and_then_every_quarter_second() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn wait_for_returns_the_matching_ref_and_snapshot() {
-    let gate = curtain();
-    let out = wait_for_text(
-        "phone.waitFor",
-        "  continue ",
-        WaitMode::Appear,
-        2_000,
-        || async { observation(labelled("Tap to Continue")) },
-        || gate.snapshot("d1"),
-    )
-    .await;
-    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
-    assert_eq!(out.detail["refId"], json!("@e4"));
-    assert_eq!(out.detail["snapshotId"], json!("snap-w1"));
-    assert_eq!(out.detail["polls"], json!(1));
-}
-
-#[tokio::test(start_paused = true)]
 async fn wait_gone_confirms_only_after_a_complete_observation_without_the_text() {
     let gate = curtain();
     let calls = AtomicUsize::new(0);

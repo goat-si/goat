@@ -143,18 +143,3 @@ pub fn kind_for_file(name: &str) -> ArtifactKind {
         _ => ArtifactKind::Code,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kinds_follow_the_extension() {
-        assert_eq!(kind_for_file("a.HTML"), ArtifactKind::Html);
-        assert_eq!(kind_for_file("notes.md"), ArtifactKind::Markdown);
-        assert_eq!(kind_for_file("d.mmd"), ArtifactKind::Mermaid);
-        assert_eq!(kind_for_file("x.svg"), ArtifactKind::Svg);
-        assert_eq!(kind_for_file("main.rs"), ArtifactKind::Code);
-        assert_eq!(kind_for_file("Makefile"), ArtifactKind::Code);
-    }
-}

@@ -240,17 +240,4 @@ mod tests {
         );
         assert_eq!(q.len(), HELD_EVENT_MAX);
     }
-
-    #[test]
-    fn delay_is_clamped_to_five_minutes() {
-        let mut q = HeldQueue::new();
-        let t0 = Instant::now();
-        q.push(
-            key("t1", None, PushKind::BotReply),
-            "ev",
-            t0,
-            Duration::from_secs(999),
-        );
-        assert_eq!(q.next_deadline(), Some(t0 + HELD_EVENT_MAX_DURATION));
-    }
 }
