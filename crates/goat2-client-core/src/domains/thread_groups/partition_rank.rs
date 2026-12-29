@@ -153,9 +153,11 @@ pub fn retain_page_one_needs_you_and_running(
             .cmp(&ta.updated_at_ms.unwrap_or(i64::MIN))
             .then_with(|| ta.id.cmp(&tb.id))
     });
-    let cap = page_one_limit as usize;
-    let mut out = Vec::with_capacity(scoped.len().min(cap + 8));
-    let mut seen: HashSet<&str> = HashSet::with_capacity(cap + 8);
+    let cap = usize::try_from(page_one_limit)
+        .unwrap_or(usize::MAX)
+        .min(scoped.len());
+    let mut out = Vec::with_capacity(scoped.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(scoped.len());
     for &idx in indices.iter().take(cap) {
         let t = &scoped[idx];
         if seen.insert(t.id.as_str()) {
@@ -174,30 +176,22 @@ pub fn retain_page_one_needs_you_and_running(
 }
 
 /// Canonical `sortByRankThenPrompt` (`threadSort.ts:49-61`):
-/// lowest rank first, then newest prompt timestamp DESC, then canonical scope key ASC, then input offset.
+/// strict total order: lowest rank first, then newest prompt/created timestamp DESC (`Some` before
+/// `None`), then canonical scope key ASC, then input offset ASC.
 pub(crate) fn sort_priority_threads(
     ranked: Vec<(u8, usize, &PartitionThreadInput)>,
 ) -> Vec<(u8, &PartitionThreadInput)> {
+    let opt_ts = |t: &PartitionThreadInput| -> Option<i64> {
+        (t.last_prompt_at_ms.is_some() || t.created_at_ms.is_some() || t.updated_at_ms.is_some())
+            .then(|| prompt_sort_timestamp_ms(t))
+    };
     let mut items = ranked;
     items.sort_by(|(lr, loff, lt), (rr, roff, rt)| {
         lr.cmp(rr)
+            .then_with(|| opt_ts(rt).cmp(&opt_ts(lt)))
             .then_with(|| {
-                let l_has_ts = lt.last_prompt_at_ms.is_some()
-                    || lt.created_at_ms.is_some()
-                    || lt.updated_at_ms.is_some();
-                let r_has_ts = rt.last_prompt_at_ms.is_some()
-                    || rt.created_at_ms.is_some()
-                    || rt.updated_at_ms.is_some();
-                if l_has_ts || r_has_ts {
-                    let l_ts = prompt_sort_timestamp_ms(lt);
-                    let r_ts = prompt_sort_timestamp_ms(rt);
-                    r_ts.cmp(&l_ts).then_with(|| {
-                        canonical_scope_key(&lt.machine_id, &lt.id)
-                            .cmp(&canonical_scope_key(&rt.machine_id, &rt.id))
-                    })
-                } else {
-                    std::cmp::Ordering::Equal
-                }
+                canonical_scope_key(&lt.machine_id, &lt.id)
+                    .cmp(&canonical_scope_key(&rt.machine_id, &rt.id))
             })
             .then_with(|| loff.cmp(roff))
     });
@@ -205,8 +199,8 @@ pub(crate) fn sort_priority_threads(
 }
 
 /// Canonical `sortPinnedThreadsByOrderKey` (`threadSort.ts:367-395`):
-/// keyed pins by `pin_order_key` ASC, then keyless pins by `created_at_ms` DESC,
-/// tie-breaking by `(raw_id, machine_id)` ASC then input offset.
+/// strict total order: keyed pins by `pin_order_key` ASC, then keyless pins by `created_at_ms` DESC
+/// (`Some` before `None`), tie-breaking by `(raw_id, machine_id)` ASC then input offset ASC.
 pub fn sort_pinned_threads<'a>(
     pinned: Vec<&'a PartitionThreadInput>,
 ) -> Vec<&'a PartitionThreadInput> {
@@ -225,25 +219,11 @@ pub fn sort_pinned_threads<'a>(
             (None, None) => {
                 let l_created = lt.created_at_ms.or(lt.updated_at_ms);
                 let r_created = rt.created_at_ms.or(rt.updated_at_ms);
-                match (l_created, r_created) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    _ => r_created.unwrap_or(0).cmp(&l_created.unwrap_or(0)),
-                }
+                r_created.cmp(&l_created)
             }
         }
-        .then_with(|| {
-            if l_key.is_some()
-                || r_key.is_some()
-                || lt.created_at_ms.is_some()
-                || rt.created_at_ms.is_some()
-            {
-                raw_thread_id(&lt.id)
-                    .cmp(&raw_thread_id(&rt.id))
-                    .then_with(|| lt.machine_id.cmp(&rt.machine_id))
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
+        .then_with(|| raw_thread_id(&lt.id).cmp(&raw_thread_id(&rt.id)))
+        .then_with(|| lt.machine_id.cmp(&rt.machine_id))
         .then_with(|| loff.cmp(roff))
     });
     indexed.into_iter().map(|(_, t)| t).collect()

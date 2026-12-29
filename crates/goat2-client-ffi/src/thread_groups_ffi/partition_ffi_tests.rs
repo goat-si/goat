@@ -33,6 +33,8 @@ fn sample_thread(id: &str) -> FfiThreadListThreadInput {
         organized_parent_thread_id: None,
         launch_origin: None,
         launched_by: None,
+        launched_by_via: None,
+        launched_by_environment_id: None,
         bot_session: false,
         bot_work_kind: None,
         bot_id: None,
@@ -112,6 +114,7 @@ fn ffi_partition_and_bot_visibility_round_trip() {
         },
         selected_thread_id: None,
         on_screen_thread_ids: vec![],
+        kept_job_row_ids: vec![],
         priority_holds: vec![],
         priority_releases: vec![],
         hides_goat_bot_threads: true,
@@ -119,12 +122,13 @@ fn ffi_partition_and_bot_visibility_round_trip() {
         held_bot_thread_ids: vec![],
         bots_fold_expanded: false,
         page_limit: 10,
-        page_one_limit: None,
+        page_one_limit: Some(u32::MAX),
         launch_pages: vec![],
         launcher_rollups: vec![],
         project_view: None,
         shows_jobs: true,
     });
+    assert!(!layout.panic_recovered);
     assert_eq!(layout.priority_thread_ids, vec!["m1::p1"]);
     assert_eq!(layout.lift_by_parent_id.len(), 1);
     assert_eq!(layout.lift_by_parent_id[0].lift, FfiLaunchLift::Approval);

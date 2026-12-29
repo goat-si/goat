@@ -129,7 +129,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
         input.machine_id.is_some() || input.project_key.is_some(),
     );
 
-    let fold = fold_partition_children(&listed, &input.threads, input.now_ms);
+    let mut fold = fold_partition_children(&listed, &input.threads, input.now_ms);
     let listed_by_id: HashMap<&str, &PartitionThreadInput> =
         listed.iter().map(|t| (t.id.as_str(), t)).collect();
 
@@ -149,6 +149,18 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
         .cloned()
         .collect();
 
+    // Elide job-backed roots FIRST (only `kept_job_row_ids` keep an existing row — opening a
+    // hidden job thread from its job sheet must not create one) and clear parent links for
+    // promoted children BEFORE resolving on-screen roots (`ExternalJobPlaces.swift:58-61`).
+    let root_ids = without_job_threads(
+        &filtered_root_ids,
+        &mut fold.children_by_parent_id,
+        &mut fold.parent_by_child_id,
+        &listed_by_id,
+        input.shows_jobs && input.project_key.is_none(),
+        &input.kept_job_row_ids,
+    );
+
     let mut on_screen_roots = input.on_screen_thread_ids.clone();
     if let Some(sel) = input.selected_thread_id.as_deref() {
         on_screen_roots.insert(sel.to_owned());
@@ -160,14 +172,6 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
             ancestors.last().cloned().unwrap_or_else(|| id.clone())
         })
         .collect();
-
-    let root_ids = without_job_threads(
-        &filtered_root_ids,
-        &fold.children_by_parent_id,
-        &listed_by_id,
-        input.shows_jobs && input.project_key.is_none(),
-        &resolved_on_screen_roots,
-    );
 
     let roots: Vec<&PartitionThreadInput> = root_ids
         .iter()

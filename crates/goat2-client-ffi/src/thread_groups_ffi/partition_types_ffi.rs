@@ -336,6 +336,8 @@ pub struct FfiThreadListThreadInput {
     pub organized_parent_thread_id: Option<String>,
     pub launch_origin: Option<FfiBotLaunchOrigin>,
     pub launched_by: Option<String>,
+    pub launched_by_via: Option<String>,
+    pub launched_by_environment_id: Option<String>,
     pub bot_session: bool,
     pub bot_work_kind: Option<String>,
     pub bot_id: Option<String>,
@@ -402,6 +404,8 @@ impl From<FfiThreadListThreadInput> for core::PartitionThreadInput {
             organized_parent_thread_id: t.organized_parent_thread_id,
             launch_origin: t.launch_origin.map(Into::into),
             launched_by: t.launched_by,
+            launched_by_via: t.launched_by_via,
+            launched_by_environment_id: t.launched_by_environment_id,
             bot_session: t.bot_session,
             bot_work_kind: t.bot_work_kind,
             bot_id: t.bot_id,
@@ -464,6 +468,7 @@ pub struct FfiThreadListPartitionInput {
     pub preferences: FfiThreadListShelfPreferences,
     pub selected_thread_id: Option<String>,
     pub on_screen_thread_ids: Vec<String>,
+    pub kept_job_row_ids: Vec<String>,
     pub priority_holds: Vec<FfiThreadListHoldEntry>,
     pub priority_releases: Vec<String>,
     pub hides_goat_bot_threads: bool,
@@ -502,6 +507,7 @@ impl From<FfiThreadListPartitionInput> for core::PartitionInput {
             preferences: input.preferences.into(),
             selected_thread_id: input.selected_thread_id,
             on_screen_thread_ids: input.on_screen_thread_ids.into_iter().collect(),
+            kept_job_row_ids: input.kept_job_row_ids.into_iter().collect(),
             priority_holds: input
                 .priority_holds
                 .into_iter()

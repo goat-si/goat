@@ -158,6 +158,9 @@ pub struct FfiThreadListLayout {
     pub mark_all_read_plan: FfiThreadListPriorityReadPlan,
     pub clear_read_plan: FfiThreadListPriorityReadPlan,
     pub projects_state: Option<FfiThreadListProjectsState>,
+    /// True only when an unexpected Rust panic was caught at the FFI boundary (distinguishes a
+    /// contained failure from a legitimately empty account).
+    pub panic_recovered: bool,
 }
 
 fn to_ffi_group_counts(c: core::GroupCounts) -> FfiGroupCounts {
@@ -326,6 +329,7 @@ impl From<core::PartitionLayout> for FfiThreadListLayout {
                 shows_failure: s.shows_failure,
                 has_more_outside: s.has_more_outside,
             }),
+            panic_recovered: false,
         }
     }
 }
@@ -337,7 +341,10 @@ pub fn thread_list_v2_partition(input: FfiThreadListPartitionInput) -> FfiThread
         let core_input: core::PartitionInput = input.into();
         core::partition_thread_list_v2(&core_input).into()
     }))
-    .unwrap_or_default()
+    .unwrap_or_else(|_| FfiThreadListLayout {
+        panic_recovered: true,
+        ..FfiThreadListLayout::default()
+    })
 }
 
 /// Resolves exact launcher child totals combining loaded children, SQLite rollups, and `launch_pages`.

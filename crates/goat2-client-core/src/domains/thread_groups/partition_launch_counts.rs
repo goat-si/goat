@@ -240,14 +240,16 @@ pub fn summarize_launcher_group_counts(
 }
 
 /// Removes roots that stand behind an external job (`PartitionJobPlacement::HiddenBehindJob`)
-/// when `shows_jobs` is true and the thread is not pinned or open on screen, promoting any
-/// folded children that do not themselves stand behind a job so nothing is orphaned.
+/// when `shows_jobs` is true and the thread is not pinned or already holding a kept list row
+/// (`kept_job_row_ids`), promoting any folded children that do not themselves stand behind a job
+/// and clearing their parent links (`ExternalJobPlaces.swift:58-61`).
 pub fn without_job_threads(
     root_ids: &[String],
-    children_by_parent_id: &BTreeMap<String, Vec<String>>,
+    children_by_parent_id: &mut BTreeMap<String, Vec<String>>,
+    parent_by_child_id: &mut BTreeMap<String, String>,
     threads_by_id: &HashMap<&str, &PartitionThreadInput>,
     shows_jobs: bool,
-    on_screen_ids: &BTreeSet<String>,
+    kept_job_row_ids: &BTreeSet<String>,
 ) -> Vec<String> {
     if !shows_jobs {
         return root_ids.to_vec();
@@ -256,27 +258,31 @@ pub fn without_job_threads(
         let Some(&thread) = threads_by_id.get(id) else {
             return true;
         };
-        if thread.job_placement == PartitionJobPlacement::OwnRow
+        thread.job_placement == PartitionJobPlacement::OwnRow
             || thread.is_pinned
-            || on_screen_ids.contains(id)
-        {
-            return true;
-        }
-        false
+            || kept_job_row_ids.contains(id)
     };
 
     let mut out = Vec::with_capacity(root_ids.len());
     let mut visited = HashSet::with_capacity(root_ids.len());
-    let mut stack: Vec<String> = root_ids.iter().rev().cloned().collect();
-    while let Some(id) = stack.pop() {
+    let mut stack: Vec<(String, bool)> = root_ids
+        .iter()
+        .rev()
+        .map(|id| (id.clone(), false))
+        .collect();
+    while let Some((id, promoted)) = stack.pop() {
         if !visited.insert(id.clone()) {
             continue;
         }
         if has_own_row(&id) {
+            if promoted {
+                parent_by_child_id.remove(&id);
+            }
             out.push(id);
-        } else if let Some(kids) = children_by_parent_id.get(&id) {
-            for kid in kids.iter().rev() {
-                stack.push(kid.clone());
+        } else if let Some(kids) = children_by_parent_id.remove(&id) {
+            for kid in kids.into_iter().rev() {
+                parent_by_child_id.remove(&kid);
+                stack.push((kid, true));
             }
         }
     }

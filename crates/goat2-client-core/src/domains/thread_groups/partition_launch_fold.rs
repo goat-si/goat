@@ -47,36 +47,47 @@ pub fn more_urgent_launch_lift(a: Option<LaunchLift>, b: Option<LaunchLift>) -> 
 /// Converts a [`PartitionThreadInput`] into [`ThreadChildClassificationInput`] for `classify_thread_child`.
 pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildClassificationInput {
     let raw_id = raw_thread_id(&thread.id);
-    let (launched_by_kind, launched_by_via, launched_by_thread_id, launched_by_environment_id) =
-        if let Some(origin) = thread.launch_origin.as_ref() {
-            (
-                Some(origin.kind.clone()),
-                origin.via.clone(),
-                Some(raw_thread_id(&origin.thread_id)),
-                origin
-                    .environment_id
-                    .clone()
-                    .filter(|e| !e.trim().is_empty())
-                    .or_else(|| explicit_environment_id(&origin.thread_id)),
-            )
-        } else if let Some(lb) = thread
-            .launched_by
+    let (
+        launched_by_kind,
+        launched_by_via,
+        mut launched_by_thread_id,
+        mut launched_by_environment_id,
+    ) = if let Some(origin) = thread.launch_origin.as_ref() {
+        (
+            Some(origin.kind.clone()),
+            origin.via.clone(),
+            Some(raw_thread_id(&origin.thread_id)),
+            origin
+                .environment_id
+                .clone()
+                .filter(|e| !e.trim().is_empty())
+                .or_else(|| explicit_environment_id(&origin.thread_id)),
+        )
+    } else if let Some(lb) = thread
+        .launched_by
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let target_parent = thread
+            .lineage_parent_thread_id
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let target_parent = thread
-                .lineage_parent_thread_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty());
-            (
-                Some(lb.to_owned()),
-                None,
-                target_parent.map(raw_thread_id),
-                target_parent.and_then(explicit_environment_id),
-            )
-        } else {
-            (None, None, None, None)
-        };
+            .filter(|s| !s.trim().is_empty());
+        (
+            Some(lb.to_owned()),
+            thread
+                .launched_by_via
+                .clone()
+                .filter(|v| !v.trim().is_empty()),
+            target_parent.map(raw_thread_id),
+            thread
+                .launched_by_environment_id
+                .clone()
+                .filter(|e| !e.trim().is_empty())
+                .or_else(|| target_parent.and_then(explicit_environment_id)),
+        )
+    } else {
+        (None, None, None, None)
+    };
 
     let parent_thread_id = thread
         .parent_thread_id
@@ -84,14 +95,33 @@ pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildCla
         .filter(|s| !s.trim().is_empty())
         .map(raw_thread_id);
 
+    // Bridge hidden lineage subagents that omit `parent_thread_id` and `launch_origin`
+    // (`ThreadListPartition+LaunchFold.swift:31`).
+    if parent_thread_id.is_none()
+        && launched_by_thread_id.is_none()
+        && thread
+            .lineage_relationship
+            .as_deref()
+            .is_some_and(|r| r.trim().eq_ignore_ascii_case("subagent"))
+        && let Some(lineage_parent) = thread
+            .lineage_parent_thread_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    {
+        launched_by_thread_id = Some(raw_thread_id(lineage_parent));
+        if launched_by_environment_id.is_none() {
+            launched_by_environment_id = explicit_environment_id(lineage_parent);
+        }
+    }
+
     let organized_parent_thread_id = thread
         .organized_parent_thread_id
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(raw_thread_id);
 
-    ThreadChildClassificationInput {
-        thread_id: raw_id,
+    let candidate = ThreadChildClassificationInput {
+        thread_id: raw_id.clone(),
         parent_thread_id,
         lineage_relationship: thread.lineage_relationship.clone(),
         side_chat_of: thread.side_chat_of_thread_id.clone(),
@@ -102,8 +132,33 @@ pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildCla
         is_provider_native: thread.is_provider_native,
         is_pinned: thread.is_pinned,
         organized_parent_mode: thread.organized_parent_mode,
-        organized_parent_thread_id,
+        organized_parent_thread_id: organized_parent_thread_id.clone(),
+    };
+
+    // Bot-coding threads that would otherwise classify as hidden subagents must keep a
+    // top-level root row when bot threads are shown (iOS `GoatCoreThreadSummaryModels.swift:129-131`,
+    // Android `ThreadsListV2Partition.kt:99`).
+    if thread.side_chat_of_thread_id.is_none()
+        && thread.bot_work_kind.as_deref() == Some("coding")
+        && classify_thread_child(&candidate).hidden_from_top_level_list
+    {
+        return ThreadChildClassificationInput {
+            thread_id: raw_id,
+            parent_thread_id: None,
+            lineage_relationship: None,
+            side_chat_of: None,
+            launched_by_kind: None,
+            launched_by_via: None,
+            launched_by_thread_id: None,
+            launched_by_environment_id: None,
+            is_provider_native: false,
+            is_pinned: thread.is_pinned,
+            organized_parent_mode: thread.organized_parent_mode,
+            organized_parent_thread_id,
+        };
     }
+
+    candidate
 }
 
 /// True when `thread` is a hidden lineage child (local/provider subagent or side chat)
@@ -127,12 +182,14 @@ pub fn is_remote_delegated_thread(thread: &PartitionThreadInput) -> bool {
     classify_thread_child(&classification_input_for(thread)).is_remote_delegated
 }
 
-/// Canonical prompt timestamp used for sibling ordering (`sortByRankThenPrompt`).
+/// Canonical prompt timestamp used for Priority, Launch Fold sibling, and Active ordering
+/// (`threadSort.ts:35-49`): strictly prompt and creation timestamps so streaming `updated_at_ms`
+/// churn never moves rows. Falls back to `updated_at_ms` only when both prompt and creation are absent.
 pub(crate) fn prompt_sort_timestamp_ms(thread: &PartitionThreadInput) -> i64 {
     match (thread.last_prompt_at_ms, thread.created_at_ms) {
         (Some(prompt), Some(created)) => prompt.max(created),
         (Some(prompt), None) => prompt,
-        (None, Some(created)) => created.max(thread.updated_at_ms.unwrap_or(created)),
+        (None, Some(created)) => created,
         (None, None) => thread.updated_at_ms.unwrap_or(0),
     }
 }
@@ -197,8 +254,11 @@ pub fn fold_partition_children(
             is_running,
             is_unread_or_woke,
             updated_at_ms: prompt_sort_timestamp_ms(thread),
-            host_child_running: thread.host_children_running,
-            host_child_needs_you: thread.host_children_needs_you,
+            // Do not pass host child counts into `own_lift`: iOS & Android keep host child counts
+            // out of folded-child lift propagation so a pinned/detached grandchild cannot falsely
+            // lift a quiet parent into Priority.
+            host_child_running: 0,
+            host_child_needs_you: 0,
         }
     };
 

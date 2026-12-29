@@ -288,6 +288,12 @@ fn section_in_scope(
     if section.key == project_key {
         return true;
     }
+    let repo_identity = project_key.strip_prefix("repo:");
+    if let Some(identity) = repo_identity
+        && (section.key == identity || section.key == format!("repo:{identity}"))
+    {
+        return true;
+    }
     if section.threads.iter().any(|&place| {
         thread_by_place
             .get(place)
@@ -295,9 +301,26 @@ fn section_in_scope(
     }) {
         return true;
     }
-    members
+    if members
         .iter()
         .any(|(m, pid)| format!("{m}:{pid}") == project_key || pid == project_key)
+    {
+        return true;
+    }
+    let target_repo = repo_identity.unwrap_or(project_key);
+    section
+        .projects
+        .iter()
+        .filter_map(|&idx| view.projects.get(idx))
+        .any(|project| {
+            project.repository.as_ref().is_some_and(|repo| {
+                repo.canonical_key == target_repo
+                    || repo.canonical_key == project_key
+                    || repo.origin.as_ref().is_some_and(|o| {
+                        o.canonical_key == target_repo || o.canonical_key == project_key
+                    })
+            })
+        })
 }
 
 pub(crate) fn matches_project_filter(thread: &PartitionThreadInput, project_key: &str) -> bool {

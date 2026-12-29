@@ -211,6 +211,8 @@ pub struct PartitionThreadInput {
     pub organized_parent_thread_id: Option<String>,
     pub launch_origin: Option<BotLaunchOrigin>,
     pub launched_by: Option<String>,
+    pub launched_by_via: Option<String>,
+    pub launched_by_environment_id: Option<String>,
     pub bot_session: bool,
     pub bot_work_kind: Option<String>,
     pub bot_id: Option<String>,
@@ -284,6 +286,8 @@ impl Default for PartitionThreadInput {
             organized_parent_thread_id: None,
             launch_origin: None,
             launched_by: None,
+            launched_by_via: None,
+            launched_by_environment_id: None,
             bot_session: false,
             bot_work_kind: None,
             bot_id: None,
@@ -430,8 +434,11 @@ pub struct PartitionInput {
     pub keep_cross_project_active_work: bool,
     pub preferences: PartitionShelfPreferences,
     pub selected_thread_id: Option<String>,
-    /// All thread IDs currently open on screen (kept visible on closed shelves and behind jobs).
+    /// All thread IDs currently open on screen (kept visible on closed shelves).
     pub on_screen_thread_ids: BTreeSet<String>,
+    /// Job-backed thread IDs that already held a list row and keep it while open (opening a
+    /// hidden job thread from its job sheet must NOT add it here or create a list row).
+    pub kept_job_row_ids: BTreeSet<String>,
     /// Priority holds keyed by thread ID or canonical scope key (`settled_when_held`).
     pub priority_holds: BTreeMap<String, bool>,
     /// Keys explicitly released from Priority holds (e.g. after Mark all as read).
@@ -464,6 +471,7 @@ impl Default for PartitionInput {
             preferences: PartitionShelfPreferences::default(),
             selected_thread_id: None,
             on_screen_thread_ids: BTreeSet::new(),
+            kept_job_row_ids: BTreeSet::new(),
             priority_holds: BTreeMap::new(),
             priority_releases: BTreeSet::new(),
             hides_goat_bot_threads: true,
