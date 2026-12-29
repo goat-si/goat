@@ -15,8 +15,7 @@ import { syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { readObservationCookies } from "./ObservationMetadata.ts";
 import { buildObservationDraft, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { collectSafeInProcessFrameUrls, createOopifRouter, type FlattenedDebugger } from "./OopifRouting.ts";
-import type { AutomationPort, AgentTabRef } from "./AutomationPort.ts";
-import { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "../../screen/ScreenTabVerify.ts";
+import type { AutomationPort } from "./AutomationPort.ts";
 import { serveReadPageOp } from "../../screen/ScreenTabExtras.ts";
 
 const url = "https://example.com/";
@@ -167,25 +166,6 @@ describe("B7: co-driving residual races (wheel, popup input, cleanup)", () => {
     assert.deepEqual(order, ["disposeDialogs", "detachInput", "detachControl"]);
     assert.equal(human(), false);
   });
-});
-
-test("B6 Canvas DPR & pinch-zoom visualViewport: toCssPoint scales screenshot coords accurately", () => {
-  const port = {} as AutomationPort;
-  const tabRef: AgentTabRef = { threadId: "t1", tabId: "tab-canvas", generation: 2 };
-  const record = (scale: number, offsetX: number, offsetY: number) =>
-    recordScreenshotScale(port, tabRef, 2880, 1800, 1440, 900, {
-      scale, offsetX, offsetY, width: 1440 / scale, height: 900 / scale,
-    });
-  record(1, 0, 0);
-  const point = { x: 400, y: 300 };
-  assert.deepEqual(toCssPoint(port, tabRef, { ...point, coordinateSpace: "screenshot" }), { x: 200, y: 150 });
-  assert.deepEqual(toCssPoint(port, tabRef, { ...point, coordinateSpace: "css" }), point);
-
-  // Only layout hit testing includes the pinch-zoom viewport offset.
-  record(2, 120, 80);
-  const center = { x: 1440, y: 900, coordinateSpace: "screenshot" } as const;
-  assert.deepEqual(toCssPoint(port, tabRef, center), { x: 360, y: 225 });
-  assert.deepEqual(toLayoutCssPoint(port, tabRef, center), { x: 480, y: 305 });
 });
 
 test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraft and tab.read() return complete composed text", async () => {

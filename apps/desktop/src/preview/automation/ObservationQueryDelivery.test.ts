@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
+import { findByRoleSelector, parseRoleSelector } from "../../screen/ScreenTabVerify.ts";
 import { filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
 import { scopeObservation, type Observation } from "./Observation.ts";
 import { THREAD, harness, openTab, echoPage } from "./testing/automationPorts.test.harness.ts";
@@ -71,4 +72,50 @@ describe("the subtree of one node", () => {
     assert.deepEqual(filterDraftElements(elements, { scopeNodeId: 12, scopeFrameId: "top" }), []);
     assert.deepEqual(filterDraftElements(elements, { scopeNodeId: null }), []);
   });
+});
+
+test("B5.3: unified parseRoleSelector and findByRoleSelector support substring default, NFC normalization, exact, and RegExp", () => {
+  const obs = {
+    version: 1, ref: { threadId: "local:b5", tabId: "tab-b5", generation: 1 }, surfaceGeneration: 1, url: "https://app.example/", title: "App", frames: [],
+    elements: [
+      { frameId: "F0", backendNodeId: 10, parentBackendNodeId: null, role: "button", name: "Submit Order #42" },
+      { frameId: "F0", backendNodeId: 11, parentBackendNodeId: null, role: "button", name: "한글 저장" },
+    ],
+    truncated: false,
+    omitted: { total: 0, byReason: {} },
+    limits: { maxElements: 100, maxTextChars: 1000, maxFrames: 10, maxSelected: 10, maxNameChars: 100, maxRunChars: 100, maxUrlChars: 100 },
+  } as Observation;
+
+  for (const [query, id] of [
+    ['"submit order"', 10], ['"Submit Order" s', null], ['"Submit Order #42" s', 10],
+    ["/order #\\d+$/i", 10], [JSON.stringify("한글 저장".normalize("NFD")), 11],
+    ["/(?:submit|confirm)\\s+order\\s+(?<num>#\\d+)/i", 10],
+  ] as const) {
+    const selector = parseRoleSelector(`role=button[name=${query}]`);
+    assert.ok(selector, query);
+    const match = findByRoleSelector(obs, selector);
+    if (id === null) assert.equal(match, null);
+    else assert.equal(match?.backendNodeId, id, query);
+  }
+  for (const pattern of ["a{1,100}", "(?=a)a", "(a)\\1", "(a{64}){64}", "((((((?:){64}){64}){64}){64}){64}){64}"]) {
+    assert.equal(parseRoleSelector(`role=button[name=/${pattern}/]`), null, pattern);
+  }
+  // Linear-time Thompson NFA evaluates all classical & flat ReDoS patterns on 1024-char adversarial input without backtracking
+  const hostileObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 99, parentBackendNodeId: null, role: "button", name: `${"a".repeat(1023)}!` }],
+  } as Observation;
+  for (const pat of ["/(a+)+$/", "/^((a|a))+$/", "/a+a+a+a+a+a+a+a+b/", "/.*a.*a.*a.*a.*a.*a.*b/"]) {
+    const parsed = parseRoleSelector(`role=button[name=${pat}]`);
+    assert.ok(parsed, `linear NFA should accept regular pattern ${pat}`);
+    assert.equal(findByRoleSelector(hostileObs, parsed), null);
+  }
+  // Astral Unicode literal under /u flag matches surrogate-pair emoji
+  const emojiObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 77, parentBackendNodeId: null, role: "button", name: "Send 😀 now" }],
+  } as Observation;
+  const emojiRe = parseRoleSelector("role=button[name=/😀/u]");
+  assert.ok(emojiRe);
+  assert.equal(findByRoleSelector(emojiObs, emojiRe)?.backendNodeId, 77);
 });

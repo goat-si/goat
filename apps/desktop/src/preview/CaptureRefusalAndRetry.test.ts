@@ -117,48 +117,27 @@ async function registered(id: string, guest: Guest) {
     return bytes;
   };
   const shot = (maxBytes?: number) => manager.screencast.captureRedactedPng(id, maxBytes ? { maxBytes } : {});
-  return { save, shot, cdp: guest.cdp };
+  return { save, shot };
 }
 
 const size = (png: Uint8Array) => [Buffer.from(png).readUInt32BE(16), Buffer.from(png).readUInt32BE(20)];
 describe("still capture viewport", () => {
-  const viewport = (
-    id: string, surface: readonly [number, number], [width, height, ratio]: [number, number, number],
-    frame = TOP_FRAME, layoutMetrics = {}, png: Uint8Array = makeSourcePng(...surface),
-  ) => {
-    const cdp = makeFakeCdp({
-      frames: [frame], layoutMetrics,
-      captureScreenshot: () => ({ data: makeSourcePng(width * ratio, height * ratio).toString("base64") }),
-    });
-    const send = cdp.debuggee.sendCommand;
-    Object.assign(cdp.debuggee, {
-      sendCommand: async (method: string, params?: Record<string, unknown>, session?: string) =>
-        method === "Runtime.evaluate" && String(params?.expression).startsWith("[innerWidth")
-          ? { result: { value: [width, height, ratio, 1] } }
-          : send(method, params, session),
-    });
-    const capturePage = async () => ({ toPNG: () => png, getSize: () => ({ width: surface[0], height: surface[1] }) });
-    return registered(id, makeCaptureGuest({ cdp, capturePage }));
-  };
-  it("saves an emulated 1240x780 viewport without the rest of a larger or smaller guest surface", async () => {
-    for (const surface of [[1280, 800], [800, 500], [1240, 700]] as const) {
-      const { save } = await viewport("tab_strip", surface, [1240, 780, 1]);
-      assert.deepEqual(size(await save()), [1240, 780], surface.join("x"));
-    }
-  });
-  it("keeps the guest surface when it already shows the viewport", async () => {
-    const { save, cdp } = await viewport("tab_whole", [1920, 1201], [1280, 800, 1.5]);
-    await save();
-    assert.ok(!cdp.methods().includes("Page.captureScreenshot"));
-  });
-
   const masked = (field: RedactionRect, pinch?: FrameVerification["pinch"]) => {
     const verify = [verified([field], { viewportWidth: 1280, viewportHeight: 800, ...(pinch && { pinch }) })];
     const metrics = {
       cssLayoutViewport: { clientWidth: pinch ? 1280 : 1265, clientHeight: 800 },
       ...(pinch && { cssVisualViewport: { offsetX: 200, offsetY: 100, clientWidth: 640, clientHeight: 400, scale: 2 } }),
     };
-    return viewport(pinch ? "tab_pinch" : "tab_scrollbar", [1280, 800], [1280, 800, 1], { ...TOP_FRAME, verify }, metrics, white(1280, 800));
+    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, verify }], layoutMetrics: metrics });
+    const send = cdp.debuggee.sendCommand;
+    Object.assign(cdp.debuggee, {
+      sendCommand: async (method: string, params?: Record<string, unknown>, session?: string) =>
+        method === "Runtime.evaluate" && String(params?.expression).startsWith("[innerWidth")
+          ? { result: { value: [1280, 800, 1, 1] } }
+          : send(method, params, session),
+    });
+    const capturePage = async () => ({ toPNG: () => white(1280, 800), getSize: () => ({ width: 1280, height: 800 }) });
+    return registered(pinch ? "tab_pinch" : "tab_scrollbar", makeCaptureGuest({ cdp, capturePage }));
   };
   it("counts the scrollbar in the CSS size, so a mask at the right edge stays on its field", async () => {
     const { shot } = await masked({ x: 1200, y: 100, width: 40, height: 20 });

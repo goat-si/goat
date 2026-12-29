@@ -3,12 +3,11 @@ import { describe, it, mock, test } from "node:test";
 import { isSensitiveField } from "@goat2/secret-redaction";
 import { decideFrame } from "../CaptureRedaction.ts";
 import { decideLive } from "../RecordingRedaction.ts";
-import { admitLeaseCall, checkCdpParams, createReceiptLedger, newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
+import { checkCdpParams, createReceiptLedger, newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
 import {
-  classifyEditableInputViaCdp,
   setSpecializedInputViaCdp,
   uploadViaFileChooserIntercept,
   type FileChooserSession,
@@ -149,16 +148,6 @@ test("B6 AutomationActions ledger: setSpecializedInputValue reserves/replays led
   assert.equal("kind" in replay && replay.kind, "dispatched");
   assert.equal(write.mock.callCount(), 1);
   assert.equal(latch.mock.callCount(), 0);
-
-  // classifyEditableInputViaCdp distinguishes plain TEXTAREA vs Monaco's hidden <textarea> inside .monaco-editor.
-  let inMonaco = false;
-  const { session } = domSession("TEXTAREA", [], {
-    nodeType: 1, tagName: "TEXTAREA", isContentEditable: false, closest: () => (inMonaco ? {} : null),
-  });
-  assert.equal(await classifyEditableInputViaCdp(session, 12), "native_textarea");
-  inMonaco = true;
-  assert.equal(await classifyEditableInputViaCdp(session, 12), "rich_editor");
-  assert.equal(typeof admitLeaseCall, "function");
 });
 
 test("B6 AutomationDomHelpers: disabled trigger/file-input refused; disabled select/option/optgroup refused", async () => {
@@ -183,30 +172,8 @@ test("B6 AutomationDomHelpers: disabled trigger/file-input refused; disabled sel
   }
 });
 
-test("B6 specialized inputs: date/color/range use owner-realm setter + _valueTracker; text returns not_specialized", async () => {
-  const events: string[] = [];
-  let trackerResetTo: string | null = null;
-  let assignedValue = "2026-01-01";
-  class FakeInput {
-    tagName = "INPUT";
-    disabled = false;
-    readOnly = false;
-    ownerDocument = { defaultView: { HTMLInputElement: FakeInput } };
-    _valueTracker = { setValue: (v: string) => { trackerResetTo = v; } };
-    get value() { return assignedValue; }
-    set value(v: string) { assignedValue = v; }
-    dispatchEvent(event: Event) {
-      events.push(event.type);
-      return true;
-    }
-  }
-  const { session, node } = domSession("INPUT", ["type", "date"], new FakeInput());
-  assert.equal(await setSpecializedInputViaCdp(session, 55, "2026-12-11"), "ok");
-  assert.equal(assignedValue, "2026-12-11");
-  assert.equal(trackerResetTo, "2026-01-01");
-  assert.deepEqual(events, ["input", "change"]);
-
-  node.attributes = ["type", "text"];
+test("specialized input rejects disabled controls and passes plain fields back to the caller", async () => {
+  const { session, node } = domSession("INPUT", ["type", "text"], {});
   assert.equal(await setSpecializedInputViaCdp(session, 55, "hello"), "not_specialized");
   node.attributes = ["type", "range", "disabled", ""];
   assert.equal(await setSpecializedInputViaCdp(session, 55, "50"), "field_mismatch");

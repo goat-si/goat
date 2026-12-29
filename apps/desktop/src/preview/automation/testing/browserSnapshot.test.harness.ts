@@ -9,18 +9,13 @@ interface NodeSpec {
   text?: string;
   value?: string;
   bounds?: [number, number, number, number];
-  paintOrder?: number;
   contentDoc?: number;
-  styles?: Partial<Record<"visibility" | "security" | "modify" | "cursor" | "pointerEvents" |
-    "opacity" | "position" | "backgroundColor", string>>;
 }
 
 interface FrameSpec {
   url: string;
   frameId: string;
   nodes: readonly NodeSpec[];
-  scrollOffsetX?: number;
-  scrollOffsetY?: number;
 }
 
 export function body(frameId: string, url: string, ...children: NodeSpec[]): FrameSpec {
@@ -35,13 +30,15 @@ export function snapshot(docs: FrameSpec[], backend = 1, rich = false): DomSnaps
     const index = strings.indexOf(value);
     return index < 0 ? strings.push(value) - 1 : index;
   };
-  const documents = docs.map(({ nodes, url, frameId, ...scroll }) => {
+  const styles = ["visible", "none", "read-only"];
+  if (rich) styles.push("auto", "auto", "1", "static", "transparent");
+  const documents = docs.map(({ nodes, url, frameId }) => {
     const nodeIndex = nodes.flatMap((n, i) => n.laidOut !== false && (n.type === 1 || n.type === 3) ? [i] : []);
     const visible = nodeIndex.map(i => nodes[i]!);
     const content = nodes.flatMap((n, i) => n.contentDoc === undefined ? [] : [i]);
     const inputs = nodes.flatMap((n, i) => n.value === undefined ? [] : [i]);
     return {
-      ...scroll, documentURL: intern(url), frameId: intern(frameId),
+      documentURL: intern(url), frameId: intern(frameId),
       nodes: {
         parentIndex: nodes.map(n => n.parent),
         nodeType: nodes.map(n => n.type),
@@ -53,14 +50,10 @@ export function snapshot(docs: FrameSpec[], backend = 1, rich = false): DomSnaps
       },
       layout: {
         nodeIndex,
-        styles: visible.map(({ styles: s }) => [
-          s?.visibility ?? "visible", s?.security ?? "none", s?.modify ?? "read-only",
-          s?.cursor ?? "auto", s?.pointerEvents ?? "auto", s?.opacity ?? "1",
-          s?.position ?? "static", s?.backgroundColor ?? "transparent",
-        ].slice(0, rich ? 8 : 3).map(intern)),
+        styles: visible.map(() => styles.map(intern)),
         bounds: visible.map((n, i) => n.bounds ?? [10, nodeIndex[i]! * 20, 120, rich ? 20 : 18]),
         text: visible.map(n => n.type === 3 ? intern(n.text ?? "") : -1),
-        ...(rich ? { paintOrders: visible.map((n, i) => n.paintOrder ?? nodeIndex[i]! + 1) } : {}),
+        ...(rich ? { paintOrders: nodeIndex.map(i => i + 1) } : {}),
       },
     };
   });

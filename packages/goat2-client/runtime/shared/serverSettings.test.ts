@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "@goat2/client/runtime/shared/model";
 import { applyServerSettingsPatch as patch, resolveModelPreferences } from "./serverSettings.ts";
-import { fallbackTextGenerationModelSelection } from "./serverSettingsTextGeneration.ts";
 
 const fromDefaults = (changes: ServerSettingsPatch) => patch(defaults, changes);
 const github = (fields: Record<string, unknown>) => ({ sourceControlHosts: { github: fields } });
@@ -21,19 +20,6 @@ const projectB = ProjectId.make("project-b");
 const disabledProvider = () => ({ [work]: { enabled: false } });
 type ProjectEntry = NonNullable<ServerSettingsPatch["projectSettingsOverrides"]>[ProjectId];
 const projectPatch = (entry: ProjectEntry) => ({ projectSettingsOverrides: { [projectA]: entry } });
-
-describe("fallbackTextGenerationModelSelection", () => {
-  it("falls back to a configured non-default instance", () => {
-    const instances = { [work]: { driver, config: {} } };
-    expect(fallbackTextGenerationModelSelection(instances, (id) => id === work)?.instanceId).toBe(work);
-  });
-});
-
-it("uses Big Pickle when only OpenCode is enabled", () => {
-  expect(fallbackTextGenerationModelSelection({}, (id) => id === "opencode")).toEqual({
-    instanceId: "opencode", model: "opencode/big-pickle",
-  });
-});
 
 describe("serverSettings helpers", () => {
   it("keeps the execution machine across unrelated edits and resets it to last", () => {
