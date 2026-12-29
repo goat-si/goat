@@ -883,3 +883,112 @@ fn persistent_reasoning_effort_label_and_model_capabilities_are_preserved() {
             ))
     );
 }
+
+#[test]
+fn codex_0_180_0_priority_and_additional_speed_tiers_enable_fast_mode_and_bound_limits() {
+    let base = |extra: Value| {
+        let mut raw = json!({
+            "id": "gpt-6.2-sol",
+            "model": "gpt-6.2-sol",
+            "displayName": "gpt-6.2-sol",
+            "description": "Fast-capable model",
+            "hidden": false,
+            "isDefault": false,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "medium", "description": ""}
+            ]
+        });
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(decodes_as::<models::ModelShape>(&raw).is_ok());
+        model_from_codex(&raw).unwrap().capabilities.unwrap()
+    };
+
+    // Live codex 0.180.0 pairs serviceTiers:[{id:"priority"}] with additionalSpeedTiers:["fast"].
+    let priority_and_fast = base(json!({
+        "additionalSpeedTiers": ["fast"],
+        "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed"}]
+    }));
+    assert_eq!(priority_and_fast.supports_fast_mode, Some(true));
+
+    // serviceTiers:[{id:"priority"}] alone also advertises fast mode (case-insensitive).
+    let priority_only = base(json!({
+        "serviceTiers": [{"id": "Priority", "name": "Fast", "description": "Priority tier"}]
+    }));
+    assert_eq!(priority_only.supports_fast_mode, Some(true));
+
+    // additionalSpeedTiers:["fast"|"ultrafast"] works even when serviceTiers only lists non-fast tiers.
+    let flex_plus_speed = base(json!({
+        "additionalSpeedTiers": ["fast"],
+        "serviceTiers": [{"id": "flex", "name": "Flex", "description": "Lower cost"}]
+    }));
+    assert_eq!(flex_plus_speed.supports_fast_mode, Some(true));
+
+    let ultrafast_speed = base(json!({
+        "additionalSpeedTiers": ["Ultrafast"],
+        "serviceTiers": [{"id": "flex", "name": "Flex", "description": "Lower cost"}]
+    }));
+    assert_eq!(ultrafast_speed.supports_fast_mode, Some(true));
+
+    // Non-fast serviceTiers / additionalSpeedTiers do not falsely set supports_fast_mode.
+    let non_fast = base(json!({
+        "additionalSpeedTiers": ["standard"],
+        "serviceTiers": [{"id": "flex", "name": "Flex", "description": "Lower cost"}]
+    }));
+    assert_eq!(non_fast.supports_fast_mode, None);
+
+    // Non-positive or out-of-safe-int-range context/output limits are ignored instead of emitted.
+    let zero_ctx = base(json!({ "contextWindow": 0, "maxOutputTokens": 0 }));
+    assert_eq!(zero_ctx.context_window_tokens, None);
+    assert_eq!(zero_ctx.max_output_tokens, None);
+
+    let unsafe_ctx = base(json!({
+        "contextWindow": goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER + 1,
+        "maxOutputTokens": goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER + 1
+    }));
+    assert_eq!(unsafe_ctx.context_window_tokens, None);
+    assert_eq!(unsafe_ctx.max_output_tokens, None);
+
+    let fallback_key = base(json!({
+        "contextWindow": null,
+        "contextWindowTokens": 272_000,
+        "maxOutputTokens": goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER
+    }));
+    assert_eq!(fallback_key.context_window_tokens, Some(272_000));
+    assert_eq!(
+        fallback_key.max_output_tokens,
+        Some(goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
+    );
+}
+
+#[test]
+fn cache_model_limits_handles_duplicates_and_non_files_gracefully() {
+    let dir = std::env::temp_dir().join(format!("goat2-cache-limits-unit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Directory path (non-file) and missing path return empty maps without error.
+    assert!(models::cache_model_limits(&dir).is_empty());
+    assert!(models::cache_model_limits(&dir.join("missing.json")).is_empty());
+
+    // Duplicate slugs keep valid fields across entries, with later valid values winning.
+    let cache = dir.join("models_cache.json");
+    std::fs::write(
+        &cache,
+        json!({
+            "models": [
+                {"slug": "dup", "context_window": 400_000, "auto_compact_token_limit": 360_000},
+                {"slug": "dup", "context_window": null, "auto_compact_token_limit": 380_000}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let limits = models::cache_model_limits(&cache);
+    let dup = limits.get("dup").expect("dup entry");
+    assert_eq!(dup.context_window, Some(400_000));
+    assert_eq!(dup.auto_compact_token_limit, Some(380_000));
+    assert_eq!(dup.effective_context_window(), Some(400_000));
+    let _ = std::fs::remove_dir_all(&dir);
+}
