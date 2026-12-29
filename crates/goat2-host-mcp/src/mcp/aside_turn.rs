@@ -59,12 +59,12 @@ pub(super) fn call_as(
         return Ok(CallAs { grant, note: None });
     };
     let local = is_from_this_computer(headers);
+    if is_misplaced(tool, args) {
+        return Err(not_running(
+            "goatTurn belongs next to path and args, not inside args. Nothing was run.",
+        ));
+    }
     let Some(named) = named else {
-        if is_misplaced(tool, args) {
-            return Err(not_running(
-                "goatTurn belongs next to path and args, not inside args. Nothing was run.",
-            ));
-        }
         let note = (local && host.aside_turn_open_to(&client) && is_write(tool, args))
             .then_some(RAN_OUTSIDE);
         return Ok(CallAs { grant, note });

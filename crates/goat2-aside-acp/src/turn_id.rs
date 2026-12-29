@@ -92,9 +92,12 @@ impl OpenPrompts {
         open.insert(id.to_string(), session.to_owned());
     }
 
+    /// The session whose last open prompt this answers. A steer's turn has two, and its text goes on after the answer
+    /// to one of them.
     fn answered(&self, id: &Value) -> Option<String> {
         let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        open.remove(&id.to_string())
+        let session = open.remove(&id.to_string())?;
+        (!open.values().any(|other| *other == session)).then_some(session)
     }
 }
 
@@ -331,6 +334,34 @@ mod tests {
         let out = scrubber.pass(call.clone());
         assert_eq!(text_of(&out, "s", TEXT), "goat-turn-");
         assert_eq!(out.last(), Some(&call));
+    }
+
+    #[test]
+    fn the_answer_to_another_prompt_of_a_running_turn_lets_no_id_out() {
+        let id = new_goat_turn();
+        // Aside took the steer, so the prompt before it is answered. Or the steer is refused, and the first runs on.
+        let taken = json!({ "jsonrpc": "2.0", "id": 1, "result": { "stopReason": "end_turn" } });
+        let refused = json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": 1, "message": "no" } });
+        for (answer, last) in [(taken, 2), (refused, 1)] {
+            for at in HOLD_FROM..id.len() {
+                let prompts = OpenPrompts::default();
+                prompts.note(&json!(1), "s");
+                prompts.note(&json!(2), "s");
+                let mut scrubber = Scrubber::new(prompts);
+                let mut out = scrubber.pass(chunk("s", TEXT, &id[..at]));
+                out.extend(scrubber.pass(answer.clone()));
+                assert_eq!(out, [answer.clone()], "{at}");
+                out.extend(scrubber.pass(chunk("s", TEXT, &id[at..])));
+                assert_eq!(text_of(&out, "s", TEXT), REMOVED, "{at}");
+
+                assert_eq!(scrubber.pass(chunk("s", TEXT, "goat-turn-")).len(), 0);
+                let end =
+                    json!({ "jsonrpc": "2.0", "id": last, "result": { "stopReason": "end_turn" } });
+                let out = scrubber.pass(end.clone());
+                assert_eq!(text_of(&out, "s", TEXT), "goat-turn-");
+                assert_eq!(out.last(), Some(&end));
+            }
+        }
     }
 
     #[test]

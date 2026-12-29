@@ -62,9 +62,13 @@ async fn a_wrong_id_runs_nothing_even_when_one_turn_runs() {
     for key in ["args", "arguments", "input"] {
         let mut arguments = json!({ "path": "thread.launch" });
         arguments[key] = json!({ "title": "x", "clientRequestId": "x", "goatTurn": id });
-        let refused = rig.tool(&token, "goat_call", arguments, &[]).await.value;
-        assert_eq!(refused["error"]["reason"], "goat_turn_invalid", "{refused}");
-        assert!(!refused.to_string().contains(&id), "{refused}");
+        let mut in_both = arguments.clone();
+        in_both["goatTurn"] = json!(id);
+        for arguments in [arguments, in_both] {
+            let refused = rig.tool(&token, "goat_call", arguments, &[]).await.value;
+            assert_eq!(refused["error"]["reason"], "goat_turn_invalid", "{refused}");
+            assert!(!refused.to_string().contains(&id), "{refused}");
+        }
     }
     assert_eq!(rig.reported(&worker), None);
 }

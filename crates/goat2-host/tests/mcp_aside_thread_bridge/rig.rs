@@ -57,7 +57,13 @@ fn engine(driver: EngineDriver) -> FakeEngine {
 
 impl Rig {
     pub async fn new() -> Self {
-        Self::open(Arc::new(tempfile::tempdir().unwrap())).await
+        // The own temp folder of a Mac user is in /private/var, where the host makes no project.
+        let root = if cfg!(unix) {
+            "/tmp".into()
+        } else {
+            std::env::temp_dir()
+        };
+        Self::open(Arc::new(tempfile::tempdir_in(root).unwrap())).await
     }
 
     /// The host again, with what the last one saved.
