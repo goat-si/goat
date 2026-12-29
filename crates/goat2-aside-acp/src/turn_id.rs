@@ -350,7 +350,7 @@ mod tests {
                 let mut scrubber = Scrubber::new(prompts);
                 let mut out = scrubber.pass(chunk("s", TEXT, &id[..at]));
                 out.extend(scrubber.pass(answer.clone()));
-                assert_eq!(out, [answer.clone()], "{at}");
+                assert_eq!(out, std::slice::from_ref(&answer), "{at}");
                 out.extend(scrubber.pass(chunk("s", TEXT, &id[at..])));
                 assert_eq!(text_of(&out, "s", TEXT), REMOVED, "{at}");
 
