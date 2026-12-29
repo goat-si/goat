@@ -1,54 +1,100 @@
-// domSettle on the port: a JavaScript dialog ends it at once, a replaced document is watched again, and a page that
-// answers nothing (its isolated world cannot even be made) still ends with timeoutMs.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, it, test } from "node:test";
+import { createNetworkIdleTracker, NETWORK_QUIET_MS } from "./AutomationNetworkIdle.ts";
 import type { ActionContext } from "./AutomationActions.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { createWitnessActions } from "./AutomationWitnessActions.ts";
 
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
-const ARGS = { quietMs: 80, noisyCeilingMs: 600, timeoutMs: 1_500 };
-const never = <T>() => new Promise<T>(() => undefined);
+const never = () => new Promise<never>(() => undefined);
+function settle(tabs: Record<string, unknown>, timeoutMs = 1_500, deadline?: { deadlineAt: number }) {
+  const live = () => ({ tab: { surfaceGeneration: 1 }, state: {} });
+  const port = createWitnessActions({ tabs, live } as unknown as ActionContext);
+  return port.domSettle(REF, { quietMs: 80, noisyCeilingMs: 600, timeoutMs }, deadline);
+}
 
-const portWith = (tabs: Record<string, unknown>) =>
-  createWitnessActions({ tabs, live: () => ({ tab: { surfaceGeneration: 1 }, state: {} }) } as unknown as ActionContext);
-
-test("an open dialog is refused before anything runs, and one that opens mid-wait ends the wait", async () => {
-  let runs = 0;
-  const open = portWith({ hasOpenDialog: () => true, runInPage: async () => ((runs += 1), { value: null }) });
-  assert.equal(((await open.domSettle(REF, ARGS)) as { reason: string }).reason, "unavailable");
-  assert.equal(runs, 0);
-
-  let cancelled = 0;
-  let show: (dialog: unknown) => void = () => undefined;
-  const opens = portWith({
-    hasOpenDialog: () => false,
-    waitForDialogOpen: () => ({ promise: new Promise((resolve) => { show = resolve; }), cancel: () => { cancelled += 1; } }),
-    runInPage: () => (queueMicrotask(() => show({ type: "confirm", message: "?" })), never()),
-  });
+test("an open dialog is refused before anything runs, and one that opens mid-wait ends the wait", async (t) => {
+  const runInPage = t.mock.fn(async () => ({ value: null }));
+  assert.partialDeepStrictEqual(await settle({ hasOpenDialog: () => true, runInPage }), { reason: "unavailable" });
+  assert.equal(runInPage.mock.callCount(), 0);
+  const dialog = Promise.withResolvers<unknown>();
+  const cancel = t.mock.fn();
   const started = performance.now();
-  assert.equal(((await opens.domSettle(REF, ARGS)) as { reason: string }).reason, "unavailable");
-  assert.ok(performance.now() - started < 1_000, "the dialog ends the wait");
-  assert.equal(cancelled, 1);
+  const result = await settle({
+    hasOpenDialog: () => false,
+    waitForDialogOpen: () => ({ promise: dialog.promise, cancel }),
+    runInPage: () => {
+      queueMicrotask(() => dialog.resolve({ type: "confirm", message: "?" }));
+      return never();
+    },
+  });
+  assert.partialDeepStrictEqual(result, { reason: "unavailable" });
+  assert.ok(performance.now() - started < 1_000);
+  assert.equal(cancel.mock.callCount(), 1);
 });
 
 test("a page that answers nothing ends as timeout, and a replaced document is watched again", async () => {
-  const stuck = portWith({ runInPage: () => never() });
   const started = performance.now();
-  const late = (await stuck.domSettle(REF, { ...ARGS, timeoutMs: 100 })) as { status: string; settled: boolean };
-  assert.deepEqual([late.status, late.settled], ["timeout", false]);
+  assert.partialDeepStrictEqual(await settle({ runInPage: never }, 100), { status: "timeout", settled: false });
   assert.ok(performance.now() - started < 1_000);
-
-  const answers: unknown[] = ["unavailable", { value: { status: "settled", mutations: 3 } }];
-  const replaced = portWith({ runInPage: async () => answers.shift() ?? { value: null } });
-  const settled = (await replaced.domSettle(REF, ARGS)) as { status: string; mutations: number };
-  assert.deepEqual([settled.status, settled.mutations], ["settled", 3]);
+  const answers = ["unavailable", { value: { status: "settled", mutations: 3 } }];
+  const result = await settle({ runInPage: async () => answers.shift() ?? { value: null } });
+  assert.partialDeepStrictEqual(result, { status: "settled", mutations: 3 });
 });
 
-test("a passed deadline sends nothing, and an answer the page made up is not passed on", async () => {
-  let runs = 0;
-  const port = portWith({ runInPage: async () => ((runs += 1), { value: { status: "settled <b>", mutations: -1, text: "page text" } }) });
-  assert.equal(((await port.domSettle(REF, ARGS, { deadlineAt: performance.now() })) as { reason: string }).reason, "expired");
-  assert.equal(runs, 0);
-  assert.equal(((await port.domSettle(REF, ARGS)) as { reason: string }).reason, "unavailable");
+test("a passed deadline sends nothing, and an answer the page made up is not passed on", async (t) => {
+  const runInPage = t.mock.fn(async () => ({ value: { status: "settled <b>", mutations: -1, text: "page text" } }));
+  assert.partialDeepStrictEqual(await settle({ runInPage }, 1_500, { deadlineAt: performance.now() }), { reason: "expired" });
+  assert.equal(runInPage.mock.callCount(), 0);
+  assert.partialDeepStrictEqual(await settle({ runInPage }), { reason: "unavailable" });
+});
+
+const main = "main-frame";
+const navigated = (loaderId = "l1", url = "https://app.test/") => ["Page.frameNavigated", { frame: { id: main, loaderId, url } }] as const;
+const sent = (requestId: string, over: Record<string, unknown> = {}) =>
+  ["Network.requestWillBeSent", { requestId, frameId: main, loaderId: "l1", type: "Fetch", request: { url: "https://app.test/data" }, ...over }] as const;
+
+describe("network idle tracker", () => {
+  it("is quiet only half a second after the last request ended", () => {
+    const idle = createNetworkIdleTracker(0, true);
+    idle.feed(...navigated(), 0);
+    idle.feed(...sent("r1"), 100);
+    assert.equal(idle.state(5_000), "busy");
+    idle.feed("Network.loadingFinished", { requestId: "r1" }, 5_000);
+    assert.equal(idle.state(5_000 + NETWORK_QUIET_MS - 1), "busy");
+    assert.equal(idle.state(5_000 + NETWORK_QUIET_MS), "quiet");
+    idle.feed(...sent("r2"), 6_000);
+    idle.feed("Network.loadingFailed", { requestId: "r2" }, 6_100);
+    assert.equal(idle.state(6_600), "quiet");
+  });
+  it("counts the main frame and the page's origin, not streams, workers or other sites' frames", () => {
+    const idle = createNetworkIdleTracker(0, true);
+    idle.feed(...navigated(), 0);
+    idle.feed(...sent("stream", { type: "EventSource" }), 0);
+    idle.feed(...sent("worker", { frameId: undefined }), 0);
+    idle.feed(...sent("ad", { frameId: "ad-frame", request: { url: "https://ads.test/x" } }), 0);
+    idle.feed(...sent("data", { request: { url: "data:text/plain,x" } }), 0);
+    assert.equal(idle.state(1_000), "quiet");
+    idle.feed(...sent("own", { frameId: "child", request: { url: "https://app.test/child" } }), 1_000);
+    assert.equal(idle.state(9_000), "busy");
+    idle.feed("Page.frameDetached", { frameId: "child", reason: "swap" }, 9_000);
+    assert.equal(idle.state(9_000), "quiet");
+  });
+  it("drops the requests of the previous document", () => {
+    const idle = createNetworkIdleTracker(0, true);
+    idle.feed(...navigated(), 0);
+    idle.feed(...sent("old"), 0);
+    idle.feed(...sent("new", { loaderId: "l2" }), 900);
+    idle.feed(...navigated("l2"), 1_000);
+    assert.equal(idle.state(2_000), "busy", "the new document's own request is still open");
+    idle.feed("Network.loadingFinished", { requestId: "new" }, 2_000);
+    assert.equal(idle.state(2_500), "quiet");
+  });
+  it("never calls a page idle whose earlier requests it could not see", () => {
+    const idle = createNetworkIdleTracker(0, false);
+    idle.seed({ id: main, url: "https://app.test/" });
+    assert.equal(idle.state(60_000), "incomplete");
+    idle.feed(...navigated("l2"), 60_000);
+    assert.equal(idle.state(60_500), "quiet");
+  });
 });
