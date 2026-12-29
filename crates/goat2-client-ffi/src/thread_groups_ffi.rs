@@ -3,6 +3,14 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+mod bot_visibility_ffi;
+mod partition_ffi;
+mod partition_types_ffi;
+
+pub use bot_visibility_ffi::*;
+pub use partition_ffi::*;
+pub use partition_types_ffi::*;
+
 use crate::thread_list_ffi::{FfiMainGroups, main_groups_of};
 use goat2_client_core::domains::thread_groups as core;
 use goat2_client_core::{PRIORITY_FLAG_UNREAD, ShellCardKey, ShellCardRecord};
