@@ -2,16 +2,12 @@ import { expect, it } from "vitest";
 import { inferProjectTitleFromPath, parseCloneRepositoryInput } from "./projectHelpers.ts";
 
 it("aligns inferProjectTitleFromPath with @goat2/client/project-paths while keeping blank/slash-only paths empty", () => {
-  expect(inferProjectTitleFromPath("/Users/alex/Developer/goat/")).toBe("goat");
-  expect(inferProjectTitleFromPath("C:\\Users\\alex\\Projects\\dashboard\\")).toBe("dashboard");
-  expect(inferProjectTitleFromPath("\\\\server\\share\\repo\\")).toBe("repo");
-  expect(inferProjectTitleFromPath("\\\\srv\\share")).toBe("\\\\srv\\share");
-  expect(inferProjectTitleFromPath("C:\\")).toBe("C:\\");
-  expect(inferProjectTitleFromPath("/home/a\\b")).toBe("a\\b");
-  expect(inferProjectTitleFromPath("")).toBe("");
-  expect(inferProjectTitleFromPath("/")).toBe("");
-  expect(inferProjectTitleFromPath("///")).toBe("");
-  expect(inferProjectTitleFromPath("\\\\")).toBe("");
+  const cases = [
+    ["/Users/alex/Developer/goat/", "goat"], ["C:\\Users\\alex\\Projects\\dashboard\\", "dashboard"],
+    ["\\\\server\\share\\repo\\", "repo"], ["\\\\srv\\share", "\\\\srv\\share"], ["C:\\", "C:\\"],
+    ["/home/a\\b", "a\\b"], ["", ""], ["/", ""], ["///", ""], ["\\\\", ""],
+  ] as const;
+  for (const [input, expected] of cases) expect(inferProjectTitleFromPath(input)).toBe(expected);
 });
 
 it.each(["git", "https", "http"])("keeps credentials out of the %s clone command and request", (scheme) => {

@@ -103,20 +103,12 @@ describe("streaming helpers", () => {
   it("trims incomplete tags and progressively commits balanced rules from unclosed style tags while streaming", () => {
     expect(trimIncompleteHtmlTail("<div>ok</div><p cl", false)).toBe("<div>ok</div>");
     expect(trimIncompleteHtmlTail("<div>ok</div><style>body{color:red", false)).toBe("<div>ok</div>");
-    expect(
-      trimIncompleteHtmlTail("<style>.a{color:var(--accent)} .b{background:", false),
-    ).toBe("<style>.a{color:var(--accent)}</style>");
+    expect(trimIncompleteHtmlTail("<style>.a{color:var(--accent)} .b{background:", false)).toBe("<style>.a{color:var(--accent)}</style>");
     expect(trimIncompleteHtmlTail("<div>ok</div><style", false)).toBe("<div>ok</div>");
     expect(trimIncompleteHtmlTail("<div>ok</div><!-- pending comment", false)).toBe("<div>ok</div>");
     expect(trimIncompleteHtmlTail("<div>ok</div><script>const x = 1", false)).toBe("<div>ok</div>");
-    expect(trimIncompleteHtmlTail("<div>ok</div><style>body{color:red}</style>", true)).toBe(
-      "<div>ok</div><style>body{color:red}</style>",
-    );
-    expect(
-      extractCompleteCssPrefix(
-        '/* } */ .a::after{content:"}"} @media (max-width:480px){.b{gap:4px}} .unfinished{color:',
-      ),
-    ).toBe('/* } */ .a::after{content:"}"} @media (max-width:480px){.b{gap:4px}}');
+    expect(trimIncompleteHtmlTail("<div>ok</div><style>body{color:red}</style>", true)).toBe("<div>ok</div><style>body{color:red}</style>");
+    expect(extractCompleteCssPrefix('/* } */ .a::after{content:"}"} @media (max-width:480px){.b{gap:4px}} .unfinished{color:')).toBe('/* } */ .a::after{content:"}"} @media (max-width:480px){.b{gap:4px}}');
     expect(extractCompleteCssPrefix(".only-open{padding:8px")).toBe("");
   });
 

@@ -73,28 +73,14 @@ describe("waitForLanListener", () => {
 
 describe("readLanConnections", () => {
   it("parses host_status.lanConnections through @goat2/client and ignores malformed payloads", async () => {
-    const makeStatusClient = (replay: Record<string, unknown> | null) => {
-      let cb: ((status: Record<string, unknown> | null) => void) | null = null;
-      const stop = vi.fn(() => { cb = null; });
-      const client = {
-        watchHostStatus(next: (status: Record<string, unknown> | null) => void) {
-          cb = next;
-          next(replay);
-          return stop;
-        },
-      } as unknown as HostClient;
-      return { client, stop, push: (status: Record<string, unknown> | null) => cb?.(status) };
+    const readWith = async (replay: Record<string, unknown>) => {
+      const stop = vi.fn();
+      const client = { watchHostStatus(next: (s: Record<string, unknown>) => void) { next(replay); return stop; } } as unknown as HostClient;
+      const res = await readLanConnections(client, 1000);
+      expect(stop).toHaveBeenCalled();
+      return res;
     };
-
-    const valid = makeStatusClient({ lanConnections: { enabled: true, mode: "tailnet", extra: 1 } });
-    expect(await readLanConnections(valid.client, 1000)).toEqual({
-      kind: "known",
-      lan: { enabled: true, mode: "tailnet" },
-    });
-    expect(valid.stop).toHaveBeenCalled();
-
-    const malformed = makeStatusClient({ lanConnections: { mode: "lan" } });
-    expect(await readLanConnections(malformed.client, 1000)).toEqual({ kind: "known", lan: null });
-    expect(malformed.stop).toHaveBeenCalled();
+    expect(await readWith({ lanConnections: { enabled: true, mode: "tailnet", extra: 1 } })).toEqual({ kind: "known", lan: { enabled: true, mode: "tailnet" } });
+    expect(await readWith({ lanConnections: { mode: "lan" } })).toEqual({ kind: "known", lan: null });
   });
 });
