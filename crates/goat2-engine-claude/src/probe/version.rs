@@ -223,6 +223,20 @@ pub fn manifest_models(version: Option<&str>) -> Vec<ServerProviderModel> {
             }) {
                 capabilities.supports_fast_mode = Some(true);
             }
+            if capabilities.supports_adaptive_thinking.is_none()
+                && descriptors.iter().any(|d| match d {
+                    goat2_contracts::ProviderOptionDescriptor::Select {
+                        id,
+                        prompt_injected_values,
+                        ..
+                    } if id == "effort" => prompt_injected_values
+                        .as_deref()
+                        .is_some_and(|vals| vals.iter().any(|v| v == "ultrathink")),
+                    _ => false,
+                })
+            {
+                capabilities.supports_adaptive_thinking = Some(true);
+            }
             Some(ServerProviderModel {
                 name: model
                     .get("name")
@@ -245,4 +259,54 @@ pub fn manifest_models(version: Option<&str>) -> Vec<ServerProviderModel> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_models_set_adaptive_thinking_and_5_5_legacy_status_offline() {
+        let models = manifest_models(Some("2.1.358"));
+        let by_slug = |slug: &str| {
+            models
+                .iter()
+                .find(|m| m.slug == slug)
+                .unwrap_or_else(|| panic!("{slug} missing from manifest"))
+        };
+
+        // Adaptive-thinking models expose supports_adaptive_thinking offline.
+        for slug in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-opus-4-7",
+        ] {
+            assert_eq!(
+                by_slug(slug)
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.supports_adaptive_thinking),
+                Some(true),
+                "{slug} should expose supports_adaptive_thinking offline"
+            );
+        }
+        // Non-adaptive legacy models leave supports_adaptive_thinking unset offline.
+        for slug in ["claude-opus-4-5", "claude-haiku-4-5"] {
+            assert_eq!(
+                by_slug(slug)
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.supports_adaptive_thinking),
+                None,
+                "{slug} does not have adaptive thinking in manifest"
+            );
+        }
+        // Opus 5.5 and Sonnet 5.5 are superseded by 5.6 (live overflow: true -> legacy).
+        assert_eq!(by_slug("claude-opus-5-5").is_legacy, Some(true));
+        assert_eq!(by_slug("claude-sonnet-5-5").is_legacy, Some(true));
+        assert_eq!(by_slug("claude-opus-5-6").is_legacy, None);
+        assert_eq!(by_slug("claude-sonnet-5-6").is_legacy, None);
+        assert_eq!(by_slug("claude-haiku-5-5").is_legacy, None);
+    }
 }

@@ -214,6 +214,10 @@ pub(crate) fn thinking_names(model_id: &str) -> [String; 2] {
 /// Merge live models reported by Claude Code's `initialize` response with the bundled catalog
 /// (`manifest_models`), returning `(merged_models, canonical_to_wire_routes)`.
 ///
+/// - Already-known manifest slugs are deduplicated here and then reconciled with live capability
+///   updates (`supportsFastMode`, `supportsAdaptiveThinking`, `supportedEffortLevels`,
+///   `supportsThinkingOff`, `[1m]` context) plus `is_default` / `is_legacy` / aliases in
+///   [`reconcile_live_catalog`].
 /// - Family aliases (`opus`, `sonnet`, `haiku`, `fable`) and `default` whose `resolvedModel`
 ///   points at a newly released model not in the static manifest are unwrapped so future Claude
 ///   versions (e.g. `claude-opus-5-6`, `claude-opus-6-0`) appear automatically.
