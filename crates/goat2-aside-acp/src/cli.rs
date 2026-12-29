@@ -18,6 +18,7 @@ use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
     SessionSelection,
 };
+use crate::citations::CitationStreamFilter;
 pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
@@ -475,6 +476,7 @@ pub async fn run_streaming_turn(
     let printed_stdout = Arc::clone(&printed);
     let stdout_task = tokio::spawn(async move {
         let mut full_text = String::new();
+        let mut citations = CitationStreamFilter::default();
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
         while let Ok(n) = stdout.read(&mut buf).await {
@@ -486,16 +488,27 @@ pub async fn run_streaming_turn(
             let valid_len = utf8_valid_prefix_len(&pending);
             if valid_len > 0 {
                 if let Ok(chunk) = std::str::from_utf8(&pending[..valid_len]) {
-                    full_text.push_str(chunk);
-                    let _ = tx_stdout.send(CliStreamEvent::TextDelta(chunk.to_owned()));
+                    let clean = citations.push(chunk);
+                    if !clean.is_empty() {
+                        full_text.push_str(&clean);
+                        let _ = tx_stdout.send(CliStreamEvent::TextDelta(clean));
+                    }
                 }
                 pending.drain(..valid_len);
             }
         }
         if !pending.is_empty() {
             let tail = String::from_utf8_lossy(&pending).into_owned();
-            full_text.push_str(&tail);
-            let _ = tx_stdout.send(CliStreamEvent::TextDelta(tail));
+            let clean = citations.push(&tail);
+            if !clean.is_empty() {
+                full_text.push_str(&clean);
+                let _ = tx_stdout.send(CliStreamEvent::TextDelta(clean));
+            }
+        }
+        let rest = citations.finish();
+        if !rest.is_empty() {
+            full_text.push_str(&rest);
+            let _ = tx_stdout.send(CliStreamEvent::TextDelta(rest));
         }
         full_text
     });

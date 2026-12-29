@@ -368,7 +368,9 @@ pub fn child_card_body(card: &ChildCard, steer_label: Option<&str>) -> RowBody {
         Some(node) => encode_remote_machine_thread_id(node, &card.id),
         None => card.id.clone(),
     };
-    let excerpt = js_trim(&card.latest_answer_excerpt);
+    let cleaned_excerpt =
+        crate::internal_delivery::strip_citation_tags(&card.latest_answer_excerpt);
+    let excerpt = js_trim(&cleaned_excerpt);
     let can_steer = running && steer_label.is_some();
     RowBody::Subagent {
         thread_id,
