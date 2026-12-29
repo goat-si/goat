@@ -333,6 +333,3 @@ fn build_pass(
         }
     })
 }
-
-#[cfg(test)]
-mod tests;

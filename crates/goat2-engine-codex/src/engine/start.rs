@@ -633,28 +633,6 @@ pub(super) async fn open_thread(
 }
 
 #[cfg(test)]
-pub(super) async fn open_thread_with_compaction(
-    conn: &Connection,
-    options: &CodexEngineOptions,
-    spec: &SessionSpec,
-    compaction: &CompactionContext<'_>,
-) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
-    let initialized = initialize(conn, options)
-        .await
-        .map_err(|e| ("initialize", e.to_string()))?;
-    open_initialized_thread(
-        conn,
-        initialized,
-        options,
-        spec,
-        None,
-        false,
-        Some(compaction),
-    )
-    .await
-}
-
-#[cfg(test)]
 pub(super) async fn open_thread_bot_api(
     conn: &Connection,
     options: &CodexEngineOptions,

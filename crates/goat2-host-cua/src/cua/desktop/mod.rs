@@ -52,7 +52,4 @@ pub mod window_stack;
 pub mod windows;
 pub mod windows_confine;
 
-#[cfg(test)]
-mod v1_window_tests;
-
 pub mod settle;

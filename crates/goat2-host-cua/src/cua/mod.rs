@@ -53,7 +53,7 @@ pub use permissions::{HostTcc, Permission, PermissionStatus};
 mod test_script;
 
 #[cfg(test)]
-mod capabilities_tests;
+mod v1_reply_tests;
 
 #[cfg(test)]
-mod v1_reply_tests;
+mod capabilities_tests;

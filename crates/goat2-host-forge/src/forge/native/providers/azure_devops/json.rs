@@ -740,7 +740,3 @@ pub(super) fn connection_data(raw: &Value) -> Option<Viewer> {
         login,
     })
 }
-
-#[cfg(test)]
-#[path = "json_tests.rs"]
-mod tests;

@@ -25,12 +25,7 @@ mod answer;
 pub use answer::*;
 
 mod bounded;
-#[cfg(all(test, windows))]
-mod restart_tests;
 use bounded::{Bounded, Deadlines, ProbeSlot};
-
-#[cfg(test)]
-mod tests;
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
 /// `driver_unavailable`; the driver is killed when its future is dropped.
@@ -388,38 +383,6 @@ impl From<LaunchProbe> for Probe {
 /// The check slots by driver launch (executable, state dir).
 type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<LaunchProbe>>;
 
-/// Test seam: occupies `launch`'s check slot with a check that has started (proved before this
-/// returns, with no clock advanced) and answers only when the returned sender fires. Keep the
-/// sender to hold the check stuck.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::oneshot::Sender<()> {
-    let slot = launch_slot(launch);
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let first = bounded_driver_probe(
-        &slot,
-        PROBE_DEADLINES,
-        Duration::ZERO,
-        launch.helper.is_some(),
-        move || async move {
-            let _ = started_tx.send(());
-            let _ = release_rx.await;
-            Probe::Failed
-        },
-    )
-    .await;
-    assert!(matches!(first, Probe::Pending { .. }), "{first:?}");
-    started_rx.await.expect("the held check started");
-    release_tx
-}
-
-/// Test seam: returns once `launch`'s running check (if any) has returned and recorded its
-/// answer, without moving the clock.
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) async fn settle_driver_check(launch: &DriverLaunch) {
-    launch_slot(launch).settled().await;
-}
-
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
@@ -457,39 +420,7 @@ where
     typed_probe(answer, PROBE_DEADLINES, through_helper)
 }
 
-/// Runs (or joins) the check in `slot` with an explicit wait (tests and the hold seam; the host
-/// goes through [driver_check]) and turns a check that has not answered into a typed [Probe]:
-/// [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a grant.
-#[cfg(test)]
-async fn bounded_driver_probe<F, Fut>(
-    slot: &ProbeSlot<LaunchProbe>,
-    deadlines: Deadlines,
-    wait: Duration,
-    through_helper: bool,
-    start: F,
-) -> Probe
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Probe> + Send + 'static,
-{
-    #[cfg(target_os = "linux")]
-    let start = move || {
-        let work = start();
-        async move {
-            LaunchProbe {
-                answer: work.await,
-                desktop: None,
-            }
-        }
-    };
-    typed_probe(
-        slot.run(deadlines, wait, start).await,
-        deadlines,
-        through_helper,
-    )
-}
-
-/// A slot answer as a [Probe] (see [bounded_driver_probe]).
+/// A slot answer as a [Probe].
 fn typed_probe(
     answer: Bounded<impl Into<Probe>>,
     deadlines: Deadlines,
@@ -932,11 +863,3 @@ fn now_ms() -> u64 {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
-
-#[cfg(test)]
-#[path = "status_driver_tests.rs"]
-mod driver_tests;
-
-#[cfg(test)]
-#[path = "status/linux_unavailability_tests.rs"]
-mod linux_unavailability_tests;

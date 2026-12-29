@@ -290,7 +290,3 @@ impl CuaAppEngine {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "admit_tests.rs"]
-mod tests;

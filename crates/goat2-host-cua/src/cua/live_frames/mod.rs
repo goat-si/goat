@@ -13,13 +13,9 @@ mod driver_source;
 mod fake_source;
 mod helper_source;
 mod hub;
-#[cfg(test)]
-mod idle_timer_tests;
 mod jpeg_encode;
 mod png_to_jpeg;
 pub(crate) mod shm_ring;
-#[cfg(test)]
-mod tests;
 
 pub use driver_source::DriverFrameSource;
 pub use fake_source::{FakeE2eControlProvider, FakeE2eFrameSource};

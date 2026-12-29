@@ -8,12 +8,15 @@ use goat2_contracts::{MemoryDreamStatus, MemoryEpisodicRetention};
 use goat2_memory::parts::FamilyMember;
 
 use super::page_family::{FamilyFile, MAIN_HISTORY_ENTRIES, PAGE_CURRENT_BUDGET_CHARS, PageFamily};
+use super::tests::{det_opts, open_test_service, write_doc};
 use super::*;
 
 fn letters(i: usize) -> String {
-    let a = (b'a' + (i / 26) as u8) as char;
-    let b = (b'a' + (i % 26) as u8) as char;
-    format!("{a}{b}")
+    format!(
+        "{}{}",
+        (b'a' + (i / 26) as u8) as char,
+        (b'a' + (i % 26) as u8) as char
+    )
 }
 
 /// A claim of ~190 chars whose fact key is `relay<xy>-port`.
@@ -39,16 +42,9 @@ fn page_with_claims(n: usize) -> String {
 }
 
 fn current_section(page: &str) -> String {
-    let start = page.find("## Current").expect(page);
-    let rest = &page[start..];
+    let rest = &page[page.find("## Current").expect(page)..];
     let end = rest[3..].find("\n## ").map_or(rest.len(), |e| e + 3);
     rest[..end].to_owned()
-}
-
-async fn open() -> (tempfile::TempDir, std::sync::Arc<MemoryService>) {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
-    (dir, svc)
 }
 
 fn episodic(svc: &MemoryService, date: &str, body: &str) {
@@ -65,16 +61,17 @@ fn user_entry(id: &str, date: &str, bullet: &str) -> String {
     format!("<!-- e:{id} src:user observed:{date} scope:shared -->\n- {bullet}\n\n")
 }
 
+fn seed_user_claim(svc: &MemoryService, date: &str, heading: &str, id: &str, bullet: &str) {
+    episodic(
+        svc,
+        date,
+        &format!("## {heading}\n{}", user_entry(id, date, bullet)),
+    );
+}
+
 async fn dream(svc: &MemoryService) {
     let res = svc
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            dry_run: false,
-            force: true,
-            require_l1_approval: false,
-            episodic_retention: MemoryEpisodicRetention::Never,
-            model_policy: Some(DreamModelPolicy::DeterministicOnly),
-            ..TransactionalDreamOptions::default()
-        })
+        .run_transactional_dream_now(det_opts(false))
         .await
         .unwrap();
     assert_eq!(res.report.status, MemoryDreamStatus::Completed, "{res:?}");
@@ -88,35 +85,43 @@ async fn read(svc: &MemoryService, path: &str) -> Option<String> {
     }
 }
 
-async fn write(svc: &MemoryService, path: &str, content: &str) {
-    svc.write_file(EditRequest {
+fn file(path: &str, member: Option<FamilyMember>, content: &str) -> FamilyFile {
+    FamilyFile {
         path: path.to_owned(),
+        member,
         content: content.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "test".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
+        revision: Some("r".to_owned()),
+    }
+}
+
+fn family_write(path: &str, base: &str, new: &str) -> FamilyWrite {
+    FamilyWrite {
+        req: EditRequest {
+            path: path.to_owned(),
+            content: new.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: DREAM_ACTOR.to_owned(),
+            source: None,
+        },
+        base_sha256: sha256_str_hex(base),
+        new_sha256: sha256_str_hex(new),
+        archive_entries: Vec::new(),
+        retire: false,
+    }
 }
 
 #[tokio::test]
 async fn oversized_page_rolls_into_part_pages_and_corrections_reach_them() {
-    let (_dir, svc) = open().await;
-    write(&svc, "projects/goat2.md", &page_with_claims(40)).await;
-    episodic(
+    let (_dir, svc, _) = open_test_service(true);
+    write_doc(&svc, "projects/goat2.md", &page_with_claims(40)).await;
+    seed_user_claim(
         &svc,
         "2026-12-05",
-        &format!(
-            "## 10:00 UTC · thread:t1 · project:goat2\n{}",
-            user_entry(
-                "01JE9A00000000000000000001",
-                "2026-12-05",
-                &relay_claim(40, 9100)
-            )
-        ),
+        "10:00 UTC · thread:t1 · project:goat2",
+        "01JE9A00000000000000000001",
+        &relay_claim(40, 9100),
     );
     dream(&svc).await;
 
@@ -140,27 +145,24 @@ async fn oversized_page_rolls_into_part_pages_and_corrections_reach_them() {
     // Lossless: every claim is in exactly one file.
     for i in 0..=40 {
         let claim = relay_claim(i, if i == 40 { 9100 } else { 9000 });
-        let n = main.matches(&claim).count() + part2.matches(&claim).count();
-        assert_eq!(n, 1, "claim {i} found {n} times");
+        assert_eq!(
+            main.matches(&claim).count() + part2.matches(&claim).count(),
+            1,
+            "claim {i}"
+        );
     }
-    // The newest claim fills the part, not the main page.
     assert!(part2.contains(&relay_claim(40, 9100)));
 
     // A correction of a claim living on part 2 supersedes it there and records history on main.
     let moved = (0..40)
         .find(|i| part2.contains(&relay_claim(*i, 9000)))
         .unwrap();
-    episodic(
+    seed_user_claim(
         &svc,
         "2026-12-06",
-        &format!(
-            "## 11:00 UTC · thread:t1 · project:goat2\n{}",
-            user_entry(
-                "01JE9A00000000000000000002",
-                "2026-12-06",
-                &relay_claim(moved, 7777)
-            )
-        ),
+        "11:00 UTC · thread:t1 · project:goat2",
+        "01JE9A00000000000000000002",
+        &relay_claim(moved, 7777),
     );
     dream(&svc).await;
     let main2 = read(&svc, "projects/goat2.md").await.unwrap();
@@ -188,15 +190,13 @@ async fn oversized_page_rolls_into_part_pages_and_corrections_reach_them() {
     assert!(
         hits.hits
             .iter()
-            .any(|h| h.path == "projects/goat2/part-2.md"),
-        "{:?}",
-        hits.hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+            .any(|h| h.path == "projects/goat2/part-2.md")
     );
 }
 
 #[tokio::test]
 async fn history_beyond_ten_entries_moves_to_the_history_page() {
-    let (_dir, svc) = open().await;
+    let (_dir, svc, _) = open_test_service(true);
     let mut page = String::from(
         "---\nkind: concept\ntitle: workflow\n---\n\n## Current\n<!-- fact:relayzz-port observed:2026-11-01 src:user -->\n- relayzz port: 1\n\n## History\n",
     );
@@ -206,18 +206,13 @@ async fn history_beyond_ten_entries_moves_to_the_history_page() {
             1 + i % 9
         ));
     }
-    write(&svc, "concepts/workflow.md", &page).await;
-    episodic(
+    write_doc(&svc, "concepts/workflow.md", &page).await;
+    seed_user_claim(
         &svc,
         "2026-12-05",
-        &format!(
-            "## 10:00 UTC · thread:t1\n{}",
-            user_entry(
-                "01JE9A00000000000000000003",
-                "2026-12-05",
-                "relayzz port: 2"
-            )
-        ),
+        "10:00 UTC · thread:t1",
+        "01JE9A00000000000000000003",
+        "relayzz port: 2",
     );
     dream(&svc).await;
 
@@ -246,8 +241,8 @@ async fn history_beyond_ten_entries_moves_to_the_history_page() {
 
 #[tokio::test]
 async fn unclassified_facts_go_to_the_inbox_and_legacy_general_facts_stay_put() {
-    let (_dir, svc) = open().await;
-    write(
+    let (_dir, svc, _) = open_test_service(true);
+    write_doc(
         &svc,
         "concepts/general.md",
         "---\nkind: concept\ntitle: general\n---\n\n## Current\n<!-- fact:lunch-place observed:2026-11-01 src:user -->\n- lunch place: the noodle bar\n",
@@ -281,8 +276,7 @@ async fn unclassified_facts_go_to_the_inbox_and_legacy_general_facts_stay_put() 
     let (current, history) = general.split_once("## History").expect(&general);
     assert!(current.contains("the taco stand"), "{general}");
     assert!(history.contains("the noodle bar"), "{general}");
-    assert!(!general.contains("coffee machine"));
-    assert!(!general.contains("Squash-merge"));
+    assert!(!general.contains("coffee machine") && !general.contains("Squash-merge"));
     assert!(
         read(&svc, "concepts/inbox.md")
             .await
@@ -299,63 +293,50 @@ async fn unclassified_facts_go_to_the_inbox_and_legacy_general_facts_stay_put() 
 
 #[tokio::test]
 async fn a_hand_edited_part_still_consolidates_and_a_foreign_section_is_left_alone() {
-    let (_dir, svc) = open().await;
-    write(&svc, "projects/goat2.md", &page_with_claims(40)).await;
-    episodic(
+    let (_dir, svc, _) = open_test_service(true);
+    write_doc(&svc, "projects/goat2.md", &page_with_claims(40)).await;
+    seed_user_claim(
         &svc,
         "2026-12-05",
-        &format!(
-            "## 10:00 UTC · project:goat2\n{}",
-            user_entry(
-                "01JE9A00000000000000000007",
-                "2026-12-05",
-                &relay_claim(40, 9100)
-            )
-        ),
+        "10:00 UTC · project:goat2",
+        "01JE9A00000000000000000007",
+        &relay_claim(40, 9100),
     );
     dream(&svc).await;
     let part = read(&svc, "projects/goat2/part-2.md").await.unwrap();
-    // The owner adds a bullet by hand to the part page.
-    write(
+    write_doc(
         &svc,
         "projects/goat2/part-2.md",
         &format!("{part}- hand note: keep the relay map printed\n"),
     )
     .await;
-    episodic(
+    seed_user_claim(
         &svc,
         "2026-12-06",
-        &format!(
-            "## 10:00 UTC · project:goat2\n{}",
-            user_entry(
-                "01JE9A00000000000000000008",
-                "2026-12-06",
-                "hand note: keep the relay map in the wiki"
-            )
-        ),
+        "10:00 UTC · project:goat2",
+        "01JE9A00000000000000000008",
+        "hand note: keep the relay map in the wiki",
     );
     dream(&svc).await;
     let main = read(&svc, "projects/goat2.md").await.unwrap();
     let part = read(&svc, "projects/goat2/part-2.md").await.unwrap();
-    let both = format!("{main}{part}");
-    assert!(both.contains("keep the relay map in the wiki"));
-    let history = main.split_once("## History").expect(&main).1;
-    assert!(history.contains("keep the relay map printed"), "{main}");
+    assert!(format!("{main}{part}").contains("keep the relay map in the wiki"));
+    assert!(
+        main.split_once("## History")
+            .expect(&main)
+            .1
+            .contains("keep the relay map printed")
+    );
 
     // A foreign section on a part makes the family single-page again: the part is untouched.
     let foreign = format!("{part}\n## Notes\n- owner scratch\n");
-    write(&svc, "projects/goat2/part-2.md", &foreign).await;
-    episodic(
+    write_doc(&svc, "projects/goat2/part-2.md", &foreign).await;
+    seed_user_claim(
         &svc,
         "2026-12-07",
-        &format!(
-            "## 10:00 UTC · project:goat2\n{}",
-            user_entry(
-                "01JE9A00000000000000000009",
-                "2026-12-07",
-                &relay_claim(41, 9200)
-            )
-        ),
+        "10:00 UTC · project:goat2",
+        "01JE9A00000000000000000009",
+        &relay_claim(41, 9200),
     );
     dream(&svc).await;
     assert_eq!(
@@ -370,30 +351,18 @@ async fn a_hand_edited_part_still_consolidates_and_a_foreign_section_is_left_alo
     );
 }
 
-fn file(path: &str, member: Option<FamilyMember>, content: &str) -> FamilyFile {
-    FamilyFile {
-        path: path.to_owned(),
-        member,
-        content: content.to_owned(),
-        revision: Some("r".to_owned()),
-    }
-}
-
 #[test]
 fn an_interrupted_family_commit_heals_without_loss() {
-    // First split wrote part 2 but crashed before the main page shrank: every moved claim is on
-    // both pages. The merged page holds each claim once and a re-split drops nothing.
     let main = page_with_claims(40);
     let fam = PageFamily::from_files(
         "projects/goat2.md",
         vec![file("projects/goat2.md", None, &main)],
     );
-    let consolidated = main.clone()
-        + &format!(
-            "<!-- fact:relay{}-port observed:2026-12-05 src:user -->\n- {}\n",
-            letters(40),
-            relay_claim(40, 9100)
-        );
+    let consolidated = format!(
+        "{main}<!-- fact:relay{}-port observed:2026-12-05 src:user -->\n- {}\n",
+        letters(40),
+        relay_claim(40, 9100)
+    );
     let outputs = fam.split(&consolidated, "2026-12-05").unwrap();
     let part = outputs
         .iter()
@@ -439,14 +408,17 @@ fn an_interrupted_family_commit_heals_without_loss() {
         assert_eq!(union.matches(&relay_claim(i, 9000)).count(), 1, "claim {i}");
     }
     // Re-splitting a healed family is a fixed point.
-    let mut files = vec![];
-    for f in &crashed.files {
-        let content = healed
-            .iter()
-            .find(|o| o.path == f.path)
-            .map_or(f.content.clone(), |o| o.new_content.clone());
-        files.push(file(&f.path, f.member, &content));
-    }
+    let files = crashed
+        .files
+        .iter()
+        .map(|f| {
+            let content = healed
+                .iter()
+                .find(|o| o.path == f.path)
+                .map_or(f.content.clone(), |o| o.new_content.clone());
+            file(&f.path, f.member, &content)
+        })
+        .collect();
     let settled = PageFamily::from_files("projects/goat2.md", files);
     assert!(
         settled
@@ -458,20 +430,14 @@ fn an_interrupted_family_commit_heals_without_loss() {
 
 #[tokio::test]
 async fn reverting_one_member_of_a_split_reverts_the_whole_family() {
-    let (_dir, svc) = open().await;
-    let original = page_with_claims(40);
-    write(&svc, "projects/goat2.md", &original).await;
-    episodic(
+    let (_dir, svc, _) = open_test_service(true);
+    write_doc(&svc, "projects/goat2.md", &page_with_claims(40)).await;
+    seed_user_claim(
         &svc,
         "2026-12-05",
-        &format!(
-            "## 10:00 UTC · project:goat2\n{}",
-            user_entry(
-                "01JE9A0000000000000000000A",
-                "2026-12-05",
-                &relay_claim(40, 9100)
-            )
-        ),
+        "10:00 UTC · project:goat2",
+        "01JE9A0000000000000000000A",
+        &relay_claim(40, 9100),
     );
     dream(&svc).await;
     assert!(read(&svc, "projects/goat2/part-2.md").await.is_some());
@@ -482,7 +448,6 @@ async fn reverting_one_member_of_a_split_reverts_the_whole_family() {
         .into_iter()
         .find(|r| r.files.iter().any(|f| f.path == "projects/goat2/part-2.md"))
         .expect("dream run with the split");
-    // Reverting only the part page must not leave the shrunken main page behind.
     svc.revert_run(
         run.run_id.clone(),
         Some("projects/goat2/part-2.md".to_owned()),
@@ -505,39 +470,21 @@ async fn reverting_one_member_of_a_split_reverts_the_whole_family() {
 
 #[tokio::test]
 async fn a_family_write_checks_every_member_before_writing_any() {
-    let (_dir, svc) = open().await;
-    write(&svc, "projects/goat2.md", "## Current\n- a\n- b\n").await;
+    let (_dir, svc, _) = open_test_service(true);
+    write_doc(&svc, "projects/goat2.md", "## Current\n- a\n- b\n").await;
     let main_base = read(&svc, "projects/goat2.md").await.unwrap();
-    // Someone edits the main page after the plan was made but before the family commits.
-    write(
+    write_doc(
         &svc,
         "projects/goat2.md",
         "## Current\n- a\n- b\n- edited\n",
     )
     .await;
-    let w = |path: &str, base: &str, new: &str| FamilyWrite {
-        req: EditRequest {
-            path: path.to_owned(),
-            content: new.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: DREAM_ACTOR.to_owned(),
-            source: None,
-        },
-        base_sha256: sha256_str_hex(base),
-        new_sha256: sha256_str_hex(new),
-        archive_entries: Vec::new(),
-        retire: false,
-    };
+    let writes = vec![
+        family_write("projects/goat2/part-2.md", "", "## Current\n- b\n"),
+        family_write("projects/goat2.md", &main_base, "## Current\n- a\n"),
+    ];
     let res = svc
-        .write_family_v2(
-            vec![
-                w("projects/goat2/part-2.md", "", "## Current\n- b\n"),
-                w("projects/goat2.md", &main_base, "## Current\n- a\n"),
-            ],
-            dream_commit_write_options(),
-        )
+        .write_family_v2(writes, dream_commit_write_options())
         .await;
     assert!(matches!(res, Err(MemoryError::Conflict { .. })), "{res:?}");
     assert!(
@@ -554,48 +501,35 @@ async fn a_family_write_checks_every_member_before_writing_any() {
 
 #[tokio::test]
 async fn a_skipped_page_keeps_its_expired_episodic_shard() {
-    let (_dir, svc) = open().await;
-    // A page that cannot take one more claim (64 KiB cap) and whose family is single-page (a
-    // foreign section on its part), so the commit fails and the entry stays unconsumed.
+    let (_dir, svc, _) = open_test_service(true);
     let mut big = String::from("---\nkind: project\ntitle: big\n---\n\nNotes.\n");
     while big.len() < 65_430 {
         big.push_str("Prose line that keeps the page near its byte cap for this test.\n");
     }
     big.push_str("\n## Current\n- seed\n");
-    write(&svc, "projects/big.md", &big).await;
-    write(
+    write_doc(&svc, "projects/big.md", &big).await;
+    write_doc(
         &svc,
         "projects/big/part-2.md",
         "## Current\n- x\n\n## Notes\n- foreign\n",
     )
     .await;
     let bullet = "relayqq port: 4242 is reserved for the big project relay";
-    episodic(
+    seed_user_claim(
         &svc,
         "2026-01-02",
-        &format!(
-            "## 10:00 UTC · project:big\n{}",
-            user_entry("01JE9A0000000000000000000B", "2026-01-02", bullet)
-        ),
+        "10:00 UTC · project:big",
+        "01JE9A0000000000000000000B",
+        bullet,
     );
-    let res = svc
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            dry_run: false,
-            force: true,
-            require_l1_approval: false,
-            episodic_retention: MemoryEpisodicRetention::Days30,
-            model_policy: Some(DreamModelPolicy::DeterministicOnly),
-            ..TransactionalDreamOptions::default()
-        })
-        .await
-        .unwrap();
+    let mut opts = det_opts(false);
+    opts.episodic_retention = MemoryEpisodicRetention::Days30;
+    let res = svc.run_transactional_dream_now(opts).await.unwrap();
     assert!(
         res.report
             .conflicts
             .iter()
-            .any(|c| c.path == "projects/big.md"),
-        "{:?}",
-        res.report.conflicts
+            .any(|c| c.path == "projects/big.md")
     );
     let shard =
         fs::read_to_string(svc.memory_root().join("episodic/2026-01-02/home-mac.md")).unwrap();
@@ -618,15 +552,13 @@ fn merging_drops_only_exact_crash_copies() {
         merged
             .matches("fact:b observed:2026-02-02 src:assistant")
             .count(),
-        1,
-        "{merged}"
+        1
     );
     assert_eq!(
         merged
             .matches("fact:a observed:2026-01-01 src:user")
             .count(),
-        1,
-        "{merged}"
+        1
     );
     assert_eq!(merged.matches("- Same words.").count(), 2, "{merged}");
 }
@@ -635,11 +567,10 @@ fn merging_drops_only_exact_crash_copies() {
 fn an_external_edit_to_a_written_receiver_stops_the_family() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = goat2_memory::MemoryStore::open(dir.path(), "home-mac").unwrap();
-    let main_base = "## Current\n- a\n- b\n";
     store
         .write_file(EditRequest {
             path: "projects/goat2.md".to_owned(),
-            content: main_base.to_owned(),
+            content: "## Current\n- a\n- b\n".to_owned(),
             base_revision: None,
             require_base_if_exists: false,
             allow_shrink: false,
@@ -648,30 +579,14 @@ fn an_external_edit_to_a_written_receiver_stops_the_family() {
         })
         .unwrap();
     let main_base = store.read_file("projects/goat2.md", false).unwrap().content;
-    let w = |path: &str, base: &str, new: &str| FamilyWrite {
-        req: EditRequest {
-            path: path.to_owned(),
-            content: new.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: DREAM_ACTOR.to_owned(),
-            source: None,
-        },
-        base_sha256: sha256_str_hex(base),
-        new_sha256: sha256_str_hex(new),
-        archive_entries: Vec::new(),
-        retire: false,
-    };
     let root = dir.path().to_path_buf();
-    // An editor rewrites the receiver on disk (outside the store lock) right after it was written
-    // and before the main page would drop the moved claim.
+    let writes = vec![
+        family_write("projects/goat2/part-2.md", "", "## Current\n- b\n"),
+        family_write("projects/goat2.md", &main_base, "## Current\n- a\n"),
+    ];
     let results = crate::memory::service::apply_family_writes(
         &mut store,
-        vec![
-            w("projects/goat2/part-2.md", "", "## Current\n- b\n"),
-            w("projects/goat2.md", &main_base, "## Current\n- a\n"),
-        ],
+        writes,
         &dream_commit_write_options(),
         |path, _| {
             if path == "projects/goat2/part-2.md" {
@@ -694,17 +609,13 @@ fn an_external_edit_to_a_written_receiver_stops_the_family() {
 
 #[tokio::test]
 async fn project_rollover_names_new_members_before_commit() {
-    let (_dir, svc) = open().await;
+    let (_dir, svc, _) = open_test_service(true);
     let id = "38ad751d-d84f-a82d-eabc-111111111111";
     svc.set_label_resolver(std::sync::Arc::new(crate::memory::labels::tests::Fixed));
     let main = format!("projects/{id}.md");
     let family = PageFamily::load(&svc, &main).await.unwrap();
-    let outputs = family
-        .split(
-            &page_with_claims(40).replace("title: goat2", &format!("title: {id}")),
-            "2026-12-05",
-        )
-        .unwrap();
+    let raw = page_with_claims(40).replace("title: goat2", &format!("title: {id}"));
+    let outputs = family.split(&raw, "2026-12-05").unwrap();
     assert!(outputs.len() >= 2);
     for out in outputs {
         let fields = goat2_memory::io::parse_frontmatter(&out.new_content).fields;
@@ -721,22 +632,20 @@ async fn project_rollover_names_new_members_before_commit() {
 
 #[tokio::test]
 async fn single_legacy_project_accepts_new_claim_and_renamed_metadata() {
-    let (dir, svc) = open().await;
+    let (dir, svc, _) = open_test_service(true);
     let id = "38ad751d-d84f-a82d-eabc-111111111111";
     let path = format!("projects/{id}.md");
-    write(&svc, &path, &format!("---\nkind: project\ntitle: {id}\ncustom: keep\n---\n\n## Current\n- Preserve this note.\n")).await;
+    let initial = format!(
+        "---\nkind: project\ntitle: {id}\ncustom: keep\n---\n\n## Current\n- Preserve this note.\n"
+    );
+    write_doc(&svc, &path, &initial).await;
     svc.set_label_resolver(std::sync::Arc::new(crate::memory::labels::tests::Fixed));
-    episodic(
+    seed_user_claim(
         &svc,
         "2026-12-05",
-        &format!(
-            "## 10:00 UTC · thread:t1 · project:{id}\n{}",
-            user_entry(
-                "01JE9A00000000000000000001",
-                "2026-12-05",
-                &relay_claim(40, 9100)
-            )
-        ),
+        &format!("10:00 UTC · thread:t1 · project:{id}"),
+        "01JE9A00000000000000000001",
+        &relay_claim(40, 9100),
     );
     dream(&svc).await;
     drop(svc);

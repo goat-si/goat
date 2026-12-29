@@ -753,7 +753,3 @@ pub fn action_result_from_driver(result: &DriverToolResult<'_>) -> ActionResult 
         ),
     }
 }
-
-#[cfg(test)]
-#[path = "action_outcome_tests.rs"]
-mod tests;

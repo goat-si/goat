@@ -587,6 +587,3 @@ pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<St
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;

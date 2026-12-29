@@ -316,21 +316,4 @@ impl RevisionCache {
             },
         );
     }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Makes every kept answer expire now, as if [MAX_AGE] had passed (tests).
-    #[cfg(test)]
-    pub(super) fn expire_all(&mut self) {
-        let now = Instant::now();
-        for entry in self.entries.values_mut() {
-            entry.expires = now;
-        }
-    }
 }
-
-#[cfg(test)]
-pub(super) use config::include_or_ref_storage;

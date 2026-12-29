@@ -759,15 +759,6 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Its only caller is a Unix test.
-    #[cfg(all(test, unix))]
-    pub(crate) fn set_input_rpc_timeout_for_test(&self, timeout: Duration) {
-        *self
-            .input_rpc_timeout
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = timeout;
-    }
-
     /// Computes the per-input driver RPC deadline, capping `ctx_deadline` at
     /// `now + input_rpc_timeout` (plus any explicit `duration_ms` key-hold time) (C1).
     pub(crate) fn capped_input_rpc_deadline(

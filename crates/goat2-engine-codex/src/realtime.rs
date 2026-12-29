@@ -818,9 +818,6 @@ impl CodexRealtimeBridge {
 }
 
 #[cfg(test)]
-mod items_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

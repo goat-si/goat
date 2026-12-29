@@ -1,143 +1,48 @@
-//! Targeted regression tests for C-Gate P1 invariants:
-//! - P1 #1: Pending L1 approval preserves >10 `## History` overflow and archives it on approval.
-//! - P1 #2: Crash recovery reconstructs complete revertible `Dreaming` run diffs even for files
-//!   already written or retired on disk (`AlreadyWritten`) before crash, and compaction sweeps
-//!   stage and record their own crash-durable revertible runs.
-//! - P1 #3: Agentic part retirement is bound to its receiving page family under one store lock so
-//!   a receiver failure/conflict never retires a part page.
+//! Targeted regression tests for Fearless Pruning C-Gate P1 invariants:
+//! pending L1 history overflow archival, AlreadyWritten crash-recovery run reconstruction,
+//! receiver-conflict part-retirement abort, forget scrubbing of staged preimages, and cross-session
+//! family binding.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::Utc;
 use goat2_contracts::MemoryHistoryRunKind;
 use goat2_memory::EditRequest;
 
+use super::fearless_pruning_tests::{
+    ScriptedAgenticRunner, candidate_plan, enable_agentic_pool, ok_output, open_home,
+    seed_episodic_note,
+};
+use super::tests::{read_doc, write_doc};
 use super::*;
-
-type ScriptedFuture = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<AgenticDreamOutput, DreamSemanticError>> + Send>,
->;
-type ScriptedHandler = Arc<dyn Fn(AgenticDreamRequest) -> ScriptedFuture + Send + Sync>;
-
-struct ScriptedRunner {
-    handler: ScriptedHandler,
-}
-
-#[async_trait]
-impl DreamAgenticRunner for ScriptedRunner {
-    fn is_configured(&self) -> bool {
-        true
-    }
-
-    async fn run_agentic_dream(
-        &self,
-        req: AgenticDreamRequest,
-    ) -> Result<AgenticDreamOutput, DreamSemanticError> {
-        (self.handler)(req).await
-    }
-}
-
-struct ReadyPool;
-
-#[async_trait]
-impl DreamProviderPool for ReadyPool {
-    fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
-        vec![DreamProviderCandidate {
-            provider_instance_id: "codex".to_owned(),
-            driver_kind: "codex".to_owned(),
-            ready: true,
-            authenticated: true,
-            supports_tool_disabled_isolation: true,
-            supports_agentic_sandbox: true,
-            models: vec![DreamModelDescriptor {
-                id: "gpt-6-luna".to_owned(),
-                is_lightweight: is_lightweight_model_id("gpt-6-luna"),
-                ..DreamModelDescriptor::default()
-            }],
-        }]
-    }
-}
-
-fn enable_pool(svc: &MemoryService, runner: ScriptedRunner) {
-    let engine = svc.dream_engine();
-    engine.set_provider_pool(Arc::new(ReadyPool));
-    engine.set_agentic_runner(Arc::new(runner));
-    let mut cfg = DreamModelConsentConfig {
-        policy: DreamModelPolicy::Auto,
-        ..Default::default()
-    };
-    cfg.authorized_providers.insert("codex".to_owned());
-    DreamModelConsentStore::new(svc.memory_root().to_path_buf())
-        .save(&cfg)
-        .expect("save dream consent");
-}
-
-fn seed_episodic(svc: &MemoryService, id: &str, scope: &str, project: Option<&str>, bullet: &str) {
-    let shard = svc.memory_root().join("episodic/2026-12-22/home.md");
-    fs::create_dir_all(shard.parent().unwrap()).unwrap();
-    let proj = project
-        .map(|p| format!(" · project:{p}"))
-        .unwrap_or_default();
-    let block = format!(
-        "## 10:00 UTC · thread:t-cgate{proj}\n\
-         <!-- e:{id} src:user observed:2026-12-22 scope:{scope} -->\n\
-         - {bullet}\n\n"
-    );
-    let mut existing = fs::read_to_string(&shard).unwrap_or_default();
-    existing.push_str(&block);
-    fs::write(shard, existing).unwrap();
-}
 
 #[tokio::test]
 async fn pending_l1_approval_preserves_history_overflow_and_archives_on_approval() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
+    let (_tmp, svc) = open_home();
     let mut base = String::from("# Rules\n\n## Current\n- Core rule.\n\n## History\n");
     for i in 1..=9 {
         base.push_str(&format!("- [2026-11-{i:02}] Base history entry #{i}.\n"));
     }
-    svc.write_file(EditRequest {
-        path: "MEMORY.md".to_owned(),
-        content: base.clone(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
+    write_doc(&svc, "MEMORY.md", &base).await;
+    seed_episodic_note(&svc, "ep-l1-hist", "shared", None, "Added new milestones.");
 
-    seed_episodic(&svc, "ep-l1-hist", "shared", None, "Added new milestones.");
-
-    // Agent proposes MEMORY.md with 14 History entries (9 existing + 5 newly added -> 4 overflow).
     let mut proposed =
         String::from("# Rules\n\n## Current\n- Core rule.\n- New rule.\n\n## History\n");
     for i in 1..=14 {
         proposed.push_str(&format!("- [2026-11-{i:02}] Base history entry #{i}.\n"));
     }
-    let proposed_clone = proposed.clone();
-    enable_pool(
+    let proposed_ref = proposed.clone();
+    enable_agentic_pool(
         &svc,
-        ScriptedRunner {
+        ScriptedAgenticRunner {
             handler: Arc::new(move |req| {
-                let body = proposed_clone.clone();
+                let body = proposed_ref.clone();
                 Box::pin(async move {
                     req.sandbox
                         .propose_edit("MEMORY.md".to_owned(), body, Some("update L1".to_owned()))
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
-                    Ok(AgenticDreamOutput {
-                        staged_edits: req.sandbox.snapshot_staged_edits(),
-                        turns: 1,
-                        tool_calls: req.sandbox.tool_call_count(),
-                        duration_ms: 50,
-                        input_tokens: Some(300),
-                        output_tokens: Some(100),
-                        summary: Some("Staged L1 with 14 history entries".to_owned()),
-                    })
+                    Ok(ok_output(&req.sandbox, "Staged L1 with 14 history entries"))
                 })
             }),
         },
@@ -150,9 +55,8 @@ async fn pending_l1_approval_preserves_history_overflow_and_archives_on_approval
             ..Default::default()
         })
         .await
-        .expect("stage pending L1");
+        .unwrap();
     assert_eq!(staged.pending_l1_approvals.len(), 1);
-    // Proposal keeps all 14 entries until approved; `.archive/MEMORY.md` does not exist yet.
     assert!(
         staged.pending_l1_approvals[0]
             .proposed_content
@@ -161,99 +65,55 @@ async fn pending_l1_approval_preserves_history_overflow_and_archives_on_approval
     assert!(!svc.memory_root().join(".archive/MEMORY.md").exists());
 
     let run_id = staged.pending_l1_approvals[0].run_id.clone();
-    let approved = svc
-        .approve_pending_l1_approval(Some(run_id))
-        .await
-        .expect("approve L1");
-    assert!(approved.applied);
+    assert!(
+        svc.approve_pending_l1_approval(Some(run_id))
+            .await
+            .unwrap()
+            .applied
+    );
 
-    // Active MEMORY.md keeps the newest 10 (#5..=#14); #1..=#4 were archived to `.archive/MEMORY.md`!
-    let live = svc.read_file("MEMORY.md".to_owned(), false).await.unwrap();
-    assert!(!live.content.contains("Base history entry #4."));
-    assert!(live.content.contains("Base history entry #5."));
-    assert!(live.content.contains("Base history entry #14."));
-
+    let live = read_doc(&svc, "MEMORY.md").await;
+    assert!(
+        !live.contains("Base history entry #4.")
+            && live.contains("Base history entry #5.")
+            && live.contains("Base history entry #14.")
+    );
     let archive = fs::read_to_string(svc.memory_root().join(".archive/MEMORY.md")).unwrap();
-    assert!(archive.contains("Base history entry #1."));
-    assert!(archive.contains("Base history entry #4."));
-    assert!(!archive.contains("Base history entry #5."));
+    assert!(
+        archive.contains("Base history entry #1.")
+            && archive.contains("Base history entry #4.")
+            && !archive.contains("Base history entry #5.")
+    );
 }
 
 #[tokio::test]
 async fn crash_recovery_reconstructs_already_written_and_retired_files_into_revertible_run() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
+    let (_tmp, svc) = open_home();
+    let main_base = "---\nkind: concepts\ntitle: Crash\n---\n# Crash\n\n## Current\n- Base fact.\n\nContinued in: [part 2](crash/part-2.md)\n";
+    let p2_base = "---\nkind: concepts\ntitle: Crash (part 2)\nparent: concepts/crash.md\n---\n\nContinued from: [Crash](../crash.md)\n\n## Current\n- Stale part 2 note.\n";
+    let main_res = write_doc(&svc, "concepts/crash.md", main_base).await;
+    let p2_res = write_doc(&svc, "concepts/crash/part-2.md", p2_base).await;
 
-    let main_base = "---\nkind: concepts\ntitle: Crash\n---\n# Crash\n\n## Current\n\
-        - Base fact.\n\nContinued in: [part 2](crash/part-2.md)\n";
-    let p2_base = "---\nkind: concepts\ntitle: Crash (part 2)\nparent: concepts/crash.md\n---\n\n\
-        Continued from: [Crash](../crash.md)\n\n## Current\n- Stale part 2 note.\n";
-    let main_res = svc
-        .write_file(EditRequest {
-            path: "concepts/crash.md".to_owned(),
-            content: main_base.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: "user".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    let p2_res = svc
-        .write_file(EditRequest {
-            path: "concepts/crash/part-2.md".to_owned(),
-            content: p2_base.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: "user".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-
-    let main_after = "---\nkind: concepts\ntitle: Crash\n---\n# Crash\n\n## Current\n\
-        - Base fact.\n- Consolidated fact.\n";
+    let main_after = "---\nkind: concepts\ntitle: Crash\n---\n# Crash\n\n## Current\n- Base fact.\n- Consolidated fact.\n";
     let plans = vec![
-        CandidateFilePlan {
-            path: "concepts/crash.md".to_owned(),
-            is_l1: false,
-            base_content: main_base.to_owned(),
-            base_revision: Some(main_res.revision),
-            base_sha256: sha256_str_hex(main_base),
-            new_content: main_after.to_owned(),
-            facts_added: 1,
-            facts_moved_to_history: 0,
-            facts_removed: 0,
-            family: Some("concepts/crash.md".to_owned()),
-            family_order: 1,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: Vec::new(),
-            retire: false,
-        },
-        CandidateFilePlan {
-            path: "concepts/crash/part-2.md".to_owned(),
-            is_l1: false,
-            base_content: p2_base.to_owned(),
-            base_revision: Some(p2_res.revision),
-            base_sha256: sha256_str_hex(p2_base),
-            new_content: String::new(),
-            facts_added: 0,
-            facts_moved_to_history: 0,
-            facts_removed: 1,
-            family: Some("concepts/crash.md".to_owned()),
-            family_order: 100,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: Vec::new(),
-            retire: true,
-        },
+        candidate_plan(
+            "concepts/crash.md",
+            main_base,
+            Some(main_res.revision),
+            main_after,
+            Some("concepts/crash.md"),
+            1,
+            false,
+        ),
+        candidate_plan(
+            "concepts/crash/part-2.md",
+            p2_base,
+            Some(p2_res.revision),
+            "",
+            Some("concepts/crash.md"),
+            100,
+            true,
+        ),
     ];
 
     let mut sess = DiskStagingSession::materialize_to_disk(
@@ -266,8 +126,6 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
     .unwrap();
     sess.mark_committing().unwrap();
 
-    // Simulate BOTH writes landing on disk via `write_family_v2` (with pre-images pinned) and then
-    // crashing BEFORE `.history/runs.jsonl` is written and BEFORE manifest cleanup!
     let writes: Vec<FamilyWrite> = plans
         .iter()
         .map(|p| FamilyWrite {
@@ -293,7 +151,7 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
     svc.write_family_v2(writes, dream_commit_write_options())
         .await
         .unwrap();
-    drop(sess); // Crash! Manifest remains in `Committing`, runs.jsonl has no entry yet!
+    drop(sess);
 
     assert!(
         svc.list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
@@ -302,8 +160,6 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
             .is_empty()
     );
 
-    // Boot recovery sees `AlreadyWritten` for BOTH files, reconstructs complete diffs from
-    // `before_rel` + `base_revision`, and publishes a single revertible `Dreaming` run!
     let rec = svc.recover_incomplete_dreams().await.unwrap();
     assert!(
         rec.rolled_forward_runs
@@ -316,9 +172,8 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
     let run = runs
         .iter()
         .find(|r| r.run_id == "dream-crash-after-write")
-        .expect("recovered run must be published even when all entries were AlreadyWritten");
-    assert!(run.revertible);
-    assert_eq!(run.files.len(), 2);
+        .unwrap();
+    assert!(run.revertible && run.files.len() == 2);
     assert!(
         run.files
             .iter()
@@ -332,7 +187,6 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
                 && f.after_revision.is_none())
     );
 
-    // 1-click revert restores BOTH the modified main page AND the already-retired part page!
     let revert = svc.revert_run(run.run_id.clone(), None).await.unwrap();
     assert!(
         revert
@@ -344,55 +198,18 @@ async fn crash_recovery_reconstructs_already_written_and_retired_files_into_reve
             .restored_files
             .contains(&"concepts/crash/part-2.md".to_owned())
     );
-    assert_eq!(
-        svc.read_file("concepts/crash.md".to_owned(), false)
-            .await
-            .unwrap()
-            .content,
-        main_base
-    );
-    assert_eq!(
-        svc.read_file("concepts/crash/part-2.md".to_owned(), false)
-            .await
-            .unwrap()
-            .content,
-        p2_base
-    );
+    assert_eq!(read_doc(&svc, "concepts/crash.md").await, main_base);
+    assert_eq!(read_doc(&svc, "concepts/crash/part-2.md").await, p2_base);
 }
 
 #[tokio::test]
 async fn agentic_part_retirement_aborts_when_receiving_main_page_conflicts() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
-    let main_seed = "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n\
-        - Base beta rule.\n\nContinued in: [part 2](beta/part-2.md)\n";
-    let p2_seed = "---\nkind: projects\ntitle: Beta (part 2)\nparent: projects/beta.md\n---\n\n\
-        Continued from: [Beta](../beta.md)\n\n## Current\n- Important migrated fact.\n";
-    svc.write_file(EditRequest {
-        path: "projects/beta.md".to_owned(),
-        content: main_seed.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-    svc.write_file(EditRequest {
-        path: "projects/beta/part-2.md".to_owned(),
-        content: p2_seed.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
-    seed_episodic(
+    let (_tmp, svc) = open_home();
+    let main_seed = "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n- Base beta rule.\n\nContinued in: [part 2](beta/part-2.md)\n";
+    let p2_seed = "---\nkind: projects\ntitle: Beta (part 2)\nparent: projects/beta.md\n---\n\nContinued from: [Beta](../beta.md)\n\n## Current\n- Important migrated fact.\n";
+    write_doc(&svc, "projects/beta.md", main_seed).await;
+    write_doc(&svc, "projects/beta/part-2.md", p2_seed).await;
+    seed_episodic_note(
         &svc,
         "ep-beta-1",
         "project",
@@ -400,164 +217,78 @@ async fn agentic_part_retirement_aborts_when_receiving_main_page_conflicts() {
         "Merge beta part-2 into beta main.",
     );
 
-    let svc_for_conflict = Arc::clone(&svc);
-    enable_pool(
+    let svc_conflict = Arc::clone(&svc);
+    enable_agentic_pool(
         &svc,
-        ScriptedRunner {
+        ScriptedAgenticRunner {
             handler: Arc::new(move |req| {
-                let svc_inner = Arc::clone(&svc_for_conflict);
+                let svc_inner = Arc::clone(&svc_conflict);
                 Box::pin(async move {
-                    // Agent stages moving fact into main page + retiring part-2.
                     req.sandbox
-                        .propose_edit(
-                            "projects/beta.md".to_owned(),
-                            "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n\
-                             - Base beta rule.\n\
-                             - Important migrated fact.\n"
-                                .to_owned(),
-                            Some("Merge part-2 into main".to_owned()),
-                        )
+                        .propose_edit("projects/beta.md".to_owned(), "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n- Base beta rule.\n- Important migrated fact.\n".to_owned(), None)
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
                     req.sandbox
-                        .propose_edit(
-                            "projects/beta/part-2.md".to_owned(),
-                            String::new(),
-                            Some("Retire emptied part-2".to_owned()),
-                        )
+                        .propose_edit("projects/beta/part-2.md".to_owned(), String::new(), None)
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
-
-                    // Simulate concurrent user edit on receiving `projects/beta.md` right before
-                    // Gate/Commit!
-                    svc_inner
-                        .write_file(EditRequest {
-                            path: "projects/beta.md".to_owned(),
-                            content:
-                                "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n\
-                                      - Base beta rule.\n\
-                                      - User concurrent edit.\n\n\
-                                      Continued in: [part 2](beta/part-2.md)\n"
-                                    .to_owned(),
-                            base_revision: None,
-                            require_base_if_exists: false,
-                            allow_shrink: true,
-                            actor: "user".to_owned(),
-                            source: None,
-                        })
-                        .await
-                        .unwrap();
-
-                    Ok(AgenticDreamOutput {
-                        staged_edits: req.sandbox.snapshot_staged_edits(),
-                        turns: 1,
-                        tool_calls: req.sandbox.tool_call_count(),
-                        duration_ms: 60,
-                        input_tokens: Some(400),
-                        output_tokens: Some(120),
-                        summary: Some("Attempted beta compaction".to_owned()),
-                    })
+                    write_doc(
+                        &svc_inner,
+                        "projects/beta.md",
+                        "---\nkind: projects\ntitle: Beta\n---\n# Beta\n\n## Current\n- Base beta rule.\n- User concurrent edit.\n\nContinued in: [part 2](beta/part-2.md)\n",
+                    )
+                    .await;
+                    Ok(ok_output(&req.sandbox, "Attempted beta compaction"))
                 })
             }),
         },
     );
 
-    let _outcome = svc
+    let _ = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             ..Default::default()
         })
         .await
-        .expect("dream run finishes gracefully on receiver conflict");
-
-    // Because receiving `projects/beta.md` conflicted, `projects/beta/part-2.md` MUST NOT be
-    // retired!
-    assert!(
-        svc.memory_root().join("projects/beta/part-2.md").exists(),
-        "retiring part-2 must be aborted when its receiving main page fails/conflicts"
-    );
-    let p2_live = svc
-        .read_file("projects/beta/part-2.md".to_owned(), false)
-        .await
         .unwrap();
-    assert!(p2_live.content.contains("Important migrated fact."));
+    assert!(svc.memory_root().join("projects/beta/part-2.md").exists());
+    assert!(
+        read_doc(&svc, "projects/beta/part-2.md")
+            .await
+            .contains("Important migrated fact.")
+    );
 }
 
 #[tokio::test]
 async fn forget_scrubs_staged_base_preimages_manifests_and_blocks_recovery_resurrection() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
+    let (_tmp, svc) = open_home();
     let keep_base = "# Keep\n\n## Current\n- Unrelated retained fact.\n";
     let secret_base =
         "# Sensitive\n\n## Current\n- SECRET_FORGET_STAGED_TOKEN_991.\n- Other fact.\n";
-    let keep_res = svc
-        .write_file(EditRequest {
-            path: "concepts/keep.md".to_owned(),
-            content: keep_base.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: "user".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    let secret_res = svc
-        .write_file(EditRequest {
-            path: "concepts/sensitive.md".to_owned(),
-            content: secret_base.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: "user".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
+    let keep_res = write_doc(&svc, "concepts/keep.md", keep_base).await;
+    let secret_res = write_doc(&svc, "concepts/sensitive.md", secret_base).await;
 
-    let keep_after = "# Keep\n\n## Current\n- Unrelated retained fact.\n- Newly merged fact.\n";
-    let secret_after =
-        "# Sensitive\n\n## Current\n- SECRET_FORGET_STAGED_TOKEN_991.\n- Other fact.\n- Extra.\n";
+    let mut sens_plan = candidate_plan(
+        "concepts/sensitive.md",
+        secret_base,
+        Some(secret_res.revision),
+        "# Sensitive\n\n## Current\n- SECRET_FORGET_STAGED_TOKEN_991.\n- Other fact.\n- Extra.\n",
+        None,
+        0,
+        false,
+    );
+    sens_plan.archive_entries = vec![vec!["- SECRET_FORGET_STAGED_TOKEN_991.".to_owned()]];
     let plans = vec![
-        CandidateFilePlan {
-            path: "concepts/keep.md".to_owned(),
-            is_l1: false,
-            base_content: keep_base.to_owned(),
-            base_revision: Some(keep_res.revision),
-            base_sha256: sha256_str_hex(keep_base),
-            new_content: keep_after.to_owned(),
-            facts_added: 1,
-            facts_moved_to_history: 0,
-            facts_removed: 0,
-            family: None,
-            family_order: 0,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: Vec::new(),
-            retire: false,
-        },
-        CandidateFilePlan {
-            path: "concepts/sensitive.md".to_owned(),
-            is_l1: false,
-            base_content: secret_base.to_owned(),
-            base_revision: Some(secret_res.revision),
-            base_sha256: sha256_str_hex(secret_base),
-            new_content: secret_after.to_owned(),
-            facts_added: 1,
-            facts_moved_to_history: 0,
-            facts_removed: 0,
-            family: None,
-            family_order: 0,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: vec![vec!["- SECRET_FORGET_STAGED_TOKEN_991.".to_owned()]],
-            retire: false,
-        },
+        candidate_plan(
+            "concepts/keep.md",
+            keep_base,
+            Some(keep_res.revision),
+            "# Keep\n\n## Current\n- Unrelated retained fact.\n- Newly merged fact.\n",
+            None,
+            0,
+            false,
+        ),
+        sens_plan,
     ];
 
     let mut sess = DiskStagingSession::materialize_to_disk(
@@ -572,94 +303,67 @@ async fn forget_scrubs_staged_base_preimages_manifests_and_blocks_recovery_resur
     let staging_dir = sess.staging_dir().to_path_buf();
     drop(sess);
 
-    // Read the exact staged & base-preimage relative paths from manifest.json before `forget`.
-    let before_manifest: DreamStagingManifest =
+    let before: DreamStagingManifest =
         serde_json::from_str(&fs::read_to_string(staging_dir.join("manifest.json")).unwrap())
             .unwrap();
-    let sens_staged_rel = before_manifest.entries[1].staged_rel.clone();
-    let sens_before_rel = before_manifest.entries[1]
-        .before_rel
-        .clone()
-        .expect("before_rel must be populated");
-    assert!(staging_dir.join(&sens_before_rel).exists());
-    assert!(staging_dir.join(&sens_staged_rel).exists());
+    let sens_staged_rel = before.entries[1].staged_rel.clone();
+    let sens_before_rel = before.entries[1].before_rel.clone().expect("before_rel");
+    assert!(
+        staging_dir.join(&sens_before_rel).exists() && staging_dir.join(&sens_staged_rel).exists()
+    );
 
-    // Execute permanent `forget` while the `Committing` manifest is on disk.
     svc.forget(goat2_memory::ForgetRequest {
-        path: None,
-        memory_id: None,
-        source_id: None,
         sentence: Some("SECRET_FORGET_STAGED_TOKEN_991".to_owned()),
         actor: "user".to_owned(),
-        caller_thread_id: None,
+        ..Default::default()
     })
     .await
     .unwrap();
 
-    // Both the staged proposal AND staged base pre-image for the forgotten entry must be gone,
-    // and manifest.json must no longer contain the forgotten phrase!
-    assert!(!staging_dir.join(&sens_before_rel).exists());
-    assert!(!staging_dir.join(&sens_staged_rel).exists());
-    let manifest_raw = fs::read_to_string(staging_dir.join("manifest.json")).unwrap();
-    assert!(!manifest_raw.contains("SECRET_FORGET_STAGED_TOKEN_991"));
+    assert!(
+        !staging_dir.join(&sens_before_rel).exists()
+            && !staging_dir.join(&sens_staged_rel).exists()
+    );
+    assert!(
+        !fs::read_to_string(staging_dir.join("manifest.json"))
+            .unwrap()
+            .contains("SECRET_FORGET_STAGED_TOKEN_991")
+    );
 
-    // Boot recovery rolls forward the unrelated entry cleanly and NEVER resurrects the forgotten
-    // phrase!
     svc.recover_incomplete_dreams().await.unwrap();
-    let keep_live = svc
-        .read_file("concepts/keep.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(keep_live.content.contains("Newly merged fact."));
-    let sens_live = svc
-        .read_file("concepts/sensitive.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(!sens_live.content.contains("SECRET_FORGET_STAGED_TOKEN_991"));
+    assert!(
+        read_doc(&svc, "concepts/keep.md")
+            .await
+            .contains("Newly merged fact.")
+    );
+    assert!(
+        !read_doc(&svc, "concepts/sensitive.md")
+            .await
+            .contains("SECRET_FORGET_STAGED_TOKEN_991")
+    );
 }
 
 #[test]
 fn cross_session_batch_binds_retiring_family_across_separate_accept_calls() {
     let mut batch = super::transaction::agentic::AgenticBatch::default();
-    batch.plans.push(CandidateFilePlan {
-        path: "projects/gamma.md".to_owned(),
-        is_l1: false,
-        base_content: "# Gamma\n".to_owned(),
-        base_revision: None,
-        base_sha256: sha256_str_hex("# Gamma\n"),
-        new_content: "# Gamma\n- Merged.\n".to_owned(),
-        facts_added: 1,
-        facts_moved_to_history: 0,
-        facts_removed: 0,
-        family: None,
-        family_order: 1,
-        gate: None,
-        allow_shrink: true,
-        archived_demoted_keys: BTreeSet::new(),
-        archive_deps: BTreeSet::new(),
-        archive_entries: Vec::new(),
-        retire: false,
-    });
-    batch.plans.push(CandidateFilePlan {
-        path: "projects/gamma/part-2.md".to_owned(),
-        is_l1: false,
-        base_content: "## Current\n- Old.\n".to_owned(),
-        base_revision: None,
-        base_sha256: sha256_str_hex("## Current\n- Old.\n"),
-        new_content: String::new(),
-        facts_added: 0,
-        facts_moved_to_history: 0,
-        facts_removed: 1,
-        family: None,
-        family_order: 100,
-        gate: None,
-        allow_shrink: true,
-        archived_demoted_keys: BTreeSet::new(),
-        archive_deps: BTreeSet::new(),
-        archive_entries: Vec::new(),
-        retire: true,
-    });
-
+    batch.plans.push(candidate_plan(
+        "projects/gamma.md",
+        "# Gamma\n",
+        None,
+        "# Gamma\n- Merged.\n",
+        None,
+        1,
+        false,
+    ));
+    batch.plans.push(candidate_plan(
+        "projects/gamma/part-2.md",
+        "## Current\n- Old.\n",
+        None,
+        "",
+        None,
+        100,
+        true,
+    ));
     batch.bind_retiring_families();
     assert_eq!(batch.plans[0].family.as_deref(), Some("projects/gamma.md"));
     assert_eq!(batch.plans[1].family.as_deref(), Some("projects/gamma.md"));

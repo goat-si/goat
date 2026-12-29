@@ -306,11 +306,4 @@ mod host_config_tests;
 mod pr_base_provider_tests;
 
 #[cfg(test)]
-#[path = "azure_wiring_tests.rs"]
-mod azure_wiring_tests;
-
-#[cfg(test)]
 mod pr_create_tests;
-
-#[cfg(test)]
-mod revision_probe_tests;

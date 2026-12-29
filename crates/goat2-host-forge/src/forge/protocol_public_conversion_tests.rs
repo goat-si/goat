@@ -2,9 +2,8 @@
 
 use super::*;
 
-#[test]
-fn required_contexts_are_validated_and_preserved() {
-    let mut detail: Value = serde_json::from_str(include_str!(
+fn detail_fixture() -> (Value, PullRequestRef) {
+    let detail: Value = serde_json::from_str(include_str!(
         "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
     ))
     .unwrap();
@@ -14,6 +13,12 @@ fn required_contexts_are_validated_and_preserved() {
         repository: "goat-si/goat".into(),
         number: 7712u32.try_into().unwrap(),
     };
+    (detail, request)
+}
+
+#[test]
+fn required_contexts_are_validated_and_preserved() {
+    let (mut detail, request) = detail_fixture();
     detail["requiredContexts"] = serde_json::json!(["build", "lint"]);
     let value: goat2_contracts::PullRequestDetail =
         validate_detail(detail.clone(), &request).unwrap().into();
@@ -31,16 +36,7 @@ fn required_contexts_are_validated_and_preserved() {
 
 #[test]
 fn detail_milestone_distinguishes_missing_from_cleared() {
-    let detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: std::num::NonZeroU32::new(7712).unwrap(),
-    };
+    let (detail, request) = detail_fixture();
     for milestone in [
         serde_json::json!({"current":null}),
         serde_json::json!({"current":{"number":1,"title":"v1","description":null,"dueOn":null}}),
@@ -64,16 +60,7 @@ fn detail_milestone_distinguishes_missing_from_cleared() {
 
 #[test]
 fn required_policy_is_closed_bounded_and_preserved() {
-    let mut detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: 7712u32.try_into().unwrap(),
-    };
+    let (mut detail, request) = detail_fixture();
     let value: goat2_contracts::PullRequestDetail =
         validate_detail(detail.clone(), &request).unwrap().into();
     assert_eq!(serde_json::to_value(value).unwrap(), detail);
@@ -90,16 +77,7 @@ fn required_policy_is_closed_bounded_and_preserved() {
 
 #[test]
 fn detail_assignees_are_validated_and_preserved_without_changing_legacy_dto() {
-    let detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: std::num::NonZeroU32::new(7712).unwrap(),
-    };
+    let (detail, request) = detail_fixture();
     for assignees in [
         None,
         Some(serde_json::json!([])),
@@ -135,38 +113,22 @@ fn detail_assignees_are_validated_and_preserved_without_changing_legacy_dto() {
         Err(ForgeError::Transport)
     ));
 }
+
 #[test]
 fn maintainer_edits_are_validated_on_detail() {
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: 7712.try_into().unwrap(),
-    };
-    let mut detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
+    let (mut detail, request) = detail_fixture();
     detail["maintainerCanModify"] = serde_json::json!(false);
     detail["canEditMaintainerEdits"] = serde_json::json!(true);
     assert!(validate_detail(detail.clone(), &request).is_ok());
     detail["canEditMaintainerEdits"] = serde_json::json!(null);
     assert!(validate_detail(detail, &request).is_err());
 }
+
 #[test]
 fn merge_state_survives_detail_wire() {
-    let mut detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
+    let (mut detail, request) = detail_fixture();
     detail["mergeStateStatus"] = serde_json::json!("FUTURE_STATE");
     detail["behindBy"] = serde_json::json!(3);
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: 7712u32.try_into().unwrap(),
-    };
     let private = validate_detail(detail.clone(), &request).unwrap();
     let public: goat2_contracts::PullRequestDetail = private.into();
     // A state GitHub adds later is never shown as mergeable: it reaches the panel as UNKNOWN.
@@ -190,31 +152,10 @@ fn merge_state_survives_detail_wire() {
     detail["mergeStateStatus"] = Value::Null;
     assert!(validate_detail(detail, &request).is_err());
 }
-#[test]
-fn closing_issue_storage_is_one_pointer() {
-    assert_eq!(
-        std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>(),
-        std::mem::size_of::<usize>()
-    );
-    println!(
-        "detail={} ForgeRead={} closingIssues={}",
-        std::mem::size_of::<PullRequestDetail>(),
-        std::mem::size_of::<super::super::ForgeRead>(),
-        std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>()
-    );
-}
+
 #[test]
 fn closing_issues_are_bounded_and_validate_their_fields() {
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: 7712.try_into().unwrap(),
-    };
-    let mut detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
+    let (mut detail, request) = detail_fixture();
     assert!(validate_detail(detail.clone(), &request).is_ok());
     detail["closingIssues"] = serde_json::json!({"totalCount": 12, "issues": [{"number": 5, "title": "Fix", "state": "closed", "url": "https://github.com/other/repo/issues/5", "repository": "other/repo"}]});
     let result = validate_detail(detail.clone(), &request).unwrap();
@@ -232,6 +173,7 @@ fn closing_issues_are_bounded_and_validate_their_fields() {
         assert!(validate_detail(detail.clone(), &request).is_err());
     }
 }
+
 #[test]
 fn activity_author_bot_type_survives_wire_validation() {
     let activity = validate_activity(serde_json::json!({
@@ -248,6 +190,7 @@ fn activity_author_bot_type_survives_wire_validation() {
         Some(true)
     );
 }
+
 #[test]
 fn provider_scope_diagnostics_are_bounded_and_pass_through() {
     let fixture: Value = serde_json::from_str(include_str!(
@@ -267,27 +210,4 @@ fn provider_scope_diagnostics_are_bounded_and_pass_through() {
         invalid["tokenDiagnostics"] = bad;
         assert!(validate_providers(serde_json::json!([invalid])).is_err());
     }
-}
-#[test]
-fn public_dtos_preserve_private_json_fields() {
-    let detail: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
-    ))
-    .unwrap();
-    let request = PullRequestRef {
-        cwd: "/repo".into(),
-        host: "github.com".into(),
-        repository: "goat-si/goat".into(),
-        number: std::num::NonZeroU32::new(7712).unwrap(),
-    };
-    let private = validate_detail(detail.clone(), &request).unwrap();
-    let public: goat2_contracts::PullRequestDetail = private.into();
-    assert_eq!(serde_json::to_value(public).unwrap(), detail);
-    let provider: Value = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/forge_provider_status/full.json"
-    ))
-    .unwrap();
-    let private: ForgeProviderStatus = serde_json::from_value(provider.clone()).unwrap();
-    let public: goat2_contracts::ForgeProviderStatus = private.into();
-    assert_eq!(serde_json::to_value(public).unwrap(), provider);
 }

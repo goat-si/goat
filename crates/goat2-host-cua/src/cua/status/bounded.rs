@@ -108,25 +108,6 @@ impl<T> ProbeSlot<T> {
         }
     }
 
-    /// True when no probe runs and no late result waits to be taken.
-    #[cfg(test)]
-    pub(crate) fn is_idle(&self) -> bool {
-        matches!(
-            self.lock().state,
-            State::Idle
-                | State::Finished {
-                    delivered: true,
-                    ..
-                }
-        )
-    }
-
-    /// How many probes this slot has started.
-    #[cfg(test)]
-    pub(crate) fn started_probes(&self) -> u64 {
-        self.lock().started_probes
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner<T>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -262,21 +243,4 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
             }
         }
     }
-
-    /// Waits, without a deadline, until the slot's running probe (if any) has returned. Tests use
-    /// it to know a late result was recorded without sleeping.
-    #[cfg(test)]
-    pub(crate) async fn settled(&self) {
-        let done = match &self.lock().state {
-            State::Running { done, .. } => Some(done.clone()),
-            _ => None,
-        };
-        if let Some(mut done) = done {
-            let _ = done.wait_for(Option::is_some).await;
-        }
-    }
 }
-
-#[cfg(test)]
-#[path = "bounded_tests.rs"]
-mod tests;

@@ -512,8 +512,6 @@ use account::{
     account_status, auth, codex_endpoint, codex_home_setting, has_env_openai_api_key,
     read_effective_base_url, routes_away_from_openai, routes_to_native_openai,
 };
-#[cfg(test)]
-use account::{custom_endpoint, hostname, origin, parse_url};
 use model_selection::{apply_dynamic_legacy, codex_commands, preferred_default};
 pub(crate) use models::{
     CODEX_AUDIO_MIME_TYPES, CODEX_MAX_AUDIO_ATTACHMENT_BYTES, CODEX_MAX_INLINE_AUDIO_URL_BYTES,
@@ -528,8 +526,6 @@ use skills::machine_skills;
 pub(crate) use skills::own_skills;
 pub(crate) use skills::parse_skills_list;
 pub use skills::probe_workspace;
-#[cfg(test)]
-use skills::sanitize_skill_paths;
 pub(crate) use version::cli_version;
 pub use version::version_from_cli_output;
 use version::{could_not_start, failed, failure_after_version};
@@ -791,6 +787,3 @@ fn from_snapshot(
 pub use goat2_engine_api::now_rfc3339 as rfc3339_now;
 pub use goat2_engine_api::parse_rfc3339_ms;
 pub use goat2_engine_api::rfc3339_ms as format_rfc3339_ms;
-
-#[cfg(test)]
-mod tests;

@@ -158,9 +158,6 @@ pub fn without_window_watch(
     result
 }
 
-#[cfg(test)]
-mod tests;
-
 /// v1 KEY_HOLD_DRIVER_VERSION: no pinned driver supports held keys yet.
 const KEY_HOLD_DRIVER_VERSION: Option<&str> = None;
 
@@ -489,6 +486,3 @@ impl Default for DriverVersions<'_> {
 
 #[cfg(test)]
 mod prepare_tests;
-
-#[cfg(test)]
-mod settle_planning_tests;

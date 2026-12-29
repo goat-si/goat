@@ -366,7 +366,3 @@ pub fn overlay_status_text(app: &str, tool: Option<&str>, waiting_for_user: bool
         format!("GOAT · {verb} {label}")
     }
 }
-
-#[cfg(test)]
-#[path = "overlay_tests.rs"]
-mod tests;

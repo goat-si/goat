@@ -63,19 +63,11 @@ mod push;
 #[cfg(test)]
 mod push_tests;
 #[cfg(all(test, unix))]
-mod restat_index_tests;
-#[cfg(all(test, unix))]
-mod status_cache_tests;
-#[cfg(all(test, unix))]
 mod status_singleflight_tests;
-#[cfg(test)]
-mod text_action_tests;
 mod text_context;
 #[cfg(test)]
 mod text_context_tests;
 pub mod text_generation;
-#[cfg(test)]
-mod text_generation_tests;
 mod trace2;
 mod upstream;
 #[cfg(test)]

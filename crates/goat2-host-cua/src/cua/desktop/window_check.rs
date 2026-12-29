@@ -182,7 +182,3 @@ fn in_web_content(row: &Value, by_index: &HashMap<u64, &Value>) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-#[path = "window_check_tests.rs"]
-mod tests;

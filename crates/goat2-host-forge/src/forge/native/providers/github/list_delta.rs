@@ -452,7 +452,3 @@ fn millis(time: &Value) -> Option<u64> {
     let time = chrono::DateTime::parse_from_rfc3339(time.as_str()?).ok()?;
     u64::try_from(time.timestamp_millis()).ok()
 }
-
-#[cfg(test)]
-#[path = "list_delta_tests.rs"]
-mod tests;

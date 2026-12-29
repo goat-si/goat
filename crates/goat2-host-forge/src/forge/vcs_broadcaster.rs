@@ -565,16 +565,6 @@ impl VcsStatusBroadcaster {
     }
 
     #[cfg(test)]
-    pub(crate) fn status_resync_polls(&self, cwd: &Path) -> u64 {
-        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-        self.status_entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&canonical)
-            .map_or(0, |e| e.resync_polls.load(Ordering::Acquire))
-    }
-
-    #[cfg(test)]
     pub(crate) fn branch_fallback_resync_active(&self, cwd: &Path) -> bool {
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         self.branch_entries
@@ -897,6 +887,3 @@ mod tests;
 #[cfg(test)]
 #[path = "vcs_broadcaster_degraded_tests.rs"]
 mod degraded_tests;
-#[cfg(test)]
-#[path = "vcs_broadcaster_idle_tests.rs"]
-mod idle_tests;

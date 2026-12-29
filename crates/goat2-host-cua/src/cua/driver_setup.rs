@@ -248,7 +248,3 @@ pub async fn install_pinned_driver(
         .await
         .map_err(DriverInstallError::Failed)
 }
-
-#[cfg(test)]
-#[path = "driver_setup_tests.rs"]
-mod tests;

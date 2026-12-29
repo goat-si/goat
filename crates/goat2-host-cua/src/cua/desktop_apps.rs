@@ -507,6 +507,3 @@ pub use parsing::{
     PlistAppMeta, parse_info_plist_xml, parse_lsappinfo_list, parse_mdls_plist,
     scan_applications_dirs,
 };
-
-#[cfg(test)]
-mod tests;

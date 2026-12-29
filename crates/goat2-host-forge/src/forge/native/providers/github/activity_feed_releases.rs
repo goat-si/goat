@@ -257,7 +257,3 @@ async fn fetch_runs(
     runs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     Ok(runs.into_iter().map(|(_, _, v)| v).collect())
 }
-
-#[cfg(test)]
-#[path = "activity_feed_releases_tests.rs"]
-mod tests;

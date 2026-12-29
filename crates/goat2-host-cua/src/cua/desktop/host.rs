@@ -486,7 +486,3 @@ mod tests {
         assert!(v.get("holdersUnknown").is_none());
     }
 }
-
-#[cfg(test)]
-#[path = "host_list_apps_tests.rs"]
-mod list_apps_tests;

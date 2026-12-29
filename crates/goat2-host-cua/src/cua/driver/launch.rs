@@ -87,12 +87,6 @@ fn test_versions() -> std::sync::MutexGuard<'static, std::collections::HashMap<P
     VERSIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Runs the driver of "state_dir" as if "version" were the pinned release, for tests of a later one.
-#[cfg(all(test, unix))]
-pub(crate) fn expect_driver_version_for_test(state_dir: &Path, version: &str) {
-    test_versions().insert(state_dir.to_owned(), version.to_owned());
-}
-
 /// Arguments of a driver on this process's stdio. --embedded also keeps the whole tool list: without it (or with
 /// --socket alone, trycua/cua#10593) mcp serves three packed tools the host does not speak.
 pub(super) const STDIO_ARGS: [&str; 3] = ["mcp", "--direct", "--embedded"];

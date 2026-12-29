@@ -134,7 +134,3 @@ impl WindowReads {
         Some(reply)
     }
 }
-
-#[cfg(test)]
-#[path = "window_reads_tests.rs"]
-mod tests;

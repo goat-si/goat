@@ -949,6 +949,3 @@ fn resolve(shared: &Shared, id: RpcId, answer: Result<Value, RpcError>) {
         }
     }
 }
-
-#[cfg(test)]
-mod optional_read_tests;

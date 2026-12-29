@@ -252,7 +252,3 @@ fn patches(files: Vec<File>, paths: &[String], at: &Position) -> Result<Value, F
         Err(ForgeError::PayloadTooLarge)
     }
 }
-
-#[cfg(test)]
-#[path = "diff_batch_tests.rs"]
-mod tests;

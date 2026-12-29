@@ -367,20 +367,4 @@ mod imp {
         }
         Ok((before, tmp, path))
     }
-
-    #[cfg(test)]
-    pub(in crate::forge::git_actions) fn copy_path_for_tests(index: &Path) -> Option<PathBuf> {
-        copies()
-            .by_index
-            .get(index)
-            .map(|installed| installed.copy.path().to_owned())
-    }
-
-    /// Make the copy of index look older than [MAX_AGE].
-    #[cfg(test)]
-    pub(in crate::forge::git_actions) fn expire_copy_for_tests(index: &Path) {
-        if let Some(installed) = copies().by_index.get_mut(index) {
-            installed.at -= MAX_AGE;
-        }
-    }
 }

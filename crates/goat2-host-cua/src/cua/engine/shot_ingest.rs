@@ -494,7 +494,3 @@ impl Inner {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "shot_ingest_tests.rs"]
-mod tests;

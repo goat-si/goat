@@ -125,8 +125,3 @@ fn system_files() -> Option<Vec<PathBuf>> {
     files.dedup();
     Some(files)
 }
-
-#[cfg(test)]
-pub(crate) fn include_or_ref_storage(text: &[u8]) -> bool {
-    names_an_include_or_ref_storage(text)
-}

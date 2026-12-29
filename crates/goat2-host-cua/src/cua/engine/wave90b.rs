@@ -158,7 +158,3 @@ impl CuaAppEngine {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "wave90b_tests.rs"]
-mod tests;

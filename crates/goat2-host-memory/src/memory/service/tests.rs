@@ -18,6 +18,73 @@ fn test_caller(thread_id: &str, run_id: &str) -> Caller {
     }
 }
 
+fn open_svc(dev: &str, sync: bool) -> (tempfile::TempDir, Arc<MemoryService>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(dir.path().to_path_buf(), dev, true, sync).expect("open service");
+    (dir, svc)
+}
+
+async fn write_doc(
+    svc: &MemoryService,
+    path: &str,
+    content: &str,
+) -> goat2_contracts::MemoryEditResult {
+    svc.write_file(EditRequest {
+        path: path.to_owned(),
+        content: content.to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .unwrap()
+}
+
+async fn write_doc_rev(
+    svc: &MemoryService,
+    path: &str,
+    content: &str,
+    base_revision: String,
+) -> goat2_contracts::MemoryEditResult {
+    svc.write_file(EditRequest {
+        path: path.to_owned(),
+        content: content.to_owned(),
+        base_revision: Some(base_revision),
+        require_base_if_exists: true,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .unwrap()
+}
+
+async fn read_doc(svc: &MemoryService, path: &str) -> String {
+    svc.read_file(path.to_owned(), false).await.unwrap().content
+}
+
+fn seed_shard(svc: &MemoryService, date: &str, dev: &str, content: &str) {
+    let dir = svc.memory_root().join("episodic").join(date);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{dev}.md")), content).unwrap();
+}
+
+struct FollowerOracle;
+
+#[async_trait::async_trait]
+impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
+    async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
+        crate::memory::dream::DreamLeaderStatus {
+            is_leader: false,
+            leader_device: Some("home-mac".into()),
+            raft_term: Some(1),
+            reason: "follower".into(),
+        }
+    }
+}
+
 /// P0-01.8: the policy generation moves on every turn-off of memory (also a repeated one:
 /// review r1 P1, the host setting and the service can drift apart under concurrent updates)
 /// and when a thread's ceiling changes, and only then (turning memory on or re-setting the
@@ -379,9 +446,7 @@ async fn a_ceiling_change_waits_for_admitted_writes_or_is_refused() {
 
 #[tokio::test]
 async fn mcp_handlers_and_context_capture_structured_turn_receipts_and_skip_refused_writes() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("dev-test", false);
     let caller = test_caller("thread-receipt-e2e", "run-alpha");
 
     for scope in [
@@ -395,123 +460,92 @@ async fn mcp_handlers_and_context_capture_structured_turn_receipts_and_skip_refu
         };
         assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
     }
-    let args = serde_json::from_value(serde_json::json!({"query":"test", "scope":{"kind":"thread", "thread":{"environmentId":"dev-test", "threadId":"thread-receipt-e2e"}}})).unwrap();
+    let own_args = serde_json::from_value(serde_json::json!({"query":"test", "scope":{"kind":"thread", "thread":{"environmentId":"dev-test", "threadId":"thread-receipt-e2e"}}})).unwrap();
     assert!(matches!(
-        mcp::handle_search(&svc, &caller, args).await,
+        mcp::handle_search(&svc, &caller, own_args).await,
         SurfaceResult::Ok { .. }
     ));
 
-    // 1. Remember a durable fact -> Write receipt captured under caller.run_id.
-    let rem = mcp::handle_remember(
-        &svc,
-        &caller,
-        MemoryRememberArgs {
-            scope: MemoryScope::User,
-            text: "Always prefer deterministic builds for release pipelines.".into(),
-            memory_id: Some("pref-det".into()),
-            project_key: None,
-            source_id: Some("run-alpha".into()),
-            provenance: Some("verified".into()),
-            client_request_id: None,
-            category: None,
-            subject: None,
-            entity_kind: None,
-            due: None,
-            status: None,
-        },
-        None,
-    )
-    .await;
-    assert!(matches!(rem, SurfaceResult::Ok { .. }));
+    let rem_args: MemoryRememberArgs = serde_json::from_value(serde_json::json!({
+        "scope": "user", "memoryId": "pref-det", "sourceId": "run-alpha", "provenance": "verified",
+        "text": "Always prefer deterministic builds for release pipelines."
+    }))
+    .unwrap();
+    assert!(matches!(
+        mcp::handle_remember(&svc, &caller, rem_args, None).await,
+        SurfaceResult::Ok { .. }
+    ));
 
-    // 2. Context injection with receipt -> Provided receipt captured under same run_id.
-    let block = session_memory_block_with_receipt(
-        &svc,
-        &caller.thread_id,
-        Some(caller.run_id.as_str()),
-        true,
-        &ThreadKind::User,
-        LaunchMemoryCeiling::KindDefault,
-    )
-    .await;
-    assert!(block.is_some());
+    assert!(
+        session_memory_block_with_receipt(
+            &svc,
+            &caller.thread_id,
+            Some(caller.run_id.as_str()),
+            true,
+            &ThreadKind::User,
+            LaunchMemoryCeiling::KindDefault,
+        )
+        .await
+        .is_some()
+    );
 
-    // 3. Search + Read + Edit -> Recalled, Read, Write receipts captured.
-    let search = mcp::handle_search(
-        &svc,
-        &caller,
-        MemorySearchArgs {
-            query: "deterministic builds".into(),
-            scope: Some(MemoryScope::User),
-            project_key: None,
-            thread_id: None,
-            limit: Some(5),
-            scope_environment_id: None,
-        },
-    )
-    .await;
-    assert!(matches!(search, SurfaceResult::Ok { .. }));
+    let search_args: MemorySearchArgs = serde_json::from_value(serde_json::json!({
+        "query": "deterministic builds", "scope": "user", "limit": 5
+    }))
+    .unwrap();
+    assert!(matches!(
+        mcp::handle_search(&svc, &caller, search_args).await,
+        SurfaceResult::Ok { .. }
+    ));
+    assert!(matches!(
+        mcp::handle_read(
+            &svc,
+            &caller,
+            MemoryReadArgs {
+                path: "MEMORY.md".into(),
+                include_history: Some(false)
+            }
+        )
+        .await,
+        SurfaceResult::Ok { .. }
+    ));
 
-    let read = mcp::handle_read(
-        &svc,
-        &caller,
-        MemoryReadArgs {
-            path: "MEMORY.md".into(),
-            include_history: Some(false),
-        },
-    )
-    .await;
-    assert!(matches!(read, SurfaceResult::Ok { .. }));
+    let secret_args: MemoryEditArgs = serde_json::from_value(serde_json::json!({
+        "path": "concepts/secret-test.md", "content": "Token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    }))
+    .unwrap();
+    assert!(matches!(
+        mcp::handle_edit(&svc, &caller, secret_args).await,
+        SurfaceResult::Error { .. }
+    ));
 
-    // 4. Secret-containing edit is refused and must NOT appear in receipts.
-    let secret_edit = mcp::handle_edit(
-        &svc,
-        &caller,
-        MemoryEditArgs {
-            path: "concepts/secret-test.md".into(),
-            content: "Token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
-            base_revision: None,
-            allow_shrink: None,
-            source_id: None,
-            client_request_id: None,
-        },
-    )
-    .await;
-    assert!(matches!(secret_edit, SurfaceResult::Error { .. }));
-
-    // 5. Forget -> Forgotten receipt captured.
-    let forget = mcp::handle_forget(
-        &svc,
-        &caller,
-        MemoryForgetArgs {
-            memory_id: Some("pref-det".into()),
-            sentence: None,
-            source_id: None,
-            path: None,
-            client_request_id: None,
-        },
-    )
-    .await;
-    assert!(matches!(forget, SurfaceResult::Ok { .. }));
+    let forget_args: MemoryForgetArgs =
+        serde_json::from_value(serde_json::json!({"memoryId": "pref-det"})).unwrap();
+    assert!(matches!(
+        mcp::handle_forget(&svc, &caller, forget_args).await,
+        SurfaceResult::Ok { .. }
+    ));
 
     let receipt = svc
         .turn_receipt(&caller.thread_id, "run-alpha")
-        .expect("turn receipt keyed by caller.run_id");
+        .expect("turn receipt");
     let kinds: Vec<TurnMemoryEntryKind> = receipt.entries.iter().map(|e| e.kind).collect();
-    assert!(kinds.contains(&TurnMemoryEntryKind::Provided));
-    assert!(kinds.contains(&TurnMemoryEntryKind::Recalled));
-    assert!(kinds.contains(&TurnMemoryEntryKind::Read));
-    assert!(kinds.contains(&TurnMemoryEntryKind::Write));
-    assert!(kinds.contains(&TurnMemoryEntryKind::Forgotten));
+    for k in [
+        TurnMemoryEntryKind::Provided,
+        TurnMemoryEntryKind::Recalled,
+        TurnMemoryEntryKind::Read,
+        TurnMemoryEntryKind::Write,
+        TurnMemoryEntryKind::Forgotten,
+    ] {
+        assert!(kinds.contains(&k), "missing {k:?}");
+    }
     assert!(receipt.written_ids.iter().any(|id| id == "pref-det"));
-    // Excerpts of forgotten memory_id must be scrubbed from earlier receipt entries.
     assert!(
         receipt
             .entries
             .iter()
             .filter(|e| e.memory_id.as_deref() == Some("pref-det"))
-            .all(|e| e.excerpt.is_none()),
-        "forgotten memory excerpt must be scrubbed from retained receipt"
+            .all(|e| e.excerpt.is_none())
     );
     assert!(
         !receipt
@@ -528,23 +562,19 @@ async fn mcp_handlers_and_context_capture_structured_turn_receipts_and_skip_refu
             .unwrap()
             .is_empty()
     );
-    let wire_receipt = crate::memory::commands::turn_receipt(
+    let wire = crate::memory::commands::turn_receipt(
         &svc,
         caller.thread_id.clone(),
         "run-alpha".to_owned(),
     )
     .await
-    .expect("turn_receipt command");
-    assert_eq!(wire_receipt.memory_turn_receipt, Some(Box::new(receipt)));
+    .unwrap();
+    assert_eq!(wire.memory_turn_receipt, Some(Box::new(receipt)));
 }
 
 #[tokio::test]
 async fn service_facade_runs_dreaming_and_unified_bot_notes_end_to_end() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-        .expect("open service");
-
-    // Dreaming consolidation via MemoryService facade.
+    let (_dir, svc) = open_svc("dev-test", false);
     let threads = vec![DreamThreadInput {
         source_kind: Default::default(),
         thread_id: "thread-dream-facade".into(),
@@ -558,19 +588,14 @@ async fn service_facade_runs_dreaming_and_unified_bot_notes_end_to_end() {
             timestamp: "2026-12-01T10:00:00Z".into(),
         }],
     }];
-    let report = svc
-        .run_dream_cycle(&threads, Utc::now())
-        .await
-        .expect("dream cycle");
+    let report = svc.run_dream_cycle(&threads, Utc::now()).await.unwrap();
     assert_eq!(report.status, MemoryDreamStatus::Completed);
-    assert!(report.facts_verified >= 1);
-    assert!(report.facts_written >= 1);
+    assert!(report.facts_verified >= 1 && report.facts_written >= 1);
     assert_eq!(
         svc.last_dream_report().map(|r| r.run_id),
         Some(report.run_id)
     );
 
-    // Unified bot notes write + CJK search + per-bot isolation via MemoryService facade.
     let bot_a = svc
         .write_bot_notes_unified(
             "bot-alpha".into(),
@@ -578,153 +603,121 @@ async fn service_facade_runs_dreaming_and_unified_bot_notes_end_to_end() {
             None,
         )
         .await
-        .expect("write bot alpha");
+        .unwrap();
     assert_eq!(bot_a.notes.len(), 1);
-
-    let _bot_b = svc
-        .write_bot_notes_unified(
-            "bot-beta".into(),
-            "- 2026-12-01: 東京サーバーの監視アラートは専用チャンネルへ通知する。\n".into(),
-            None,
-        )
-        .await
-        .expect("write bot beta");
+    svc.write_bot_notes_unified(
+        "bot-beta".into(),
+        "- 2026-12-01: 東京サーバーの監視アラートは専用チャンネルへ通知する。\n".into(),
+        None,
+    )
+    .await
+    .unwrap();
 
     let hits_a = svc
         .search_bot_notes("bot-alpha".into(), "서울 배포에서 카나리".into(), 5)
         .await
-        .expect("search bot alpha");
+        .unwrap();
     assert_eq!(hits_a.hits.len(), 1);
     assert_eq!(hits_a.hits[0].scope, "bot:bot-alpha");
-
-    let cross = svc
-        .search_bot_notes("bot-alpha".into(), "東京サーバー".into(), 5)
-        .await
-        .expect("cross-bot search");
-    assert!(cross.hits.is_empty());
-
-    let listed_a = svc
-        .list_bot_notes_unified("bot-alpha".into())
-        .await
-        .expect("list bot alpha");
-    assert_eq!(listed_a.revision, bot_a.revision);
+    assert!(
+        svc.search_bot_notes("bot-alpha".into(), "東京サーバー".into(), 5)
+            .await
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    assert_eq!(
+        svc.list_bot_notes_unified("bot-alpha".into())
+            .await
+            .unwrap()
+            .revision,
+        bot_a.revision
+    );
 }
 
 #[tokio::test]
 async fn invariant_4_permanent_forget_purges_all_layers_blocks_revert_and_tracks_peer_acks() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("open service");
+    let (_dir, svc) = open_svc("home-mac", true);
     svc.register_trusted_peer("laptop-peer");
 
-    // 1. Write an episodic Markdown shard and a UI edit creating `.history/runs.jsonl`.
-    let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
-    fs::create_dir_all(&shard_dir).unwrap();
     let secret_fact = "Always route secret canary builds through internal-codename-zephyr.";
-    fs::write(
-        shard_dir.join("home-mac.md"),
-        format!(
+    seed_shard(
+        &svc,
+        "2026-12-02",
+        "home-mac",
+        &format!(
             "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 10:00 UTC · thread:t1 · project:zephyr\n<!-- e:01JE9Z1A2B3C4D5E6F7G8H9J0K src:user observed:2026-12-02 scope:shared -->\n- {secret_fact}\n"
         ),
+    );
+    write_doc(
+        &svc,
+        "projects/zephyr.md",
+        &format!("# Zephyr\n\n## Current\n- {secret_fact}\n"),
     )
-    .unwrap();
-
-    let _ = svc
-        .write_file(EditRequest {
-            path: "projects/zephyr.md".to_owned(),
-            content: format!("# Zephyr\n\n## Current\n- {secret_fact}\n"),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
+    .await;
 
     let runs_before = svc.list_history_runs(Some(10), None).await.unwrap();
     assert_eq!(runs_before.len(), 1);
     let edit_run_id = runs_before[0].run_id.clone();
 
-    // 2. Permanent forget scrubs live file, `.history/runs.jsonl`, AND Markdown episodic shard.
     let forget_res = svc
         .forget(ForgetRequest {
             sentence: Some("internal-codename-zephyr".to_owned()),
             actor: "ui".to_owned(),
-            ..ForgetRequest::default()
+            ..Default::default()
         })
         .await
         .unwrap();
     assert!(!forget_res.noop);
 
-    // The store drops a shard whose only entry was forgotten; a surviving shard must not
-    // carry the sentence either.
-    let shard_after = fs::read_to_string(shard_dir.join("home-mac.md")).unwrap_or_default();
-    assert!(
-        !shard_after.contains("internal-codename-zephyr"),
-        "forgotten sentence must be purged from Markdown episodic shard"
-    );
-
+    let shard_after = fs::read_to_string(svc.memory_root().join("episodic/2026-12-02/home-mac.md"))
+        .unwrap_or_default();
+    assert!(!shard_after.contains("internal-codename-zephyr"));
     let runs_after = svc.list_history_runs(Some(10), None).await.unwrap();
-    assert!(
-        runs_after.iter().all(|r| {
-            !r.revertible
-                && r.files
-                    .iter()
-                    .all(|f| !f.unified_diff.contains("internal-codename-zephyr"))
-        }),
-        "forgotten sentence must be purged/scrubbed from .history/runs.jsonl diffs"
-    );
+    assert!(runs_after.iter().all(|r| {
+        !r.revertible
+            && r.files
+                .iter()
+                .all(|f| !f.unified_diff.contains("internal-codename-zephyr"))
+    }));
     assert!(svc.revert_run(edit_run_id, None).await.is_err());
 
-    // 3. Per-device tombstone purge ACK tracking: 1/2 before peer ACK, 2/2 after peer ACK.
-    let progress_before = svc.tombstone_purge_progress();
-    let entry = progress_before
+    let before = svc.tombstone_purge_progress();
+    let entry = before
         .iter()
         .find(|p| p.tombstone_id == forget_res.tombstone_id)
-        .expect("tombstone tracked");
+        .unwrap();
     assert_eq!(entry.total_devices, 2);
     assert_eq!(entry.acked_devices, vec!["home-mac".to_owned()]);
     assert_eq!(entry.pending_devices, vec!["laptop-peer".to_owned()]);
 
     let (_, local_vec, _, _) = svc.sync_hello_state().await.unwrap();
-    let _ = svc
-        .record_peer_ack(
-            "laptop-peer".to_owned(),
-            Some("node-laptop".to_owned()),
-            Some("Laptop".to_owned()),
-            local_vec,
-        )
-        .await
-        .unwrap();
-
-    let progress_after = svc.tombstone_purge_progress();
-    let entry_after = progress_after
+    svc.record_peer_ack(
+        "laptop-peer".to_owned(),
+        Some("node-laptop".to_owned()),
+        Some("Laptop".to_owned()),
+        local_vec,
+    )
+    .await
+    .unwrap();
+    let after = svc.tombstone_purge_progress();
+    let entry_after = after
         .iter()
         .find(|p| p.tombstone_id == forget_res.tombstone_id)
-        .expect("tombstone still tracked");
-    assert_eq!(entry_after.total_devices, 2);
+        .unwrap();
     assert_eq!(entry_after.acked_devices.len(), 2);
     assert!(entry_after.pending_devices.is_empty());
 }
 
 #[tokio::test]
 async fn remove_file_is_revertible_and_refuses_a_stale_base_revision() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
-    let written = svc
-        .write_file(EditRequest {
-            path: "projects/removal.md".to_owned(),
-            content: "# Removal\n\n## Current\n- Keep the blue deploy lane.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
+    let (_dir, svc) = open_svc("home-mac", false);
+    let written = write_doc(
+        &svc,
+        "projects/removal.md",
+        "# Removal\n\n## Current\n- Keep the blue deploy lane.\n",
+    )
+    .await;
 
     let stale = svc
         .remove_file(
@@ -733,10 +726,7 @@ async fn remove_file_is_revertible_and_refuses_a_stale_base_revision() {
             "ui",
         )
         .await;
-    assert!(
-        matches!(stale, Err(MemoryError::Conflict { .. })),
-        "{stale:?}"
-    );
+    assert!(matches!(stale, Err(MemoryError::Conflict { .. })));
     assert!(svc.memory_root().join("projects/removal.md").exists());
 
     let run = svc
@@ -748,72 +738,47 @@ async fn remove_file_is_revertible_and_refuses_a_stale_base_revision() {
         .await
         .unwrap();
     assert_eq!(run.kind, MemoryHistoryRunKind::Remove);
-    assert!(run.revertible);
-    assert!(!svc.memory_root().join("projects/removal.md").exists());
+    assert!(run.revertible && !svc.memory_root().join("projects/removal.md").exists());
 
-    let revert = svc.revert_run(run.run_id.clone(), None).await.unwrap();
+    let revert = svc.revert_run(run.run_id, None).await.unwrap();
     assert_eq!(
         revert.restored_files,
         vec!["projects/removal.md".to_owned()]
     );
-    let restored = svc
-        .read_file("projects/removal.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(restored.content.contains("Keep the blue deploy lane."));
+    assert!(
+        read_doc(&svc, "projects/removal.md")
+            .await
+            .contains("Keep the blue deploy lane.")
+    );
 }
 
 #[tokio::test]
 async fn three_way_reverse_merge_revert_preserves_later_manual_edits() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("home-mac", false);
+    let base = write_doc(
+        &svc,
+        "concepts/build.md",
+        "# Build\n- Keep kache enabled.\n",
+    )
+    .await;
+    let r1 = write_doc_rev(
+        &svc,
+        "concepts/build.md",
+        "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n",
+        base.revision,
+    )
+    .await;
+    let r1_run_id = svc.list_history_runs(Some(10), None).await.unwrap()[0]
+        .run_id
+        .clone();
+    write_doc_rev(
+        &svc,
+        "concepts/build.md",
+        "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n- Manual rule added later.\n",
+        r1.revision,
+    )
+    .await;
 
-    // Initial baseline.
-    let base = svc
-        .write_file(EditRequest {
-            path: "concepts/build.md".to_owned(),
-            content: "# Build\n- Keep kache enabled.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-
-    // Run R1 adds an unwanted line.
-    let r1 = svc
-        .write_file(EditRequest {
-            path: "concepts/build.md".to_owned(),
-            content: "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n".to_owned(),
-            base_revision: Some(base.revision),
-            require_base_if_exists: true,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    let runs = svc.list_history_runs(Some(10), None).await.unwrap();
-    let r1_run_id = runs[0].run_id.clone();
-
-    // Later manual edit adds another valuable line AFTER R1.
-    let _ = svc
-        .write_file(EditRequest {
-            path: "concepts/build.md".to_owned(),
-            content: "# Build\n- Keep kache enabled.\n- Unwanted experimental flag.\n- Manual rule added later.\n".to_owned(),
-            base_revision: Some(r1.revision),
-            require_base_if_exists: true,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-
-    // 1-click revert of R1 removes ONLY the unwanted line while preserving the later manual edit!
     let rev = svc.revert_run(r1_run_id.clone(), None).await.unwrap();
     assert_eq!(rev.target_run_id, r1_run_id);
     assert_eq!(rev.restored_files, vec!["concepts/build.md".to_owned()]);
@@ -822,19 +787,21 @@ async fn three_way_reverse_merge_revert_preserves_later_manual_edits() {
         vec!["concepts/build.md".to_owned()]
     );
 
-    let final_doc = svc
-        .read_file("concepts/build.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(final_doc.content.contains("Keep kache enabled."));
-    assert!(!final_doc.content.contains("Unwanted experimental flag."));
-    assert!(final_doc.content.contains("Manual rule added later."));
-
+    let final_doc = read_doc(&svc, "concepts/build.md").await;
+    assert!(
+        final_doc.contains("Keep kache enabled.")
+            && !final_doc.contains("Unwanted experimental flag.")
+            && final_doc.contains("Manual rule added later.")
+    );
     let updated_runs = svc.list_history_runs(Some(10), None).await.unwrap();
     assert_eq!(updated_runs[0].kind, MemoryHistoryRunKind::Revert);
-    let orig = updated_runs.iter().find(|r| r.run_id == r1_run_id).unwrap();
     assert_eq!(
-        orig.reverted_by.as_deref(),
+        updated_runs
+            .iter()
+            .find(|r| r.run_id == r1_run_id)
+            .unwrap()
+            .reverted_by
+            .as_deref(),
         Some(rev.revert_run_id.as_str())
     );
 }
@@ -842,63 +809,22 @@ async fn three_way_reverse_merge_revert_preserves_later_manual_edits() {
 #[tokio::test]
 async fn effective_prompt_preview_enforces_independent_budgets_excludes_taxonomy_and_isolates_bots()
 {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("home-mac", false);
+    write_doc(&svc, "USER.md", "- Prefers concise Rust diagnostics.\n").await;
+    write_doc(&svc, "MEMORY.md", &format!("- {}\n", "R".repeat(3_000))).await;
+    write_doc(
+        &svc,
+        "TAXONOMY.md",
+        "SECRET_TAXONOMY_FILING_GUIDE_NEVER_INJECT\n",
+    )
+    .await;
+    write_doc(
+        &svc,
+        "bots/ops-bot/MEMORY.md",
+        "- Always verify Seoul canary before deploy.\n",
+    )
+    .await;
 
-    let _ = svc
-        .write_file(EditRequest {
-            path: "USER.md".to_owned(),
-            content: "- Prefers concise Rust diagnostics.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    let _ = svc
-        .write_file(EditRequest {
-            path: "MEMORY.md".to_owned(),
-            content: format!("- {}\n", "R".repeat(3_000)),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    let _ = svc
-        .write_file(EditRequest {
-            path: "TAXONOMY.md".to_owned(),
-            content: "SECRET_TAXONOMY_FILING_GUIDE_NEVER_INJECT\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-    // Bot memory the frozen session L1 reads (`<memory>/bots/<botId>/MEMORY.md`); the preview
-    // renders exactly that block.
-    let _ = svc
-        .write_file(EditRequest {
-            path: "bots/ops-bot/MEMORY.md".to_owned(),
-            content: "- Always verify Seoul canary before deploy.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
-
-    // Shared + bot preview: MEMORY.md truncates to 2,500 chars WITHOUT crowding out USER.md or bot memory,
-    // and TAXONOMY.md is NEVER included (Invariant #2).
     let preview = svc
         .effective_prompt_preview(Some("ops-bot".to_owned()), false)
         .await
@@ -907,8 +833,8 @@ async fn effective_prompt_preview_enforces_independent_budgets_excludes_taxonomy
         preview
             .rendered
             .contains("Prefers concise Rust diagnostics.")
+            && preview.rendered.contains("Seoul canary")
     );
-    assert!(preview.rendered.contains("Seoul canary"));
     assert!(
         !preview
             .rendered
@@ -919,14 +845,10 @@ async fn effective_prompt_preview_enforces_independent_budgets_excludes_taxonomy
         .iter()
         .find(|s| s.slot == "global_rules")
         .unwrap();
-    assert_eq!(
-        mem_slot.chars_budget,
-        goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS as u32
-    );
-    assert!(mem_slot.chars_used <= goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS as u32);
-    assert!(mem_slot.truncated_chars > 0);
+    let max_chars = goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS as u32;
+    assert_eq!(mem_slot.chars_budget, max_chars);
+    assert!(mem_slot.chars_used <= max_chars && mem_slot.truncated_chars > 0);
 
-    // Bot with exclude_shared_memory = true excludes USER.md & MEMORY.md completely.
     let isolated = svc
         .effective_prompt_preview(Some("ops-bot".to_owned()), true)
         .await
@@ -936,17 +858,27 @@ async fn effective_prompt_preview_enforces_independent_budgets_excludes_taxonomy
         !isolated
             .rendered
             .contains("Prefers concise Rust diagnostics.")
+            && !isolated.rendered.contains("RRRR")
     );
-    assert!(!isolated.rendered.contains("RRRR"));
     assert!(isolated.rendered.contains("Seoul canary"));
+}
+
+fn edit_req(path: &str, content: &str, base_revision: Option<String>) -> EditRequest {
+    EditRequest {
+        path: path.to_owned(),
+        content: content.to_owned(),
+        require_base_if_exists: base_revision.is_some(),
+        base_revision,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    }
 }
 
 #[tokio::test]
 async fn wire_commands_and_settings_v2_work_end_to_end() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
-
+    use crate::memory::commands;
+    let (_dir, svc) = open_svc("home-mac", false);
     svc.update_settings_v2(
         true,
         false,
@@ -956,51 +888,66 @@ async fn wire_commands_and_settings_v2_work_end_to_end() {
         true,
     );
     assert_eq!(svc.episodic_retention(), MemoryEpisodicRetention::Days30);
-    assert!(svc.is_dream_enabled());
-    assert!(!svc.dream_require_l1_approval());
-    assert!(svc.is_semantic_enabled());
+    assert!(
+        svc.is_dream_enabled() && !svc.dream_require_l1_approval() && svc.is_semantic_enabled()
+    );
 
-    let dream_val = crate::memory::commands::dream_now(&svc, Some(true))
-        .await
-        .expect("dream_now");
-    assert!(dream_val.memory_dream.is_some());
-
-    let cancel_val = crate::memory::commands::cancel_dream(&svc)
-        .await
-        .expect("cancel_dream");
-    assert_eq!(cancel_val.memory_dream_cancelled, Some(false));
-
-    let sem_val = crate::memory::commands::semantic_action(&svc, "rebuild".to_owned())
-        .await
-        .expect("semantic rebuild");
-    assert!(sem_val.memory_semantic.is_some());
-
-    let hist_val = crate::memory::commands::list_history_runs(&svc, Some(10), None)
-        .await
-        .expect("list_history_runs");
-    assert!(hist_val.memory_history_runs.is_some());
-
-    let prompt_val = crate::memory::commands::effective_prompt(&svc, None, false)
-        .await
-        .expect("effective_prompt");
-    assert!(prompt_val.memory_effective_prompt.is_some());
-
-    let pending = crate::memory::commands::dream_pending(&svc)
-        .await
-        .expect("dream_pending");
-    assert!(pending.memory_dream_pending.is_none());
-    let resolved = crate::memory::commands::resolve_dream(&svc, true, None)
-        .await
-        .expect("resolve without pending");
-    assert_eq!(resolved.memory_dream_resolved, Some(false));
-    let missing = crate::memory::commands::turn_receipt(
-        &svc,
-        ThreadId::new("thread-missing"),
-        "run-missing".to_owned(),
-    )
-    .await
-    .expect("missing turn receipt");
-    assert!(missing.memory_turn_receipt.is_none());
+    assert!(
+        commands::dream_now(&svc, Some(true))
+            .await
+            .unwrap()
+            .memory_dream
+            .is_some()
+    );
+    assert_eq!(
+        commands::cancel_dream(&svc)
+            .await
+            .unwrap()
+            .memory_dream_cancelled,
+        Some(false)
+    );
+    assert!(
+        commands::semantic_action(&svc, "rebuild".into())
+            .await
+            .unwrap()
+            .memory_semantic
+            .is_some()
+    );
+    assert!(
+        commands::list_history_runs(&svc, Some(10), None)
+            .await
+            .unwrap()
+            .memory_history_runs
+            .is_some()
+    );
+    assert!(
+        commands::effective_prompt(&svc, None, false)
+            .await
+            .unwrap()
+            .memory_effective_prompt
+            .is_some()
+    );
+    assert!(
+        commands::dream_pending(&svc)
+            .await
+            .unwrap()
+            .memory_dream_pending
+            .is_none()
+    );
+    assert_eq!(
+        commands::resolve_dream(&svc, true, None)
+            .await
+            .unwrap()
+            .memory_dream_resolved,
+        Some(false)
+    );
+    assert!(
+        commands::turn_receipt(&svc, ThreadId::new("thread-missing"), "run-missing".into())
+            .await
+            .unwrap()
+            .memory_turn_receipt
+            .is_none()
+    );
 }
 
 struct GatedMockByteSource {
@@ -1327,51 +1274,65 @@ async fn startup_auto_download_respects_guard_runs_non_blockingly_and_cancels_on
     assert!(!svc_on.model_manager().is_installed_on_disk());
 }
 
-#[tokio::test]
-async fn hybrid_rebuild_rebuilds_fts_and_vectors_and_ui_command_search_uses_v2_hybrid() {
-    use goat2_contracts::{MemoryMatchKind, MemorySemanticState};
-    use goat2_memory::paths::INDEX_DIR;
-    use goat2_memory::semantic::{VECTOR_INDEX_BIN_FILE, VECTOR_INDEX_META_FILE};
-
+async fn open_bekko_svc(
+    prewarm: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<MemoryService>,
+    Arc<BekkoModelManager>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (manifest, files) = build_mock_bekko_fixture();
     let (_gate_tx, gate_rx) = watch::channel(true);
     let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
-
-    let mgr = BekkoModelManager::with_manifest_and_source(
+    let mm = BekkoModelManager::with_manifest_and_source(
         dir.path().to_path_buf(),
         true,
         manifest,
         source,
         Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
     );
-    mgr.download().await.expect("pre-install mock artifacts");
-    mgr.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
-    // Intentionally leave unloaded (`ReadyUnloaded`) to verify rebuild auto-prewarms first.
-    assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
-
+    mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+    mm.download().await.expect("install test model");
+    if prewarm {
+        mm.prewarm();
+    }
     let svc = MemoryService::open_with_model_manager(
         dir.path().to_path_buf(),
         "home-mac",
         true,
         false,
-        mgr,
+        Arc::clone(&mm),
     )
     .expect("open service");
+    (dir, svc, mm)
+}
 
-    svc.write_file(EditRequest {
-        path: "projects/bekko.md".to_owned(),
-        content:
-            "# Bekko\n\n## Current\n- 병준은 마크다운 기반 로컬 메모리와 시맨틱 검색을 사용한다.\n"
-                .to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write project memory");
+#[tokio::test]
+async fn hybrid_rebuild_rebuilds_fts_and_vectors_and_ui_command_search_uses_v2_hybrid() {
+    use goat2_contracts::{MemoryMatchKind, MemorySemanticState};
+    use goat2_memory::paths::INDEX_DIR;
+    use goat2_memory::semantic::{VECTOR_INDEX_BIN_FILE, VECTOR_INDEX_META_FILE};
+
+    // Default open attaches default ONNX backend when available.
+    let (_d_def, svc_def) = open_svc("home-mac", false);
+    let default_available = goat2_memory::semantic::default_onnx_backend().is_some();
+    assert_eq!(
+        svc_def.model_manager().has_inference_backend(),
+        default_available
+    );
+    if cfg!(feature = "semantic-onnx") {
+        assert!(default_available);
+    }
+
+    let (_dir, svc, mm) = open_bekko_svc(false).await;
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+    write_doc(
+        &svc,
+        "projects/bekko.md",
+        "# Bekko\n\n## Current\n- 병준은 마크다운 기반 로컬 메모리와 시맨틱 검색을 사용한다.\n",
+    )
+    .await;
 
     let bin_path = svc
         .memory_root()
@@ -1383,35 +1344,28 @@ async fn hybrid_rebuild_rebuilds_fts_and_vectors_and_ui_command_search_uses_v2_h
         .join(VECTOR_INDEX_META_FILE);
     assert!(!bin_path.exists());
 
-    // WS `memory_semantic_action("rebuild")` must auto-prewarm and rebuild BOTH FTS + vectors.
-    let sem_cmd = crate::memory::commands::semantic_action(&svc, "rebuild".to_owned())
+    let sem_status = crate::memory::commands::semantic_action(&svc, "rebuild".to_owned())
         .await
-        .expect("semantic rebuild command");
-    let sem_status = sem_cmd.memory_semantic.expect("semantic status");
+        .unwrap()
+        .memory_semantic
+        .unwrap();
     assert_eq!(sem_status.state, MemorySemanticState::ReadyWarm);
-    assert!(sem_status.indexed_chunks > 0);
-    assert_eq!(sem_status.stale_files, 0);
-    let build = sem_status
-        .vector_build
-        .as_ref()
-        .expect("vector build status");
+    assert!(sem_status.indexed_chunks > 0 && sem_status.stale_files == 0);
+    let build = sem_status.vector_build.as_ref().unwrap();
     assert_eq!(build.reason, "missing_or_invalid_index");
     assert_eq!(build.outcome, "committed");
     assert_eq!(build.provider, "unknown");
-    assert!(build.items > 0);
-    assert_eq!(build.chunks, sem_status.indexed_chunks);
-    assert!(build.duration_ms.is_some());
-    assert!(build.error.is_none());
-    assert!(bin_path.is_file());
-    assert!(meta_path.is_file());
-    let built_at = sem_status
-        .last_built_at
-        .as_ref()
-        .expect("last successful build time");
+    assert!(
+        build.items > 0
+            && build.chunks == sem_status.indexed_chunks
+            && build.duration_ms.is_some()
+            && build.error.is_none()
+    );
+    assert!(bin_path.is_file() && meta_path.is_file());
+    let built_at = sem_status.last_built_at.as_ref().unwrap();
     assert!(chrono::DateTime::parse_from_rfc3339(built_at).is_ok());
 
-    // UI `commands::search` must route through Memory v2 hybrid search (FTS + Bekko vectors).
-    let search_cmd = crate::memory::commands::search(
+    let search_res = crate::memory::commands::search(
         &svc,
         "병준 로컬 메모리 시맨틱 검색".to_owned(),
         None,
@@ -1420,96 +1374,50 @@ async fn hybrid_rebuild_rebuilds_fts_and_vectors_and_ui_command_search_uses_v2_h
         Some(5),
     )
     .await
-    .expect("ui commands::search");
-    let search_res = search_cmd.memory_search.expect("memory_search payload");
-    assert!(
-        !search_res.hits.is_empty(),
-        "expected Memory v2 hybrid search hit for Korean semantic query"
-    );
+    .unwrap()
+    .memory_search
+    .unwrap();
+    assert!(!search_res.hits.is_empty());
     assert_eq!(search_res.hits[0].path, "projects/bekko.md");
     assert!(matches!(
         search_res.hits[0].match_kind,
         MemoryMatchKind::Hybrid | MemoryMatchKind::Semantic | MemoryMatchKind::Fts
     ));
 
-    let snap = svc.refresh_status_now().await.expect("refresh status");
+    let snap = svc.refresh_status_now().await.unwrap();
     assert_eq!(snap.semantic.state, MemorySemanticState::ReadyWarm);
     assert_eq!(snap.semantic.indexed_chunks, sem_status.indexed_chunks);
     assert_eq!(snap.semantic.last_built_at.as_ref(), Some(built_at));
 }
 
 #[tokio::test]
-async fn memory_service_open_attaches_default_onnx_backend_when_available() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
-    let default_available = goat2_memory::semantic::default_onnx_backend().is_some();
-    assert_eq!(
-        svc.model_manager().has_inference_backend(),
-        default_available
-    );
-    // Feature unification can turn goat2-memory's ONNX on without this crate's pass-through.
-    if cfg!(feature = "semantic-onnx") {
-        assert!(
-            default_available,
-            "default_onnx_backend() must be Some when semantic-onnx is on"
-        );
-    }
-}
-
-#[tokio::test]
 async fn after_an_idle_unload_turn_recall_rewarms_the_model_and_a_session_start_does_not() {
     use goat2_contracts::MemorySemanticState;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (manifest, files) = build_mock_bekko_fixture();
-    let (_gate_tx, gate_rx) = watch::channel(true);
-    let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
-    let mm = BekkoModelManager::with_manifest_and_source(
-        dir.path().to_path_buf(),
-        true,
-        manifest,
-        source,
-        Duration::from_secs(600),
+    let (_dir, svc, _) = open_bekko_svc(false).await;
+    assert_eq!(
+        svc.handle_semantic_action("prewarm").await.unwrap().state,
+        MemorySemanticState::ReadyWarm
     );
-    mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
-    mm.download().await.expect("install test model");
-
-    let svc = MemoryService::open_with_model_manager(
-        dir.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
-    )
-    .expect("open service");
-
-    // Prewarm -> ReadyWarm, then simulate an idle unload -> ReadyUnloaded.
-    let warm = svc
-        .handle_semantic_action("prewarm")
-        .await
-        .expect("prewarm");
-    assert_eq!(warm.state, MemorySemanticState::ReadyWarm);
-    let unloaded = svc.handle_semantic_action("unload").await.expect("unload");
-    assert_eq!(unloaded.state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(
+        svc.handle_semantic_action("unload").await.unwrap().state,
+        MemorySemanticState::ReadyUnloaded
+    );
     assert!(!svc.model_manager().is_vector_ready());
 
-    // An engine session may never read memory, so its start leaves the model unloaded. The rewarm marks
-    // itself in flight before it spawns, so this check needs no wait.
     let mut sem_rx = svc.model_manager().watch_status();
     svc.on_session_started();
     assert_eq!(svc.model_manager().active_sessions(), 1);
     assert!(!svc.prewarm_in_flight.load(Ordering::SeqCst));
 
-    // A turn that can recall memory rewarms it in the background.
     svc.trigger_turn_prewarm();
     let rewarmed = tokio::time::timeout(
         Duration::from_secs(5),
         sem_rx.wait_for(|st| st.state == MemorySemanticState::ReadyWarm),
     )
     .await
-    .expect("turn recall must rewarm the unloaded model")
-    .expect("status channel open")
+    .unwrap()
+    .unwrap()
     .clone();
     assert_eq!(rewarmed.state, MemorySemanticState::ReadyWarm);
     assert!(svc.model_manager().is_vector_ready());
@@ -1519,113 +1427,64 @@ async fn after_an_idle_unload_turn_recall_rewarms_the_model_and_a_session_start_
 
 #[tokio::test]
 async fn ui_commands_search_handles_short_queries_and_deduplicates_per_file_and_tracks_stale() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
-
-    let _ = svc
-        .write_file(EditRequest {
-            path: "concepts/tooling.md".to_owned(),
-            content: "# Tooling\n\n## Current\n- CI pipeline runs Go checks.\n\n## More\n- CI pipeline caches Go modules and rust crates.\n"
-                .to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .expect("write tooling");
-
-    // Writing without a warm embedder marks files stale; rebuild without embedder must NOT
-    // silently zero out stale_files!
+    let (_dir, svc) = open_svc("home-mac", false);
+    write_doc(
+        &svc,
+        "concepts/tooling.md",
+        "# Tooling\n\n## Current\n- CI pipeline runs Go checks.\n\n## More\n- CI pipeline caches Go modules and rust crates.\n",
+    )
+    .await;
     assert!(svc.semantic_status().stale_files >= 1);
-    let sem_after = svc
-        .handle_semantic_action("rebuild")
-        .await
-        .expect("fts rebuild");
     assert!(
-        sem_after.stale_files >= 1,
-        "rebuild without a warm vector embedder must preserve stale_files"
+        svc.handle_semantic_action("rebuild")
+            .await
+            .unwrap()
+            .stale_files
+            >= 1
     );
 
-    // Short 2-char ASCII queries ("CI", "Go") must still match via UI commands::search.
     let ci_res = crate::memory::commands::search(&svc, "CI".to_owned(), None, None, None, Some(5))
         .await
-        .expect("short query CI")
+        .unwrap()
         .memory_search
-        .expect("search payload");
-    assert!(
-        ci_res.hits.iter().any(|h| h.path == "concepts/tooling.md"),
-        "expected short query 'CI' to match concepts/tooling.md: {ci_res:?}"
-    );
+        .unwrap();
+    assert!(ci_res.hits.iter().any(|h| h.path == "concepts/tooling.md"));
 
-    // Multi-chunk matches in one file must deduplicate to one best hit per file path.
     let multi_res =
         crate::memory::commands::search(&svc, "pipeline".to_owned(), None, None, None, Some(10))
             .await
-            .expect("multi chunk query")
+            .unwrap()
             .memory_search
-            .expect("search payload");
-    let matching_paths: Vec<&str> = multi_res
-        .hits
-        .iter()
-        .filter(|h| h.path == "concepts/tooling.md")
-        .map(|h| h.path.as_str())
-        .collect();
+            .unwrap();
     assert_eq!(
-        matching_paths.len(),
-        1,
-        "UI commands::search must deduplicate multiple chunk hits per file: {multi_res:?}"
+        multi_res
+            .hits
+            .iter()
+            .filter(|h| h.path == "concepts/tooling.md")
+            .count(),
+        1
     );
 }
 
 #[tokio::test]
 async fn vector_rebuild_respects_shutdown_cancel_flag() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (manifest, files) = build_mock_bekko_fixture();
-    let (_gate_tx, gate_rx) = watch::channel(true);
-    let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
-    let mm = BekkoModelManager::with_manifest_and_source(
-        dir.path().to_path_buf(),
-        true,
-        manifest,
-        source,
-        Duration::from_secs(600),
-    );
-    mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
-    mm.download().await.expect("install model");
-    mm.prewarm();
-
-    let svc = MemoryService::open_with_model_manager(
-        dir.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
+    let (_dir, svc, _) = open_bekko_svc(true).await;
+    write_doc(
+        &svc,
+        "concepts/cancel.md",
+        "## Current\n- Cancellation test entry.\n",
     )
-    .expect("open service");
-    let _ = svc
-        .write_file(EditRequest {
-            path: "concepts/cancel.md".to_owned(),
-            content: "## Current\n- Cancellation test entry.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        })
-        .await
-        .expect("write");
+    .await;
 
     let cancel = AtomicBool::new(true);
-    let outcome = rebuild_vectors_unlocked(&svc.store, &svc.model_manager, &cancel, false);
-    assert_eq!(outcome.unwrap(), VectorRebuildOutcome::Skipped);
-    // Also verify VectorIndex::build_in_memory_batched stops cleanly when cancel is armed.
+    assert_eq!(
+        rebuild_vectors_unlocked(&svc.store, &svc.model_manager, &cancel, false).unwrap(),
+        VectorRebuildOutcome::Skipped
+    );
     let chunks = svc
         .run_blocking(|s| s.collect_vector_chunks())
         .await
-        .expect("chunks");
+        .unwrap();
     let built = goat2_memory::semantic::VectorIndex::build_in_memory_batched(
         svc.memory_root(),
         "test-model",
@@ -1635,7 +1494,7 @@ async fn vector_rebuild_respects_shutdown_cancel_flag() {
         Some(&cancel),
         |texts| {
             svc.model_manager()
-                .with_ready_embedder(|emb| emb.expect("warm embedder").embed(texts))
+                .with_ready_embedder(|emb| emb.unwrap().embed(texts))
         },
     );
     assert!(matches!(built, Err(MemoryError::IndexUnavailable(_))));
@@ -1646,83 +1505,43 @@ async fn permanent_forget_mid_unlocked_rebuild_never_resurrects_vectors_on_disk_
     use goat2_memory::paths::INDEX_DIR;
     use goat2_memory::semantic::VECTOR_INDEX_META_FILE;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (manifest, files) = build_mock_bekko_fixture();
-    let (_gate_tx, gate_rx) = watch::channel(true);
-    let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
-    let mm = BekkoModelManager::with_manifest_and_source(
-        dir.path().to_path_buf(),
-        true,
-        manifest,
-        source,
-        Duration::from_secs(600),
-    );
-    mm.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
-    mm.download().await.expect("install model");
-    mm.prewarm();
-
-    let svc = MemoryService::open_with_model_manager(
-        dir.path().to_path_buf(),
-        "home-mac",
-        true,
-        false,
-        Arc::clone(&mm),
+    let (_dir, svc, _) = open_bekko_svc(true).await;
+    write_doc(
+        &svc,
+        "projects/secret-terrace.md",
+        "# Secret\n\n## Secret Bamboo Terrace\n- Confidential location note.\n",
     )
-    .expect("open service");
+    .await;
+    write_doc(
+        &svc,
+        "projects/public-keep.md",
+        "# Keep\n\n## Public Keep\n- Regular engineering decision.\n",
+    )
+    .await;
+    svc.handle_semantic_action("rebuild").await.unwrap();
 
-    svc.write_file(EditRequest {
-        path: "projects/secret-terrace.md".to_owned(),
-        content: "# Secret\n\n## Secret Bamboo Terrace\n- Confidential location note.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write secret page");
-    svc.write_file(EditRequest {
-        path: "projects/public-keep.md".to_owned(),
-        content: "# Keep\n\n## Public Keep\n- Regular engineering decision.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write keep page");
-
-    // Initial clean rebuild so `.index/bekko-vectors.*` exists on disk.
-    svc.handle_semantic_action("rebuild")
-        .await
-        .expect("initial rebuild");
-
-    // 1. Snapshot chunks & mutation_epoch before a concurrent Permanent Forget.
     let (snapshot_epoch, pre_forget_chunks) = svc
         .run_blocking(|s| Ok((s.mutation_epoch(), s.collect_vector_chunks()?)))
         .await
-        .expect("snapshot");
+        .unwrap();
     assert!(
         pre_forget_chunks
             .iter()
             .any(|c| c.path == "projects/secret-terrace.md")
     );
 
-    // 2. Permanent Forget lands while unlocked embedding is in flight.
     let forget_res = svc
         .forget(ForgetRequest {
             path: Some("projects/secret-terrace.md".to_owned()),
             actor: "ui".to_owned(),
-            ..ForgetRequest::default()
+            ..Default::default()
         })
         .await
-        .expect("permanent forget");
+        .unwrap();
     assert!(!forget_res.noop);
 
-    // 3. Stale in-memory build completes from pre-forget chunks — MUST NOT touch disk yet!
     let (model_id, model_sha, dim) = svc.model_manager().with_ready_embedder(|emb| {
-        let e = emb.expect("warm embedder");
+        let e = emb.unwrap();
         (
             e.model_id().to_owned(),
             e.model_sha256().to_owned(),
@@ -1738,24 +1557,18 @@ async fn permanent_forget_mid_unlocked_rebuild_never_resurrects_vectors_on_disk_
         None,
         |texts| {
             svc.model_manager()
-                .with_ready_embedder(|emb| emb.expect("warm embedder").embed(texts))
+                .with_ready_embedder(|emb| emb.unwrap().embed(texts))
         },
     )
-    .expect("build stale in-memory index");
+    .unwrap();
 
-    // 4. Commit under store lock MUST detect epoch mismatch and discard stale build!
     let committed = svc
         .run_blocking(move |s| s.commit_rebuilt_vector_index(snapshot_epoch, stale_built))
         .await
-        .expect("commit check");
-    assert_eq!(
-        committed, None,
-        "stale pre-forget vector build must be rejected by mutation_epoch"
-    );
+        .unwrap();
+    assert_eq!(committed, None);
 
-    // 5. Verify NEITHER in-memory index NOR on-disk `.index/bekko-vectors.meta.json` contains
-    //    any trace of the forgotten page!
-    let in_memory_has_forgotten = svc
+    let in_mem = svc
         .run_blocking(|s| {
             Ok(s.vector_index().meta().is_some_and(|m| {
                 m.entries.iter().any(|e| {
@@ -1764,22 +1577,16 @@ async fn permanent_forget_mid_unlocked_rebuild_never_resurrects_vectors_on_disk_
             }))
         })
         .await
-        .expect("inspect memory index");
-    assert!(
-        !in_memory_has_forgotten,
-        "in-memory vector index must never resurrect forgotten content"
-    );
+        .unwrap();
+    assert!(!in_mem);
 
     let meta_json = fs::read_to_string(
         svc.memory_root()
             .join(INDEX_DIR)
             .join(VECTOR_INDEX_META_FILE),
     )
-    .expect("read meta json");
-    assert!(
-        !meta_json.contains("secret-terrace") && !meta_json.contains("Bamboo"),
-        "on-disk bekko-vectors.meta.json must never resurrect forgotten content: {meta_json}"
-    );
+    .unwrap();
+    assert!(!meta_json.contains("secret-terrace") && !meta_json.contains("Bamboo"));
 }
 
 #[tokio::test]
@@ -2030,14 +1837,11 @@ async fn wait_for_dream_outcome(
 #[tokio::test]
 async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_supports_approve_and_reject()
  {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("open service");
+    let (dir, svc) = open_svc("home-mac", false);
     svc.update_dream_model(goat2_contracts::MemoryDreamModelConfig {
         mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
         selection: None,
     });
-    // Default is auto-apply (false); opt in to require_l1_approval to exercise approval lifecycle.
     assert!(!svc.dream_require_l1_approval());
     svc.update_settings_v2(
         true,
@@ -2049,44 +1853,44 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
     );
     assert!(svc.dream_require_l1_approval());
 
-    // Seed an episodic shard with a src:user operating rule so default-ON require_l1_approval
-    // stages a PendingL1Approval proposal rather than overwriting MEMORY.md directly.
-    let shard_dir = svc.memory_root().join("episodic").join("2026-12-02");
-    fs::create_dir_all(&shard_dir).unwrap();
-    fs::write(
-        shard_dir.join("home-mac.md"),
+    seed_shard(
+        &svc,
+        "2026-12-02",
+        "home-mac",
         "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 10:00 UTC · thread:t1 · project:goat2\n<!-- e:01JE9Z2A2B3C4D5E6F7G8H9J0K src:user observed:2026-12-02 scope:shared -->\n- Always run cargo clippy with -D warnings before pushing.\n",
-    )
-    .unwrap();
+    );
 
-    let dream_cmd = crate::memory::commands::dream_now(&svc, Some(false))
+    let started = crate::memory::commands::dream_now(&svc, Some(false))
         .await
-        .expect("dream_now");
-    let started = dream_cmd.memory_dream.expect("dream report");
+        .unwrap()
+        .memory_dream
+        .unwrap();
     assert_eq!(started.status, MemoryDreamStatus::Running);
-    let outcome = wait_for_dream_outcome(&svc, &started.run_id).await;
-    assert_eq!(outcome.status, MemoryDreamStatus::Completed);
-    // MEMORY.md must NOT be written yet while awaiting approval.
+    assert_eq!(
+        wait_for_dream_outcome(&svc, &started.run_id).await.status,
+        MemoryDreamStatus::Completed
+    );
     assert!(svc.read_file("MEMORY.md".to_owned(), false).await.is_err());
 
-    let pending = svc
-        .pending_l1_approval()
-        .expect("read pending")
-        .expect("pending proposal staged");
+    let pending = svc.pending_l1_approval().unwrap().unwrap();
     assert!(
         pending
             .proposed_content
             .contains("Always run cargo clippy with -D warnings before pushing.")
     );
     assert!(pending.unified_diff.contains("MEMORY.md"));
+    assert_eq!(
+        svc.refresh_status_now()
+            .await
+            .unwrap()
+            .pending_l1_approval
+            .as_ref(),
+        Some(&pending)
+    );
 
-    let snap = svc.refresh_status_now().await.expect("refresh status");
-    assert_eq!(snap.pending_l1_approval.as_ref(), Some(&pending));
-
-    // Simulate restart: reopening MemoryService on the same data_dir recovers the pending L1
-    // approval right into the initial status snapshot.
-    let svc_restarted = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
-        .expect("reopen service");
+    // Restart recovers pending L1 right into initial status snapshot.
+    let svc_restarted =
+        MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
     svc_restarted.update_settings_v2(
         true,
         false,
@@ -2103,23 +1907,22 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
             .as_ref(),
         Some(&pending)
     );
+    assert!(
+        crate::memory::commands::approve_pending_l1(
+            &svc_restarted,
+            Some("dream-wrong-id".to_owned())
+        )
+        .await
+        .is_err()
+    );
 
-    // Mismatched run_id is refused with Conflict.
-    let wrong_approve = crate::memory::commands::approve_pending_l1(
-        &svc_restarted,
-        Some("dream-wrong-id".to_owned()),
-    )
-    .await;
-    assert!(wrong_approve.is_err());
-
-    // Rejecting via RPC command discards the pending proposal without modifying MEMORY.md.
-    let reject_val =
+    let reject_res =
         crate::memory::commands::reject_pending_l1(&svc_restarted, Some(pending.run_id.clone()))
             .await
-            .expect("reject_pending_l1");
-    let reject_res = reject_val.memory_pending_l1.expect("reject result");
-    assert!(!reject_res.approved);
-    assert!(reject_res.applied);
+            .unwrap()
+            .memory_pending_l1
+            .unwrap();
+    assert!(!reject_res.approved && reject_res.applied);
     assert_eq!(reject_res.run_id.as_deref(), Some(pending.run_id.as_str()));
     assert!(
         svc_restarted
@@ -2135,45 +1938,37 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
             .is_none()
     );
 
-    // Stage a second proposal and approve it via RPC command -> commits MEMORY.md, records
-    // Dreaming history run, clears pending status, and emits LocalWrite sync trigger.
-    fs::write(
-        shard_dir.join("home-mac.md"),
+    // Stage second proposal and approve via RPC.
+    seed_shard(
+        &svc_restarted,
+        "2026-12-02",
+        "home-mac",
         "# Episodic Log — 2026-12-02 (device: home-mac)\n\n## 11:00 UTC · thread:t2 · project:goat2\n<!-- e:01JE9Z3A2B3C4D5E6F7G8H9J0L src:user observed:2026-12-02 scope:shared -->\n- Always keep CARGO_BUILD_JOBS=2 on shared lane machines.\n",
-    )
-    .unwrap();
+    );
     let second = crate::memory::commands::dream_now(&svc_restarted, Some(false))
         .await
-        .expect("second dream_now")
-        .memory_dream
-        .expect("second dream report");
-    wait_for_dream_outcome(&svc_restarted, &second.run_id).await;
-    let pending2 = svc_restarted
-        .pending_l1_approval()
         .unwrap()
-        .expect("second pending proposal");
+        .memory_dream
+        .unwrap();
+    wait_for_dream_outcome(&svc_restarted, &second.run_id).await;
+    let pending2 = svc_restarted.pending_l1_approval().unwrap().unwrap();
 
     let mut sync_rx = svc_restarted.subscribe_sync_triggers();
-    let approve_val =
+    let approve_res =
         crate::memory::commands::approve_pending_l1(&svc_restarted, Some(pending2.run_id.clone()))
             .await
-            .expect("approve_pending_l1");
-    let approve_res = approve_val.memory_pending_l1.expect("approve result");
-    assert!(approve_res.approved);
-    assert!(approve_res.applied);
+            .unwrap()
+            .memory_pending_l1
+            .unwrap();
+    assert!(approve_res.approved && approve_res.applied && approve_res.revision.is_some());
     assert_eq!(
         approve_res.run_id.as_deref(),
         Some(pending2.run_id.as_str())
     );
-    assert!(approve_res.revision.is_some());
 
-    let mem_doc = svc_restarted
-        .read_file("MEMORY.md".to_owned(), false)
-        .await
-        .expect("MEMORY.md committed");
     assert!(
-        mem_doc
-            .content
+        read_doc(&svc_restarted, "MEMORY.md")
+            .await
             .contains("Always keep CARGO_BUILD_JOBS=2 on shared lane machines.")
     );
     assert!(svc_restarted.pending_l1_approval().unwrap().is_none());
@@ -2189,53 +1984,31 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
     let runs = svc_restarted
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
-        .expect("dreaming history runs");
+        .unwrap();
     assert!(
         runs.iter()
-            .any(|r| r.files.iter().any(|f| f.path == "MEMORY.md")),
-        "approving pending L1 must record a Dreaming history run for MEMORY.md"
+            .any(|r| r.files.iter().any(|f| f.path == "MEMORY.md"))
     );
 }
 
 #[tokio::test]
 async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let (dir, svc) = open_svc("home-mac", false);
+    write_doc(
+        &svc,
+        "MEMORY.md",
+        "# Memory\n\n## Current\n- Initial rule.\n",
+    )
+    .await;
+    write_doc(&svc, "USER.md", "# User\n\n## Current\n- Prefers Rust.\n").await;
 
-    // Seed MEMORY.md and USER.md on disk.
-    svc.write_file(EditRequest {
-        path: "MEMORY.md".to_owned(),
-        content: "# Memory\n\n## Current\n- Initial rule.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-    svc.write_file(EditRequest {
-        path: "USER.md".to_owned(),
-        content: "# User\n\n## Current\n- Prefers Rust.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
-    // 1. Write a stale single-object pending_l1_approval.json (mismatched baseSha256).
     let pending_path = svc.memory_root().join(".dream/pending_l1_approval.json");
     fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
     let stale_single = serde_json::json!({
-        "runId": "dream-stale-single",
-        "at": "2026-12-10T00:00:00Z",
+        "runId": "dream-stale-single", "at": "2026-12-10T00:00:00Z",
         "baseSha256": "0000000000000000000000000000000000000000000000000000000000000000",
         "proposedContent": "# Memory\n\n## Current\n- Stale proposal.\n",
-        "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n",
-        "path": "MEMORY.md"
+        "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n", "path": "MEMORY.md"
     });
     fs::write(
         &pending_path,
@@ -2243,68 +2016,37 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
     )
     .unwrap();
 
-    // Reopening MemoryService (host startup) MUST auto-expire the stale entry immediately.
     drop(svc);
     let reopened = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
-    assert!(
-        reopened.pending_l1_approval().unwrap().is_none(),
-        "stale pending_l1_approval.json must auto-expire on host startup"
-    );
+    assert!(reopened.pending_l1_approval().unwrap().is_none());
     assert!(
         reopened
             .watch_status()
             .borrow()
             .pending_l1_approval
-            .is_none(),
-        "initial status snapshot must not surface expired pending approval"
+            .is_none()
     );
-    assert!(
-        !pending_path.exists(),
-        "stale pending_l1_approval.json must be removed when no fresh entries remain"
-    );
+    assert!(!pending_path.exists());
 
-    // 2. Write a multi-file envelope where MEMORY.md is stale and USER.md matches disk SHA-256.
-    let user_doc = reopened
-        .read_file("USER.md".to_owned(), false)
-        .await
-        .unwrap();
-    let user_sha = goat2_memory::io::sha256_hex(user_doc.content.as_bytes());
-    let mixed_envelope = serde_json::json!({
+    let user_sha = goat2_memory::io::sha256_hex(read_doc(&reopened, "USER.md").await.as_bytes());
+    let mixed = serde_json::json!({
         "items": [
-            {
-                "runId": "dream-mixed",
-                "at": "2026-12-12T00:00:00Z",
-                "baseSha256": "deadbeef00000000000000000000000000000000000000000000000000000000",
-                "proposedContent": "# Memory\n\n## Current\n- Stale memory edit.\n",
-                "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n",
-                "path": "MEMORY.md"
-            },
-            {
-                "runId": "dream-mixed",
-                "at": (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
-                "baseSha256": user_sha,
-                "proposedContent": "# User\n\n## Current\n- Prefers Rust.\n- Likes concise summaries.\n",
-                "unifiedDiff": "--- a/USER.md\n+++ b/USER.md\n",
-                "path": "USER.md"
-            }
+            { "runId": "dream-mixed", "at": "2026-12-12T00:00:00Z", "baseSha256": "deadbeef00000000000000000000000000000000000000000000000000000000", "proposedContent": "# Memory\n\n## Current\n- Stale memory edit.\n", "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n", "path": "MEMORY.md" },
+            { "runId": "dream-mixed", "at": (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(), "baseSha256": user_sha, "proposedContent": "# User\n\n## Current\n- Prefers Rust.\n- Likes concise summaries.\n", "unifiedDiff": "--- a/USER.md\n+++ b/USER.md\n", "path": "USER.md" }
         ],
         "cleanupMigration": true
     });
-    fs::write(
-        &pending_path,
-        serde_json::to_vec_pretty(&mixed_envelope).unwrap(),
-    )
-    .unwrap();
+    fs::write(&pending_path, serde_json::to_vec_pretty(&mixed).unwrap()).unwrap();
 
-    // Dry-run dreaming MUST NOT mutate pending_l1_approval.json.
-    let _ = reopened
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            force: true,
-            dry_run: true,
-            require_l1_approval: true,
-            model_policy: Some(DreamModelPolicy::DeterministicOnly),
-            ..Default::default()
-        })
+    let det = |dry_run| TransactionalDreamOptions {
+        force: true,
+        dry_run,
+        require_l1_approval: true,
+        model_policy: Some(DreamModelPolicy::DeterministicOnly),
+        ..Default::default()
+    };
+    reopened
+        .run_transactional_dream_now(det(true))
         .await
         .unwrap();
     assert_eq!(
@@ -2313,28 +2055,20 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
             .pending_l1_approvals()
             .unwrap()
             .len(),
-        2,
-        "dry-run dreaming must not expire pending_l1_approval.json"
+        2
     );
 
-    // Real dreaming start MUST expire ONLY the stale MEMORY.md item and keep fresh USER.md.
-    let _ = reopened
-        .run_transactional_dream_now(TransactionalDreamOptions {
-            force: true,
-            dry_run: false,
-            require_l1_approval: true,
-            model_policy: Some(DreamModelPolicy::DeterministicOnly),
-            ..Default::default()
-        })
+    reopened
+        .run_transactional_dream_now(det(false))
         .await
         .unwrap();
     let remaining = reopened.dream_engine().pending_l1_approvals().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].path.as_deref(), Some("USER.md"));
-    let raw_after = fs::read_to_string(&pending_path).unwrap();
     assert!(
-        raw_after.contains("\"cleanupMigration\": true"),
-        "cleanupMigration flag must be preserved on remaining fresh items"
+        fs::read_to_string(&pending_path)
+            .unwrap()
+            .contains("\"cleanupMigration\": true")
     );
 }
 
@@ -2458,24 +2192,16 @@ async fn watcher_suppresses_remove_revert_forget_remote_sync_and_retention_and_e
 #[tokio::test]
 async fn forget_and_remote_forget_scrub_persisted_receipts_across_unloaded_threads_and_cap_progress()
  {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("open service");
+    let (dir, svc) = open_svc("home-mac", true);
     let thread_a = ThreadId::new("thread-persisted-a");
     let caller_a = test_caller("thread-persisted-a", "run-a1");
 
-    // Record a fact and capture a search + read receipt for thread A, then persist to disk.
-    svc.write_file(EditRequest {
-        path: "concepts/sensitive-receipt.md".to_owned(),
-        content: "# Sensitive\n\nSecret phrase OMEGA_RECEIPT_TOKEN_42.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write sensitive");
+    write_doc(
+        &svc,
+        "concepts/sensitive-receipt.md",
+        "# Sensitive\n\nSecret phrase OMEGA_RECEIPT_TOKEN_42.\n",
+    )
+    .await;
     let _ = mcp::handle_read(
         &svc,
         &caller_a,
@@ -2487,85 +2213,65 @@ async fn forget_and_remote_forget_scrub_persisted_receipts_across_unloaded_threa
     .await;
     svc.receipts()
         .save_thread_receipts(svc.memory_root(), &thread_a)
-        .expect("persist thread A receipts");
+        .unwrap();
 
-    // Restart into a fresh MemoryService where thread A is NOT loaded in RAM!
     drop(svc);
-    let svc2 = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("reopen service");
+    let svc2 = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true).unwrap();
     assert!(!svc2.receipts().has_receipts(&thread_a));
 
-    // UI forget (no caller thread) scrubs thread A's persisted `.receipts/thread-persisted-a.json`
-    // even though thread A is not resident in RAM!
     svc2.forget(ForgetRequest {
-        memory_id: None,
         sentence: Some("OMEGA_RECEIPT_TOKEN_42".into()),
-        source_id: None,
-        path: None,
         actor: "ui".to_owned(),
-        caller_thread_id: None,
+        ..Default::default()
     })
     .await
-    .expect("ui forget");
+    .unwrap();
 
     let reloaded = svc2.receipts().receipts_for_thread(&thread_a);
     assert!(!reloaded.is_empty());
-    assert!(
-        reloaded.iter().all(|r| r.entries.iter().all(|e| {
-            !e.excerpt
-                .as_deref()
-                .unwrap_or("")
-                .contains("OMEGA_RECEIPT_TOKEN_42")
-        })),
-        "UI forget must scrub persisted receipts across unloaded threads: {reloaded:?}"
-    );
+    assert!(reloaded.iter().all(|r| r.entries.iter().all(|e| {
+        !e.excerpt
+            .as_deref()
+            .unwrap_or("")
+            .contains("OMEGA_RECEIPT_TOKEN_42")
+    })));
 
-    // Verify tombstone_purge_progress is bounded on wire even when >MAX_TRACKED_TOMBSTONES exist.
     svc2.register_trusted_peer("laptop-peer");
     for i in 0..80u64 {
         svc2.track_tombstone_acks(&[(&format!("tomb-{i:03}"), "home-mac", i + 1)]);
     }
-    let status = svc2.refresh_status_now().await.expect("refresh status");
-    assert!(
-        status.tombstone_purge_progress.len() <= MAX_WIRE_TOMBSTONE_PURGE_PROGRESS,
-        "wire tombstone_purge_progress must stay bounded (got {})",
-        status.tombstone_purge_progress.len()
-    );
+    let status = svc2.refresh_status_now().await.unwrap();
+    assert!(status.tombstone_purge_progress.len() <= MAX_WIRE_TOMBSTONE_PURGE_PROGRESS);
 }
 
 #[tokio::test]
 async fn watcher_post_io_suppression_beats_reconcile_before_await_for_write_revert_and_prune() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("open service");
-
-    // Seed an expired episodic shard BEFORE starting the watcher so `seed_from_disk()` tracks
-    // it cleanly and Step 4 exercises only `prune_expired_episodic`.
-    let old_dir = svc.memory_root().join("episodic/2025-01-01");
-    fs::create_dir_all(&old_dir).expect("mkdir episodic");
-    fs::write(
-        old_dir.join("home-mac.md"),
+    let (_dir, svc) = open_svc("home-mac", true);
+    seed_shard(
+        &svc,
+        "2025-01-01",
+        "home-mac",
         "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
-    )
-    .expect("seed episodic shard");
-
+    );
     svc.start_watcher(MemoryWatcherConfig {
         debounce: Duration::from_millis(60),
         history_coalesce: Duration::from_secs(300),
     })
-    .expect("start watcher");
+    .unwrap();
 
     let watcher = svc
         .watcher
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
-        .expect("watcher started");
+        .unwrap();
     let captured: Arc<Mutex<Vec<ExternalMemoryChange>>> = Arc::new(Mutex::new(Vec::new()));
     let in_hook = Arc::new(AtomicBool::new(false));
-    let weak_svc = Arc::downgrade(&svc);
-    let captured_for_hook = Arc::clone(&captured);
-    let watcher_for_hook = Arc::clone(&watcher);
+    let (weak_svc, cap_hook, w_hook) = (
+        Arc::downgrade(&svc),
+        Arc::clone(&captured),
+        Arc::clone(&watcher),
+    );
     svc.set_after_blocking_hook(Some(Arc::new(move || {
         if in_hook
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -2574,9 +2280,9 @@ async fn watcher_post_io_suppression_beats_reconcile_before_await_for_write_reve
             return;
         }
         let _reset = AtomicFlagResetGuard(Arc::clone(&in_hook));
-        let changes = watcher_for_hook.reconcile_now_for_test();
+        let changes = w_hook.reconcile_now_for_test();
         if !changes.is_empty() {
-            captured_for_hook
+            cap_hook
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .extend(changes.clone());
@@ -2586,258 +2292,158 @@ async fn watcher_post_io_suppression_beats_reconcile_before_await_for_write_reve
         }
     })));
 
-    // 1. write_file_v2 without ULID injection.
-    svc.write_file_v2(
-        EditRequest {
-            path: "concepts/post-io-plain.md".to_owned(),
-            content: "# Post-IO Plain\n\nWritten without ULID frontmatter.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        },
-        WriteV2Options {
-            ensure_ulid: false,
-            ..WriteV2Options::default()
-        },
-    )
-    .await
-    .expect("write_file_v2 plain");
+    for (path, body, ensure_ulid) in [
+        (
+            "concepts/post-io-plain.md",
+            "# Post-IO Plain\n\nWritten without ULID frontmatter.\n",
+            false,
+        ),
+        (
+            "concepts/post-io-ulid.md",
+            "# Post-IO ULID\n\nWritten with ULID frontmatter.\n",
+            true,
+        ),
+    ] {
+        svc.write_file_v2(
+            edit_req(path, body, None),
+            WriteV2Options {
+                ensure_ulid,
+                ..WriteV2Options::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
 
-    // 2. write_file_v2 with ULID frontmatter injection.
-    svc.write_file_v2(
-        EditRequest {
-            path: "concepts/post-io-ulid.md".to_owned(),
-            content: "# Post-IO ULID\n\nWritten with ULID frontmatter.\n".to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: false,
-            actor: "ui".to_owned(),
-            source: None,
-        },
-        WriteV2Options {
-            ensure_ulid: true,
-            ..WriteV2Options::default()
-        },
-    )
-    .await
-    .expect("write_file_v2 ulid");
-
-    // 3. remove_file -> revert_run (restore) -> revert_run (remove again).
     let remove_run = svc
         .remove_file("concepts/post-io-plain.md".to_owned(), None, "ui")
         .await
-        .expect("remove_file");
-    let revert_restore = svc
-        .revert_run(remove_run.run_id.clone(), None)
-        .await
-        .expect("revert restore");
+        .unwrap();
+    let revert_restore = svc.revert_run(remove_run.run_id, None).await.unwrap();
     let revert_remove = svc
-        .revert_run(revert_restore.revert_run_id.clone(), None)
+        .revert_run(revert_restore.revert_run_id, None)
         .await
-        .expect("revert back to removed");
+        .unwrap();
     assert!(
         revert_remove
             .restored_files
             .iter()
-            .any(|p| p == "concepts/post-io-plain.md"),
-        "expected revert_remove to include concepts/post-io-plain.md"
+            .any(|p| p == "concepts/post-io-plain.md")
     );
-
-    // 4. prune_expired_episodic.
-    let prune_res = svc
-        .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
-        .await
-        .expect("prune expired episodic");
-    assert_eq!(prune_res.pruned_shards, 1);
+    assert_eq!(
+        svc.prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
+            .await
+            .unwrap()
+            .pruned_shards,
+        1
+    );
 
     svc.set_after_blocking_hook(None);
-
     let captured_changes = captured.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let runs = svc.list_history_runs(Some(50), None).await.expect("runs");
-    let external_runs: Vec<&MemoryHistoryRun> = runs
-        .iter()
-        .filter(|r| r.actor == "external-editor")
-        .collect();
-
+    let runs = svc.list_history_runs(Some(50), None).await.unwrap();
     svc.shutdown();
-
     assert!(
         captured_changes.is_empty(),
-        "post-I/O watcher suppression must beat reconcile before .await returns; captured: {captured_changes:?}"
+        "captured: {captured_changes:?}"
     );
-    assert!(
-        external_runs.is_empty(),
-        "internal write_file_v2/remove/revert/prune must not record external-editor history runs: {external_runs:?}"
-    );
+    assert!(runs.iter().all(|r| r.actor != "external-editor"));
 }
 
 #[tokio::test]
 async fn watcher_notifications_and_tracked_state_never_precede_durable_io_or_pollute_on_error() {
     use crate::memory::watcher::sha256_lf_hex;
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, true)
-        .expect("open service");
-
-    let old_dir = svc.memory_root().join("episodic/2025-01-01");
-    fs::create_dir_all(&old_dir).expect("mkdir episodic");
-    fs::write(
-        old_dir.join("home-mac.md"),
+    let (_dir, svc) = open_svc("home-mac", true);
+    seed_shard(
+        &svc,
+        "2025-01-01",
+        "home-mac",
         "# Episodic Log — 2025-01-01\n- Old entry to retire.\n",
-    )
-    .expect("seed episodic shard");
-
-    svc.start_watcher(MemoryWatcherConfig::default())
-        .expect("start watcher");
+    );
+    svc.start_watcher(MemoryWatcherConfig::default()).unwrap();
     let watcher = svc
         .watcher
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
-        .expect("watcher started");
+        .unwrap();
     let mut sync_rx = svc.subscribe_sync_triggers();
 
-    // Write baseline file cleanly.
     let (baseline_edit, baseline_run) = svc
         .write_file_v2(
-            EditRequest {
-                path: "concepts/durable.md".to_owned(),
-                content: "# Durable\n\nBaseline content.\n".to_owned(),
-                base_revision: None,
-                require_base_if_exists: false,
-                allow_shrink: false,
-                actor: "ui".to_owned(),
-                source: None,
-            },
+            edit_req(
+                "concepts/durable.md",
+                "# Durable\n\nBaseline content.\n",
+                None,
+            ),
             WriteV2Options::default(),
         )
         .await
-        .expect("write baseline");
-    let baseline_run = baseline_run.expect("baseline write should record history run");
+        .unwrap();
+    let baseline_run = baseline_run.unwrap();
     assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
     let durable_abs = svc.memory_root().join("concepts/durable.md");
-    let baseline_disk = fs::read_to_string(&durable_abs).expect("read baseline from disk");
+    let baseline_disk = fs::read_to_string(&durable_abs).unwrap();
     let baseline_sha = sha256_lf_hex(&baseline_disk);
-    assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(baseline_sha.as_str())
-    );
+    let tracked = || watcher.tracked_sha256_for_test("concepts/durable.md");
+    assert_eq!(tracked().as_deref(), Some(baseline_sha.as_str()));
 
-    // Failing write_file_v2 (Conflict) must not emit SyncTrigger or pollute tracked state.
-    let conflict_write = svc
-        .write_file_v2(
-            EditRequest {
-                path: "concepts/durable.md".to_owned(),
-                content: "# Durable\n\nStale overwrite attempt.\n".to_owned(),
-                base_revision: Some("wrong-revision".to_owned()),
-                require_base_if_exists: true,
-                allow_shrink: false,
-                actor: "ui".to_owned(),
-                source: None,
-            },
-            WriteV2Options::default(),
+    // Failing write/revert/remove must not emit SyncTrigger or pollute tracked state.
+    let stale_req = edit_req(
+        "concepts/durable.md",
+        "# Durable\n\nStale overwrite attempt.\n",
+        Some("wrong-revision".into()),
+    );
+    assert!(matches!(
+        svc.write_file_v2(stale_req, WriteV2Options::default())
+            .await,
+        Err(MemoryError::Conflict { .. })
+    ));
+    assert!(sync_rx.try_recv().is_err() && tracked().as_deref() == Some(baseline_sha.as_str()));
+
+    assert!(matches!(
+        svc.revert_run("run-does-not-exist".to_owned(), None).await,
+        Err(MemoryError::NotFound { .. })
+    ));
+    assert!(sync_rx.try_recv().is_err() && tracked().as_deref() == Some(baseline_sha.as_str()));
+
+    assert!(matches!(
+        svc.remove_file(
+            "concepts/durable.md".into(),
+            Some("wrong-revision".into()),
+            "ui"
         )
-        .await;
-    assert!(
-        matches!(conflict_write, Err(MemoryError::Conflict { .. })),
-        "expected Conflict on wrong base_revision, got {conflict_write:?}"
-    );
-    assert!(
-        sync_rx.try_recv().is_err(),
-        "failing write_file_v2 must not emit SyncTrigger"
-    );
-    assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(baseline_sha.as_str()),
-        "failing write_file_v2 must not pollute tracked SHA-256"
-    );
+        .await,
+        Err(MemoryError::Conflict { .. })
+    ));
+    assert!(sync_rx.try_recv().is_err() && tracked().as_deref() == Some(baseline_sha.as_str()));
 
-    // Failing revert_run (NotFound) must not emit SyncTrigger or pollute tracked state.
-    let bogus_revert = svc.revert_run("run-does-not-exist".to_owned(), None).await;
-    assert!(
-        matches!(bogus_revert, Err(MemoryError::NotFound { .. })),
-        "expected NotFound on bogus run_id, got {bogus_revert:?}"
+    // Succeeding update, revert-restore, revert-remove, and prune keep disk and watcher in sync.
+    let upd_req = edit_req(
+        "concepts/durable.md",
+        "# Durable\n\nUpdated durable content.\n",
+        Some(baseline_edit.revision),
     );
-    assert!(
-        sync_rx.try_recv().is_err(),
-        "failing revert_run must not emit SyncTrigger"
-    );
-    assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(baseline_sha.as_str()),
-        "failing revert_run must not pollute tracked SHA-256"
-    );
-
-    // Failing remove_file (Conflict) must not emit SyncTrigger or pollute tracked state.
-    let conflict_remove = svc
-        .remove_file(
-            "concepts/durable.md".to_owned(),
-            Some("wrong-revision".to_owned()),
-            "ui",
-        )
-        .await;
-    assert!(
-        matches!(conflict_remove, Err(MemoryError::Conflict { .. })),
-        "expected Conflict on remove_file with wrong base_revision, got {conflict_remove:?}"
-    );
-    assert!(
-        sync_rx.try_recv().is_err(),
-        "failing remove_file must not emit SyncTrigger"
-    );
-    assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(baseline_sha.as_str()),
-        "failing remove_file must not pollute tracked SHA-256"
-    );
-
-    // Succeeding write_file_v2 (with ensure_ulid: true): when LocalWrite arrives, disk already
-    // holds the durable new bytes and watcher tracked SHA-256 matches disk.
     let (_, updated_run) = svc
         .write_file_v2(
-            EditRequest {
-                path: "concepts/durable.md".to_owned(),
-                content: "# Durable\n\nUpdated durable content.\n".to_owned(),
-                base_revision: Some(baseline_edit.revision),
-                require_base_if_exists: true,
-                allow_shrink: false,
-                actor: "ui".to_owned(),
-                source: None,
-            },
+            upd_req,
             WriteV2Options {
                 ensure_ulid: true,
                 ..WriteV2Options::default()
             },
         )
         .await
-        .expect("write_file_v2 update");
-    let updated_run = updated_run.expect("update write should record history run");
+        .unwrap();
+    let updated_run = updated_run.unwrap();
     assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
-    let updated_disk = fs::read_to_string(&durable_abs).expect("read updated durable.md");
+    let updated_disk = fs::read_to_string(&durable_abs).unwrap();
     assert!(updated_disk.contains("Updated durable content."));
     assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(sha256_lf_hex(&updated_disk).as_str()),
-        "tracked SHA-256 after write_file_v2 must match durable on-disk bytes"
+        tracked().as_deref(),
+        Some(sha256_lf_hex(&updated_disk).as_str())
     );
 
-    // Succeeding revert_run (restore): when LocalWrite arrives, disk already holds the restored
-    // bytes and watcher tracked SHA-256 matches disk.
-    let revert_restore = svc
-        .revert_run(updated_run.run_id, None)
-        .await
-        .expect("revert update to restore baseline");
+    let revert_restore = svc.revert_run(updated_run.run_id, None).await.unwrap();
     assert!(
         revert_restore
             .restored_files
@@ -2845,22 +2451,14 @@ async fn watcher_notifications_and_tracked_state_never_precede_durable_io_or_pol
             .any(|p| p == "concepts/durable.md")
     );
     assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
-    let restored_disk = fs::read_to_string(&durable_abs).expect("read restored durable.md");
+    let restored_disk = fs::read_to_string(&durable_abs).unwrap();
     assert_eq!(restored_disk, baseline_disk);
     assert_eq!(
-        watcher
-            .tracked_sha256_for_test("concepts/durable.md")
-            .as_deref(),
-        Some(sha256_lf_hex(&restored_disk).as_str()),
-        "tracked SHA-256 after revert_run restore must match durable on-disk bytes"
+        tracked().as_deref(),
+        Some(sha256_lf_hex(&restored_disk).as_str())
     );
 
-    // Succeeding revert_run (revert-removal): when LocalWrite arrives, disk returns NotFound
-    // and watcher tracked SHA-256 is None.
-    let revert_remove = svc
-        .revert_run(baseline_run.run_id, None)
-        .await
-        .expect("revert baseline creation to remove file");
+    let revert_remove = svc.revert_run(baseline_run.run_id, None).await.unwrap();
     assert!(
         revert_remove
             .restored_files
@@ -2868,33 +2466,27 @@ async fn watcher_notifications_and_tracked_state_never_precede_durable_io_or_pol
             .any(|p| p == "concepts/durable.md")
     );
     assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
-    let removed_err = fs::read_to_string(&durable_abs).expect_err("file should be removed");
-    assert_eq!(removed_err.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(
-        watcher.tracked_sha256_for_test("concepts/durable.md"),
-        None,
-        "tracked SHA-256 after revert-removal must be None"
+        fs::read_to_string(&durable_abs).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
     );
+    assert_eq!(tracked(), None);
 
-    // Succeeding prune_expired_episodic: when LocalWrite arrives, disk already holds the
-    // pruned provenance stub and watcher tracked SHA-256 matches disk.
-    let prune_res = svc
+    let pruned = svc
         .prune_expired_episodic(MemoryEpisodicRetention::Days30, Utc::now())
         .await
-        .expect("prune expired episodic");
-    assert_eq!(prune_res.pruned_shards, 1);
+        .unwrap();
+    assert_eq!(pruned.pruned_shards, 1);
     assert!(matches!(sync_rx.try_recv(), Ok(SyncTrigger::LocalWrite)));
-    let pruned_disk = fs::read_to_string(old_dir.join("home-mac.md"))
-        .expect("read pruned episodic shard from disk");
+    let pruned_disk =
+        fs::read_to_string(svc.memory_root().join("episodic/2025-01-01/home-mac.md")).unwrap();
     assert!(pruned_disk.contains("<!-- pruned:"));
     assert_eq!(
         watcher
             .tracked_sha256_for_test("episodic/2025-01-01/home-mac.md")
             .as_deref(),
-        Some(sha256_lf_hex(&pruned_disk).as_str()),
-        "tracked SHA-256 after prune_expired_episodic must match durable on-disk bytes"
+        Some(sha256_lf_hex(&pruned_disk).as_str())
     );
-
     svc.shutdown();
 }
 
@@ -2960,21 +2552,17 @@ async fn memory_edit_automatically_clears_semantic_stale_files_via_debounced_vec
     svc.shutdown();
 }
 
-/// #5709: Settings memory search (the `memory_search` UI command) includes registered external folders for an
-/// unscoped or user-scope search, as the MCP tool does, and never for a project, thread or project-scope filter.
 #[cfg(unix)]
 #[tokio::test]
 async fn ui_commands_search_includes_external_folders_only_without_a_narrower_filter() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-5709", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("dev-5709", false);
     let vault_base = tempfile::Builder::new()
         .prefix("mem5709-vault-")
         .tempdir()
         .unwrap();
     let vault = vault_base.path().join("notes");
-    std::fs::create_dir_all(&vault).unwrap();
-    std::fs::write(
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(
         vault.join("external.md"),
         "# External\n\nexternal memory needle disposition alpha\n",
     )
@@ -2982,79 +2570,58 @@ async fn ui_commands_search_includes_external_folders_only_without_a_narrower_fi
     let added = svc
         .external_source_add(vault.to_string_lossy().into_owned(), Some("Notes".into()))
         .await
-        .expect("add external folder");
+        .unwrap();
     assert_eq!(added.sources[0].file_count, 1);
     let ext_path = format!("external/{}/external.md", added.sources[0].id);
-    // A memory file matches too, so the search runs the v2 branch (not only the exact-search fallback).
-    svc.write_file(EditRequest {
-        path: "concepts/disposition.md".to_owned(),
-        content: "# Disposition\n\n- Disposition alpha is the internal note.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".to_owned(),
-        source: None,
-    })
-    .await
-    .expect("write memory file");
+    write_doc(
+        &svc,
+        "concepts/disposition.md",
+        "# Disposition\n\n- Disposition alpha is the internal note.\n",
+    )
+    .await;
 
-    let search = |scope: Option<MemoryScope>, project: Option<&str>, thread: Option<&str>| {
+    let run = |scope, project: Option<&str>, thread: Option<&str>, limit| {
         crate::memory::commands::search(
             &svc,
             "disposition alpha".to_owned(),
             scope,
             project.map(str::to_owned),
             thread.map(ThreadId::new),
-            Some(10),
+            Some(limit),
         )
     };
     for scope in [None, Some(MemoryScope::User)] {
-        let res = search(scope, None, None)
+        let res = run(scope, None, None, 10)
             .await
-            .expect("search")
+            .unwrap()
             .memory_search
-            .expect("search payload");
-        let hit = res
-            .hits
-            .iter()
-            .find(|h| h.path == ext_path)
-            .unwrap_or_else(|| panic!("external hit for {scope:?}: {res:?}"));
+            .unwrap();
+        let hit = res.hits.iter().find(|h| h.path == ext_path).unwrap();
         assert_eq!(hit.external_source.as_ref().unwrap().label, "Notes");
-        assert!(
-            res.hits.iter().any(|h| h.path == "concepts/disposition.md"),
-            "{res:?}"
-        );
-        assert!(!res.incomplete, "{res:?}");
+        assert!(res.hits.iter().any(|h| h.path == "concepts/disposition.md") && !res.incomplete);
     }
     for (scope, project, thread) in [
         (Some(MemoryScope::Project), None, None),
         (None, Some("demo"), None),
         (None, None, Some("thr-5709")),
     ] {
-        let res = search(scope, project, thread)
+        let res = run(scope, project, thread, 10)
             .await
-            .expect("filtered search")
+            .unwrap()
             .memory_search
-            .expect("search payload");
-        assert!(
-            res.hits.iter().all(|h| !h.path.starts_with("external/")),
-            "{scope:?} {project:?} {thread:?}: {res:?}"
-        );
+            .unwrap();
+        assert!(res.hits.iter().all(|h| !h.path.starts_with("external/")));
     }
-    // The limit still holds with external hits merged in.
-    let one = crate::memory::commands::search(
-        &svc,
-        "disposition alpha".to_owned(),
-        None,
-        None,
-        None,
-        Some(1),
-    )
-    .await
-    .expect("limited search")
-    .memory_search
-    .expect("search payload");
-    assert_eq!(one.hits.len(), 1, "{one:?}");
+    assert_eq!(
+        run(None, None, None, 1)
+            .await
+            .unwrap()
+            .memory_search
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
 }
 
 impl MemoryService {
@@ -3065,23 +2632,19 @@ impl MemoryService {
 
 #[tokio::test]
 async fn an_agent_saves_no_mark_syntax_and_a_persons_words_stay() {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
-        .expect("open service");
+    let (_dir, svc) = open_svc("dev-test", false);
     let caller = test_caller("thread-marks", "run-1");
-    let args = serde_json::from_value(serde_json::json!({
+    let rem = serde_json::from_value(serde_json::json!({
         "scope": "user", "memoryId": "deploy",
         "text": "Always deploy from the :mark[release branch]{rank=1 tone=good}."
     }))
     .unwrap();
-    let saved = mcp::handle_remember(&svc, &caller, args, None).await;
-    assert!(matches!(saved, SurfaceResult::Ok { .. }));
-    let page = |path: &str| {
-        let (svc, path) = (svc.clone(), path.to_owned());
-        async move { svc.read_file(path, false).await.unwrap().content }
-    };
+    assert!(matches!(
+        mcp::handle_remember(&svc, &caller, rem, None).await,
+        SurfaceResult::Ok { .. }
+    ));
     assert!(
-        page("MEMORY.md")
+        read_doc(&svc, "MEMORY.md")
             .await
             .contains("Always deploy from the release branch.")
     );
@@ -3089,41 +2652,39 @@ async fn an_agent_saves_no_mark_syntax_and_a_persons_words_stay() {
     let edit = |path: &str, content: &str| {
         serde_json::from_value(serde_json::json!({"path": path, "content": content})).unwrap()
     };
-    let release = edit(
-        "concepts/release.md",
-        "# Release\n- Ship on :mark[Friday]{rank=1}\n",
-    );
-    let done = mcp::handle_edit(&svc, &caller, release).await;
-    assert!(matches!(done, SurfaceResult::Ok { .. }));
+    assert!(matches!(
+        mcp::handle_edit(
+            &svc,
+            &caller,
+            edit(
+                "concepts/release.md",
+                "# Release\n- Ship on :mark[Friday]{rank=1}\n"
+            )
+        )
+        .await,
+        SurfaceResult::Ok { .. }
+    ));
     assert!(
-        page("concepts/release.md")
+        read_doc(&svc, "concepts/release.md")
             .await
             .contains("- Ship on Friday\n")
     );
 
-    // A person's own rule about marks, then an agent that adds a line to that page.
     let rule = "# Style\n- Write conclusions as :mark[text]{rank=1}\n";
-    svc.write_file(goat2_memory::EditRequest {
-        path: "concepts/style.md".into(),
-        content: rule.into(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: false,
-        actor: "ui".into(),
-        source: None,
-    })
-    .await
-    .unwrap();
-    let kept = page("concepts/style.md").await;
-    assert!(kept.contains(":mark[text]{rank=1}"), "{kept}");
-    let longer = edit("concepts/style.md", &format!("{kept}- Keep it short\n"));
-    let done = mcp::handle_edit(&svc, &caller, longer).await;
-    assert!(matches!(done, SurfaceResult::Ok { .. }));
-    let kept = page("concepts/style.md").await;
-    assert!(
-        kept.contains(":mark[text]{rank=1}") && kept.contains("Keep it short"),
-        "{kept}"
-    );
+    write_doc(&svc, "concepts/style.md", rule).await;
+    let kept = read_doc(&svc, "concepts/style.md").await;
+    assert!(kept.contains(":mark[text]{rank=1}"));
+    assert!(matches!(
+        mcp::handle_edit(
+            &svc,
+            &caller,
+            edit("concepts/style.md", &format!("{kept}- Keep it short\n"))
+        )
+        .await,
+        SurfaceResult::Ok { .. }
+    ));
+    let kept2 = read_doc(&svc, "concepts/style.md").await;
+    assert!(kept2.contains(":mark[text]{rank=1}") && kept2.contains("Keep it short"));
 }
 
 #[tokio::test]
@@ -3208,19 +2769,6 @@ async fn p0_1_defaults_disable_l1_approval_and_toggle_drains_clean_pending_l1() 
 
 #[tokio::test]
 async fn p0_1_boot_drain_enforces_home_leader_and_per_item_fault_isolation() {
-    struct FollowerOracle;
-    #[async_trait::async_trait]
-    impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
-        async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
-            crate::memory::dream::DreamLeaderStatus {
-                is_leader: false,
-                leader_device: Some("home-mac".into()),
-                raft_term: Some(1),
-                reason: "follower".into(),
-            }
-        }
-    }
-
     let fresh_at = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
     let clean_mem = goat2_contracts::MemoryPendingL1Approval {
         run_id: "dream-boot-clean".into(),
@@ -3239,49 +2787,37 @@ async fn p0_1_boot_drain_enforces_home_leader_and_per_item_fault_isolation() {
         path: Some("USER.md".into()),
     };
 
-    // 1. Non-Home follower: recover_incomplete_dreams must NOT auto-apply pending L1.
-    let follower_dir = tempfile::tempdir().unwrap();
-    let follower =
-        MemoryService::open(follower_dir.path().to_path_buf(), "laptop", true, false).unwrap();
+    // 1. Non-Home follower must not auto-apply pending L1 on boot.
+    let (_f_dir, follower) = open_svc("laptop", false);
     follower
         .dream_engine()
         .set_leader_oracle(Arc::new(FollowerOracle));
-    let pending_path = follower
+    let f_pending = follower
         .memory_root()
         .join(".dream/pending_l1_approval.json");
-    fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
-    fs::write(
-        &pending_path,
-        serde_json::to_vec_pretty(&clean_mem).unwrap(),
-    )
-    .unwrap();
+    fs::create_dir_all(f_pending.parent().unwrap()).unwrap();
+    fs::write(&f_pending, serde_json::to_vec_pretty(&clean_mem).unwrap()).unwrap();
     follower.recover_incomplete_dreams().await.unwrap();
-    assert!(
-        follower.read_file("MEMORY.md".into(), false).await.is_err(),
-        "follower must never auto-apply pending L1 on boot"
-    );
+    assert!(follower.read_file("MEMORY.md".into(), false).await.is_err());
 
-    // 2. Home leader with one stale/bad item + one clean item: clean MEMORY.md commits,
-    //    stale USER.md is dropped, pending file is cleared, and a Dreaming history run is logged.
-    let home_dir = tempfile::tempdir().unwrap();
-    let home = MemoryService::open(home_dir.path().to_path_buf(), "home-mac", true, false).unwrap();
-    let home_pending = home.memory_root().join(".dream/pending_l1_approval.json");
-    fs::create_dir_all(home_pending.parent().unwrap()).unwrap();
+    // 2. Home leader applies clean MEMORY.md while dropping sibling stale USER.md.
+    let (_h_dir, home) = open_svc("home-mac", false);
+    let h_pending = home.memory_root().join(".dream/pending_l1_approval.json");
+    fs::create_dir_all(h_pending.parent().unwrap()).unwrap();
     fs::write(
-        &home_pending,
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "items": [bad_user, clean_mem],
-            "cleanupMigration": false
-        }))
+        &h_pending,
+        serde_json::to_vec_pretty(
+            &serde_json::json!({"items": [bad_user, clean_mem], "cleanupMigration": false}),
+        )
         .unwrap(),
     )
     .unwrap();
     home.recover_incomplete_dreams().await.unwrap();
-    let mem = home
-        .read_file("MEMORY.md".into(), false)
-        .await
-        .expect("clean MEMORY.md must auto-apply on boot despite sibling stale USER.md");
-    assert!(mem.content.contains("Always verify boot drain."));
+    assert!(
+        read_doc(&home, "MEMORY.md")
+            .await
+            .contains("Always verify boot drain.")
+    );
     assert!(home.read_file("USER.md".into(), false).await.is_err());
     assert!(home.pending_l1_approval().unwrap().is_none());
     let runs = home
@@ -3289,10 +2825,8 @@ async fn p0_1_boot_drain_enforces_home_leader_and_per_item_fault_isolation() {
         .await
         .unwrap();
     assert!(
-        runs.iter().any(|r| {
-            r.revertible && r.summary.contains("Auto-applied pending dreamed MEMORY.md")
-        }),
-        "auto-applied boot drain must record a revertible Dreaming run: {runs:?}"
+        runs.iter()
+            .any(|r| r.revertible && r.summary.contains("Auto-applied pending dreamed MEMORY.md"))
     );
 }
 
@@ -3302,49 +2836,35 @@ async fn p1_1_remote_synced_episodic_ops_and_snapshot_trigger_dream_cursor_on_ho
         MemoryHlc, MemoryOpKind, MemorySnapshotFile, MemorySyncOp, MemoryVersionVector,
     };
 
-    struct FollowerOracle;
-    #[async_trait::async_trait]
-    impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
-        async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
-            crate::memory::dream::DreamLeaderStatus {
-                is_leader: false,
-                leader_device: Some("home-mac".into()),
-                raft_term: Some(1),
-                reason: "follower".into(),
-            }
-        }
-    }
-
-    // 1. On Home (default standalone leader): remote AppendEpisodic bumps cursor sessions.
-    let home_dir = tempfile::tempdir().unwrap();
-    let home = MemoryService::open(home_dir.path().to_path_buf(), "home-mac", true, true).unwrap();
-    let op = MemorySyncOp {
-        op_id: "op-remote-1".into(),
+    let make_op = |id: &str, ms: u64, body: &str| MemorySyncOp {
+        op_id: id.into(),
         origin: "laptop-peer".into(),
         seq: 1,
-        hlc: MemoryHlc {
-            ms: 1_798_279_200_000,
-            c: 0,
-        },
+        hlc: MemoryHlc { ms, c: 0 },
         kind: MemoryOpKind::AppendEpisodic,
         path: "episodic/2026-12-26/laptop-peer.md".into(),
         content_sha256: None,
         base_hlc: None,
         base_origin: None,
-        body: Some(
-            "## 10:00 UTC · thread:t-remote\n<!-- e:01JREMOTE0000000000000001 src:user observed:2026-12-26 scope:shared -->\n- Always verify remote sync triggers dreaming.\n"
-                .into(),
-        ),
+        body: Some(body.into()),
         forget_target: None,
     };
-    home.apply_remote_ops(vec![op.clone()]).await.unwrap();
-    let cursor = home.dream_engine().cursor_store().load().unwrap();
-    assert_eq!(
-        cursor.completed_sessions_since_dream, 1,
-        "remote episodic op on Home must increment completed_sessions_since_dream"
-    );
 
-    // 2. Duplicate/idempotent replay of the same op must NOT double-increment cursor.
+    let (_h_dir, home) = open_svc("home-mac", true);
+    let op = make_op(
+        "op-remote-1",
+        1_798_279_200_000,
+        "## 10:00 UTC · thread:t-remote\n<!-- e:01JREMOTE0000000000000001 src:user observed:2026-12-26 scope:shared -->\n- Always verify remote sync triggers dreaming.\n",
+    );
+    home.apply_remote_ops(vec![op.clone()]).await.unwrap();
+    assert_eq!(
+        home.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .completed_sessions_since_dream,
+        1
+    );
     home.apply_remote_ops(vec![op]).await.unwrap();
     assert_eq!(
         home.dream_engine()
@@ -3355,16 +2875,12 @@ async fn p1_1_remote_synced_episodic_ops_and_snapshot_trigger_dream_cursor_on_ho
         1
     );
 
-    // 3. Snapshot carrying a new remote episodic shard on Home increments completed sessions.
     let mut vec = MemoryVersionVector::default();
     vec.advance("peer-snap", 1);
     home.apply_snapshot(
         vec![MemorySnapshotFile {
             path: "episodic/2026-12-25/peer-snap.md".into(),
-            hlc: MemoryHlc {
-                ms: 1_798_192_800_000,
-                c: 0,
-            },
+            hlc: MemoryHlc { ms: 1_798_192_800_000, c: 0 },
             origin: "peer-snap".into(),
             revision: String::new(),
             content: "# Episodic Log — 2026-12-25 (device: peer-snap)\n\n## 08:00 UTC · thread:t-snap\n<!-- e:01JSNAP00000000000000001 src:user observed:2026-12-25 scope:shared -->\n- Snapshot episodic entry from peer.\n".into(),
@@ -3381,36 +2897,18 @@ async fn p1_1_remote_synced_episodic_ops_and_snapshot_trigger_dream_cursor_on_ho
             .load()
             .unwrap()
             .completed_sessions_since_dream,
-        2,
-        "snapshot with new remote episodic shard on Home must increment completed_sessions_since_dream"
+        2
     );
 
-    // 4. On a non-Home follower: remote episodic op must NOT bump follower dream cursor.
-    let follower_dir = tempfile::tempdir().unwrap();
-    let follower =
-        MemoryService::open(follower_dir.path().to_path_buf(), "laptop-2", true, true).unwrap();
+    let (_f_dir, follower) = open_svc("laptop-2", true);
     follower
         .dream_engine()
         .set_leader_oracle(Arc::new(FollowerOracle));
-    let op2 = MemorySyncOp {
-        op_id: "op-remote-2".into(),
-        origin: "laptop-peer".into(),
-        seq: 1,
-        hlc: MemoryHlc {
-            ms: 1_798_279_500_000,
-            c: 0,
-        },
-        kind: MemoryOpKind::AppendEpisodic,
-        path: "episodic/2026-12-26/laptop-peer.md".into(),
-        content_sha256: None,
-        base_hlc: None,
-        base_origin: None,
-        body: Some(
-            "## 10:05 UTC · thread:t-remote2\n<!-- e:01JREMOTE0000000000000002 src:user observed:2026-12-26 scope:shared -->\n- Follower should not trigger dreaming.\n"
-                .into(),
-        ),
-        forget_target: None,
-    };
+    let op2 = make_op(
+        "op-remote-2",
+        1_798_279_500_000,
+        "## 10:05 UTC · thread:t-remote2\n<!-- e:01JREMOTE0000000000000002 src:user observed:2026-12-26 scope:shared -->\n- Follower should not trigger dreaming.\n",
+    );
     follower.apply_remote_ops(vec![op2]).await.unwrap();
     assert_eq!(
         follower
@@ -3419,7 +2917,6 @@ async fn p1_1_remote_synced_episodic_ops_and_snapshot_trigger_dream_cursor_on_ho
             .load()
             .unwrap()
             .completed_sessions_since_dream,
-        0,
-        "non-Home follower must not bump dream cursor on synced episodic ops"
+        0
     );
 }

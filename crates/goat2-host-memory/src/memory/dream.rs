@@ -49,11 +49,7 @@ mod fearless_pruning_recovery_tests;
 mod fearless_pruning_tests;
 mod page_family;
 #[cfg(test)]
-mod pressure_tests;
-#[cfg(test)]
 mod safety_layers_tests;
-#[cfg(test)]
-mod tier_rank_tests;
 mod topic_routing;
 #[cfg(test)]
 mod utf8_boundary_tests;

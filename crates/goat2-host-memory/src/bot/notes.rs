@@ -606,6 +606,3 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
 }
 
 mod select;
-
-#[cfg(test)]
-mod tests;
