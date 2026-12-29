@@ -4,37 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@legendapp/list/react", () => ({
-  LegendList: (props: {
-    readonly data: ReadonlyArray<unknown>;
-    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
-    readonly keyExtractor?: (item: unknown, index: number) => string;
-    readonly ListFooterComponent?: unknown;
-    readonly className?: string;
-    readonly ref?: { current: unknown } | ((value: unknown) => void);
-  }) => {
-    const { createElement: h, Fragment, useLayoutEffect } = require("react");
-    useLayoutEffect(() => {
-      const handle = {
-        scrollToEnd: () => {},
-        scrollToIndex: () => {},
-        scrollToOffset: () => {},
-        getScrollableNode: () => null,
-        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
-      };
-      if (typeof props.ref === "function") props.ref(handle);
-      else if (props.ref) props.ref.current = handle;
-    }, [props.ref]);
-    return h(
-      "div",
-      { className: props.className, "data-mock-legend-list": "" },
-      props.data.map((item, index) =>
-        h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
-      ),
-      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null),
-    );
-  },
-}));
+vi.mock("@legendapp/list/react", async () => (await import("./__tests__/botChatFixtures.tsx")).legendListMock());
 
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { BotChat } from "../app/BotChat.tsx";
@@ -42,7 +12,7 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { closeThreadFindForSurface, openThreadFindQueryForId } from "../surfaces.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
-import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";
+import { BotLiveStatusFooter, type BotLiveStatusInput } from "./BotLiveStatusFooter.tsx";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,7 +42,14 @@ async function flush() {
   });
 }
 
-function renderStandalone(node: ReturnType<typeof createElement>, options: { reducedMotion?: boolean } = {}) {
+function renderFooter(patch: Partial<BotLiveStatusInput> = {}, options: { reducedMotion?: boolean } = {}) {
+  const node = createElement(BotLiveStatusFooter, {
+    awaitingUser: false,
+    running: true,
+    hasActiveTool: false,
+    hasStreamedAssistantText: false,
+    ...patch,
+  });
   teardown.push(installTimelineDomShims(options));
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -87,26 +64,12 @@ function renderStandalone(node: ReturnType<typeof createElement>, options: { red
 
 describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
   it("stays quiet while waiting on person (dock.active)", () => {
-    const host = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: true,
-        running: true,
-        hasActiveTool: true,
-        hasStreamedAssistantText: false,
-      }),
-    );
+    const host = renderFooter({ awaitingUser: true, hasActiveTool: true });
     expect(host.querySelector("[data-bot-live-status]")).toBeNull();
   });
 
   it("shows bare borderless bouncing 3-dot row with Thinking / 생각 중 while thinking and supports reduced motion", () => {
-    const host = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: true,
-        hasActiveTool: false,
-        hasStreamedAssistantText: false,
-      }),
-    );
+    const host = renderFooter();
     const row = host.querySelector<HTMLElement>('[data-bot-live-status="thinking"]');
     expect(row).not.toBeNull();
     expect(row?.getAttribute("role")).toBe("status");
@@ -114,15 +77,7 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
     expect(row?.querySelectorAll("[data-bot-typing-dot]").length).toBe(3);
 
     act(() => setWebLocaleForTest("ko"));
-    const reduced = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: true,
-        hasActiveTool: false,
-        hasStreamedAssistantText: false,
-      }),
-      { reducedMotion: true },
-    );
+    const reduced = renderFooter({}, { reducedMotion: true });
     const koRow = reduced.querySelector<HTMLElement>('[data-bot-live-status="thinking"]');
     expect(koRow?.textContent).toContain("생각 중");
     expect(koRow?.dataset.reducedMotion).toBe("true");
@@ -130,14 +85,7 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
 
   it("shows calm bare Working / 작업 중 row during active tool execution with zero raw tool names or paths", () => {
     act(() => setWebLocaleForTest("ko"));
-    const host = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: true,
-        hasActiveTool: true,
-        hasStreamedAssistantText: false,
-      }),
-    );
+    const host = renderFooter({ hasActiveTool: true });
     const row = host.querySelector<HTMLElement>('[data-bot-live-status="working"]');
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("작업 중");
@@ -146,28 +94,14 @@ describe("BotLiveStatusFooter (4 states + reduced motion)", () => {
   });
 
   it("shows bare Wrapping up / 마무리하는 중 row while assistant text is streaming", () => {
-    const enHost = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: true,
-        hasActiveTool: false,
-        hasStreamedAssistantText: true,
-      }),
-    );
+    const enHost = renderFooter({ hasStreamedAssistantText: true });
     const enRow = enHost.querySelector<HTMLElement>('[data-bot-live-status="wrapping"]');
     expect(enRow).not.toBeNull();
     expect(enRow?.textContent).toContain("Wrapping up");
     expect(enRow?.querySelectorAll("[data-bot-typing-dot]").length).toBe(3);
 
     act(() => setWebLocaleForTest("ko"));
-    const koHost = renderStandalone(
-      createElement(BotLiveStatusFooter, {
-        awaitingUser: false,
-        running: true,
-        hasActiveTool: false,
-        hasStreamedAssistantText: true,
-      }),
-    );
+    const koHost = renderFooter({ hasStreamedAssistantText: true });
     expect(koHost.querySelector('[data-bot-live-status="wrapping"]')?.textContent).toContain("마무리하는 중");
   });
 });

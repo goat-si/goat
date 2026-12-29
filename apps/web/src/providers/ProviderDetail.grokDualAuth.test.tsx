@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { ProvidersProvider } from "./context.tsx";
-import type { HostProviderPort } from "./hostProviderPort.ts";
-import { ProviderDetail } from "./ProviderDetail.tsx";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { click } from "./__tests__/accountsTestHost.tsx";
+import { defaultInstanceConfig, DetailView, driverEntry } from "./__tests__/providerFixtures.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,70 +9,19 @@ import type { ServerProviderEntry } from "./wire.ts";
 const NOW = Date.parse("2026-12-06T12:00:00.000Z");
 const AT = "2026-12-06T11:55:00.000Z";
 
-function makePort(callImpl: (method: string, payload: unknown) => Promise<unknown>): HostProviderPort {
-  return {
-    subscribe: () => () => {},
-    onRefused: () => () => {},
-    watchState: () => () => {},
-    call: callImpl as HostProviderPort["call"],
-  } as unknown as HostProviderPort;
-}
+let view: DetailView;
+beforeEach(() => { view = new DetailView(NOW); });
+afterEach(() => view.cleanup());
 
-function grokEntry(config: string[] = []): ServerProviderEntry {
-  const base = demoProviderEntries(AT).find((entry) => entry.driver === "grok");
-  if (!base) {
-    throw new Error("expected grok entry in demoProviderEntries");
-  }
-  return {
-    ...base,
-    enabled: true,
-    config,
-  };
-}
-
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
-
-afterEach(() => {
-  if (activeRoot) {
-    const root = activeRoot;
-    act(() => root.unmount());
-    activeRoot = null;
-  }
-  if (activeHost) {
-    activeHost.remove();
-    activeHost = null;
-  }
-});
-
-function mountDetail(entry: ServerProviderEntry, port: HostProviderPort): HTMLDivElement {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  activeHost = container;
-  activeRoot = root;
-  act(() => {
-    root.render(
-      <ProvidersProvider port={port}>
-        <ProviderDetail
-          entry={entry}
-          now={NOW}
-          onKeptOff={() => {}}
-          onRemoved={() => {}}
-          onSelect={() => {}}
-        />
-      </ProvidersProvider>,
-    );
-  });
-  return container;
-}
+const grokEntry = (config: string[] = []): ServerProviderEntry =>
+  ({ ...driverEntry(AT, "grok"), enabled: true, config });
 
 describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
   it("shows independent sign-in status for both Unified and Legacy Grok Subscription slots", () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const dom = mountDetail(
+    const { container: dom } = view.mountDetail(
       grokEntry(["grokSlotUnifiedSignedIn", "grokSlotLegacySubSignedIn", "grokOcxDetected"]),
-      makePort(call),
+      call,
     );
 
     const unified = dom.querySelector('[data-grok-slot-status="unified"]');
@@ -90,7 +35,7 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
 
   it("toggles legacy Grok subscription via setProviderInstance without re-login and supports per-slot sign-in", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const dom = mountDetail(grokEntry(["grokSlotUnifiedSignedIn"]), makePort(call));
+    const { container: dom } = view.mountDetail(grokEntry(["grokSlotUnifiedSignedIn"]), call);
 
     const toggle = dom.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Use legacy Grok subscription"]',
@@ -98,26 +43,15 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
     expect(toggle).not.toBeNull();
     expect(toggle?.getAttribute("aria-checked")).toBe("false");
 
-    await act(async () => {
-      toggle?.click();
-    });
+    await click(toggle);
 
-    expect(call).toHaveBeenCalledWith(
-      "goat2.setProviderInstance",
-      expect.objectContaining({
-        instanceId: "grok",
-        driver: "grok",
-        config: { grokLegacySub: "true" },
-      }),
-    );
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", defaultInstanceConfig("grok", { grokLegacySub: "true" }));
 
     const legacySignInBtn = dom.querySelector<HTMLButtonElement>(
       'button[data-provider-action="grok-signin-legacy-sub"]',
     );
     expect(legacySignInBtn).not.toBeNull();
-    await act(async () => {
-      legacySignInBtn?.click();
-    });
+    await click(legacySignInBtn);
 
     expect(call).toHaveBeenCalledWith("providerAuth.start", {
       instanceId: "grok",
@@ -127,7 +61,7 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
 
   it("toggles Private Inference / Bedrock mode via setProviderInstance", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const dom = mountDetail(grokEntry(["grokLegacySub"]), makePort(call));
+    const { container: dom } = view.mountDetail(grokEntry(["grokLegacySub"]), call);
 
     const piToggle = dom.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Private Inference / Bedrock mode"]',
@@ -135,18 +69,9 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
     expect(piToggle).not.toBeNull();
     expect(piToggle?.getAttribute("aria-checked")).toBe("false");
 
-    await act(async () => {
-      piToggle?.click();
-    });
+    await click(piToggle);
 
-    expect(call).toHaveBeenCalledWith(
-      "goat2.setProviderInstance",
-      expect.objectContaining({
-        instanceId: "grok",
-        driver: "grok",
-        config: { grokPrivateInference: "true" },
-      }),
-    );
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", defaultInstanceConfig("grok", { grokPrivateInference: "true" }));
   });
 
   it("signs a Grok slot in through the account flow: a running sign-in is cancelled first", async () => {
@@ -166,14 +91,12 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
         message: null,
       },
     };
-    const dom = mountDetail(entry, makePort(call));
+    const { container: dom } = view.mountDetail(entry, call);
     const unifiedSignIn = dom.querySelector<HTMLButtonElement>(
       'button[data-provider-action="grok-signin-unified"]',
     );
     expect(unifiedSignIn).not.toBeNull();
-    await act(async () => {
-      unifiedSignIn?.click();
-    });
+    await click(unifiedSignIn);
     expect(calls).toEqual(["providerAuth.cancel", "providerAuth.start"]);
     expect(call).toHaveBeenCalledWith("providerAuth.cancel", { instanceId: "grok", flowId: "flow-old" });
     expect(call).toHaveBeenCalledWith("providerAuth.start", { instanceId: "grok", methodId: "grok-unified-oauth" });
@@ -181,9 +104,8 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
 
   it("does not render Grok dual-slot section for non-Grok providers", () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const codex = demoProviderEntries(AT).find((entry) => entry.driver === "codex");
-    if (!codex) throw new Error("expected codex entry");
-    const dom = mountDetail(codex, makePort(call));
+    const codex = driverEntry(AT, "codex");
+    const { container: dom } = view.mountDetail(codex, call);
     expect(dom.querySelector('[data-grok-slot-status="unified"]')).toBeNull();
   });
 });

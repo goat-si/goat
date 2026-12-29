@@ -1,29 +1,14 @@
 // The demo host's TUI hand-off follows goat2-host (core/actor.rs open_tui, check_tui_free): the terminal-drawer e2e relies
 // on it (P3-T TUI hand-off).
 import { expect, it } from "vitest";
-import { demoWorld } from "./demoWorld.ts";
-import { FakeHost } from "./fakeHost.ts";
-import type { ClientFrame, CommandResult, HostFrame } from "./wire.ts";
+import { openCommandHost, recordHost } from "./__tests__/fakeHostFixtures.ts";
+import { tick } from "./client.test-utils.ts";
 
-async function setup() {
-  const host = new FakeHost(demoWorld(), { runStepMs: 60_000 });
-  const frames: HostFrame[] = [];
-  host.onFrame((frame) => frames.push(frame));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  let n = 0;
-  const command = async (body: Record<string, unknown>): Promise<CommandResult> => {
-    const reqId = `r${++n}`;
-    host.send({ ...body, reqId, clientRequestId: `c${n}` } as unknown as ClientFrame);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    return frames.find((f): f is CommandResult => f.type === "command_result" && f.reqId === reqId)!;
-  };
-  return { host, command };
-}
 const grid = { cols: 120, rows: 30 };
 const HELD = "This session is open in the terminal. Close it or send from there.";
 
 it("refuses the hand-off without a native session, for other engines, for a busy thread and for a bad grid", async () => {
-  const { host, command } = await setup();
+  const { host, command } = await openCommandHost();
   const open = (threadId: string, size = grid) => command({ type: "terminal_open_tui", threadId, ...size });
   expect((await open("t-copy")).error).toMatchObject({ reason: "not_allowed", message: "Send a message in this thread to create an engine session first." });
   host.setEngineRef("t-copy", { driver: "grok", id: "g-1" });
@@ -35,7 +20,7 @@ it("refuses the hand-off without a native session, for other engines, for a busy
 });
 
 it("opens the CLI as a thread terminal, refuses sends and a second hand-off while it runs, and lets the next send run once it is closed", async () => {
-  const { host, command } = await setup();
+  const { host, command } = await openCommandHost();
   host.setEngineRef("t-copy", { driver: "codex", id: "019d-copy" });
   const opened = await command({ type: "terminal_open_tui", threadId: "t-copy", ...grid });
   expect(opened.ok).toBe(true);
@@ -58,7 +43,7 @@ it("opens the CLI as a thread terminal, refuses sends and a second hand-off whil
 });
 
 it("releases the session when the TUI exits on its own (Claude)", async () => {
-  const { host, command } = await setup();
+  const { host, command } = await openCommandHost();
   host.setEngineRef("t-cron", { driver: "claudeAgent", id: "s-cron" });
   const terminal = (await command({ type: "terminal_open_tui", threadId: "t-cron", ...grid })).value!.terminal!;
   expect(terminal).toMatchObject({ argv: ["/opt/homebrew/bin/claude", "--resume", "s-cron"], title: "" });
@@ -67,15 +52,14 @@ it("releases the session when the TUI exits on its own (Claude)", async () => {
 });
 
 it("reruns a send refused while the TUI held the session when it is resent with the same request id (goat2-host e2a1add82a9)", async () => {
-  const { host, command } = await setup();
+  const { host, command } = await openCommandHost();
   host.setEngineRef("t-copy", { driver: "codex", id: "019d-copy" });
   const terminal = (await command({ type: "terminal_open_tui", threadId: "t-copy", ...grid })).value!.terminal!;
-  const frames: HostFrame[] = [];
-  host.onFrame((frame) => frames.push(frame));
+  const { send, result } = recordHost(host);
   const resend = async (reqId: string, text = "hi") => {
-    host.send({ type: "send_input", threadId: "t-copy", text, mode: "followup", reqId, clientRequestId: "resend-1" } as unknown as ClientFrame);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    return frames.find((f): f is CommandResult => f.type === "command_result" && f.reqId === reqId)!;
+    send(reqId, { type: "send_input", threadId: "t-copy", text, mode: "followup" }, "resend-1");
+    await tick();
+    return result(reqId)!;
   };
   expect((await resend("a")).error).toMatchObject({ reason: "not_allowed", message: HELD });
   // Still held: the same id is refused again (rerun, not replayed as accepted).

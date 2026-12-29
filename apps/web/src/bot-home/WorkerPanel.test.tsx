@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport, makeBotCard } from "./botChatTestHarness.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
@@ -14,32 +14,6 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close() {}
-}
 
 let cleanup: (() => void) | null = null;
 beforeEach(() => {
@@ -55,12 +29,9 @@ afterEach(() => {
 });
 
 function makeWorkerCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id,
+  return makeBotCard(id, {
     kind: "worker",
     title: "Compile release",
-    projectId: null,
-    botId: "main",
     parent: { threadId: "t-main", byItemId: "sub-1" },
     engine: {
       providerInstanceId: "codex",
@@ -68,51 +39,21 @@ function makeWorkerCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard
       runtimeMode: "full-access",
       cwd: "/repo",
     },
-    engineRef: null,
     status: "running",
     activeRunStartedAt: "2026-12-01T12:00:00.000Z",
-    needsYou: null,
-    latestAnswerExcerpt: "",
     children: { running: 0, total: 0 },
     followUpMode: "steer",
-    archivedAt: null,
     updatedAt: "2026-12-01T12:00:00.000Z",
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
     ...patch,
-  } as ThreadCard;
+  });
 }
 
 describe("WorkerPanel", () => {
   it("renders native <button type='button'> header controls (zero role='button' divs/svgs) and ticks elapsed time live while running", () => {
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const cardsSub = transport.sent.find(
-      (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
-    )!;
-
-    const runningCard = makeWorkerCard("t-w1");
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: runningCard });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-
+    const { transport, client, cardsSub } = setup(makeWorkerCard("t-w1"));
     const onBack = vi.fn();
     const onOpen = vi.fn();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
-          <WorkerPanel threadId="t-w1" onBack={onBack} onOpen={onOpen} />
-        </HostProvider>,
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-      client.close();
-    };
+    const host = mountPanel(client, "t-w1", { onBack, onOpen });
 
     // Zero non-semantic role="button" elements.
     expect(host.querySelectorAll('div[role="button"], svg[role="button"]')).toHaveLength(0);
@@ -148,14 +89,7 @@ describe("WorkerPanel", () => {
     expect(vi.getTimerCount()).toBeGreaterThanOrEqual(1);
     const idleCard = makeWorkerCard("t-w1", { status: "idle", cardSeq: 2 });
     delete idleCard.activeRunStartedAt;
-    act(() => {
-      transport.emit({
-        type: "card_changed",
-        subId: cardsSub.subId,
-        card: idleCard,
-      });
-      vi.advanceTimersByTime(200);
-    });
+    deliver(() => transport.emit({ type: "card_changed", subId: cardsSub.subId, card: idleCard }));
     expect(meta?.textContent).toBe("Done · gpt-6.1-sol");
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
@@ -165,11 +99,13 @@ describe("WorkerPanel", () => {
   });
 });
 
-function mountPanel(client: HostClient, threadId: string, handlers: { onBack?: () => void; onOpen?: () => void } = {}) {
+type PanelHandlers = { onBack?: () => void; onOpen?: () => void };
+
+function panelRoot(client: HostClient) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => {
+  const show = (threadId: string, handlers: PanelHandlers = {}) => act(() => {
     root.render(
       <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
         <WorkerPanel threadId={threadId} onBack={handlers.onBack ?? vi.fn()} onOpen={handlers.onOpen ?? vi.fn()} />
@@ -181,15 +117,26 @@ function mountPanel(client: HostClient, threadId: string, handlers: { onBack?: (
     host.remove();
     client.close();
   };
+  return { host, show };
+}
+
+function mountPanel(client: HostClient, threadId: string, handlers?: PanelHandlers) {
+  const { host, show } = panelRoot(client);
+  show(threadId, handlers);
   return host;
 }
 
-function setup() {
-  const transport = new TestTransport();
+// No initial cards leaves the subscription pending for the loading and delayed-delivery cases.
+function setup(...cards: ThreadCard[]) {
+  const transport = new BotChatTestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const cardsSub = transport.sent.find(
     (f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards",
   )!;
+  if (cards.length) {
+    for (const card of cards) transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+  }
   const threadSub = (threadId: string) =>
     transport.sent.find(
       (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread" && f.threadId === threadId,
@@ -210,9 +157,7 @@ function deliver(send: () => void) {
 describe("WorkerPanel Work Peek", () => {
   it("shows the goal, the latest step and a Stop that says what stays while the task runs", async () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub, threadSub } = setup();
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w1") });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { transport, client, threadSub } = setup(makeWorkerCard("t-w1"));
     const host = mountPanel(client, "t-w1");
     const subId = threadSub("t-w1").subId;
     deliver(() => {
@@ -241,9 +186,7 @@ describe("WorkerPanel Work Peek", () => {
 
   it("says why Stop did not work instead of failing quietly", async () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub } = setup();
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w1") });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { client } = setup(makeWorkerCard("t-w1"));
     const host = mountPanel(client, "t-w1");
     vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q1", ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } } as never);
     await act(async () => {
@@ -254,12 +197,9 @@ describe("WorkerPanel Work Peek", () => {
 
   it("shows the result first when the task is done, and the next step when it failed", () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub } = setup();
     const done = makeWorkerCard("t-done", { status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "v2.93 built; notes attached." });
     delete done.activeRunStartedAt;
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: done });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-    const host = mountPanel(client, "t-done");
+    const host = mountPanel(setup(done).client, done.id);
     expect(host.querySelector("button[data-worker-stop]")).toBeNull();
     expect(host.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Done");
     expect(host.querySelector("[data-worker-result]")?.textContent).toContain("v2.93 built; notes attached.");
@@ -268,22 +208,16 @@ describe("WorkerPanel Work Peek", () => {
 
     const failed = makeWorkerCard("t-failed", { status: "failed", latestRunOutcome: "failed", latestAnswerExcerpt: "" });
     delete failed.activeRunStartedAt;
-    const second = setup();
-    second.transport.emit({ type: "card_changed", subId: second.cardsSub.subId, card: failed });
-    second.transport.emit({ type: "cards_caught_up", subId: second.cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-    const failedHost = mountPanel(second.client, "t-failed");
+    const failedHost = mountPanel(setup(failed).client, failed.id);
     expect(failedHost.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Failed");
     expect(failedHost.querySelector("[data-worker-result]")?.textContent).toContain("Open the thread to see what went wrong.");
   });
 
   it("says a task stopped because the bot's tools changed, with the host's reason (PRD part7/index done-condition 2)", () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub } = setup();
     const stopped = makeWorkerCard("t-tools", { status: "idle", latestRunOutcome: "tools_changed", latestRunReason: "Stopped: Scout's tools changed", latestAnswerExcerpt: "Half of the release notes." });
     delete stopped.activeRunStartedAt;
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: stopped });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
-    const host = mountPanel(client, "t-tools");
+    const host = mountPanel(setup(stopped).client, stopped.id);
     expect(host.querySelector("button[data-worker-stop]")).toBeNull();
     expect(host.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Stopped: tools changed");
     expect(host.querySelector("[data-worker-result]")?.textContent).toContain("Stopped: Scout's tools changed");
@@ -332,11 +266,11 @@ describe("WorkerPanel Work Peek", () => {
 describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
   it("shows the remote card under its machine key and stops it on its own machine, never the same-id local task", async () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub } = setup();
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-same", { title: "Local twin", status: "idle" }) });
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-same", { title: "Remote twin", machine }) });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { client } = setup(
+      makeWorkerCard("t-same", { title: "Local twin", status: "idle" }),
+      makeWorkerCard("t-same", { title: "Remote twin", machine }),
+    );
     const host = mountPanel(client, threadKey("t-same", machine));
     expect(host.querySelector("[data-panel-title]")?.textContent).toBe("Remote twin");
     const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q1", ok: true } as never);
@@ -348,25 +282,15 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
 
   it("keeps each task's stop state when a stop of another task settles later", async () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub } = setup();
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-a", { title: "A" }) });
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-b", { title: "B" }) });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { client } = setup(
+      makeWorkerCard("t-a", { title: "A" }),
+      makeWorkerCard("t-b", { title: "B" }),
+    );
     const settle: Record<string, (r: unknown) => void> = {};
     vi.spyOn(client, "command").mockImplementation(((body: { threadId: string }) => new Promise((resolve) => { settle[body.threadId] = resolve; })) as never);
     const refused = (message: string) => ({ type: "command_result", reqId: "q", ok: false, error: { code: "refused", message } });
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    const show = (threadId: string) => act(() => {
-      root.render(
-        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
-          <WorkerPanel threadId={threadId} onBack={vi.fn()} onOpen={vi.fn()} />
-        </HostProvider>,
-      );
-    });
-    cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+    const { host, show } = panelRoot(client);
     const stopButton = () => host.querySelector<HTMLButtonElement>("button[data-worker-stop]")!;
 
     show("t-a");
@@ -393,30 +317,16 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
   it("localizes the header Back to Overview aria-label in Korean", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}>
-          <WorkerPanel threadId="t-missing" onBack={vi.fn()} onOpen={vi.fn()} />
-        </HostProvider>,
-      );
-    });
-    cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
+    const host = mountPanel(setup().client, "t-missing");
 
     expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
   });
 
   it("collapses tool batches by default, expands on click, and humanizes goat-direct.goat_call and /bin/zsh -lc steps", () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub, threadSub } = setup();
     const doneCard = makeWorkerCard("t-w-fold", { status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Finished checks." });
     delete doneCard.activeRunStartedAt;
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: doneCard });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { transport, client, threadSub } = setup(doneCard);
     const host = mountPanel(client, "t-w-fold");
     const subId = threadSub("t-w-fold").subId;
     deliver(() => {
@@ -488,9 +398,7 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
 
   it("drives Latest step from live view.running tool items with humanized labels and anchors activity scroll to bottom", () => {
     setWebLocaleForTest("en");
-    const { transport, client, cardsSub, threadSub } = setup();
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: makeWorkerCard("t-w-live") });
-    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const { transport, client, threadSub } = setup(makeWorkerCard("t-w-live"));
     const host = mountPanel(client, "t-w-live");
     const scrollEl = host.querySelector<HTMLElement>('[data-worker-panel="t-w-live"]')!;
     let scrollTopValue = 0;

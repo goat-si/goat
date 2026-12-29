@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { AT, NOW } from "./__tests__/providerFixtures.tsx";
 import { UsageSection } from "./ProviderDetail.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
@@ -12,9 +13,6 @@ import { ScopedProviderEntries } from "./context.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-const NOW = Date.parse("2026-11-30T12:00:00.000Z");
-const AT = "2026-11-30T11:55:00.000Z";
 
 function entryWithUsage(usage?: ServerProviderEntry["usage"]): ServerProviderEntry {
   const base = demoProviderEntries(AT).find((entry) => entry.instanceId === "opencode")!;
@@ -25,12 +23,15 @@ function entryWithUsage(usage?: ServerProviderEntry["usage"]): ServerProviderEnt
   return { ...base, usage };
 }
 
+const usageMarkup = (entry: ServerProviderEntry) => renderToStaticMarkup(<UsageSection e={entry} now={NOW} />);
+
 describe("ProviderDetail UsageSection", () => {
   it("lists Antigravity's Gemini windows only, and nothing when it reports no Gemini window", () => {
     const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 96 };
     const gemini = { id: "gemini-weekly", kind: "weekly" as const, label: "Gemini Models · Weekly", usedPercent: 14 };
-    const html = (...windows: Array<typeof claude | typeof gemini>) => renderToStaticMarkup(
-      <UsageSection e={{ ...entryWithUsage({ providerInstanceId: "antigravity", checkedAt: AT, windows }), driver: "antigravity" }} now={NOW} />);
+    const html = (...windows: Array<typeof claude | typeof gemini>) => usageMarkup({
+      ...entryWithUsage({ providerInstanceId: "antigravity", checkedAt: AT, windows }), driver: "antigravity",
+    });
     expect(html(gemini, claude)).toContain("86% left");
     expect(html(gemini, claude)).not.toContain("Claude and GPT");
     expect(html(claude)).toBe("");
@@ -38,48 +39,21 @@ describe("ProviderDetail UsageSection", () => {
 
   it("omits Aside built-in subscription weekly windows while still rendering spendable add-on credits", () => {
     const weekly = { id: "weekly", kind: "weekly" as const, label: "Free · Weekly", usedPercent: 100, exhausted: true };
-    expect(
-      renderToStaticMarkup(
-        <UsageSection
-          e={{ ...entryWithUsage({ providerInstanceId: "aside", checkedAt: AT, windows: [weekly] }), instanceId: "aside", driver: "aside" }}
-          now={NOW}
-        />,
-      ),
-    ).toBe("");
-    const withCredits = renderToStaticMarkup(
-      <UsageSection
-        e={{
-          ...entryWithUsage({
-            providerInstanceId: "aside",
-            checkedAt: AT,
-            windows: [weekly],
-            credits: { hasCredits: true, unlimited: false, balance: "12.5" },
-          }),
-          instanceId: "aside",
-          driver: "aside",
-        }}
-        now={NOW}
-      />,
-    );
+    const aside = (usage: Partial<NonNullable<ServerProviderEntry["usage"]>>) => usageMarkup({
+      ...entryWithUsage({ providerInstanceId: "aside", checkedAt: AT, windows: [weekly], ...usage }),
+      instanceId: "aside",
+      driver: "aside",
+    });
+    expect(aside({})).toBe("");
+    const withCredits = aside({ credits: { hasCredits: true, unlimited: false, balance: "12.5" } });
     expect(withCredits).toContain("Extra credits: 12.5");
     expect(withCredits).not.toContain("Free");
     expect(withCredits).not.toContain("Weekly");
   });
 
   it("omits the section cleanly when usage is absent or has no windows", () => {
-    expect(renderToStaticMarkup(<UsageSection e={entryWithUsage(undefined)} now={NOW} />)).toBe("");
-    expect(
-      renderToStaticMarkup(
-        <UsageSection
-          e={entryWithUsage({
-            providerInstanceId: "cursor",
-            checkedAt: AT,
-            windows: [],
-          })}
-          now={NOW}
-        />,
-      ),
-    ).toBe("");
+    expect(usageMarkup(entryWithUsage(undefined))).toBe("");
+    expect(usageMarkup(entryWithUsage({ providerInstanceId: "cursor", checkedAt: AT, windows: [] }))).toBe("");
   });
 
   describe("credits and limit resets", () => {
@@ -106,6 +80,11 @@ describe("ProviderDetail UsageSection", () => {
       container.remove();
       installProviderPort(null);
     });
+    function installResetPort() {
+      const call = vi.fn(async () => ({ outcome: "reset" }));
+      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      return call;
+    }
     const resetCredits = { availableCount: 2, nextExpiresAt: "2026-11-30T13:00:00.000Z", nextCreditId: "credit-1" };
 
     it("shows extra credits and offers a reset, also when the account reports no window", async () => {
@@ -140,8 +119,7 @@ describe("ProviderDetail UsageSection", () => {
     });
 
     it("uses a reset only after the person confirmed, and says so once none is left", async () => {
-      const call = vi.fn(async () => ({ outcome: "reset" }));
-      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      const call = installResetPort();
       await show(codex({ resetCredits: { ...resetCredits, availableCount: 1 } }));
       await press("Use reset");
       expect(call).not.toHaveBeenCalled();
@@ -156,8 +134,7 @@ describe("ProviderDetail UsageSection", () => {
     });
 
     it("does not carry a confirmation over to the account that signs in meanwhile", async () => {
-      const call = vi.fn(async () => ({ outcome: "reset" }));
-      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      const call = installResetPort();
       await show(codex({ resetCredits }));
       await press("Use reset");
       const confirm = [...document.querySelectorAll("button")].find((b) => b.textContent === "Use credit");
@@ -169,55 +146,45 @@ describe("ProviderDetail UsageSection", () => {
   });
 
   it("renders calm unavailable row with timestamp", () => {
-    const html = renderToStaticMarkup(
-      <UsageSection
-        e={entryWithUsage({
-          providerInstanceId: "cursor",
-          checkedAt: AT,
-          windows: [],
-          status: "unavailable",
-        })}
-        now={NOW}
-      />,
-    );
+    const html = usageMarkup(entryWithUsage({
+      providerInstanceId: "cursor",
+      checkedAt: AT,
+      windows: [],
+      status: "unavailable",
+    }));
     expect(html).toContain("Usage");
     expect(html).toContain("Usage limits unavailable");
     expect(html).toContain("As of ");
   });
 
   it("renders usage windows with progress bars, countdowns, and clamped percentages", () => {
-    const html = renderToStaticMarkup(
-      <UsageSection
-        e={entryWithUsage({
-          providerInstanceId: "cursor",
-          checkedAt: AT,
-          windows: [
-            {
-              id: "totalPercentUsed",
-              kind: "monthly",
-              label: "Overall",
-              usedPercent: 35.4,
-              resetsAt: "2026-11-30T15:30:00.000Z",
-            },
-            {
-              id: "autoPercentUsed",
-              kind: "monthly",
-              label: "Cursor Models",
-              usedPercent: 140,
-              resetsAt: "2026-11-30T11:50:00.000Z",
-            },
-            {
-              id: "apiPercentUsed",
-              kind: "monthly",
-              label: "Other Models",
-              usedPercent: -20,
-              resetsAt: "2026-12-02T14:00:00.000Z",
-            },
-          ],
-        })}
-        now={NOW}
-      />,
-    );
+    const html = usageMarkup(entryWithUsage({
+      providerInstanceId: "cursor",
+      checkedAt: AT,
+      windows: [
+        {
+          id: "totalPercentUsed",
+          kind: "monthly",
+          label: "Overall",
+          usedPercent: 35.4,
+          resetsAt: "2026-11-30T15:30:00.000Z",
+        },
+        {
+          id: "autoPercentUsed",
+          kind: "monthly",
+          label: "Cursor Models",
+          usedPercent: 140,
+          resetsAt: "2026-11-30T11:50:00.000Z",
+        },
+        {
+          id: "apiPercentUsed",
+          kind: "monthly",
+          label: "Other Models",
+          usedPercent: -20,
+          resetsAt: "2026-12-02T14:00:00.000Z",
+        },
+      ],
+    }));
 
     expect(html).toContain("Overall");
     expect(html).toContain("65% left");
@@ -238,31 +205,26 @@ describe("ProviderDetail UsageSection", () => {
   });
 
   it("marks stale snapshots calmly alongside reset status", () => {
-    const html = renderToStaticMarkup(
-      <UsageSection
-        e={entryWithUsage({
-          providerInstanceId: "muse",
-          checkedAt: AT,
-          status: "stale",
-          windows: [
-            {
-              id: "session",
-              kind: "session",
-              label: "Session",
-              usedPercent: 40,
-              resetsAt: "2026-11-30T12:25:00.000Z",
-            },
-            {
-              id: "weekly",
-              kind: "weekly",
-              label: "Weekly",
-              usedPercent: 80,
-            },
-          ],
-        })}
-        now={NOW}
-      />,
-    );
+    const html = usageMarkup(entryWithUsage({
+      providerInstanceId: "muse",
+      checkedAt: AT,
+      status: "stale",
+      windows: [
+        {
+          id: "session",
+          kind: "session",
+          label: "Session",
+          usedPercent: 40,
+          resetsAt: "2026-11-30T12:25:00.000Z",
+        },
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 80,
+        },
+      ],
+    }));
 
     expect(html).toContain("Session");
     expect(html).toContain("60% left");

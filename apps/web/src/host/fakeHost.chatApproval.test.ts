@@ -33,15 +33,10 @@ async function setup() {
   thread.lines.push(opened("request-chat-1"));
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
-  return { fake, client };
-}
-
-it("resolves the one open approval through send_chat_approval", async () => {
-  const { fake, client } = await setup();
-  const result = await client.command({
+  const approve = (text: string) => client.command({
     type: "send_chat_approval",
     threadId: "t-copy",
-    text: "승인",
+    text,
     chatApprovalBinding: {
       requestId: "request-chat-1",
       approvalContentHash: "sha256:fake",
@@ -49,6 +44,12 @@ it("resolves the one open approval through send_chat_approval", async () => {
       expiresAtMs: Date.parse("2026-12-18T10:10:00.000Z"),
     },
   });
+  return { fake, client, approve };
+}
+
+it("resolves the one open approval through send_chat_approval", async () => {
+  const { fake, client, approve } = await setup();
+  const result = await approve("승인");
   expect(result.ok).toBe(true);
   expect(fake.world.threads["t-copy"]?.lines).toContainEqual(
     expect.objectContaining({
@@ -62,19 +63,9 @@ it("resolves the one open approval through send_chat_approval", async () => {
 });
 
 it("refuses to choose between multiple open requests", async () => {
-  const { fake, client } = await setup();
+  const { fake, client, approve } = await setup();
   fake.world.threads["t-copy"]?.lines.push(opened("request-chat-2"));
-  const result = await client.command({
-    type: "send_chat_approval",
-    threadId: "t-copy",
-    text: "yes",
-    chatApprovalBinding: {
-      requestId: "request-chat-1",
-      approvalContentHash: "sha256:fake",
-      cardRevision: Date.parse("2026-12-18T10:00:00.000Z"),
-      expiresAtMs: Date.parse("2026-12-18T10:10:00.000Z"),
-    },
-  });
+  const result = await approve("yes");
   // As the real host: a card the word cannot be bound to alone is "card changed", tap it instead.
   expect(result).toMatchObject({ ok: false, error: { reason: "invalid_request" } });
   expect(

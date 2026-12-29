@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Screen-level tests for Settings > Providers machine scope switching (P1 machine-scoped settings).
-import { act, useState } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -15,7 +15,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
+import { useProviderSettings } from "./__tests__/providerFixtures.tsx";
 import { DEFAULT_HOST_SETTINGS } from "../settings/scopedHostSettings.ts";
 import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
 import { ProvidersProvider } from "./context.tsx";
@@ -25,6 +25,7 @@ import { openProviders, providersSearch, setProvidersOpener, type ProvidersTarge
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const AT = "2026-12-04T00:00:00.000Z";
 const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
 const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
 const MAC_OFFLINE: MachineRef = { nodeId: "node-mac-off", name: "Mac Offline" };
@@ -42,7 +43,7 @@ const FLEET_THREE_MACHINES: FleetSnapshot = {
         state: "online",
         path: "direct",
         directRoute: null,
-        lastSeenAt: "2026-12-04T00:00:00.000Z",
+        lastSeenAt: AT,
       },
       cached: false,
     },
@@ -52,39 +53,43 @@ const FLEET_THREE_MACHINES: FleetSnapshot = {
         state: "offline",
         path: "relayed",
         directRoute: null,
-        lastSeenAt: "2026-12-04T00:00:00.000Z",
+        lastSeenAt: AT,
       },
       cached: true,
     },
   ],
 };
 
+interface ProviderFeed {
+  entries: ServerProviderEntry[];
+  subId: string | null;
+}
+
+interface ScopeOptions {
+  remoteSettings: boolean;
+  remoteProviderFlows?: boolean;
+  remoteProviders?: ServerProviderEntry[];
+  fleet?: FleetSnapshot;
+}
+
 class MultiMachineProviderTransport implements Transport {
   state: ConnectionState = "open";
   readonly sent: ClientFrame[] = [];
   private stateListeners = new Set<(state: ConnectionState) => void>();
   private frameListeners = new Set<(frame: HostFrame) => void>();
-  private localProviders: ServerProviderEntry[];
-  private remoteProviders: ServerProviderEntry[];
-  private remoteSettings: boolean;
-  private remoteProviderFlows: boolean;
+  private readonly local: ProviderFeed;
+  private readonly remote: ProviderFeed;
+  private readonly remoteSettings: boolean;
+  private readonly remoteProviderFlows: boolean;
   private fleet: FleetSnapshot;
-  private localProvidersSubId: string | null = null;
-  private remoteProvidersSubId: string | null = null;
   private fleetSubId: string | null = null;
 
-  constructor(opts: {
-    localProviders: ServerProviderEntry[];
-    remoteProviders: ServerProviderEntry[];
-    remoteSettings: boolean;
-    remoteProviderFlows?: boolean;
-    fleet: FleetSnapshot;
-  }) {
-    this.localProviders = opts.localProviders;
-    this.remoteProviders = opts.remoteProviders;
+  constructor(opts: ScopeOptions) {
+    this.local = { entries: makeProviders("Local A"), subId: null };
+    this.remote = { entries: opts.remoteProviders ?? makeProviders("Remote B"), subId: null };
     this.remoteSettings = opts.remoteSettings;
     this.remoteProviderFlows = opts.remoteProviderFlows ?? false;
-    this.fleet = opts.fleet;
+    this.fleet = opts.fleet ?? FLEET_THREE_MACHINES;
   }
 
   send(frame: ClientFrame): void {
@@ -94,7 +99,7 @@ class MultiMachineProviderTransport implements Transport {
         this.emit({
           type: "host_status",
           subId: frame.subId,
-          pressure: { level: "ok", since: "2026-12-04T00:00:00.000Z", reasons: [] },
+          pressure: { level: "ok", since: AT, reasons: [] },
           disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
           admission: { running: 0, waiting: 0, maxRuns: null },
           remoteSettings: this.remoteSettings,
@@ -117,26 +122,9 @@ class MultiMachineProviderTransport implements Transport {
       return;
     }
     if (frame.type === "subscribe_providers") {
-      const targetMachine = frame.machine;
-      if (targetMachine && targetMachine.nodeId === MAC_B.nodeId) {
-        this.remoteProvidersSubId = frame.subId;
-        queueMicrotask(() =>
-          this.emit({
-            type: "providers",
-            subId: frame.subId,
-            providers: this.remoteProviders,
-          }),
-        );
-      } else {
-        this.localProvidersSubId = frame.subId;
-        queueMicrotask(() =>
-          this.emit({
-            type: "providers",
-            subId: frame.subId,
-            providers: this.localProviders,
-          }),
-        );
-      }
+      const feed = frame.machine?.nodeId === MAC_B.nodeId ? this.remote : this.local;
+      feed.subId = frame.subId;
+      queueMicrotask(() => this.emit({ type: "providers", subId: frame.subId, providers: feed.entries }));
       return;
     }
     if (frame.type === "subscribe_settings" && frame.machine?.nodeId === MAC_B.nodeId) {
@@ -147,39 +135,25 @@ class MultiMachineProviderTransport implements Transport {
       queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }));
       return;
     }
-    if (frame.type === "set_provider_instance") {
-      const targetRemote = frame.machine?.nodeId === MAC_B.nodeId;
-      const list = targetRemote ? this.remoteProviders : this.localProviders;
-      const updated = list.map((entry) =>
-        entry.instanceId === frame.instanceId
-          ? {
-              ...entry,
-              enabled: frame.enabled,
-              ...(frame.displayName !== undefined ? { displayName: frame.displayName } : {}),
-            }
-          : entry,
-      );
-      if (targetRemote) this.remoteProviders = updated;
-      else this.localProviders = updated;
-      const subId = targetRemote ? this.remoteProvidersSubId : this.localProvidersSubId;
+    if (frame.type === "set_provider_instance" || frame.type === "refresh_providers") {
+      const feed = frame.machine?.nodeId === MAC_B.nodeId ? this.remote : this.local;
+      if (frame.type === "set_provider_instance") {
+        feed.entries = feed.entries.map((entry) =>
+          entry.instanceId === frame.instanceId
+            ? {
+                ...entry,
+                enabled: frame.enabled,
+                ...(frame.displayName !== undefined ? { displayName: frame.displayName } : {}),
+              }
+            : entry,
+        );
+      }
+      const { subId, entries } = feed;
       queueMicrotask(() => {
-        if (subId) {
-          this.emit({ type: "providers", subId, providers: updated });
-        }
+        if (subId) this.emit({ type: "providers", subId, providers: entries });
         this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
       });
       return;
-    }
-    if (frame.type === "refresh_providers") {
-      const targetRemote = frame.machine?.nodeId === MAC_B.nodeId;
-      const list = targetRemote ? this.remoteProviders : this.localProviders;
-      const subId = targetRemote ? this.remoteProvidersSubId : this.localProvidersSubId;
-      queueMicrotask(() => {
-        if (subId) {
-          this.emit({ type: "providers", subId, providers: list });
-        }
-        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
-      });
     }
     if (frame.type === "provider_auth_start" && frame.machine?.nodeId === MAC_B.nodeId) {
       // Mac B runs the sign-in; its provider feed shows the device code to the person at home.
@@ -208,9 +182,9 @@ class MultiMachineProviderTransport implements Transport {
   }
 
   private updateRemote(instanceId: string, change: (entry: ServerProviderEntry) => ServerProviderEntry): void {
-    this.remoteProviders = this.remoteProviders.map((entry) => (entry.instanceId === instanceId ? change(entry) : entry));
-    const subId = this.remoteProvidersSubId;
-    const providers = this.remoteProviders;
+    this.remote.entries = this.remote.entries.map((entry) => (entry.instanceId === instanceId ? change(entry) : entry));
+    const subId = this.remote.subId;
+    const providers = this.remote.entries;
     queueMicrotask(() => { if (subId) this.emit({ type: "providers", subId, providers }); });
   }
 
@@ -267,43 +241,26 @@ async function waitForUi<T>(fn: () => T, timeout = 5000): Promise<T> {
 }
 
 function makeProviders(suffix: string): ServerProviderEntry[] {
-  const base = demoProviderEntries("2026-12-04T00:00:00.000Z").slice(0, 2);
+  const base = demoProviderEntries(AT).slice(0, 2);
   return base.map((entry) => ({
     ...entry,
     displayName: `${entry.displayName ?? entry.instanceId} (${suffix})`,
   }));
 }
 
-function mountProviders(opts: {
-  remoteSettings: boolean;
-  remoteProviderFlows?: boolean;
-  remoteProviders?: ServerProviderEntry[];
-  fleet?: FleetSnapshot;
+function mountProviders(opts: ScopeOptions & {
   initialScopeMachine?: string;
   initialSearch?: Record<string, string>;
 }) {
-  const localProviders = makeProviders("Local A");
-  const remoteProviders = opts.remoteProviders ?? makeProviders("Remote B");
-  const transport = new MultiMachineProviderTransport({
-    localProviders,
-    remoteProviders,
-    remoteSettings: opts.remoteSettings,
-    remoteProviderFlows: opts.remoteProviderFlows ?? false,
-    fleet: opts.fleet ?? FLEET_THREE_MACHINES,
-  });
+  const transport = new MultiMachineProviderTransport(opts);
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
   const localPort = hostProviderPort(client);
 
   function Harness() {
-    const [ui, setUiState] = useState<UiState>(() => ({
-      ...DEFAULT_UI,
-      mode: "settings",
+    const { ui, setUi } = useProviderSettings({
       settingsPath: "/settings/providers",
-      settingsSearch: opts.initialSearch ? opts.initialSearch : opts.initialScopeMachine ? { scopeMachine: opts.initialScopeMachine } : {},
-    }));
-    const setUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
-      setUiState((prev) => ({ ...prev, ...(typeof patch === "function" ? patch(prev) : patch) }));
-    };
+      settingsSearch: opts.initialSearch ?? (opts.initialScopeMachine ? { scopeMachine: opts.initialScopeMachine } : {}),
+    });
     const onSelectMachine = (nodeId: string | null) => {
       setUi((prev) => {
         const nextSearch: Record<string, string> = { ...(prev.settingsSearch ?? {}) };
@@ -316,7 +273,7 @@ function mountProviders(opts: {
       <HostProvider
         value={{
           client,
-          now: () => new Date("2026-12-04T00:00:00.000Z"),
+          now: () => new Date(AT),
           desktop: false,
           build: null,
         }}
@@ -350,7 +307,7 @@ function mountProviders(opts: {
 }
 
 describe("Settings > Providers opened from a model picker", () => {
-  const claude = () => demoProviderEntries("2026-12-04T00:00:00.000Z").filter((e) => e.instanceId === "codex" || e.instanceId === "claudeAgent");
+  const claude = () => demoProviderEntries(AT).filter((e) => e.instanceId === "codex" || e.instanceId === "claudeAgent");
   /** What Workspace does with the picker's target, from a Settings that last showed another machine. */
   const jump = (target: ProvidersTarget) => {
     let search: Record<string, string> = {};
@@ -389,7 +346,7 @@ describe("Settings > Providers opened from a model picker", () => {
   });
 
   it("saves a provider's move, with all its accounts, on that machine only", async () => {
-    const { container, transport } = mountProviders({ remoteSettings: true, remoteProviders: demoProviderEntries("2026-12-04T00:00:00.000Z").slice(0, 3), initialSearch: { scopeMachine: MAC_B.nodeId } });
+    const { container, transport } = mountProviders({ remoteSettings: true, remoteProviders: demoProviderEntries(AT).slice(0, 3), initialSearch: { scopeMachine: MAC_B.nodeId } });
     const grip = await waitForUi(() => { const g = container.querySelector('[data-provider-grip="codex"]'); if (!g) throw new Error("no grip"); return g; });
     act(() => { grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
     await waitForUi(() => expect(transport.sent.filter((frame) => frame.type === "update_settings")).toEqual([
@@ -522,16 +479,32 @@ function remoteSignedOut(installed: boolean): ServerProviderEntry[] {
   } as ServerProviderEntry : entry);
 }
 
+// Device code is masked by default behind the 4-layer protected secret guard.
+async function revealDeviceCode(container: HTMLElement) {
+  expect(container.textContent).not.toContain("WXYZ-1234");
+  const showBtn = await waitForUi(() => {
+    const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]');
+    expect(btn).not.toBeNull();
+    expect(btn?.disabled).toBe(false);
+    return btn!;
+  });
+  act(() => { showBtn.click(); });
+  expect(container.textContent).toContain("WXYZ-1234");
+  expect(container.textContent).not.toContain("Open GOAT on");
+}
+
 // Each flow waits through up to three waitForUi steps (5 s each) plus the protected secret's real
 // 500 ms arming delay. The test timeout sits above that sum so a slow step fails with the
 // expectation it waited on, not a bare 5 s TestTimeoutError (ci:full 48662363407).
 describe("Settings > Providers on another machine: sign-in and install run there", { timeout: 20_000 }, () => {
+  const onMacB = ({ installed, remoteProviderFlows = true }: { installed: boolean; remoteProviderFlows?: boolean }) => mountProviders({
+    remoteSettings: true, remoteProviderFlows, remoteProviders: remoteSignedOut(installed), initialScopeMachine: MAC_B.nodeId,
+  });
+
   it("signs in to Mac B's provider from this window: the step goes to Mac B and its device code and link show here", async () => {
     const opened: string[] = [];
     vi.spyOn(window, "open").mockImplementation(((url?: string | URL) => { opened.push(String(url)); return null; }) as typeof window.open);
-    const { container, transport } = mountProviders({
-      remoteSettings: true, remoteProviderFlows: true, remoteProviders: remoteSignedOut(true), initialScopeMachine: MAC_B.nodeId,
-    });
+    const { container, transport } = onMacB({ installed: true });
     const signIn = await waitForUi(() => {
       expect(container.textContent).toContain("Remote B");
       const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Sign in");
@@ -545,25 +518,13 @@ describe("Settings > Providers on another machine: sign-in and install run there
       expect(starts[0]).toMatchObject({ type: "provider_auth_start", machine: MAC_B });
       expect(container.querySelector("[data-protected-secret]")).not.toBeNull();
     });
-    // Device code is masked by default behind the 4-layer protected secret guard.
-    expect(container.textContent).not.toContain("WXYZ-1234");
-    const showBtn = await waitForUi(() => {
-      const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]');
-      expect(btn).not.toBeNull();
-      expect(btn?.disabled).toBe(false);
-      return btn!;
-    });
-    act(() => { showBtn.click(); });
-    expect(container.textContent).toContain("WXYZ-1234");
-    expect(container.textContent).not.toContain("Open GOAT on");
+    await revealDeviceCode(container);
     expect(opened).toContain(DEVICE_URL);
   });
 
   it("installs a provider missing on Mac B from this window, then goes straight on to sign in there", async () => {
     vi.spyOn(window, "open").mockImplementation((() => null) as typeof window.open);
-    const { container, transport } = mountProviders({
-      remoteSettings: true, remoteProviderFlows: true, remoteProviders: remoteSignedOut(false), initialScopeMachine: MAC_B.nodeId,
-    });
+    const { container, transport } = onMacB({ installed: false });
     const install = await waitForUi(() => {
       const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Install");
       expect(button).toBeTruthy();
@@ -575,22 +536,11 @@ describe("Settings > Providers on another machine: sign-in and install run there
       expect(transport.sent.find((frame) => frame.type === "provider_auth_start")).toMatchObject({ machine: MAC_B });
       expect(container.querySelector("[data-protected-secret]")).not.toBeNull();
     });
-    expect(container.textContent).not.toContain("WXYZ-1234");
-    const showBtn = await waitForUi(() => {
-      const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]');
-      expect(btn).not.toBeNull();
-      expect(btn?.disabled).toBe(false);
-      return btn!;
-    });
-    act(() => { showBtn.click(); });
-    expect(container.textContent).toContain("WXYZ-1234");
-    expect(container.textContent).not.toContain("Open GOAT on");
+    await revealDeviceCode(container);
   });
 
   it("says this machine needs an update when its host cannot run provider steps on another machine", async () => {
-    const { container, transport } = mountProviders({
-      remoteSettings: true, remoteProviderFlows: false, remoteProviders: remoteSignedOut(true), initialScopeMachine: MAC_B.nodeId,
-    });
+    const { container, transport } = onMacB({ installed: true, remoteProviderFlows: false });
     const signIn = await waitForUi(() => {
       const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Sign in");
       expect(button).toBeTruthy();

@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { installSidebarDom, sidebarListProps, sidebarRoot, sidebarTree, typeSearch } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectCardRequest, Project as WireProject } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
 import { blankCard } from "../host/fakeHost.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
@@ -12,7 +11,6 @@ import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { __resetClientSettingsForTests, getClientSettings, updateClientSettings } from "../hooks/useSettings.ts";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarScope, clearThreadSidebarSearch, setThreadSidebarScopeKeys, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
@@ -77,34 +75,7 @@ beforeEach(() => {
   __resetSidebarOrganizeStateForTests();
   setWebLocaleForTest("en");
   setGoat2Navigator(() => {});
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-    Element.prototype.getAnimations = () => [];
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
-    Element.prototype.scrollIntoView = () => {};
-  }
+  installSidebarDom();
 });
 
 afterEach(() => {
@@ -249,58 +220,13 @@ async function mountSidebar(input: {
           void toggle.toggleActivity();
         },
       } as unknown as import("react").ComponentProps<typeof ThreadSidebarHeader>),
-      createElement(ThreadSidebarList, {
-        cards: activeCards,
-        activeThreadId: null,
-        foldOpen: true,
-        onFoldOpenChange: () => {},
-        snoozedOpen: false,
-        onSnoozedOpenChange: () => {},
-        onOpenThread,
-        onPin: () => {},
-        onUnpin: () => {},
-        onReorderPinned: async () => true,
-        onRename: () => {},
-        onSettle: () => {},
-        onUnsettle: () => {},
-        onSnooze: () => {},
-        onUnsnooze: () => {},
-        onSetAutoSettle: () => {},
-        onArchive: () => {},
-        onRegenerateTitle: () => {},
-        onDelete: () => {},
-        onError: () => {},
-        onMarkThreadsRead: async () => new Set<string>(),
-        providers: [],
-        projects,
-      }),
+      createElement(ThreadSidebarList, sidebarListProps({ cards: activeCards, onOpenThread, providers: [], projects })),
     );
   }
 
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => {
-    root.render(
-      createElement(
-        V1I18n,
-        null,
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          {
-            value: { client, desktop: false, build: null, now: () => new Date("2026-12-01T16:00:00Z") },
-          },
-          createElement(ConnectedSidebar),
-        ),
-      ),
-    );
-  });
-
-  cleanup = () => {
-    act(() => root.unmount());
-    transport.close();
-    host.remove();
-  };
+  const { container: host, render, unmount } = sidebarRoot();
+  render(sidebarTree(client, <ConnectedSidebar />, () => new Date("2026-12-01T16:00:00Z")));
+  cleanup = () => unmount(() => transport.close());
 
   return { host, client, transport, cardsSubId: cardsSub.subId, onOpenThread, triggerShortcut: async () => { await toggleFn?.(); } };
 }
@@ -313,6 +239,26 @@ async function openOrganizePopover(host: HTMLElement) {
     await Promise.resolve();
   });
   expect(document.body.querySelector("[data-sidebar-organize-popover]")).not.toBeNull();
+}
+
+function clickOrganize(...selectors: string[]) {
+  return act(async () => {
+    for (const selector of selectors) document.body.querySelector<HTMLButtonElement>(selector)?.click();
+    await Promise.resolve();
+  });
+}
+
+async function groupBy(mode: "project" | "status" | "none") {
+  await clickOrganize('[data-organize-section="group-by"]');
+  await clickOrganize(`[data-organize-group="${mode}"]`);
+}
+
+function checkPaging(host: HTMLElement, rows: string, moreKey: string) {
+  expect(host.querySelectorAll(rows).length).toBe(50);
+  const more = host.querySelector<HTMLButtonElement>(`[data-sidebar-row="${moreKey}"]`);
+  expect(more).not.toBeNull();
+  act(() => more?.click());
+  expect(host.querySelectorAll(rows).length).toBe(100);
 }
 
 describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
@@ -351,14 +297,7 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
 
     // Open Organize popover -> Group By -> Project
     await openOrganizePopover(host);
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]')?.click();
-      await Promise.resolve();
-    });
+    await groupBy("project");
 
     expect(host.querySelector('[data-sidebar-view="projects"]')).not.toBeNull();
     expect(host.querySelector("[data-sidebar-organize-indicator]")).not.toBeNull();
@@ -371,10 +310,7 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     expect(host.textContent).toContain("Pinned Running");
 
     // Sort By in Project mode shows BOTH Projects and Threads sections.
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="sort-by"]')?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize('[data-organize-section="sort-by"]');
     expect(document.body.querySelector('[data-organize-project-sort="updated_at"]')).not.toBeNull();
     expect(document.body.querySelector('[data-organize-project-sort="created_at"]')).not.toBeNull();
     expect(document.body.querySelector('[data-organize-project-sort="manual"]')).not.toBeNull();
@@ -382,23 +318,12 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     expect(document.body.querySelector('[data-organize-thread-sort="created_at"]')).not.toBeNull();
 
     // Select Manual order for Projects and Created for Threads.
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-project-sort="manual"]')?.click();
-      document.body.querySelector<HTMLButtonElement>('[data-organize-thread-sort="created_at"]')?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize('[data-organize-project-sort="manual"]', '[data-organize-thread-sort="created_at"]');
     expect(getClientSettings().sidebarProjectSortOrder).toBe("manual");
     expect(getClientSettings().sidebarThreadSortOrder).toBe("created_at");
 
     // Switch Group By -> Status
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="status"]')?.click();
-      await Promise.resolve();
-    });
+    await groupBy("status");
 
     expect(window.localStorage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)).toBe("status");
     expect(host.querySelector('[data-sidebar-view="status"]')).not.toBeNull();
@@ -408,36 +333,22 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     expect(host.querySelector('[data-status-group="idle"]')?.textContent).toContain("Idle Thread");
 
     // Sort By in Status mode shows Threads section only (no Projects sort options).
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="sort-by"]')?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize('[data-organize-section="sort-by"]');
     expect(document.body.querySelector('[data-organize-project-sort="manual"]')).toBeNull();
     expect(document.body.querySelector('[data-organize-thread-sort="updated_at"]')).not.toBeNull();
 
     // Switch Group By -> None (Flat)
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="none"]')?.click();
-      await Promise.resolve();
-    });
+    await groupBy("none");
     expect(window.localStorage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)).toBe("none");
     expect(host.querySelector('[data-sidebar-view="none"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="sidebar-pinned-header"]')).not.toBeNull();
 
     // Opt+Cmd+U clears extra group mode and returns to GOAT Activity view, then toggles to Project.
-    await act(async () => {
-      await triggerShortcut();
-    });
+    await act(triggerShortcut);
     expect(window.localStorage.getItem(SIDEBAR_GROUP_MODE_STORAGE_KEY)).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
-    await act(async () => {
-      await triggerShortcut();
-    });
+    await act(triggerShortcut);
     expect(host.querySelector('[data-sidebar-view="projects"]')).not.toBeNull();
   });
 
@@ -462,10 +373,7 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     await openOrganizePopover(host);
 
     // Toggle Archived Only ON
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>("[data-organize-archived-toggle]")?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize("[data-organize-archived-toggle]");
 
     expect(host.querySelector('[data-sidebar-view="archived"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="sidebar-pinned-header"]')).toBeNull();
@@ -494,15 +402,8 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     if (!document.body.querySelector("[data-sidebar-organize-popover]")) {
       await openOrganizePopover(host);
     }
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="advanced"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-project-grouping="separate"]')?.click();
-      document.body.querySelector<HTMLButtonElement>("[data-organize-preview-inc]")?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize('[data-organize-section="advanced"]');
+    await clickOrganize('[data-organize-project-grouping="separate"]', "[data-organize-preview-inc]");
     expect(getClientSettings().sidebarProjectGroupingMode).toBe("separate");
     expect(getClientSettings().sidebarThreadPreviewCount).toBe(7);
 
@@ -514,10 +415,7 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
         sidebarProjectSortOrder: "manual",
       });
     });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>("[data-organize-reset]")?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize("[data-organize-reset]");
 
     expect(getClientSettings().projectsSidebarEnabled).toBe(false);
     expect(getClientSettings().sidebarThreadSortOrder).toBe("updated_at");
@@ -534,18 +432,13 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     const { host, triggerShortcut } = await mountSidebar({ cards });
 
     await openOrganizePopover(host);
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>("[data-organize-archived-toggle]")?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize("[data-organize-archived-toggle]");
     expect(host.querySelector('[data-sidebar-view="archived"]')).not.toBeNull();
     // Enabling Archived Only in GOAT mode must NOT falsely flip Group By display to Project.
     expect(document.body.querySelector('[data-organize-section="group-by"]')?.textContent).toContain("GOAT");
     expect(document.body.querySelector('[data-organize-section="group-by"]')?.textContent).not.toContain("Project");
 
-    await act(async () => {
-      await triggerShortcut();
-    });
+    await act(triggerShortcut);
     expect(host.querySelector('[data-sidebar-view="archived"]')).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
     expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
@@ -571,55 +464,26 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
 
     // 1. Status view windows idle section to 50 rows initially and pages via Show more.
     await openOrganizePopover(host);
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="status"]')?.click();
-      await Promise.resolve();
-    });
+    await groupBy("status");
     expect(host.querySelector('[data-sidebar-view="status"]')).not.toBeNull();
-    expect(host.querySelectorAll('[data-status-group="idle"] [data-sidebar-row]:not([data-sidebar-row="status:idle:more"])').length).toBe(50);
-    const statusMore = host.querySelector<HTMLButtonElement>('[data-sidebar-row="status:idle:more"]');
-    expect(statusMore).not.toBeNull();
-    act(() => statusMore?.click());
-    expect(host.querySelectorAll('[data-status-group="idle"] [data-sidebar-row]:not([data-sidebar-row="status:idle:more"])').length).toBe(100);
+    checkPaging(host, '[data-status-group="idle"] [data-sidebar-row]:not([data-sidebar-row="status:idle:more"])', "status:idle:more");
 
     // 2. None (Flat) view windows to 50 rows initially and pages via Show more.
     if (!document.body.querySelector("[data-sidebar-organize-popover]")) {
       await openOrganizePopover(host);
     }
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="none"]')?.click();
-      await Promise.resolve();
-    });
+    await groupBy("none");
     expect(host.querySelector('[data-sidebar-view="none"]')).not.toBeNull();
-    expect(host.querySelectorAll('[data-sidebar-view="none"] [data-sidebar-row]:not([data-sidebar-row="flat:more"])').length).toBe(50);
-    const flatMore = host.querySelector<HTMLButtonElement>('[data-sidebar-row="flat:more"]');
-    expect(flatMore).not.toBeNull();
-    act(() => flatMore?.click());
-    expect(host.querySelectorAll('[data-sidebar-view="none"] [data-sidebar-row]:not([data-sidebar-row="flat:more"])').length).toBe(100);
+    checkPaging(host, '[data-sidebar-view="none"] [data-sidebar-row]:not([data-sidebar-row="flat:more"])', "flat:more");
 
     // 3. Archived Only windows 110 archived threads to 50 initially, pages via Show more,
     //    and skips re-sorting when non-archived active threads stream updates.
     if (!document.body.querySelector("[data-sidebar-organize-popover]")) {
       await openOrganizePopover(host);
     }
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>("[data-organize-archived-toggle]")?.click();
-      await Promise.resolve();
-    });
+    await clickOrganize("[data-organize-archived-toggle]");
     expect(host.querySelector('[data-sidebar-view="archived"]')).not.toBeNull();
-    expect(host.querySelectorAll("[data-archived-row]").length).toBe(50);
-    const archivedMore = host.querySelector<HTMLButtonElement>('[data-sidebar-row="archived:more"]');
-    expect(archivedMore).not.toBeNull();
-    act(() => archivedMore?.click());
-    expect(host.querySelectorAll("[data-archived-row]").length).toBe(100);
+    checkPaging(host, "[data-archived-row]", "archived:more");
 
     const toSortedSpy = vi.spyOn(Array.prototype, "toSorted");
     act(() => {
@@ -651,6 +515,10 @@ describe("Archived Only on a host that pages archived threads", () => {
   const rows = (host: HTMLElement) => [...host.querySelectorAll("[data-archived-row]")].map((row) => row.getAttribute("data-archived-row"));
   const count = (host: HTMLElement) => host.querySelector('[data-sidebar-view="archived"] .tabular-nums')?.textContent;
   const more = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-sidebar-row="archived:more"]');
+  const loadMore = async (host: HTMLElement) => {
+    await act(async () => more(host)?.click());
+    await flush();
+  };
   const openArchived = async (host: HTMLElement) => {
     await openOrganizePopover(host);
     await act(async () => { document.body.querySelector<HTMLButtonElement>("[data-organize-archived-toggle]")?.click(); });
@@ -675,12 +543,10 @@ describe("Archived Only on a host that pages archived threads", () => {
     expect(rows(host)).toHaveLength(50);
     expect(rows(host)[0]).toBe("arch-119");
     expect(count(host)).toBe("120");
-    await act(async () => more(host)?.click());
-    await flush();
+    await loadMore(host);
     expect(rows(host)).toHaveLength(100);
     expect(more(host)?.textContent).toContain("20");
-    await act(async () => more(host)?.click());
-    await flush();
+    await loadMore(host);
     expect(rows(host)).toHaveLength(120);
     expect(more(host)).toBeNull();
     expect(new Set(rows(host)).size).toBe(120);
@@ -710,12 +576,10 @@ describe("Archived Only on a host that pages archived threads", () => {
     expect(host.querySelector("[data-archived-empty]")).toBeNull();
     expect(more(host)?.textContent).toContain("Retry");
     if (transport.archive) transport.archive.fail = false;
-    await act(async () => more(host)?.click());
-    await flush();
+    await loadMore(host);
     expect(rows(host)).toHaveLength(50);
     if (transport.archive) transport.archive.fail = true;
-    await act(async () => more(host)?.click());
-    await flush();
+    await loadMore(host);
     expect(rows(host)).toHaveLength(50);
     expect(more(host)?.textContent).toContain("Retry");
   });
@@ -752,20 +616,24 @@ describe("Archived Only on a host that pages archived threads", () => {
     expect(rows(host)).toEqual(["arch-001", "arch-000"]);
   });
 
+  async function searchArchive() {
+    const onOpenThread = vi.fn();
+    const { host, transport } = await mountSidebar({
+      cards: [makeCard("live-1", { title: "Release live" })], archive: ARCHIVE, onOpenThread,
+    });
+    await openArchived(host);
+    const input = host.querySelector<HTMLInputElement>("input");
+    if (!input) throw new Error("Expected the sidebar search field");
+    await typeSearch(input, "release");
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    await flush();
+    return { host, transport, input, onOpenThread };
+  }
+
   it("searches archived titles on the host, and Enter opens the first match", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const onOpenThread = vi.fn();
-      const { host, transport } = await mountSidebar({ cards: [makeCard("live-1", { title: "Release live" })], archive: ARCHIVE, onOpenThread });
-      await openArchived(host);
-      const input = host.querySelector<HTMLInputElement>("input");
-      if (!input) throw new Error("Expected the sidebar search field");
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "release");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => { vi.advanceTimersByTime(1000); });
-      await flush();
+      const { host, transport, input, onOpenThread } = await searchArchive();
       expect(reads(transport).at(-1)).toEqual({ kind: "archived", limit: 50, query: "release", sort: "archived_at" });
       expect(rows(host)).toEqual(["arch-080", "arch-040", "arch-000"]);
       expect(host.querySelector('[data-sidebar-view="archived"]')).not.toBeNull();
@@ -779,17 +647,7 @@ describe("Archived Only on a host that pages archived threads", () => {
   it("gives the search field back to the live list when the view closes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const onOpenThread = vi.fn();
-      const { host } = await mountSidebar({ cards: [makeCard("live-1", { title: "Release live" })], archive: ARCHIVE, onOpenThread });
-      await openArchived(host);
-      const input = host.querySelector<HTMLInputElement>("input");
-      if (!input) throw new Error("Expected the sidebar search field");
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "release");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => { vi.advanceTimersByTime(1000); });
-      await flush();
+      const { host, input, onOpenThread } = await searchArchive();
       expect(rows(host)).toHaveLength(3);
       await act(async () => { host.querySelector<HTMLButtonElement>("[data-archived-exit]")?.click(); });
       await flush();
