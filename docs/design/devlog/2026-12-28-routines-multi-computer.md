@@ -42,35 +42,36 @@ Independent review by Codex `gpt-6.1-terra` at xhigh, reading only.
 - Round 2 on `1490d07122`: FAIL, 0 P0, 1 P1. A drafted routine moved to another computer when the chosen one went offline before it was
   saved. Now the draft keeps its computer, the form waits for another choice, and the store refuses a computer it does not have. One P2
   (exact counts although a computer had not answered) and one P3 (an old name in a link) fixed with it.
-- Two rounds are the limit, so the fixes of round 2 (`32da809e77`) had no third review. Their tests were seen failing first.
+- Two rounds are the limit, so the fixes of round 2 (`32da809e77`) and the merge of `goat2` had no third review. The tests of the fixes were
+  seen failing first.
 
 ## Verification Proofs
-Run on Linux. The code is the one of `c62fdfc372`, and the commit after it adds only this entry. Where an earlier commit is named, nothing
-the check reads changed since.
+Run on Linux on `89268f056d`, which merges `goat2` at `1839be515f`. The commit after it changes only this entry.
 
 | Check | Result |
 |---|---|
 | `cargo clippy --locked --all-targets` on the 13 affected crates, `-D warnings` | exit 0 |
-| `cargo fmt --all --check` | exit 0 |
+| `cargo fmt --all --check`, `scripts/check-layers.py --manifests` | exit 0 |
 | `cargo test --locked -p goat2-host --test remote_routines --test mcp_schedule --test admission --test tailnet_peers_ws` | 55 passed |
-| `cargo test --locked -p goat2-host-ws --lib` | 826 passed, 1 ignored |
-| `cargo test --locked -p goat2-host-mcp-dispatch -p goat2-host-mcp-catalog` (`32da809e77`) | 918 passed, 1 ignored |
-| `cargo test --locked` on contracts, client-core, client-ffi, host-core, host-scheduler, host-cli, host-peer and host-ports | 1 failed, see below |
-| `goat2-host-mcp` library tests (`1490d07122`) | 554 passed, 1 ignored, see below |
-| Affected web unit tests, 94 files (`32da809e77`) | 930 passed, 2 skipped |
-| `@goat2/web` typecheck (`32da809e77`), `@goat2/client` typecheck (`1490d07122`) | exit 0 |
-| `check:i18n`, `check:parity`, `check:ratchets`, `lint:oxlint`, `check-discipline`, `git diff --check` (`32da809e77`) | exit 0 |
+| `cargo test --locked -p goat2-host-ws --lib` | 837 passed, 1 ignored |
+| `cargo test --locked -p goat2-host-mcp-dispatch -p goat2-host-mcp-catalog` | 963 passed, 1 ignored |
+| `goat2-host-mcp` library tests | 611 passed, 1 ignored, see below |
+| `cargo test --locked` on contracts, client-core, client-ffi, host-core, host-scheduler, host-cli, host-peer and host-ports | 5076 passed, 3 ignored |
+| Affected web unit tests, 94 files | 930 passed, 2 skipped, see below |
+| `pnpm -r typecheck` | exit 0 |
+| `check:i18n`, `check:parity`, `check:ratchets`, `lint:oxlint`, `check-discipline`, `git diff --check` | exit 0 |
 
-- One client-ffi test failed in the long run: `r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text`. It waits for any two
-  messages and then looks for one of them. This change does not touch it. It passed 16 of 16 runs alone, and the client-ffi library suite
-  then passed in full (407).
-- Three `goat2-host-mcp` tests need `/tmp/x` to be missing, and the machine had an unrelated file of that name. The number above is from a
-  run with an empty private `/tmp`.
+- Three `goat2-host-mcp` tests need `/tmp/x` to be missing, and the machine had an unrelated file of that name. They fail with it there
+  and pass with an empty private `/tmp`, which is the number above. Not run on the base commit.
+- One web file, `src/app/unknownIsNotNone.app.test.tsx`, ran out of its 10 seconds of setup while Rust was compiling. Its 10 tests passed when
+  the file ran alone, and the number above counts them.
+- Before the merge the client-ffi test `r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text` failed once in a long
+  run. It waits for any two messages and then looks for one of them. This change does not touch it, and it has passed in every run since.
 - The page was looked at in Light and Dark with the demo host: all computers, the picker, an empty computer with its links, and an
   offline computer.
 
 NOT RUN: two real computers over a live mesh (the host tests connect two hosts in one process).
-NOT RUN: the full web, desktop and mobile suites, the web browser tests, and `pnpm -r typecheck` over every package.
+NOT RUN: the full web, desktop and mobile suites, and the web browser tests.
 NOT RUN: the full Rust workspace, macOS and Windows.
 
 ## Not in this change
