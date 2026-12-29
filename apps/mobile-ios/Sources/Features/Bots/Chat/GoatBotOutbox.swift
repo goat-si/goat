@@ -206,23 +206,20 @@ final class GoatBotOutbox {
         return .permanentEntryFailure
     }
 
-    /// Re-queues a transiently dropped head message back to `.waiting` while preserving exact FIFO order
-    /// for any waiting messages queued behind it in the same chat.
+    /// Re-queues a transiently dropped head message back to `.waiting` without discarding or risking
+    /// data loss on any queued messages behind it. Uses atomic in-place requeue on `GoatBotOutboxFileBackend`
+    /// and crash-safe `.failed` + `.retry` on `RustGoatBotOutboxBackend`.
     private func requeueTransientDrop(
         clientKey: String,
         environmentID: String,
-        chatID: String,
         failure: String
     ) {
-        let following = (try? backend.view(environmentID: environmentID).entries
-            .filter { $0.record.bot.threadId == chatID && $0.state == .waiting && $0.record.clientKey != clientKey }
-            .map(\.record)) ?? []
+        if let fileBackend = backend as? GoatBotOutboxFileBackend,
+           (try? fileBackend.requeueInPlace(clientKey: clientKey, environmentID: environmentID)) == true {
+            return
+        }
         _ = try? backend.apply(.failed(clientKey: clientKey, failure: failure), environmentID: environmentID)
         _ = try? backend.apply(.retry(clientKey: clientKey), environmentID: environmentID)
-        for later in following {
-            _ = try? backend.apply(.discard(clientKey: later.clientKey), environmentID: environmentID)
-            _ = try? backend.apply(.submit(later), environmentID: environmentID)
-        }
     }
 
     /// False when the connection is gone or timed out, so queued messages behind this one are not burned.
@@ -250,7 +247,6 @@ final class GoatBotOutbox {
                 requeueTransientDrop(
                     clientKey: key,
                     environmentID: environmentID,
-                    chatID: record.bot.threadId,
                     failure: (reason ?? .connection).stored
                 )
                 return false

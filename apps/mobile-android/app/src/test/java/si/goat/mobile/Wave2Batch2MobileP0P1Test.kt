@@ -98,6 +98,7 @@ class Wave2Batch2MobileP0P1Test {
         val hugeSnap = String(CharArray(1_000_000) { ('!' + rng.nextInt(90)) })
         val hugeState = NoteEditorSavedState(
             body = hugeBody,
+            editing = true,
             hasSnapshot = true,
             dirty = true,
             savedSnapshotBody = hugeSnap,
@@ -111,6 +112,7 @@ class Wave2Batch2MobileP0P1Test {
         // Simulate cold process death where the in-process spill cache is empty: must degrade gracefully.
         NoteSavedStateSpillCache.clearForTesting()
         val coldRestored = NoteEditorSavedStateSaver.restore(hugeSaved)!!
+        assertFalse("Cold spill miss must reset editing so NoteDestination reloads from outbox/host", coldRestored.editing)
         assertFalse("Cold spill miss must reset hasSnapshot so editor reloads from durable store", coldRestored.hasSnapshot)
         assertFalse("Cold spill miss must reset dirty flag", coldRestored.dirty)
         assertEquals("", coldRestored.body)
@@ -153,6 +155,36 @@ class Wave2Batch2MobileP0P1Test {
         val savedDraft = draftStore.get("env-1::thr-1")
         assertEquals(1, savedDraft.attachments.size)
         assertEquals("big-report.pdf", savedDraft.attachments.first().name)
+
+        // C-Gate R1 P1 #4: 11th+ URIs after earlier rejections must still be validated (no .apk bypass / metadata loss).
+        val multiUris = ArrayList<Uri>((1..12).map { Uri.parse("content://com.external.drive/doc/item-$it") })
+        val multiIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, multiUris)
+        }
+        val validated = ShareIntentIntake.validateIntentAsync(
+            context = context,
+            intent = multiIntent,
+            ioDispatcher = Dispatchers.IO,
+            mimeResolver = { u ->
+                when (u.lastPathSegment) {
+                    "item-1", "item-11" -> "application/vnd.android.package-archive"
+                    else -> "application/pdf"
+                }
+            },
+            metadataResolver = { u ->
+                when (u.lastPathSegment) {
+                    "item-1", "item-11" -> "malware-${u.lastPathSegment}.apk" to 1024L
+                    "item-2" -> "too-big.pdf" to (30L * 1024L * 1024L)
+                    else -> "${u.lastPathSegment}.pdf" to 2048L
+                }
+            },
+        )!!
+        assertEquals(9, validated.attachments.size)
+        assertTrue("11th URI (.apk) must be rejected", validated.attachments.none { it.name.endsWith(".apk") || it.uri.lastPathSegment == "item-11" })
+        val twelfth = validated.attachments.firstOrNull { it.uri.lastPathSegment == "item-12" }
+        assertEquals("item-12.pdf", twelfth?.name)
+        assertEquals(2048L, twelfth?.sizeBytes)
     }
 
     @Test

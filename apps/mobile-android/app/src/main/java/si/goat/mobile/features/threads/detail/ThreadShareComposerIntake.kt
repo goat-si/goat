@@ -108,17 +108,18 @@ internal object DurableAttachmentCopies {
 
     /**
      * The length the opened file names, or 0. Always runs off the Main thread with a short timeout
-     * so cloud document providers never cause an ANR.
+     * using an async child so a blocking cloud provider IPC genuinely times out after [MAX_LENGTH_WAIT_MS].
      */
     suspend fun lengthOfSuspend(
         context: Context,
         uri: Uri,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    ): Long = withContext(ioDispatcher) {
-        withTimeoutOrNull(MAX_LENGTH_WAIT_MS) {
+    ): Long {
+        val deferred = scope.async(ioDispatcher) {
             runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()
         }
-    }?.coerceAtLeast(0L) ?: 0L
+        return withTimeoutOrNull(MAX_LENGTH_WAIT_MS) { deferred.await() }?.coerceAtLeast(0L) ?: 0L
+    }
 
     /** Non-blocking synchronous fallback; returns 0 on the Main thread to avoid blocking Binder IPC. */
     fun lengthOf(context: Context, uri: Uri): Long {
@@ -322,30 +323,23 @@ object ShareIntentIntake {
         mimeResolver: (Uri) -> String?,
         metadataResolver: suspend (Uri) -> Pair<String, Long>,
     ): ValidatedIncomingShare? = withContext(ioDispatcher) {
-        if (intent == null) return@withContext null
-        val action = intent.action ?: return@withContext null
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return@withContext null
-        val rawUris = extractSharedUris(action, intent).distinct()
-        val resolvedMimes = HashMap<Uri, String?>(rawUris.size)
-        val resolvedMeta = HashMap<Uri, Pair<String, Long>>(rawUris.size)
-        var allowedCount = 0
-        for (uri in rawUris) {
-            if (!isAllowedExternalContentUri(context, uri)) continue
-            if (allowedCount >= MAX_ATTACHMENTS) break
-            allowedCount += 1
-            resolvedMimes[uri] = mimeResolver(uri)
-            resolvedMeta[uri] = metadataResolver(uri)
-        }
-        inspectIntent(
+        inspectIntentCore(
             context = context,
             intent = intent,
-            mimeResolver = { uri -> resolvedMimes[uri] },
-            metadataResolver = { uri -> resolvedMeta[uri] ?: ("shared-file" to 0L) },
+            mimeResolver = mimeResolver,
+            metadataResolver = { uri -> metadataResolver(uri) },
         )
     }
 
     /** Like [validateIntent], but a share with nothing left still says why in its warnings. Null when this is no share. */
     private fun inspectIntent(
+        context: Context,
+        intent: Intent?,
+        mimeResolver: (Uri) -> String?,
+        metadataResolver: (Uri) -> Pair<String, Long>,
+    ): ValidatedIncomingShare? = inspectIntentCore(context, intent, mimeResolver, metadataResolver)
+
+    private inline fun inspectIntentCore(
         context: Context,
         intent: Intent?,
         mimeResolver: (Uri) -> String?,

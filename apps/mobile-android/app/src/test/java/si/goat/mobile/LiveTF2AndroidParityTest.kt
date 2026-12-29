@@ -327,7 +327,8 @@ class LiveTF2AndroidParityTest {
             penHttpExecute = { request, body ->
                 assertEquals("POST", request.getString("method"))
                 assertEquals("/api/attachments/upload/tok_fleet_1", request.getString("path"))
-                assertArrayEquals(fakePngBytes, body)
+                val uploaded = body ?: request.optString("sourcePath").takeIf { it.isNotBlank() }?.let { java.io.File(it).readBytes() }
+                assertArrayEquals(fakePngBytes, uploaded)
                 JSONObject()
                     .put("status", 200)
                     .put(
