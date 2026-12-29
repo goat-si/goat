@@ -44,6 +44,78 @@ function render(node: ReturnType<typeof createElement>) {
   return host;
 }
 
+const t = "2026-11-30T00:00:00.000Z";
+
+function turnLog(threadId: string, runId: string) {
+  return {
+    start: (seq = 1, at = t, inputIds: string[] = []) =>
+      makeLine(seq, at, { type: "run.started", runId, inputIds, generation: 1, engineRef: null }),
+    completed: (seq: number, id: string, body: Parameters<typeof makeItem>[4], at = t) =>
+      makeLine(seq, at, {
+        type: "item.completed", runId, engineLocator: null, item: makeItem(threadId, runId, id, at, body),
+      }),
+    finish: (seq: number, outcome: "completed" | "interrupted" | "failed" | "unknown" = "completed", at = t) =>
+      makeLine(seq, at, { type: "run.finished", runId, outcome }),
+  };
+}
+
+function settledSummary(runId: string, id = "msg", body: Parameters<typeof makeItem>[4] = {
+  type: "assistant_message", messageId: id, text: "Done", streaming: false,
+}) {
+  const log = turnLog("t", runId);
+  const projected = projectGoat2Lines("t", [log.start(), log.completed(2, id, body), log.finish(3)]);
+  return toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+}
+
+function diffReader(
+  vcsDiff: HostClient["vcsDiff"],
+  Reader: () => ReturnType<typeof createElement> | null,
+  options: { attached?: boolean; watchConnection?: boolean } = {},
+) {
+  let connection = "open";
+  const listeners = new Set<() => void>();
+  const client = {
+    vcsDiff,
+    getSnapshot: () => ({ connection }),
+    subscribe: (listener: () => void) => {
+      if (!options.watchConnection) return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setDocumentHidden: () => {},
+  } as unknown as HostClient;
+  const value = { client, now: () => new Date(), desktop: false, build: null };
+  const container = document.createElement("div");
+  if (options.attached) document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    if (options.attached) container.remove();
+  };
+  const show = () => root.render(<HostProvider value={value}><Reader /></HostProvider>);
+  const hide = () => act(() => root.render(<HostProvider value={value} children={undefined} />));
+  return {
+    container,
+    show,
+    hide,
+    showPair: () => root.render(<HostProvider value={value}><Reader /><Reader /></HostProvider>),
+    remount() {
+      hide();
+      act(show);
+    },
+    reconnect: () => act(() => {
+      for (connection of ["closed", "open"]) listeners.forEach((listener) => listener());
+    }),
+  };
+}
+
+type CardProps = Parameters<typeof ChangedFilesCard>[0];
+function changedFiles(props: Omit<CardProps, "resolvedTheme" | "onToggleAllDirectories" | "onOpenTurnDiff"> &
+  Partial<Pick<CardProps, "onToggleAllDirectories" | "onOpenTurnDiff">>) {
+  const { onToggleAllDirectories = vi.fn(), onOpenTurnDiff = vi.fn() } = props;
+  return <ChangedFilesCard resolvedTheme="light" {...props} onToggleAllDirectories={onToggleAllDirectories} onOpenTurnDiff={onOpenTurnDiff} />;
+}
+
 describe("turnDiffSummaries & ChangedFilesCard", () => {
   it("reloads a settled turn diff when the effective cwd changes", async () => {
     let card = blankCard("t", "user", "test", "2026-01-01T00:00:00Z", { botId: null, parent: null, model: "m", cwd: "/repo" });
@@ -65,55 +137,55 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(vcsDiff).toHaveBeenCalledTimes(2);
   });
   it("waits for run.finished even after an interim assistant message, including replay", () => {
-    const t = "2026-11-30T00:00:00.000Z";
+    const log = turnLog("t-1", "r-live");
     const lines: LogLine[] = [
-      makeLine(1, t, { type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r-live", engineLocator: null, item: makeItem("t-1", "r-live", "edit", t, { type: "file_change", fileName: "README.md", additions: 1, deletions: 0 }) }),
-      makeLine(3, t, { type: "item.completed", runId: "r-live", engineLocator: null, item: makeItem("t-1", "r-live", "msg", t, { type: "assistant_message", messageId: "msg", text: "Delegating", streaming: false }) }),
+      log.start(),
+      log.completed(2, "edit", { type: "file_change", fileName: "README.md", additions: 1, deletions: 0 }),
+      log.completed(3, "msg", { type: "assistant_message", messageId: "msg", text: "Delegating", streaming: false }),
     ];
     const running = projectGoat2Lines("t-1", lines);
     expect(deriveTurnDiffSummaries(running.visibleTurnItems, running.runs)).toEqual([]);
     expect(deriveTurnDiffSummaries(running.visibleTurnItems, [])).toEqual([]);
-    const finished = projectGoat2Lines("t-1", [...lines, makeLine(4, t, { type: "run.finished", runId: "r-live", outcome: "completed" })]);
+    const finished = projectGoat2Lines("t-1", [...lines, log.finish(4)]);
     expect(deriveTurnDiffSummaries(finished.visibleTurnItems, finished.runs)).toHaveLength(1);
-    const replay = projectGoat2Lines("t-1", [...lines.slice(1), makeLine(4, t, { type: "run.finished", runId: "r-live", outcome: "completed" })]);
+    const replay = projectGoat2Lines("t-1", [...lines.slice(1), log.finish(4)]);
     expect(deriveTurnDiffSummaries(replay.visibleTurnItems, replay.runs)).toHaveLength(1);
   });
 
   it("attaches interrupted runs to the last commentary, even after a final answer", () => {
-    const t = "2026-11-30T00:00:00.000Z";
+    const log = turnLog("t", "r");
     const lines: LogLine[] = [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "final", t, { type: "assistant_message", messageId: "final", text: "Done", phase: "final_answer", streaming: false }) }),
-      makeLine(3, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "later", t, { type: "assistant_message", messageId: "later", text: "Working", phase: "commentary", streaming: false }) }),
+      log.start(),
+      log.completed(2, "final", { type: "assistant_message", messageId: "final", text: "Done", phase: "final_answer", streaming: false }),
+      log.completed(3, "later", { type: "assistant_message", messageId: "later", text: "Working", phase: "commentary", streaming: false }),
     ];
     const running = projectGoat2Lines("t", lines);
     expect(deriveTurnDiffSummaries(running.visibleTurnItems, running.runs)).toEqual([]);
-    const interrupted = projectGoat2Lines("t", [...lines, makeLine(4, t, { type: "run.finished", runId: "r", outcome: "interrupted" })]);
+    const interrupted = projectGoat2Lines("t", [...lines, log.finish(4, "interrupted")]);
     expect(deriveTurnDiffSummaries(interrupted.visibleTurnItems, interrupted.runs)[0]?.assistantMessageId).toBe("later");
-    const onlyCommentary = projectGoat2Lines("t", [lines[0]!, lines[2]!, makeLine(4, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
+    const onlyCommentary = projectGoat2Lines("t", [lines[0]!, lines[2]!, log.finish(4)]);
     expect(deriveTurnDiffSummaries(onlyCommentary.visibleTurnItems, onlyCommentary.runs)[0]?.assistantMessageId).toBeNull();
-    const done = projectGoat2Lines("t", [...lines, makeLine(4, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
+    const done = projectGoat2Lines("t", [...lines, log.finish(4)]);
     expect(deriveTurnDiffSummaries(done.visibleTurnItems, done.runs)[0]?.assistantMessageId).toBe("final");
   });
 
   it("attaches failed and host-lost runs to their last assistant message, as v1 does for every run end", () => {
-    const t = "2026-11-30T00:00:00.000Z";
+    const log = turnLog("t", "r");
     const lines: LogLine[] = [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "note", t, { type: "assistant_message", messageId: "note", text: "Editing", phase: "commentary", streaming: false }) }),
+      log.start(),
+      log.completed(2, "note", { type: "assistant_message", messageId: "note", text: "Editing", phase: "commentary", streaming: false }),
     ];
     for (const outcome of ["failed", "unknown"] as const) {
-      const ended = projectGoat2Lines("t", [...lines, makeLine(3, t, { type: "run.finished", runId: "r", outcome })]);
+      const ended = projectGoat2Lines("t", [...lines, log.finish(3, outcome)]);
       expect(deriveTurnDiffSummaries(ended.visibleTurnItems, ended.runs)[0]?.assistantMessageId).toBe("note");
     }
   });
 
   it("reads a host turn whose capture is reserved or was cancelled as not ready", () => {
-    const t = "2026-11-30T00:00:00.000Z";
+    const log = turnLog("t", "r");
     const ended = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "run.finished", runId: "r", outcome: "interrupted" }),
+      log.start(),
+      log.finish(2, "interrupted"),
     ]);
     const statusFor = (status: string) =>
       deriveTurnDiffSummaries(ended.visibleTurnItems, ended.runs, undefined, [{ turn: 1, runId: "r", status, capturedAt: t }] as never)[0]?.status;
@@ -123,12 +195,12 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(statusFor("cancelled")).toBe("missing");
   });
   it("keeps a stopped run's checkpoint when its edit was cut off by the stop", () => {
-    const t = "2026-11-30T00:00:00.000Z";
+    const log = turnLog("t", "r");
     const lines: LogLine[] = [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "comment", t, { type: "assistant_message", messageId: "comment", text: "Editing", phase: "commentary", streaming: false }) }),
-      makeLine(3, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "edit", t, { type: "file_change", fileName: "a.txt", status: "interrupted" }) }),
-      makeLine(4, t, { type: "run.finished", runId: "r", outcome: "interrupted" }),
+      log.start(),
+      log.completed(2, "comment", { type: "assistant_message", messageId: "comment", text: "Editing", phase: "commentary", streaming: false }),
+      log.completed(3, "edit", { type: "file_change", fileName: "a.txt", status: "interrupted" }),
+      log.finish(4, "interrupted"),
     ];
     const stopped = projectGoat2Lines("t", lines);
     const hostTurns = [
@@ -148,28 +220,17 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
 
 
   it("shares in-flight host reads and restores settled results synchronously on remount", async () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "cache-run", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "cache-run", engineLocator: null, item: makeItem("t", "cache-run", "msg", t, { type: "assistant_message", messageId: "msg", text: "Done", streaming: false }) }),
-      makeLine(3, t, { type: "run.finished", runId: "cache-run", outcome: "completed" }),
-    ]);
-    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const summary = settledSummary("cache-run");
     const list = { scope: "turn" as const, state: "ready" as const, runId: "cache-run", files: [{ path: "cached.txt", previousPath: null, additions: 1, deletions: 0 }], totals: { count: 1, additions: 1, deletions: 0 }, turns: [] };
     let resolve!: (value: typeof list) => void;
     const vcsDiff = vi.fn(() => new Promise<typeof list>((done) => { resolve = done; }));
-    const client = { vcsDiff, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
-    const value = { client, now: () => new Date(), desktop: false, build: null };
     function Reader() { return <span>{useTurnDiffFromHost(summary, "cache-thread").files[0]?.path ?? "pending"}</span>; }
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
-    act(() => root.render(<HostProvider value={value}><Reader /><Reader /></HostProvider>));
+    const reader = diffReader(vcsDiff, Reader, { attached: true });
+    const { container } = reader;
+    act(reader.showPair);
     expect(vcsDiff).toHaveBeenCalledTimes(1);
     await act(async () => { resolve(list); });
-    act(() => root.render(<HostProvider value={value} children={undefined} />));
-    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+    reader.remount();
     expect(container.textContent).toBe("cached.txt");
     expect(vcsDiff).toHaveBeenCalledTimes(1);
     act(() => useCheckpointRollbackStore.setState({ diffEpochByThread: { "cache-thread": 1 } }));
@@ -180,31 +241,22 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   });
 
   it.each(["unavailable", "not_repository"] as const)("retries %s on remount and caches ready", async (state) => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "retry-remount", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "retry-remount", engineLocator: null, item: makeItem("t", "retry-remount", "edit", t, { type: "file_change", fileName: "projected.txt", additions: 1, deletions: 0 }) }),
-      makeLine(3, t, { type: "run.finished", runId: "retry-remount", outcome: "completed" }),
-    ]);
-    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const summary = settledSummary("retry-remount", "edit", {
+      type: "file_change", fileName: "projected.txt", additions: 1, deletions: 0,
+    });
     const base = { scope: "turn" as const, runId: "retry-remount", files: [{ path: "ready.txt", previousPath: null, additions: 1, deletions: 0 }], totals: { count: 1, additions: 1, deletions: 0 }, turns: [] };
     let resolve!: (value: typeof base & { state: "ready" }) => void;
     const vcsDiff = vi.fn().mockResolvedValueOnce({ ...base, state }).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const client = { vcsDiff, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
-    const value = { client, now: () => new Date(), desktop: false, build: null };
     function Reader() { return <span>{useTurnDiffFromHost(summary, "retry-remount-thread").files[0]?.path}</span>; }
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    cleanup = () => act(() => root.unmount());
-    await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
-    act(() => root.render(<HostProvider value={value} children={undefined} />));
-    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+    const reader = diffReader(vcsDiff, Reader);
+    const { container } = reader;
+    await act(async () => reader.show());
+    reader.remount();
     expect(container.textContent).toBe("projected.txt");
     expect(vcsDiff).toHaveBeenCalledTimes(2);
     await act(async () => { resolve({ ...base, state: "ready" }); });
     expect(container.textContent).toBe("ready.txt");
-    act(() => root.render(<HostProvider value={value} children={undefined} />));
-    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+    reader.remount();
     expect(container.textContent).toBe("ready.txt");
     expect(vcsDiff).toHaveBeenCalledTimes(2);
   });
@@ -212,86 +264,61 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   it("retries pending checkpoints and caches the ready response", async () => {
     vi.useFakeTimers();
     try {
-      const t = "2026-11-30T00:00:00.000Z";
-      const projected = projectGoat2Lines("t", [
-        makeLine(1, t, { type: "run.started", runId: "pending-run", inputIds: [], generation: 1, engineRef: null }),
-        makeLine(2, t, { type: "item.completed", runId: "pending-run", engineLocator: null, item: makeItem("t", "pending-run", "msg", t, { type: "assistant_message", messageId: "msg", text: "Done", streaming: false }) }),
-        makeLine(3, t, { type: "run.finished", runId: "pending-run", outcome: "completed" }),
-      ]);
-      const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+      const summary = settledSummary("pending-run");
       const base = { scope: "turn" as const, runId: "pending-run", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] };
       const vcsDiff = vi.fn().mockResolvedValueOnce({ ...base, state: "waiting_for_checkpoint" }).mockResolvedValue({ ...base, state: "ready" });
-      const client = { vcsDiff, getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
-      const value = { client, now: () => new Date(), desktop: false, build: null };
-      function Reader() { useTurnDiffFromHost(summary, "pending-thread"); return null; }
-      const host = document.createElement("div");
-      const root = createRoot(host);
-      cleanup = () => act(() => root.unmount());
-      await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
+      function Reader() {
+        useTurnDiffFromHost(summary, "pending-thread");
+        return null;
+      }
+      const reader = diffReader(vcsDiff, Reader);
+      await act(async () => reader.show());
       expect(vcsDiff).toHaveBeenCalledTimes(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(vcsDiff).toHaveBeenCalledTimes(2);
-      act(() => root.render(<HostProvider value={value} children={undefined} />));
-      act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
+      reader.remount();
       expect(vcsDiff).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
 
   it("expires non-ready results when reconnecting while the card is unmounted", async () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "reconnect-run", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "reconnect-run", engineLocator: null, item: makeItem("t", "reconnect-run", "msg", t, { type: "assistant_message", messageId: "msg", text: "Done", streaming: false }) }),
-      makeLine(3, t, { type: "run.finished", runId: "reconnect-run", outcome: "completed" }),
-    ]);
-    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const summary = settledSummary("reconnect-run");
     const base = { scope: "turn" as const, runId: "reconnect-run", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] };
     const vcsDiff = vi.fn().mockResolvedValueOnce({ ...base, state: "unavailable" }).mockResolvedValue({ ...base, state: "ready" });
-    let connection = "open";
-    const listeners = new Set<() => void>();
-    const client = { vcsDiff, getSnapshot: () => ({ connection }), subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, setDocumentHidden: () => {} } as unknown as HostClient;
-    const value = { client, now: () => new Date(), desktop: false, build: null };
-    function Reader() { useTurnDiffFromHost(summary, "reconnect-thread"); return null; }
-    const root = createRoot(document.createElement("div"));
-    cleanup = () => act(() => root.unmount());
-    await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
+    function Reader() {
+      useTurnDiffFromHost(summary, "reconnect-thread");
+      return null;
+    }
+    const reader = diffReader(vcsDiff, Reader, { watchConnection: true });
+    await act(async () => reader.show());
     expect(vcsDiff).toHaveBeenCalledTimes(1);
-    act(() => root.render(<HostProvider value={value} children={undefined} />));
-    act(() => { connection = "closed"; listeners.forEach((listener) => listener()); connection = "open"; listeners.forEach((listener) => listener()); });
-    await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
+    reader.hide();
+    reader.reconnect();
+    await act(async () => reader.show());
     expect(vcsDiff).toHaveBeenCalledTimes(2);
-    act(() => root.render(<HostProvider value={value} children={undefined} />));
-    act(() => { connection = "closed"; listeners.forEach((listener) => listener()); connection = "open"; listeners.forEach((listener) => listener()); });
-    await act(async () => { root.render(<HostProvider value={value}><Reader /></HostProvider>); });
+    reader.hide();
+    reader.reconnect();
+    await act(async () => reader.show());
     expect(vcsDiff).toHaveBeenCalledTimes(2);
   });
 
   it("retries a failed in-flight request after reconnect", async () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "retry-run", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "retry-run", engineLocator: null, item: makeItem("t", "retry-run", "msg", t, { type: "assistant_message", messageId: "msg", text: "Done", streaming: false }) }),
-      makeLine(3, t, { type: "run.finished", runId: "retry-run", outcome: "completed" }),
-    ]);
-    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const summary = settledSummary("retry-run");
     const ready = { scope: "turn" as const, runId: "retry-run", state: "ready" as const, files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [] };
     let reject!: (error: Error) => void;
     const vcsDiff = vi.fn().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; })).mockResolvedValue(ready);
-    let connection = "open";
-    const listeners = new Set<() => void>();
-    const client = { vcsDiff, getSnapshot: () => ({ connection }), subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, setDocumentHidden: () => {} } as unknown as HostClient;
-    const value = { client, now: () => new Date(), desktop: false, build: null };
-    function Reader() { useTurnDiffFromHost(summary, "retry-thread"); return null; }
-    const root = createRoot(document.createElement("div"));
-    cleanup = () => act(() => root.unmount());
-    act(() => root.render(<HostProvider value={value}><Reader /></HostProvider>));
-    act(() => { connection = "closed"; listeners.forEach((listener) => listener()); connection = "open"; listeners.forEach((listener) => listener()); });
+    function Reader() {
+      useTurnDiffFromHost(summary, "retry-thread");
+      return null;
+    }
+    const reader = diffReader(vcsDiff, Reader, { watchConnection: true });
+    act(reader.show);
+    reader.reconnect();
     await act(async () => { reject(new Error("disconnected")); });
     expect(vcsDiff).toHaveBeenCalledTimes(2);
   });
 
   it("uses replay checkpoints to distinguish a settled run from the active run", () => {
-    const t = "2026-11-30T00:00:00.000Z";
     const card = blankCard("t-1", "user", "test", t, { botId: null, parent: null, model: "m", cwd: "/repo" });
     const fold = { activeRunId: "r-live", activeRunInputIds: [], activeRunReachedEngine: true, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 1, runs: 1, items: 1 }, queuedInputs: [] };
     const events: LogLine[] = [makeLine(1, t, { type: "checkpoint", card, fold })];
@@ -311,33 +338,15 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(mapping.get("req:next-user" as never)).toBe(7);
   });
   it("derives TurnDiffSummary entries per run from completed file_change items", () => {
-    const t0 = "2026-11-30T00:00:00.000Z";
     const t1 = "2026-11-30T00:00:05.000Z";
-    const lines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-1",
-        engineLocator: null,
-        item: makeItem("t-1", "r-1", "fc-1", t0, {
-          type: "file_change",
-          fileName: "/repo/src/app.ts",
-          additions: 12,
-          deletions: 3,
-        }),
-      }),
-      makeLine(3, t1, {
-        type: "item.completed",
-        runId: "r-1",
-        engineLocator: null,
-        item: makeItem("t-1", "r-1", "msg-1", t1, {
-          type: "assistant_message",
-          messageId: "msg-1",
-          text: "Updated app.ts",
-          streaming: false,
-        }),
-      }),
-      makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    const log = turnLog("t-1", "r-1");
+    const lines = [
+      log.start(),
+      log.completed(2, "fc-1", { type: "file_change", fileName: "/repo/src/app.ts", additions: 12, deletions: 3 }),
+      log.completed(3, "msg-1", {
+        type: "assistant_message", messageId: "msg-1", text: "Updated app.ts", streaming: false,
+      }, t1),
+      log.finish(4, "completed", t1),
     ];
 
     const projected = projectGoat2Lines("t-1", lines);
@@ -353,17 +362,16 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   });
 
   it("keeps unknown, repeated, multi-file and renamed edit statistics honest", () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const done = (seq: number, body: Record<string, unknown> & { type: "file_change" }) => makeLine(seq, t, {
-      type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", `edit-${seq}`, t, body),
-    });
+    const log = turnLog("t", "r");
+    const done = (seq: number, body: Record<string, unknown> & { type: "file_change" }) =>
+      log.completed(seq, `edit-${seq}`, body);
     const lines: LogLine[] = [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      log.start(),
       done(2, { type: "file_change", fileName: "src/a.ts", additions: 3, deletions: 1, changes: [{ operation: "update", path: "src/a.ts" }] }),
       done(3, { type: "file_change", fileName: "src/a.ts", additions: 1, deletions: 3, changes: [{ operation: "update", path: "src/a.ts" }] }),
       done(4, { type: "file_change", fileName: "src/b.ts", additions: 8, deletions: 2, changes: [{ operation: "update", path: "src/b.ts" }, { operation: "move", path: "src/new.ts", oldPath: "src/old.ts" }] }),
       done(5, { type: "file_change", fileName: "image.bin", changes: [{ operation: "update", path: "image.bin", fileType: "binary" }] }),
-      makeLine(6, t, { type: "run.finished", runId: "r", outcome: "completed" }),
+      log.finish(6),
     ];
     const projected = projectGoat2Lines("t", lines);
     expect(projected.undecodable).toEqual([]);
@@ -380,13 +388,9 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   });
 
   it("uses the matching host turn's per-file stats and rejects a different run", () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "edit", t, { type: "file_change", fileName: "a.ts", additions: 1, deletions: 1 }) }),
-      makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" }),
-    ]);
-    const summary = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs))[0]!;
+    const summary = settledSummary("r", "edit", {
+      type: "file_change", fileName: "a.ts", additions: 1, deletions: 1,
+    });
     const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "a.ts", previousPath: null, additions: 8, deletions: 3 }, { path: "image.bin", previousPath: null, additions: 0, deletions: 0, binary: true }, { path: "empty.txt", previousPath: null, additions: 0, deletions: 0, binary: false }, { path: "legacy.bin", previousPath: null, additions: 0, deletions: 0 }], totals: { count: 4, additions: 8, deletions: 3 }, turns: [] };
     const updated = turnDiffFromHost(summary, list);
     expect(updated.files[0]).toMatchObject({ path: "a.ts", additions: 8, deletions: 3 });
@@ -398,13 +402,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   });
 
   it("keeps a finished answer eligible for host-only changes without inventing a rollback checkpoint", () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const projected = projectGoat2Lines("t", [
-      makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "final", t, { type: "assistant_message", messageId: "final", text: "Done", streaming: false }) }),
-      makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" }),
-    ]);
-    const [summary] = toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs));
+    const summary = settledSummary("r", "final");
     expect(summary).toMatchObject({ checkpointTurnCount: -1, status: "stale", files: [] });
     const list = { scope: "turn" as const, state: "ready" as const, runId: "r", files: [{ path: "command.txt", previousPath: null, additions: 2, deletions: 1 }], totals: { count: 1, additions: 2, deletions: 1 }, turns: [] };
     expect(turnDiffFromHost(summary!, list).files).toMatchObject([{ path: "command.txt", additions: 2, deletions: 1 }]);
@@ -422,7 +420,10 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
   it("caps the expanded preview at 20 files and shows 'Show all N files' to open the Changes panel", () => {
     const openDiff = vi.fn();
     const files = Array.from({ length: 25 }, (_, index) => ({ path: `file-${index}.txt`, kind: "update", additions: 1, deletions: 0 }));
-    const host = render(createElement(ChangedFilesCard, { runId: RunId.make("r-preview"), files, totals: { count: 25, additions: 25, deletions: 0 }, allDirectoriesExpanded: false, resolvedTheme: "light", onToggleAllDirectories: vi.fn(), onOpenTurnDiff: openDiff }));
+    const host = render(changedFiles({
+      runId: RunId.make("r-preview"), files, totals: { count: 25, additions: 25, deletions: 0 },
+      allDirectoriesExpanded: false, onOpenTurnDiff: openDiff,
+    }));
     expect(host.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
     expect(host.querySelectorAll("[data-changed-file-row]")).toHaveLength(0);
     act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
@@ -443,16 +444,11 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       { path: "moved.ts", kind: "rename-pure", additions: 0, deletions: 0 },
       { path: "img.png", kind: "added", binary: true },
     ];
-    act(() => root.render(createElement(ChangedFilesCard, {
-      runId: RunId.make("r-a"),
-      files,
-      totals: { count: 3, additions: 0, deletions: 5 },
-      allDirectoriesExpanded: true,
-      resolvedTheme: "light",
-      onToggleAllDirectories: vi.fn(),
-      onOpenTurnDiff: vi.fn(),
-      reverted: true,
-    })));
+    const card = (id: string, options: { reverted?: boolean } = {}) => changedFiles({
+      runId: RunId.make(id), files, totals: { count: 3, additions: 0, deletions: 5 },
+      allDirectoriesExpanded: true, ...options,
+    });
+    act(() => root.render(card("r-a", { reverted: true })));
     expect(container.textContent).toContain("3 files changed · Reverted");
     expect(container.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
     act(() => container.querySelector<HTMLButtonElement>('[data-changed-files-toggle="r-a"]')!.click());
@@ -462,34 +458,28 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(container.querySelector("[data-changed-file-binary]")?.textContent).toBe("Binary");
 
     // Switching runId (e.g. thread switch or recycled row) must start collapsed again.
-    act(() => root.render(createElement(ChangedFilesCard, {
-      runId: RunId.make("r-b"),
-      files,
-      totals: { count: 3, additions: 0, deletions: 5 },
-      allDirectoriesExpanded: true,
-      resolvedTheme: "light",
-      onToggleAllDirectories: vi.fn(),
-      onOpenTurnDiff: vi.fn(),
-    })));
+    act(() => root.render(card("r-b")));
     expect(container.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
     expect(container.querySelectorAll("[data-changed-file-row]")).toHaveLength(0);
   });
 
   it("retains counts supplied independently of an omitted patch", () => {
-    const t = "2026-11-30T00:00:00.000Z";
-    const lines: LogLine[] = [makeLine(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "edit", t, { type: "file_change", fileName: "app.ts", additions: 2, deletions: 1, patchOmitted: true, changes: [{ operation: "update", path: "app.ts" }] }) }),
-      makeLine(3, t, { type: "run.finished", runId: "r", outcome: "completed" })];
+    const log = turnLog("t", "r");
+    const lines: LogLine[] = [log.start(),
+      log.completed(2, "edit", { type: "file_change", fileName: "app.ts", additions: 2, deletions: 1, patchOmitted: true, changes: [{ operation: "update", path: "app.ts" }] }),
+      log.finish(3)];
     const projected = projectGoat2Lines("t", lines);
     expect(deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs)[0]?.filesTotal).toEqual({ count: 1, additions: 2, deletions: 1 });
   });
 
   it("labels binary files while retaining zero stats for empty text", () => {
-    const host = render(createElement(ChangedFilesCard, {
+    const host = render(changedFiles({
       runId: RunId.make("r-binary"),
-      files: [{ path: "image.png", kind: "modified", binary: true }, { path: "empty.txt", kind: "modified", additions: 0, deletions: 0 }],
-      totals: { count: 2 }, allDirectoriesExpanded: false, resolvedTheme: "light",
-      onToggleAllDirectories: vi.fn(), onOpenTurnDiff: vi.fn(),
+      files: [
+        { path: "image.png", kind: "modified", binary: true },
+        { path: "empty.txt", kind: "modified", additions: 0, deletions: 0 },
+      ],
+      totals: { count: 2 }, allDirectoriesExpanded: false,
     }));
     expect(host.querySelector('[data-changed-files-state="collapsed"]')).not.toBeNull();
     expect(host.querySelectorAll('[data-changed-file-row]')).toHaveLength(0);
@@ -501,20 +491,16 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
 
   it("ChangedFilesCard lists changed files and triggers onOpenTurnDiff on click", () => {
     const onOpenTurnDiff = vi.fn();
-    const host = render(
-      createElement(ChangedFilesCard, {
-        runId: RunId.make("r-1"),
-        files: [
-          { path: "src/app.ts", kind: "modified", additions: 12, deletions: 3 },
-          { path: "README.md", kind: "modified", additions: 2, deletions: 0 },
-        ],
-        totals: { count: 2, additions: 14, deletions: 3 },
-        allDirectoriesExpanded: true,
-        resolvedTheme: "light",
-        onToggleAllDirectories: vi.fn(),
-        onOpenTurnDiff,
-      }),
-    );
+    const host = render(changedFiles({
+      runId: RunId.make("r-1"),
+      files: [
+        { path: "src/app.ts", kind: "modified", additions: 12, deletions: 3 },
+        { path: "README.md", kind: "modified", additions: 2, deletions: 0 },
+      ],
+      totals: { count: 2, additions: 14, deletions: 3 },
+      allDirectoriesExpanded: true,
+      onOpenTurnDiff,
+    }));
 
     expect(host.textContent).toContain("2 files changed");
     const toggle = host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!;
@@ -553,22 +539,11 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     }));
     const fakeClient = { vcsDiff, vcsPatch, setDocumentHidden: () => {} } as unknown as HostClient;
 
-    const t0 = "2026-11-30T00:00:00.000Z";
-    const lines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-1",
-        engineLocator: null,
-        item: makeItem("t-1", "r-1", "fc-1", t0, {
-          type: "file_change",
-          fileName: "src/app.ts",
-          additions: 1,
-          deletions: 1,
-        }),
-      }),
-    ];
-    const projected = projectGoat2Lines("t-1", lines);
+    const log = turnLog("t-1", "r-1");
+    const projected = projectGoat2Lines("t-1", [
+      log.start(),
+      log.completed(2, "fc-1", { type: "file_change", fileName: "src/app.ts", additions: 1, deletions: 1 }),
+    ]);
     expect(projected.undecodable).toEqual([]);
     const projectedItem = projected.visibleTurnItems[0]!;
     const threadRef = scopeThreadRef(EnvironmentId.make("goat2-local"), ThreadId.make("t-1"));
@@ -615,20 +590,16 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
 
   it("ChangedFilesCard starts collapsed and can expand and collapse folders", () => {
     const onToggleAll = vi.fn();
-    const host = render(
-      createElement(ChangedFilesCard, {
-        runId: RunId.make("r-2"),
-        files: [
-          { path: "src/a.ts", kind: "modified", additions: 1, deletions: 0 },
-          { path: "lib/b.ts", kind: "modified", additions: 2, deletions: 1 },
-        ],
-        totals: { count: 2, additions: 3, deletions: 1 },
-        allDirectoriesExpanded: false,
-        resolvedTheme: "light",
-        onToggleAllDirectories: onToggleAll,
-        onOpenTurnDiff: vi.fn(),
-      }),
-    );
+    const host = render(changedFiles({
+      runId: RunId.make("r-2"),
+      files: [
+        { path: "src/a.ts", kind: "modified", additions: 1, deletions: 0 },
+        { path: "lib/b.ts", kind: "modified", additions: 2, deletions: 1 },
+      ],
+      totals: { count: 2, additions: 3, deletions: 1 },
+      allDirectoriesExpanded: false,
+      onToggleAllDirectories: onToggleAll,
+    }));
 
     expect(host.querySelector('[data-changed-file-row="src/a.ts"]')).toBeNull();
     act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
@@ -667,24 +638,14 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
 
   it("FileChangeInlineDiff renders PlainUnifiedPatch when ownPatch is non-empty but unparseable", () => {
     const onOpenTurnDiff = vi.fn();
-    const t0 = "2026-11-30T00:00:00.000Z";
     const rawOwnPatch = "Binary files a/icon.png and b/icon.png differ\n";
-    const lines: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-bin", inputIds: [], generation: 1, engineRef: null }),
-      makeLine(2, t0, {
-        type: "item.completed",
-        runId: "r-bin",
-        engineLocator: null,
-        item: makeItem("t-1", "r-bin", "fc-bin", t0, {
-          type: "file_change",
-          fileName: "assets/icon.png",
-          additions: 0,
-          deletions: 0,
-          patch: rawOwnPatch,
-        }),
+    const log = turnLog("t-1", "r-bin");
+    const projected = projectGoat2Lines("t-1", [
+      log.start(),
+      log.completed(2, "fc-bin", {
+        type: "file_change", fileName: "assets/icon.png", additions: 0, deletions: 0, patch: rawOwnPatch,
       }),
-    ];
-    const projected = projectGoat2Lines("t-1", lines);
+    ]);
     const projectedItem = projected.visibleTurnItems[0]!;
     const threadRef = scopeThreadRef(EnvironmentId.make("goat2-local"), ThreadId.make("t-1"));
 
@@ -710,31 +671,16 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     for (let turn = 41; turn <= 52; turn += 1) {
       const runId = `r-${turn}`;
       const ts = `2026-12-01T00:${String(turn - 41).padStart(2, "0")}:00.000Z`;
+      const log = turnLog("t-tail", runId);
       lines.push(
-        makeLine(seq++, ts, { type: "run.started", runId, inputIds: [`u-${turn}`], generation: 1, engineRef: null }),
-        makeLine(seq++, ts, {
-          type: "item.completed",
-          runId,
-          engineLocator: null,
-          item: makeItem("t-tail", runId, `fc-${turn}`, ts, {
-            type: "file_change",
-            fileName: `/repo/src/f${turn}.ts`,
-            additions: 1,
-            deletions: 0,
-          }),
-        }),
-        makeLine(seq++, ts, {
-          type: "item.completed",
-          runId,
-          engineLocator: null,
-          item: makeItem("t-tail", runId, `a-${turn}`, ts, {
-            type: "assistant_message",
-            messageId: `a-${turn}`,
-            text: `Done ${turn}`,
-            streaming: false,
-          }),
-        }),
-        makeLine(seq++, ts, { type: "run.finished", runId, outcome: "completed" }),
+        log.start(seq++, ts, [`u-${turn}`]),
+        log.completed(seq++, `fc-${turn}`, {
+          type: "file_change", fileName: `/repo/src/f${turn}.ts`, additions: 1, deletions: 0,
+        }, ts),
+        log.completed(seq++, `a-${turn}`, {
+          type: "assistant_message", messageId: `a-${turn}`, text: `Done ${turn}`, streaming: false,
+        }, ts),
+        log.finish(seq++, "completed", ts),
       );
     }
 
@@ -776,18 +722,9 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
         { path: "src/app.ts", kind: "modified", additions: 4, deletions: 1 },
         { path: "assets/icon.png", kind: "added", binary: true },
       ];
-      const host = render(
-        createElement(ChangedFilesCard, {
-          runId: RunId.make("r-i18n"),
-          files,
-          totals: { count: 25 },
-          allDirectoriesExpanded: true,
-          resolvedTheme: "light",
-          onToggleAllDirectories: vi.fn(),
-          onOpenTurnDiff: vi.fn(),
-          reverted: true,
-        }),
-      );
+      const host = render(changedFiles({
+        runId: RunId.make("r-i18n"), files, totals: { count: 25 }, allDirectoriesExpanded: true, reverted: true,
+      }));
       expect(host.textContent).toContain("파일 25개 변경됨 · 되돌림");
       act(() => host.querySelector<HTMLButtonElement>('[data-changed-files-header] button')!.click());
       expect(host.querySelector('button[aria-label="모든 폴더 접기"]')).not.toBeNull();

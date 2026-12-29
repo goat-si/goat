@@ -139,16 +139,24 @@ async function mount(client: HostClient, transport: Transport, child: ReturnType
   return container;
 }
 
-function probe() {
+const answerTargetSkills: Answer = (frame) =>
+  frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: B_SKILLS }) : null;
+
+function mountScreen(host: ReturnType<typeof makeHost>, selected: string | null = MAC_B.nodeId) {
+  return mount(host.client, host.transport, createElement(SkillsMcpSettingsScreen), selected);
+}
+
+async function mountProbe(host: ReturnType<typeof makeHost>) {
   const ref: { current: HostSkillsMcpState | null } = { current: null };
   function Probe() { ref.current = useHostSkillsMcpSettings(); return null; }
-  return { ref, element: createElement(Probe) };
+  await mount(host.client, host.transport, createElement(Probe));
+  return ref;
 }
 
 describe("Settings > Skills & MCP on another machine", () => {
   it("lists, removes and edits on Mac B with its machine and holds an unanswered removal's key", async () => {
     let removals = 0;
-    const { client, transport, sent } = makeHost(true, (frame) => {
+    const host = makeHost(true, (frame) => {
       if (frame.type === "rescan_global_skills") return ok(frame.reqId, { globalSkills: B_SKILLS });
       if (frame.type === "remove_global_skill") {
         removals += 1;
@@ -158,8 +166,8 @@ describe("Settings > Skills & MCP on another machine", () => {
       if (frame.type === "patch_mcp_server" || frame.type === "remove_mcp_server") return ok(frame.reqId);
       return null;
     });
-    const { ref, element } = probe();
-    await mount(client, transport, element);
+    const ref = await mountProbe(host);
+    const { sent } = host;
 
     expect(ref.current?.remoteTarget).toEqual(MAC_B);
     const scan = sent.find((f) => f.type === "rescan_global_skills");
@@ -199,9 +207,9 @@ describe("Settings > Skills & MCP on another machine", () => {
   });
 
   it("an older home host never gets them: the page stays read-only for Mac B and nothing is sent", async () => {
-    const { client, transport, sent } = makeHost(false, () => null);
-    const { ref, element } = probe();
-    await mount(client, transport, element);
+    const host = makeHost(false, () => null);
+    const ref = await mountProbe(host);
+    const { client, sent } = host;
     expect(ref.current?.isRemoteScope).toBe(true);
     expect(ref.current?.remoteTarget).toBeNull();
     let res: Awaited<ReturnType<HostSkillsMcpState["removeMcpServer"]>> | undefined;
@@ -220,10 +228,7 @@ describe("Settings > Skills & MCP on another machine", () => {
   });
 
   it("shows Mac B's servers and skills, and its MCP dialog keeps secrets without a value field", async () => {
-    const { client, transport } = makeHost(true, (frame) =>
-      frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: B_SKILLS }) : null,
-    );
-    const container = await mount(client, transport, createElement(SkillsMcpSettingsScreen));
+    const container = await mountScreen(makeHost(true, answerTargetSkills));
     expect(container.querySelector("[data-mcp-remote-only]")).toBeNull();
     expect(container.querySelector("[data-global-skills-remote-only]")).toBeNull();
     expect(container.textContent).toContain("linear");
@@ -232,7 +237,7 @@ describe("Settings > Skills & MCP on another machine", () => {
     expect(Array.from(container.querySelectorAll("button")).map((b) => b.textContent?.trim())).not.toContain("Add server");
 
     const edit = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Edit");
-    await act(async () => { edit!.click(); await flush(); });
+    await press(edit);
     const note = document.body.querySelector("[data-mcp-secrets-stay-on]");
     expect(note?.textContent).toContain("secret values stay on Mac B");
     expect(document.body.querySelector<HTMLInputElement>("#mcp-url")?.disabled).toBe(true);
@@ -245,7 +250,7 @@ describe("Settings > Skills & MCP on another machine", () => {
 
   it("with remoteMcpEdit, adds and edits a whole server on Mac B from this window and keeps no secret here", async () => {
     const TYPED = "typed-at-home-secret-778899";
-    const { client, transport, sent } = makeHost(true, (frame) => {
+    const host = makeHost(true, (frame) => {
       if (frame.type === "rescan_global_skills") return ok(frame.reqId, { globalSkills: B_SKILLS });
       if (frame.type === "upsert_mcp_server") {
         const f = frame as unknown as { name: string; server: { transport: string; command?: string; args?: string[]; url?: string } };
@@ -257,35 +262,23 @@ describe("Settings > Skills & MCP on another machine", () => {
       }
       return null;
     }, true);
-    const container = await mount(client, transport, createElement(SkillsMcpSettingsScreen));
-    const button = (label: string) =>
-      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
-    const type = async (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
-      expect(el).not.toBeNull();
-      expect(el!.disabled).toBe(false);
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
-        el!.dispatchEvent(new Event("input", { bubbles: true }));
-        await flush();
-      });
-    };
-
-    await act(async () => { button("Add server")!.click(); await flush(); });
+    const { sent } = host;
+    const container = await mountScreen(host);
+    await press(buttons("Add server")[0]);
     expect(document.body.querySelector("[data-mcp-saves-on]")?.textContent).toContain("Saved on Mac B");
     expect(document.body.querySelector("[data-mcp-secrets-stay-on]")).toBeNull();
-    await type(document.body.querySelector<HTMLInputElement>("#mcp-name"), "files");
-    await type(document.body.querySelector<HTMLInputElement>("#mcp-command"), "/usr/local/bin/files-mcp");
-    await type(document.body.querySelector<HTMLTextAreaElement>("#mcp-args"), "--root" + String.fromCharCode(10) + "/srv");
-    await act(async () => { button("Add key")!.click(); await flush(); });
-    await type(document.body.querySelector<HTMLInputElement>('input[aria-label="Key 1"]'), "FILES_TOKEN");
-    await type(document.body.querySelector<HTMLInputElement>('input[type="password"]'), TYPED);
-    await act(async () => { button("Save")!.click(); await flush(); });
+    await typeInto("#mcp-name", "files");
+    await typeInto("#mcp-command", "/usr/local/bin/files-mcp");
+    await typeInto("#mcp-args", "--root" + String.fromCharCode(10) + "/srv");
+    await press(buttons("Add key")[0]);
+    await typeInto('input[aria-label="Key 1"]', "FILES_TOKEN");
+    await typeInto('input[type="password"]', TYPED);
+    await press(buttons("Save")[0]);
     await act(async () => { await flush(); });
 
-    const upserts = sent.filter((f) => f.type === "upsert_mcp_server") as Array<Record<string, unknown>>;
-    expect(upserts).toHaveLength(1);
-    expect(upserts[0]).toMatchObject({
+    const saved = upserts(sent);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
       name: "files",
       machine: MAC_B,
       server: { transport: "stdio", command: "/usr/local/bin/files-mcp", args: ["--root", "/srv"], env: { FILES_TOKEN: { kind: "value", value: TYPED } } },
@@ -301,14 +294,14 @@ describe("Settings > Skills & MCP on another machine", () => {
     const editButton = Array.from(container.querySelector('[aria-label="Enable linear"]')!.parentElement!.querySelectorAll("button"))
       .find((b) => b.textContent?.trim() === "Edit");
     expect(editButton).toBeTruthy();
-    await act(async () => { editButton!.click(); await flush(); });
+    await press(editButton);
     expect(document.body.textContent).toContain("Edit linear");
-    await type(document.body.querySelector<HTMLInputElement>("#mcp-url"), "https://mcp.linear.app/v2/sse");
+    await typeInto("#mcp-url", "https://mcp.linear.app/v2/sse");
     // The stored header stays as it is unless a new value is typed (its name is fixed while it is kept).
     expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Key 1"]')?.disabled).toBe(true);
-    await act(async () => { button("Save")!.click(); await flush(); });
+    await press(buttons("Save")[0]);
     await act(async () => { await flush(); });
-    const second = sent.filter((f) => f.type === "upsert_mcp_server").at(-1) as Record<string, unknown>;
+    const second = upserts(sent).at(-1);
     expect(second).toMatchObject({
       name: "linear",
       machine: MAC_B,
@@ -334,10 +327,13 @@ const press = async (el: HTMLElement | undefined) => {
   await act(async () => { el.click(); await flush(); });
 };
 const typeInto = async (selector: string, value: string) => {
-  const el = find<HTMLInputElement>(selector);
+  const el = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+  expect(el, selector).not.toBeNull();
+  expect(el!.disabled, selector).toBe(false);
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+    el!.dispatchEvent(new Event("input", { bubbles: true }));
     await flush();
   });
 };
@@ -347,7 +343,7 @@ const upserts = (sent: ClientFrame[]) => sent.filter((f) => f.type === "upsert_m
 describe("MCP server dialog while it is open", () => {
   const openFiles = async (selected: string | null = MAC_A.nodeId) => {
     const host = makeHost(true, answerSkills, true, { files: FILES });
-    await mount(host.client, host.transport, createElement(SkillsMcpSettingsScreen), selected);
+    await mountScreen(host, selected);
     await press(buttons("Edit")[0]);
     expect(document.body.textContent).toContain("Edit files");
     return host;
@@ -411,7 +407,7 @@ describe("MCP server dialog while it is open", () => {
   it("keeps saying where Mac B's values are stored, and its fields closed, while the connection is down", async () => {
     for (const [remoteMcpEdit, note, urlDisabled] of [[false, "[data-mcp-secrets-stay-on]", true], [true, "[data-mcp-saves-on]", false]] as const) {
       const host = makeHost(true, answerSkills, remoteMcpEdit);
-      await mount(host.client, host.transport, createElement(SkillsMcpSettingsScreen));
+      await mountScreen(host);
       await press(buttons("Edit")[0]);
       await act(async () => { host.setConnection("closed"); await nextFrame(); });
       expect(document.body.querySelector("[data-mcp-dialog-blocked]"), note).not.toBeNull();
@@ -422,9 +418,9 @@ describe("MCP server dialog while it is open", () => {
   });
 
   it("closes the edit and removal dialogs when another machine is chosen, even one with the same server and skill", async () => {
-    const both: Answer = (frame) => (frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: B_SKILLS }) : null);
-    const { client, transport, sent } = makeHost(true, both, true, { linear: FILES, "only-on-a": FILES });
-    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    const host = makeHost(true, answerTargetSkills, true, { linear: FILES, "only-on-a": FILES });
+    const { sent } = host;
+    await mountScreen(host, MAC_A.nodeId);
     const toMacBAndBack = async (dialogText: string) => {
       expect(document.body.textContent).toContain(dialogText);
       await act(async () => { scope.select(MAC_B.nodeId); await flush(); });
@@ -448,8 +444,9 @@ describe("MCP server dialog while it is open", () => {
   it("drops a removal question whose server or skill went away meanwhile, also when it comes back", async () => {
     let skills = LOCAL_SKILLS.skills;
     const answer: Answer = (frame) => (frame.type === "rescan_global_skills" ? ok(frame.reqId, { globalSkills: { ...LOCAL_SKILLS, skills } }) : null);
-    const { client, transport, pushLocalServers } = makeHost(true, answer, true, { files: FILES });
-    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    const host = makeHost(true, answer, true, { files: FILES });
+    const { pushLocalServers } = host;
+    await mountScreen(host, MAC_A.nodeId);
     await press(buttons("Remove")[0]);
     expect(document.body.textContent).toContain("Remove files?");
     for (const servers of [{}, { files: FILES }]) {
@@ -474,8 +471,7 @@ describe("Copying the skills folder path", () => {
   });
 
   it("says when the path was not copied, with no clipboard or a refused one, and shows Copied for two seconds", async () => {
-    const { client, transport } = makeHost(true, answerSkills);
-    await mount(client, transport, createElement(SkillsMcpSettingsScreen), MAC_A.nodeId);
+    await mountScreen(makeHost(true, answerSkills), MAC_A.nodeId);
     const failed = () => document.body.querySelector("[data-skills-folder-copy-failed]");
     await press(buttons("Copy path")[0]);
     expect(failed()?.getAttribute("role")).toBe("alert");

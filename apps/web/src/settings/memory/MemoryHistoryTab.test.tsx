@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, type ReactElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryHistoryRun, MemoryRevertResult } from "../../host/memory.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
-import { MemoryHistoryTab, type MemoryHistoryFilter } from "./MemoryHistoryTab.tsx";
+import { MemoryHistoryTab, type MemoryHistoryFilter, type MemoryHistoryTabProps } from "./MemoryHistoryTab.tsx";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -22,24 +22,46 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function render(element: ReactElement): {
-  readonly container: HTMLDivElement;
-  readonly root: Root;
-} {
+function renderHistory(initial: Partial<MemoryHistoryTabProps>) {
+  setWebLocaleForTest("en");
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(element);
-  });
+  const show = (next: Partial<MemoryHistoryTabProps>) => {
+    const { runs = makeSampleRuns(), onFilterChange = vi.fn(), onRevertRun = vi.fn(), ...overrides } = next;
+    const props: MemoryHistoryTabProps = {
+      runs,
+      loading: false,
+      unavailable: false,
+      error: null,
+      filter: "all",
+      revertingRunId: null,
+      lastRevertResult: null,
+      nowMs: NOW_MS,
+      onFilterChange,
+      onRevertRun,
+      ...overrides,
+    };
+    act(() => root.render(<MemoryHistoryTab {...props} />));
+  };
+  show(initial);
   cleanups.push(() => {
     act(() => root.unmount());
     container.remove();
   });
-  return { container, root };
+  return { container, show };
 }
 
 function makeSampleRuns(): readonly MemoryHistoryRun[] {
+  type Run = Pick<MemoryHistoryRun, "runId" | "kind" | "at" | "summary"> & Partial<MemoryHistoryRun>;
+  const runWithoutDiff = (run: Run): MemoryHistoryRun => ({
+    actor: "user",
+    deviceId: "laptop-mac",
+    revertible: true,
+    files: [],
+    ...run,
+  });
+
   return [
     {
       runId: "run-dream-1",
@@ -71,47 +93,24 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
         },
       ],
     },
-    {
-      runId: "run-extract-1",
-      kind: "extraction",
-      at: localIso(2, 9, 15),
-      actor: "extractor",
-      deviceId: "home-mac",
+    runWithoutDiff({
+      runId: "run-extract-1", kind: "extraction", at: localIso(2, 9, 15),
+      actor: "extractor", deviceId: "home-mac",
       summary: "Appended 4 notes from 2 conversations",
-      revertible: true,
-      files: [],
-    },
-    {
-      runId: "run-edit-1",
-      kind: "edit",
-      at: localIso(1, 18, 30),
-      actor: "user",
-      deviceId: "laptop-mac",
+    }),
+    runWithoutDiff({
+      runId: "run-edit-1", kind: "edit", at: localIso(1, 18, 30),
       summary: "Updated USER.md preferences",
-      revertible: true,
-      files: [],
-    },
-    {
-      runId: "run-remove-1",
-      kind: "remove",
-      at: localIso(1, 16, 10),
-      actor: "user",
-      deviceId: "laptop-mac",
+    }),
+    runWithoutDiff({
+      runId: "run-remove-1", kind: "remove", at: localIso(1, 16, 10),
       summary: "Removed sites/old-portal.md",
-      revertible: true,
       revertedBy: "run-revert-1",
-      files: [],
-    },
-    {
-      runId: "run-revert-1",
-      kind: "revert",
-      at: localIso(0, 10),
-      actor: "user",
-      deviceId: "home-mac",
-      summary: "Reverted remove run",
-      revertible: false,
-      files: [],
-    },
+    }),
+    runWithoutDiff({
+      runId: "run-revert-1", kind: "revert", at: localIso(0, 10),
+      deviceId: "home-mac", summary: "Reverted remove run", revertible: false,
+    }),
   ];
 }
 
@@ -121,22 +120,8 @@ describe("MemoryHistoryTab", () => {
     ["America/New_York", "Yesterday · Dec 1, 2026", "2026-12-01", "10:30 AM"],
   ])("shows the local day and the local clock time together in %s", (zone, label, dayKey, clock) => {
     vi.stubEnv("TZ", zone);
-    setWebLocaleForTest("en");
     const run = { ...makeSampleRuns()[1]!, at: "2026-12-01T15:30:00.000Z" };
-    const { container } = render(
-      <MemoryHistoryTab
-        runs={[run]}
-        loading={false}
-        unavailable={false}
-        error={null}
-        filter="all"
-        revertingRunId={null}
-        lastRevertResult={null}
-        nowMs={Date.parse("2026-12-02T14:00:00.000Z")}
-        onFilterChange={vi.fn()}
-        onRevertRun={vi.fn()}
-      />,
-    );
+    const { container } = renderHistory({ runs: [run], nowMs: Date.parse("2026-12-02T14:00:00.000Z") });
     const day = container.querySelector(`[data-memory-history-day="${dayKey}"]`);
     expect(day?.querySelector("h3")?.textContent).toBe(label);
     expect(day?.querySelector("[data-memory-run-time]")?.textContent?.replace(/\s/gu, " ")).toBe(clock);
@@ -144,25 +129,8 @@ describe("MemoryHistoryTab", () => {
   });
 
   it("groups runs by day, leads with human summary, and filters all kinds including edits+removes", () => {
-    setWebLocaleForTest("en");
-    const runs = makeSampleRuns();
-    const onFilterChange = vi.fn();
-    const onRevertRun = vi.fn();
-
-    const { container, root } = render(
-      <MemoryHistoryTab
-        runs={runs}
-        loading={false}
-        unavailable={false}
-        error={null}
-        filter="all"
-        revertingRunId={null}
-        lastRevertResult={null}
-        nowMs={NOW_MS}
-        onFilterChange={onFilterChange}
-        onRevertRun={onRevertRun}
-      />,
-    );
+    const props = { runs: makeSampleRuns(), onFilterChange: vi.fn(), onRevertRun: vi.fn() };
+    const { container, show } = renderHistory(props);
 
     const text = container.textContent ?? "";
     expect(text).toContain("Today · Dec 2, 2026");
@@ -180,76 +148,24 @@ describe("MemoryHistoryTab", () => {
     expect(allChip?.getAttribute("aria-pressed")).toBe("true");
     expect(editChip?.getAttribute("aria-pressed")).toBe("false");
 
-    act(() => {
-      editChip?.click();
-    });
-    expect(onFilterChange).toHaveBeenCalledWith("edit");
+    act(() => editChip?.click());
+    expect(props.onFilterChange).toHaveBeenCalledWith("edit");
 
-    // Re-render with "edit" filter: includes both kind="edit" and kind="remove"
-    const reRenderFilter = (nextFilter: MemoryHistoryFilter) => {
-      act(() => {
-        root.render(
-          <MemoryHistoryTab
-            runs={runs}
-            loading={false}
-            unavailable={false}
-            error={null}
-            filter={nextFilter}
-            revertingRunId={null}
-            lastRevertResult={null}
-            nowMs={NOW_MS}
-            onFilterChange={onFilterChange}
-            onRevertRun={onRevertRun}
-          />,
-        );
-      });
+    // Keep the same runs and callbacks across filters. Edits include removals.
+    const visibleRuns = (filter: MemoryHistoryFilter) => {
+      show({ ...props, filter });
+      return Array.from(container.querySelectorAll("[data-memory-history-run]"), (el) =>
+        el.getAttribute("data-memory-history-run"),
+      );
     };
-
-    reRenderFilter("edit");
-    const visibleEditRuns = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-memory-history-run]"),
-    ).map((el) => el.getAttribute("data-memory-history-run"));
-    expect(visibleEditRuns).toEqual(["run-edit-1", "run-remove-1"]);
-
-    reRenderFilter("dreaming");
-    expect(
-      Array.from(container.querySelectorAll<HTMLElement>("[data-memory-history-run]")).map((el) =>
-        el.getAttribute("data-memory-history-run"),
-      ),
-    ).toEqual(["run-dream-1"]);
-
-    reRenderFilter("extraction");
-    expect(
-      Array.from(container.querySelectorAll<HTMLElement>("[data-memory-history-run]")).map((el) =>
-        el.getAttribute("data-memory-history-run"),
-      ),
-    ).toEqual(["run-extract-1"]);
-
-    reRenderFilter("revert");
-    expect(
-      Array.from(container.querySelectorAll<HTMLElement>("[data-memory-history-run]")).map((el) =>
-        el.getAttribute("data-memory-history-run"),
-      ),
-    ).toEqual(["run-revert-1"]);
+    expect(visibleRuns("edit")).toEqual(["run-edit-1", "run-remove-1"]);
+    expect(visibleRuns("dreaming")).toEqual(["run-dream-1"]);
+    expect(visibleRuns("extraction")).toEqual(["run-extract-1"]);
+    expect(visibleRuns("revert")).toEqual(["run-revert-1"]);
   });
 
   it("expands word-level diff, hides noisy updated: frontmatter by default with toggle, and renders accessible +/- gutters", () => {
-    setWebLocaleForTest("en");
-    const runs = makeSampleRuns();
-    const { container } = render(
-      <MemoryHistoryTab
-        runs={runs}
-        loading={false}
-        unavailable={false}
-        error={null}
-        filter="dreaming"
-        revertingRunId={null}
-        lastRevertResult={null}
-        nowMs={NOW_MS}
-        onFilterChange={vi.fn()}
-        onRevertRun={vi.fn()}
-      />,
-    );
+    const { container } = renderHistory({ filter: "dreaming" });
 
     const toggleBtn = container.querySelector<HTMLButtonElement>(
       '[data-memory-run-diff-toggle="run-dream-1"]',
@@ -257,9 +173,7 @@ describe("MemoryHistoryTab", () => {
     expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector('[data-memory-run-diff-panel="run-dream-1"]')).toBeNull();
 
-    act(() => {
-      toggleBtn?.click();
-    });
+    act(() => toggleBtn?.click());
 
     expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
     const panel = container.querySelector<HTMLElement>('[data-memory-run-diff-panel="run-dream-1"]');
@@ -285,16 +199,12 @@ describe("MemoryHistoryTab", () => {
       '[data-memory-diff-meta-toggle="run-dream-1:projects/goat2.md"]',
     );
     expect(metaToggle?.textContent).toBe("Show metadata");
-    act(() => {
-      metaToggle?.click();
-    });
+    act(() => metaToggle?.click());
     expect(metaToggle?.textContent).toBe("Hide metadata");
     expect(panel?.textContent).toContain("updated: 2026-12-02T04:00:00Z");
   });
 
   it("requires 2-step inline confirmation before calling onRevertRun and renders undoable revert notice", () => {
-    setWebLocaleForTest("en");
-    const runs = makeSampleRuns();
     const onRevertRun = vi.fn();
     const onDismiss = vi.fn();
     const revertResult: MemoryRevertResult = {
@@ -305,21 +215,11 @@ describe("MemoryHistoryTab", () => {
       mergedWithLaterEdits: ["USER.md"],
     };
 
-    const { container } = render(
-      <MemoryHistoryTab
-        runs={runs}
-        loading={false}
-        unavailable={false}
-        error={null}
-        filter="all"
-        revertingRunId={null}
-        lastRevertResult={revertResult}
-        nowMs={NOW_MS}
-        onFilterChange={vi.fn()}
-        onRevertRun={onRevertRun}
-        onDismissRevertNotice={onDismiss}
-      />,
-    );
+    const { container } = renderHistory({
+      lastRevertResult: revertResult,
+      onRevertRun,
+      onDismissRevertNotice: onDismiss,
+    });
 
     // Already reverted run has no Revert button
     expect(container.querySelector('[data-memory-run-revert="run-remove-1"]')).toBeNull();
@@ -329,18 +229,14 @@ describe("MemoryHistoryTab", () => {
       '[data-memory-run-revert="run-dream-1"]',
     );
     expect(revertBtn).not.toBeNull();
-    act(() => {
-      revertBtn?.click();
-    });
+    act(() => revertBtn?.click());
     expect(onRevertRun).not.toHaveBeenCalled();
 
     const confirmBtn = container.querySelector<HTMLButtonElement>(
       '[data-memory-run-revert-confirm="run-dream-1"]',
     );
     expect(confirmBtn?.textContent).toContain("Confirm revert");
-    act(() => {
-      confirmBtn?.click();
-    });
+    act(() => confirmBtn?.click());
     expect(onRevertRun).toHaveBeenCalledWith("run-dream-1");
 
     // Undoable revert feedback notice
@@ -351,28 +247,12 @@ describe("MemoryHistoryTab", () => {
     expect(containsForbiddenJargon(notice?.textContent ?? "")).toBe(false);
     expect((notice?.textContent ?? "").includes("\u2014")).toBe(false);
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>("[data-memory-revert-notice-dismiss]")?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-memory-revert-notice-dismiss]")?.click());
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
   it("renders calm unavailable, loading skeleton, and empty states without jargon or em-dashes", () => {
-    setWebLocaleForTest("en");
-    const { container, root } = render(
-      <MemoryHistoryTab
-        runs={[]}
-        loading={false}
-        unavailable={true}
-        error={null}
-        filter="all"
-        revertingRunId={null}
-        lastRevertResult={null}
-        nowMs={NOW_MS}
-        onFilterChange={vi.fn()}
-        onRevertRun={vi.fn()}
-      />,
-    );
+    const { container, show } = renderHistory({ runs: [], unavailable: true });
 
     expect(container.querySelector("[data-memory-history-unavailable]")?.textContent).toContain(
       "Run history couldn't be loaded from this host. If it runs an older GOAT, update it to see run history.",
@@ -380,40 +260,10 @@ describe("MemoryHistoryTab", () => {
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect((container.textContent ?? "").includes("\u2014")).toBe(false);
 
-    act(() => {
-      root.render(
-        <MemoryHistoryTab
-          runs={[]}
-          loading={true}
-          unavailable={false}
-          error={null}
-          filter="all"
-          revertingRunId={null}
-          lastRevertResult={null}
-          nowMs={NOW_MS}
-          onFilterChange={vi.fn()}
-          onRevertRun={vi.fn()}
-        />,
-      );
-    });
+    show({ runs: [], loading: true });
     expect(container.querySelector("[data-memory-history-loading]")).not.toBeNull();
 
-    act(() => {
-      root.render(
-        <MemoryHistoryTab
-          runs={[]}
-          loading={false}
-          unavailable={false}
-          error={null}
-          filter="all"
-          revertingRunId={null}
-          lastRevertResult={null}
-          nowMs={NOW_MS}
-          onFilterChange={vi.fn()}
-          onRevertRun={vi.fn()}
-        />,
-      );
-    });
+    show({ runs: [] });
     expect(container.querySelector("[data-memory-history-empty]")?.textContent).toContain(
       "No history runs recorded yet.",
     );

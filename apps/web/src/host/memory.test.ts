@@ -35,6 +35,8 @@ import {
   updateMemorySettings,
   watchMemoryStatus,
   type MemoryClientLike,
+  type MemoryCommandOutcome,
+  type MemoryEditResult,
   type MemoryFileDocument,
   type MemoryFileEntry,
   type MemoryStatusFeed,
@@ -43,14 +45,10 @@ import {
 } from "./memory.ts";
 
 class StubTransport implements Transport {
-  state: ConnectionState;
+  state: ConnectionState = "open";
   readonly sent: ClientFrame[] = [];
   private readonly frameCbs = new Set<(frame: HostFrame) => void>();
   private readonly stateCbs = new Set<(state: ConnectionState) => void>();
-
-  constructor(initialState: ConnectionState = "open") {
-    this.state = initialState;
-  }
 
   send(frame: ClientFrame): void {
     this.sent.push(frame);
@@ -77,6 +75,10 @@ class StubTransport implements Transport {
   setState(next: ConnectionState): void {
     this.state = next;
     for (const cb of this.stateCbs) cb(next);
+  }
+
+  pushStatus(subId: string, overrides?: Partial<MemoryStatusSnapshot>) {
+    this.emitFrame({ type: "memory_status", subId, status: sampleStatus(overrides) });
   }
 
   emitFrame(frame: HostFrame): void {
@@ -146,13 +148,28 @@ function makeStubClient(
   return { client, sent };
 }
 
-function okResult(value: NonNullable<CommandResult["value"]>): CommandResult {
-  return {
-    type: "command_result",
-    reqId: "req-1",
-    ok: true,
-    value,
-  };
+type ReplyValue = NonNullable<CommandResult["value"]>;
+
+// Older hosts send snake_case fields outside the generated camelCase CommandValue.
+function legacyReply(field: `memory_${string}`, value: object): ReplyValue {
+  return { [field]: value };
+}
+
+function withReplies(replies: Partial<Record<CommandBody["type"], ReplyValue>>) {
+  return makeStubClient(({ type }) => {
+    const value = replies[type];
+    return value === undefined ? errResult("unavailable", "not_available", "unsupported") : okResult(value);
+  });
+}
+
+function expectSuccess<T>(result: MemoryCommandOutcome<T>): T {
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.message);
+  return result.value;
+}
+
+function okResult(value: ReplyValue): CommandResult {
+  return { type: "command_result", reqId: "req-1", ok: true, value };
 }
 
 function errResult(
@@ -175,32 +192,28 @@ function errResult(
   };
 }
 
+function watchStatus(options?: { timeoutMs: number }) {
+  const transport = new StubTransport();
+  const feeds: MemoryStatusFeed[] = [];
+  const unsub = watchMemoryStatus(transport, (feed) => feeds.push(feed), options);
+  return { transport, feeds, unsub };
+}
+
 describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
   it("subscribes with exact subscribe_memory frame, receives memory_status updates, handles reconnect, and unsubscribes", () => {
-    const transport = new StubTransport("open");
-    const feeds: MemoryStatusFeed[] = [];
-    const unsub = watchMemoryStatus(transport, (feed) => feeds.push(feed));
-
+    const { transport, feeds, unsub } = watchStatus();
     expect(feeds[0]?.state).toBe("loading");
     const firstSub = transport.sent[0];
     expect(firstSub?.type).toBe("subscribe_memory");
     if (firstSub?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
 
-    transport.emitFrame({
-      type: "memory_status",
-      subId: firstSub.subId,
-      status: sampleStatus(),
-    });
+    transport.pushStatus(firstSub.subId);
     expect(feeds.at(-1)?.state).toBe("ready");
     expect(feeds.at(-1)?.status?.deviceId).toBe("dev-mac-studio");
     expect(feeds.at(-1)?.status?.sync.peers[0]?.state).toBe("caught_up");
 
     // Live delta push updates snapshot cleanly.
-    transport.emitFrame({
-      type: "memory_status",
-      subId: firstSub.subId,
-      status: sampleStatus({ conflictCount: 2, indexState: "building" }),
-    });
+    transport.pushStatus(firstSub.subId, { conflictCount: 2, indexState: "building" });
     expect(feeds.at(-1)?.status?.conflictCount).toBe(2);
     expect(feeds.at(-1)?.status?.indexState).toBe("building");
 
@@ -216,11 +229,7 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
     if (secondSub?.type !== "subscribe_memory") throw new Error("Expected second subscribe_memory");
     expect(secondSub.subId).not.toBe(firstSub.subId);
 
-    transport.emitFrame({
-      type: "memory_status",
-      subId: secondSub.subId,
-      status: sampleStatus({ conflictCount: 0 }),
-    });
+    transport.pushStatus(secondSub.subId, { conflictCount: 0 });
     expect(feeds.at(-1)?.state).toBe("ready");
     expect(feeds.at(-1)?.status?.conflictCount).toBe(0);
 
@@ -229,7 +238,7 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
   });
 
   it("wires subscribe_memory through HostClient.watchMemoryStatus with exact contract frames", () => {
-    const transport = new StubTransport("open");
+    const transport = new StubTransport();
     const client = new HostClient(transport, {
       outbox: memoryStorage(),
       cache: null,
@@ -242,11 +251,7 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
     expect(subFrame?.type).toBe("subscribe_memory");
     if (subFrame?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
 
-    transport.emitFrame({
-      type: "memory_status",
-      subId: subFrame.subId,
-      status: sampleStatus({ fileCount: 7 }),
-    });
+    transport.pushStatus(subFrame.subId, { fileCount: 7 });
     expect(feeds.at(-1)?.state).toBe("ready");
     expect(feeds.at(-1)?.status?.fileCount).toBe(7);
 
@@ -256,44 +261,36 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
   });
 
   it("handles scoped not_available error, unscoped bad_frame, and bounded reply timeout cleanly", async () => {
-    const scopedTransport = new StubTransport("open");
-    const scopedFeeds: MemoryStatusFeed[] = [];
-    const unsubScoped = watchMemoryStatus(scopedTransport, (feed) => scopedFeeds.push(feed));
-    const sub1 = scopedTransport.sent[0];
+    const scoped = watchStatus();
+    const sub1 = scoped.transport.sent[0];
     if (sub1?.type !== "subscribe_memory") throw new Error("Expected subscribe_memory");
-    scopedTransport.emitFrame({
+    scoped.transport.emitFrame({
       type: "error",
       subId: sub1.subId,
       code: "not_available",
       message: "memory is not available on this host",
     });
-    expect(scopedFeeds.at(-1)).toEqual({
+    expect(scoped.feeds.at(-1)).toEqual({
       state: "unavailable",
       status: null,
       message: "memory is not available on this host",
       retry: expect.any(Function),
     });
-    unsubScoped();
+    scoped.unsub();
 
-    const oldTransport = new StubTransport("open");
-    const oldFeeds: MemoryStatusFeed[] = [];
-    const unsubOld = watchMemoryStatus(oldTransport, (feed) => oldFeeds.push(feed));
-    oldTransport.emitFrame({
+    const old = watchStatus();
+    old.transport.emitFrame({
       type: "error",
       code: "bad_frame",
       message: "not a valid subscribe_memory frame",
     });
-    expect(oldFeeds.at(-1)?.state).toBe("unavailable");
-    unsubOld();
+    expect(old.feeds.at(-1)?.state).toBe("unavailable");
+    old.unsub();
 
-    const silentTransport = new StubTransport("open");
-    const timeoutFeeds: MemoryStatusFeed[] = [];
-    const unsubTimeout = watchMemoryStatus(silentTransport, (feed) => timeoutFeeds.push(feed), {
-      timeoutMs: 20,
-    });
+    const silent = watchStatus({ timeoutMs: 20 });
     await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(timeoutFeeds.at(-1)?.state).toBe("unavailable");
-    unsubTimeout();
+    expect(silent.feeds.at(-1)?.state).toBe("unavailable");
+    silent.unsub();
   });
 });
 
@@ -331,152 +328,75 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
       conflicts: [],
     };
 
-    const { client, sent } = makeStubClient((body) => {
-      if (body.type === "memory_list_files") return okResult({ memoryFiles: [sampleEntry] });
-      if (body.type === "memory_read_file") return okResult({ memoryFile: sampleDoc });
-      return errResult("unavailable", "not_available", "unsupported");
+    const { client, sent } = withReplies({
+      memory_list_files: { memoryFiles: [sampleEntry] },
+      memory_read_file: { memoryFile: sampleDoc },
     });
 
-    const list = await memoryListFiles(client, { prefix: "projects/", includeConflicts: true });
+    const listOptions = { prefix: "projects/", includeConflicts: true };
+    const list = await memoryListFiles(client, { ...listOptions });
     expect(list).toEqual({ ok: true, value: [sampleEntry] });
-    expect(sent[0]).toEqual({
-      type: "memory_list_files",
-      prefix: "projects/",
-      includeConflicts: true,
-    });
+    expect(sent[0]).toEqual({ type: "memory_list_files", ...listOptions });
 
-    const doc = await memoryReadFile(client, { path: "projects/goat2.md", includeHistory: true });
+    const docOptions = { path: "projects/goat2.md", includeHistory: true };
+    const doc = await memoryReadFile(client, { ...docOptions });
     expect(doc).toEqual({ ok: true, value: sampleDoc });
-    expect(sent[1]).toEqual({
-      type: "memory_read_file",
-      path: "projects/goat2.md",
-      includeHistory: true,
-    });
+    expect(sent[1]).toEqual({ type: "memory_read_file", ...docOptions });
   });
 
   it("handles memory_write_file success, memory_conflict, memory_shrink_refused, memory_secret_refused, memory_cap_exceeded, and memory_store_full", async () => {
-    let mode: "ok" | "conflict" | "shrink" | "secret" | "cap" | "full" = "ok";
-    const { client, sent } = makeStubClient(() => {
-      if (mode === "ok") {
-        return okResult({
-          memoryEdit: {
-            path: "projects/goat2.md",
-            revision: "rev-003",
-            previousRevision: "rev-002",
-            bytes: 42,
-            created: false,
-          },
-        });
-      }
-      if (mode === "conflict") {
-        return errResult("conflict", "memory_conflict", "Memory file revision mismatch", {
-          currentRevision: "rev-009",
-          currentContent: "# Latest on peer\n",
-        });
-      }
-      if (mode === "shrink") {
-        return errResult("failed_precondition", "memory_shrink_refused", "Shrink gate refused", {
-          path: "projects/goat2.md",
-          oldBytes: 5000,
-          newBytes: 200,
-          dropPercent: 96,
-        });
-      }
-      if (mode === "secret") {
-        return errResult("invalid_request", "memory_secret_refused", "Secret detected", {
-          rules: ["openai_key"],
-        });
-      }
-      if (mode === "cap") {
-        return errResult("failed_precondition", "memory_cap_exceeded", "File exceeds cap", {
-          path: "USER.md",
-          bytes: 9000,
-          maxBytes: 8192,
-        });
-      }
-      return errResult("failed_precondition", "memory_store_full", "Store full", {
-        currentBytes: MEMORY_FILES_HARD_BYTES,
-        projectedBytes: MEMORY_FILES_HARD_BYTES + 1024,
-        hardBytes: MEMORY_FILES_HARD_BYTES,
-      });
-    });
-
-    const ok = await memoryWriteFile(client, {
+    const project = { path: "projects/goat2.md", baseRevision: "rev-002" };
+    const update = { ...project, content: "# Updated\n", allowShrink: false };
+    const edit: MemoryEditResult = {
       path: "projects/goat2.md",
-      content: "# Updated\n",
-      baseRevision: "rev-002",
-      allowShrink: false,
-    });
-    expect(ok).toEqual({
+      revision: "rev-003",
+      previousRevision: "rev-002",
+      bytes: 42,
+      created: false,
+    };
+    let reply = okResult({ memoryEdit: { ...edit } });
+    const { client, sent } = makeStubClient(() => reply);
+    const ok = await memoryWriteFile(client, { ...update });
+    expect(ok).toEqual({ ok: true, value: { status: "ok", edit } });
+    expect(sent[0]).toEqual({ type: "memory_write_file", ...update });
+
+    const conflict = { currentRevision: "rev-009", currentContent: "# Latest on peer\n" };
+    reply = errResult("conflict", "memory_conflict", "Memory file revision mismatch", { ...conflict });
+    expect(await memoryWriteFile(client, { ...project, content: "# Local\n" })).toEqual({
       ok: true,
-      value: {
-        status: "ok",
-        edit: {
-          path: "projects/goat2.md",
-          revision: "rev-003",
-          previousRevision: "rev-002",
-          bytes: 42,
-          created: false,
-        },
-      },
-    });
-    expect(sent[0]).toEqual({
-      type: "memory_write_file",
-      path: "projects/goat2.md",
-      content: "# Updated\n",
-      baseRevision: "rev-002",
-      allowShrink: false,
+      value: { status: "conflict", ...conflict },
     });
 
-    mode = "conflict";
-    expect(
-      await memoryWriteFile(client, {
-        path: "projects/goat2.md",
-        content: "# Local\n",
-        baseRevision: "rev-002",
-      }),
-    ).toEqual({
+    const shrink = { path: "projects/goat2.md", oldBytes: 5000, newBytes: 200, dropPercent: 96 };
+    reply = errResult("failed_precondition", "memory_shrink_refused", "Shrink gate refused", { ...shrink });
+    expect(await memoryWriteFile(client, { ...project, content: "# Short\n" })).toEqual({
       ok: true,
-      value: {
-        status: "conflict",
-        currentRevision: "rev-009",
-        currentContent: "# Latest on peer\n",
-      },
+      value: { status: "shrink_refused", ...shrink },
     });
 
-    mode = "shrink";
-    expect(
-      await memoryWriteFile(client, {
-        path: "projects/goat2.md",
-        content: "# Short\n",
-        baseRevision: "rev-002",
-      }),
-    ).toEqual({
-      ok: true,
-      value: {
-        status: "shrink_refused",
-        path: "projects/goat2.md",
-        oldBytes: 5000,
-        newBytes: 200,
-        dropPercent: 96,
-      },
-    });
-
-    mode = "secret";
+    reply = errResult("invalid_request", "memory_secret_refused", "Secret detected", { rules: ["openai_key"] });
     expect(await memoryWriteFile(client, { path: "USER.md", content: "secret" })).toEqual({
       ok: false,
       kind: "secret_refused",
       message: "Save blocked because this page appears to contain a secret or credential.",
     });
 
-    mode = "cap";
+    reply = errResult("failed_precondition", "memory_cap_exceeded", "File exceeds cap", {
+      path: "USER.md",
+      bytes: 9000,
+      maxBytes: 8192,
+    });
     expect(await memoryWriteFile(client, { path: "USER.md", content: "x" })).toEqual({
       ok: false,
       kind: "too_large",
       message: "This memory page exceeds the size limit.",
     });
 
-    mode = "full";
+    reply = errResult("failed_precondition", "memory_store_full", "Store full", {
+      currentBytes: MEMORY_FILES_HARD_BYTES,
+      projectedBytes: MEMORY_FILES_HARD_BYTES + 1024,
+      hardBytes: MEMORY_FILES_HARD_BYTES,
+    });
     expect(await memoryWriteFile(client, { path: "USER.md", content: "x" })).toEqual({
       ok: false,
       kind: "budget_full",
@@ -516,109 +436,76 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
 
   it("sends exact memory_search, memory_forget, memory_sync_now, memory_compact, memory_rebuild_index, and update_settings frames", async () => {
     const status = sampleStatus();
-    const { client, sent } = makeStubClient((body) => {
-      switch (body.type) {
-        case "memory_search":
-          return okResult({
-            memorySearch: {
-              query: "Rust host",
-              hits: [
-                {
-                  path: "projects/goat2.md",
-                  kind: "project",
-                  line: 3,
-                  endLine: 3,
-                  excerpt: "- Uses Rust host and React web UI.",
-                  matchKind: "fts",
-                  score: 420,
-                  revision: "rev-002",
-                  updatedAt: "2026-12-01T12:05:00Z",
-                },
-              ],
-              incomplete: false,
-              incompleteReasons: [],
-              scannedFiles: 4,
+    const { client, sent } = withReplies({
+      memory_search: {
+        memorySearch: {
+          query: "Rust host",
+          hits: [
+            {
+              path: "projects/goat2.md",
+              kind: "project",
+              line: 3,
+              endLine: 3,
+              excerpt: "- Uses Rust host and React web UI.",
+              matchKind: "fts",
+              score: 420,
+              revision: "rev-002",
+              updatedAt: "2026-12-01T12:05:00Z",
             },
-          });
-        case "memory_forget":
-          return okResult({
-            memoryForget: {
-              tombstoneId: "tomb-001",
-              removedFiles: [],
-              updatedFiles: ["USER.md"],
-              scrubbedHistoryEntries: 2,
-              purgedOps: 1,
-              removedConflicts: 0,
-              noop: false,
-            },
-          });
-        case "memory_sync_now":
-          return okResult({ memoryStatus: status });
-        case "memory_compact":
-          return okResult({
-            memoryCompact: {
-              journalDeletedOps: 120,
-              inboxPrunedOps: 4,
-              historyTrimmedEntries: 9,
-              reclaimedBytes: 262_144,
-              budget: status.budget,
-            },
-          });
-        case "memory_rebuild_index":
-          return okResult({
-            memoryRebuildIndex: {
-              indexedFiles: 12,
-              durationMs: 37,
-              indexState: "ready",
-            },
-          });
-        case "update_settings":
-          return okResult({});
-        default:
-          return errResult("unavailable", "not_available", "unsupported");
-      }
+          ],
+          incomplete: false,
+          incompleteReasons: [],
+          scannedFiles: 4,
+        },
+      },
+      memory_forget: {
+        memoryForget: {
+          tombstoneId: "tomb-001",
+          removedFiles: [],
+          updatedFiles: ["USER.md"],
+          scrubbedHistoryEntries: 2,
+          purgedOps: 1,
+          removedConflicts: 0,
+          noop: false,
+        },
+      },
+      memory_sync_now: { memoryStatus: status },
+      memory_compact: {
+        memoryCompact: {
+          journalDeletedOps: 120,
+          inboxPrunedOps: 4,
+          historyTrimmedEntries: 9,
+          reclaimedBytes: 262_144,
+          budget: status.budget,
+        },
+      },
+      memory_rebuild_index: {
+        memoryRebuildIndex: {
+          indexedFiles: 12,
+          durationMs: 37,
+          indexState: "ready",
+        },
+      },
+      update_settings: {},
     });
 
-    const search = await memorySearch(client, {
-      query: "Rust host",
-      scope: "project",
-      projectKey: "goat2",
-      limit: 20,
-    });
-    expect(search.ok).toBe(true);
-    if (search.ok) {
-      expect(search.value.hits[0]?.excerpt).toBe("- Uses Rust host and React web UI.");
-      expect(search.value.scannedFiles).toBe(4);
-    }
-    expect(sent[0]).toEqual({
-      type: "memory_search",
-      query: "Rust host",
-      scope: "project",
-      projectKey: "goat2",
-      limit: 20,
-    });
+    const searchOptions = { query: "Rust host", scope: "project", projectKey: "goat2", limit: 20 } as const;
+    const search = expectSuccess(await memorySearch(client, { ...searchOptions }));
+    expect(search.hits[0]?.excerpt).toBe("- Uses Rust host and React web UI.");
+    expect(search.scannedFiles).toBe(4);
+    expect(sent[0]).toEqual({ type: "memory_search", ...searchOptions });
 
-    const forget = await memoryForget(client, {
-      path: "USER.md",
-      sentence: "Secret preference",
-      sourceId: "src-001",
-    });
-    expect(forget.ok).toBe(true);
-    if (forget.ok) expect(forget.value.tombstoneId).toBe("tomb-001");
-    expect(sent[1]).toEqual({
-      type: "memory_forget",
-      path: "USER.md",
-      sentence: "Secret preference",
-      sourceId: "src-001",
-    });
+    const forgetOptions = { path: "USER.md", sentence: "Secret preference", sourceId: "src-001" };
+    const forget = expectSuccess(await memoryForget(client, { ...forgetOptions }));
+    expect(forget.tombstoneId).toBe("tomb-001");
+    expect(sent[1]).toEqual({ type: "memory_forget", ...forgetOptions });
 
     const sync = await memorySyncNow(client, { deviceId: "dev-mbp" });
     expect(sync).toEqual({ ok: true, value: status });
     expect(sent[2]).toEqual({ type: "memory_sync_now", deviceId: "dev-mbp" });
 
-    const compact = await memoryCompact(client);
-    expect(compact.ok).toBe(true);
-    if (compact.ok) expect(compact.value.reclaimedBytes).toBe(262_144);
+    const compact = expectSuccess(await memoryCompact(client));
+    expect(compact.reclaimedBytes).toBe(262_144);
     expect(sent[3]).toEqual({ type: "memory_compact" });
 
     const rebuild = await memoryRebuildIndex(client);
@@ -628,16 +515,10 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
     });
     expect(sent[4]).toEqual({ type: "memory_rebuild_index" });
 
-    const settings = await updateMemorySettings(client, {
-      memoryEnabled: false,
-      memorySyncEnabled: true,
-    });
+    const settingsOptions = { memoryEnabled: false, memorySyncEnabled: true };
+    const settings = await updateMemorySettings(client, { ...settingsOptions });
     expect(settings).toEqual({ ok: true, value: undefined });
-    expect(sent[5]).toEqual({
-      type: "update_settings",
-      memoryEnabled: false,
-      memorySyncEnabled: true,
-    });
+    expect(sent[5]).toEqual({ type: "update_settings", ...settingsOptions });
   });
   it("reads and resolves staged dream reviews and turn receipts with exact frames and valid empty results", async () => {
     const proposal = {
@@ -664,11 +545,10 @@ describe("memory command wrappers (1:1 @goat2/contracts-rs payloads)", () => {
       incomplete: false,
       updatedAt: "2026-12-02T00:00:00Z",
     } satisfies TurnMemoryReceipt;
-    const { client, sent } = makeStubClient((body) => {
-      if (body.type === "memory_dream_pending") return okResult({ memoryDreamPending: proposal });
-      if (body.type === "memory_dream_resolve") return okResult({ memoryDreamResolved: true });
-      if (body.type === "memory_turn_receipt") return okResult({ memoryTurnReceipt: receipt });
-      return errResult("unavailable", "not_available", "unsupported");
+    const { client, sent } = withReplies({
+      memory_dream_pending: { memoryDreamPending: proposal },
+      memory_dream_resolve: { memoryDreamResolved: true },
+      memory_turn_receipt: { memoryTurnReceipt: receipt },
     });
     expect(await memoryDreamPending(client)).toEqual({ ok: true, value: proposal });
     expect(await memoryDreamResolve(client, { approve: true, expectedRunId: "dream-1" })).toEqual({ ok: true, value: true });
@@ -830,141 +710,102 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
   });
 
   it("sends v2 commands and parses camelCase/snake_case responses cleanly", async () => {
-    const status = sampleStatus();
-    const { client, sent } = makeStubClient((body) => {
-      const rec = body as unknown as Record<string, unknown>;
-      switch (rec.type) {
-        case "memory_dream_now":
-          return okResult({
-            memory_dream: {
-              run_id: "run-dream-1",
-              status: "completed",
-              started_at: "2026-12-02T04:00:00Z",
-              finished_at: "2026-12-02T04:00:01Z",
-              facts_written: 3,
-              conflicts: [],
-              watermarks: [],
-              bounded: false,
+    const { client, sent } = withReplies({
+      memory_dream_now: legacyReply("memory_dream", {
+        run_id: "run-dream-1",
+        status: "completed",
+        started_at: "2026-12-02T04:00:00Z",
+        finished_at: "2026-12-02T04:00:01Z",
+        facts_written: 3,
+        conflicts: [],
+        watermarks: [],
+        bounded: false,
+      }),
+      memory_cancel_dream: {},
+      memory_list_history_runs: legacyReply("memory_history_runs", [
+        {
+          run_id: "run-1",
+          kind: "dreaming",
+          at: "2026-12-02T04:00:00Z",
+          actor: "dream",
+          device_id: "mac-studio",
+          summary: "Consolidated",
+          revertible: true,
+          reverted_by: null,
+          files: [
+            {
+              page_id: "p1",
+              path: "machines/mac-studio.md",
+              before_revision: "rev-1",
+              after_revision: "rev-2",
+              unified_diff: "@@ -1 +1 @@\n-old\n+new",
+              facts_added: 2,
+              facts_moved_to_history: 1,
+              facts_removed: 0,
             },
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "memory_cancel_dream":
-          return okResult({});
-        case "memory_list_history_runs":
-          return okResult({
-            memory_history_runs: [
-              {
-                run_id: "run-1",
-                kind: "dreaming",
-                at: "2026-12-02T04:00:00Z",
-                actor: "dream",
-                device_id: "mac-studio",
-                summary: "Consolidated",
-                revertible: true,
-                reverted_by: null,
-                files: [
-                  {
-                    page_id: "p1",
-                    path: "machines/mac-studio.md",
-                    before_revision: "rev-1",
-                    after_revision: "rev-2",
-                    unified_diff: "@@ -1 +1 @@\n-old\n+new",
-                    facts_added: 2,
-                    facts_moved_to_history: 1,
-                    facts_removed: 0,
-                  },
-                ],
-              },
-            ],
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "memory_revert_run":
-          return okResult({
-            memory_revert: {
-              revert_run_id: "run-rev-1",
-              target_run_id: "run-1",
-              restored_files: ["machines/mac-studio.md"],
-              skipped_tombstoned: 1,
-              merged_with_later_edits: ["USER.md"],
-            },
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "memory_semantic_action":
-          return okResult({
-            memory_semantic: {
-              enabled: true,
-              state: "ready_warm",
-              model_id: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
-              download_percent: 100,
-              indexed_chunks: 30,
-              stale_files: 0,
-              ram_bytes: 93_323_264,
-            },
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "memory_effective_prompt":
-          return okResult({
-            memory_effective_prompt: {
-              bot_id: "ops-bot",
-              exclude_shared_memory: true,
-              l1_hash: "abc12345",
-              slots: [
-                {
-                  slot: "bot",
-                  path: "bots/ops-bot/MEMORY.md",
-                  chars_used: 420,
-                  chars_budget: 2000,
-                  truncated_chars: 0,
-                  included: true,
-                },
-              ],
-              rendered: "<goat_memory l1_hash=\"abc12345\"></goat_memory>",
-            },
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "memory_remove_file":
-          return okResult({
-            memory_remove: { path: "projects/old.md", run_id: "run-rm-1", removed: true },
-          } as unknown as NonNullable<CommandResult["value"]>);
-        case "update_settings":
-        case "update_bot":
-          return okResult({});
-        default:
-          return errResult("unavailable", "not_available", "unsupported");
-      }
+          ],
+        },
+      ]),
+      memory_revert_run: legacyReply("memory_revert", {
+        revert_run_id: "run-rev-1",
+        target_run_id: "run-1",
+        restored_files: ["machines/mac-studio.md"],
+        skipped_tombstoned: 1,
+        merged_with_later_edits: ["USER.md"],
+      }),
+      memory_semantic_action: legacyReply("memory_semantic", {
+        enabled: true,
+        state: "ready_warm",
+        model_id: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
+        download_percent: 100,
+        indexed_chunks: 30,
+        stale_files: 0,
+        ram_bytes: 93_323_264,
+      }),
+      memory_effective_prompt: legacyReply("memory_effective_prompt", {
+        bot_id: "ops-bot",
+        exclude_shared_memory: true,
+        l1_hash: "abc12345",
+        slots: [
+          {
+            slot: "bot",
+            path: "bots/ops-bot/MEMORY.md",
+            chars_used: 420,
+            chars_budget: 2000,
+            truncated_chars: 0,
+            included: true,
+          },
+        ],
+        rendered: "<goat_memory l1_hash=\"abc12345\"></goat_memory>",
+      }),
+      memory_remove_file: legacyReply("memory_remove", { path: "projects/old.md", run_id: "run-rm-1", removed: true }),
+      update_settings: {},
+      update_bot: {},
     });
 
-    const dream = await memoryDreamNow(client, { dryRun: true });
-    expect(dream.ok).toBe(true);
-    if (dream.ok) {
-      expect(dream.value.runId).toBe("run-dream-1");
-      expect(dream.value.status).toBe("completed");
-      expect(dream.value.factsWritten).toBe(3);
-    }
+    const dream = expectSuccess(await memoryDreamNow(client, { dryRun: true }));
+    expect(dream.runId).toBe("run-dream-1");
+    expect(dream.status).toBe("completed");
+    expect(dream.factsWritten).toBe(3);
 
     expect(await memoryCancelDream(client)).toEqual({ ok: true, value: undefined });
 
-    const runs = await memoryListHistoryRuns(client, { limit: 10, kind: "dreaming" });
-    expect(runs.ok).toBe(true);
-    if (runs.ok) {
-      expect(runs.value).toHaveLength(1);
-      expect(runs.value[0]?.files[0]?.factsAdded).toBe(2);
-    }
+    const runs = expectSuccess(await memoryListHistoryRuns(client, { limit: 10, kind: "dreaming" }));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.files[0]?.factsAdded).toBe(2);
 
-    const revert = await memoryRevertRun(client, { runId: "run-1", path: "machines/mac-studio.md" });
-    expect(revert.ok).toBe(true);
-    if (revert.ok) {
-      expect(revert.value.revertRunId).toBe("run-rev-1");
-      expect(revert.value.skippedTombstoned).toBe(1);
-      expect(revert.value.mergedWithLaterEdits).toEqual(["USER.md"]);
-    }
+    const revert = expectSuccess(await memoryRevertRun(client, { runId: "run-1", path: "machines/mac-studio.md" }));
+    expect(revert.revertRunId).toBe("run-rev-1");
+    expect(revert.skippedTombstoned).toBe(1);
+    expect(revert.mergedWithLaterEdits).toEqual(["USER.md"]);
 
-    const sem = await memorySemanticAction(client, { action: "prewarm" });
-    expect(sem.ok).toBe(true);
-    if (sem.ok) expect(sem.value.state).toBe("ready_warm");
+    const sem = expectSuccess(await memorySemanticAction(client, { action: "prewarm" }));
+    expect(sem.state).toBe("ready_warm");
 
-    const prompt = await memoryEffectivePrompt(client, { botId: "ops-bot" });
-    expect(prompt.ok).toBe(true);
-    if (prompt.ok) {
-      expect(prompt.value.botId).toBe("ops-bot");
-      expect(prompt.value.excludeSharedMemory).toBe(true);
-      expect(prompt.value.slots[0]?.charsUsed).toBe(420);
-    }
+    const prompt = expectSuccess(await memoryEffectivePrompt(client, { botId: "ops-bot" }));
+    expect(prompt.botId).toBe("ops-bot");
+    expect(prompt.excludeSharedMemory).toBe(true);
+    expect(prompt.slots[0]?.charsUsed).toBe(420);
 
     const removed = await memoryRemoveFile(client, { path: "projects/old.md", baseRevision: "rev-1" });
     expect(removed).toEqual({ ok: true, value: { path: "projects/old.md", runId: "run-rm-1", removed: true } });
@@ -980,7 +821,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     const botIso = await updateBotMemoryIsolation(client, { botId: "ops-bot", excludeSharedMemory: true });
     expect(botIso).toEqual({ ok: true, value: undefined });
 
-    expect(sent.map((frame) => (frame as unknown as { type: string }).type)).toEqual([
+    expect(sent.map((frame) => frame.type)).toEqual([
       "memory_dream_now",
       "memory_cancel_dream",
       "memory_list_history_runs",

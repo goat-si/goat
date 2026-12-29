@@ -13,19 +13,25 @@ describe("adaptive frame sizing", () => {
 import { vi } from "vitest";
 import { createWebGLFrameRenderer } from "./webglFrameRenderer";
 
-it("uploads frames, caches uniforms, switches adaptive filters, survives context loss, and releases resources", () => {
-  const listeners = new Map<string, EventListener>();
-  const loseContext = vi.fn();
-  const uniformLocs: Record<string, { name: string }> = {};
-  const gl = {
+function frameGlMethods() {
+  return {
     createShader: vi.fn(() => ({})), createProgram: vi.fn(() => ({})), createTexture: vi.fn(() => ({})),
     createVertexArray: vi.fn(() => ({})), texImage2D: vi.fn(), drawArrays: vi.fn(),
     shaderSource: vi.fn(), compileShader: vi.fn(), getShaderParameter: vi.fn(() => true), deleteShader: vi.fn(),
     attachShader: vi.fn(), linkProgram: vi.fn(), getProgramParameter: vi.fn(() => true),
     bindTexture: vi.fn(), texParameteri: vi.fn(), viewport: vi.fn(), useProgram: vi.fn(), bindVertexArray: vi.fn(),
     activeTexture: vi.fn(), pixelStorei: vi.fn(), uniform1i: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(),
-    getUniformLocation: vi.fn((_p: unknown, name: string) => (uniformLocs[name] = { name })),
     deleteTexture: vi.fn(), deleteVertexArray: vi.fn(), deleteProgram: vi.fn(),
+  };
+}
+
+it("uploads frames, caches uniforms, switches adaptive filters, survives context loss, and releases resources", () => {
+  const listeners = new Map<string, EventListener>();
+  const loseContext = vi.fn();
+  const uniformLocs: Record<string, { name: string }> = {};
+  const gl = {
+    ...frameGlMethods(),
+    getUniformLocation: vi.fn((_p: unknown, name: string) => (uniformLocs[name] = { name })),
     getExtension: vi.fn(() => ({ loseContext })), UNPACK_FLIP_Y_WEBGL: 9240, TRIANGLES: 4,
   };
   const canvas = {
@@ -164,31 +170,42 @@ it("sizes connected canvases by capped pixel ratio", () => {
 });
 
 describe("3D viewer GPU context & material disposal", () => {
-  it("releases WEBGL_lose_context, zeroes canvas, and disposes imported phone screen material before modelSlot", async () => {
+  function viewerRenderer() {
     vi.resetModules();
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     const callOrder: string[] = [];
     const loseContext = vi.fn(() => callOrder.push("loseContext"));
     const rendererDispose = vi.fn(() => callOrder.push("renderer.dispose"));
-    const forceContextLoss = vi.fn(() => callOrder.push("forceContextLoss"));
-    const sceneDispose = vi.fn(() => callOrder.push("phone.dispose"));
-    const modelAssetDispose = vi.fn(() => callOrder.push("asset.dispose"));
     const gl = {
       isContextLost: vi.fn(() => false),
       getExtension: vi.fn((name: string) => (name === "WEBGL_lose_context" ? { loseContext } : null)),
     };
+    class Renderer {
+      outputColorSpace = "";
+      getContext = () => gl;
+      setDrawingBufferSize = vi.fn();
+      render = vi.fn();
+      dispose = rendererDispose;
+    }
+    return { callOrder, loseContext, rendererDispose, Renderer };
+  }
+
+  function viewerCanvas(width: number, height: number) {
+    return { width, height, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+  }
+
+  it("releases WEBGL_lose_context, zeroes canvas, and disposes imported phone screen material before modelSlot", async () => {
+    const { callOrder, loseContext, rendererDispose, Renderer } = viewerRenderer();
+    const forceContextLoss = vi.fn(() => callOrder.push("forceContextLoss"));
+    const sceneDispose = vi.fn(() => callOrder.push("phone.dispose"));
+    const modelAssetDispose = vi.fn(() => callOrder.push("asset.dispose"));
     const three = await import("three");
     vi.doMock("three", () => ({
       ...three,
-      WebGLRenderer: class FakeWebGLRenderer {
-        outputColorSpace = "";
+      WebGLRenderer: class FakeWebGLRenderer extends Renderer {
         properties = { get: () => ({}) };
         state = { bindTexture: vi.fn(), unbindTexture: vi.fn() };
-        getContext = () => gl;
-        setDrawingBufferSize = vi.fn();
-        render = vi.fn();
-        dispose = rendererDispose;
         forceContextLoss = forceContextLoss;
       },
     }));
@@ -210,10 +227,7 @@ describe("3D viewer GPU context & material disposal", () => {
     }));
     try {
       const { createPhoneViewer } = await import("../features/phone/viewer/phoneViewer.ts");
-      const canvas = {
-        width: 400, height: 800,
-        addEventListener: vi.fn(), removeEventListener: vi.fn(),
-      } as unknown as HTMLCanvasElement;
+      const canvas = viewerCanvas(400, 800);
       const source = { width: 390, height: 844, getContext: vi.fn(() => null) } as unknown as HTMLCanvasElement;
       const viewer = createPhoneViewer({
         canvas,
@@ -244,19 +258,10 @@ describe("3D viewer GPU context & material disposal", () => {
   });
 
   it("releases duo scene materials, surface canvases, environment, and WEBGL_lose_context on dispose", async () => {
-    vi.resetModules();
-    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    const callOrder: string[] = [];
-    const loseContext = vi.fn(() => callOrder.push("loseContext"));
-    const rendererDispose = vi.fn(() => callOrder.push("renderer.dispose"));
+    const { callOrder, loseContext, rendererDispose, Renderer } = viewerRenderer();
     const duoSceneDispose = vi.fn(() => callOrder.push("duoScene.dispose"));
     const assetDispose = vi.fn(() => callOrder.push("asset.dispose"));
     const envDispose = vi.fn(() => callOrder.push("env.dispose"));
-    const gl = {
-      isContextLost: vi.fn(() => false),
-      getExtension: vi.fn((name: string) => (name === "WEBGL_lose_context" ? { loseContext } : null)),
-    };
     const surfaceCanvases: Array<{ width: number; height: number }> = [];
     vi.stubGlobal("document", {
       hidden: false,
@@ -274,12 +279,7 @@ describe("3D viewer GPU context & material disposal", () => {
     const three = await import("three");
     vi.doMock("three", () => ({
       ...three,
-      WebGLRenderer: class FakeWebGLRenderer {
-        outputColorSpace = "";
-        getContext = () => gl;
-        setDrawingBufferSize = vi.fn();
-        render = vi.fn();
-        dispose = rendererDispose;
+      WebGLRenderer: class FakeWebGLRenderer extends Renderer {
         forceContextLoss = vi.fn();
       },
       PMREMGenerator: class FakePMREM {
@@ -306,10 +306,7 @@ describe("3D viewer GPU context & material disposal", () => {
     }));
     try {
       const { createDuoViewer } = await import("../features/phone/viewer/duoViewer.ts");
-      const canvas = {
-        width: 500, height: 700,
-        addEventListener: vi.fn(), removeEventListener: vi.fn(),
-      } as unknown as HTMLCanvasElement;
+      const canvas = viewerCanvas(500, 700);
       const viewer = createDuoViewer({
         canvas,
         sources: { 1: canvas, 3: canvas },
@@ -348,7 +345,6 @@ describe("3D viewer GPU context & material disposal", () => {
     expect(out.width).toBeGreaterThan(out.height);
     expect(out.width / out.height).toBeCloseTo(2556 / 1179, 1);
 
-    const texImage2D = vi.fn();
     const texSubImage2D = vi.fn();
     const gl = {
       VERTEX_SHADER: 1,
@@ -367,34 +363,9 @@ describe("3D viewer GPU context & material disposal", () => {
       RGBA: 14,
       UNSIGNED_BYTE: 15,
       TRIANGLES: 16,
-      createShader: vi.fn(() => ({})),
-      shaderSource: vi.fn(),
-      compileShader: vi.fn(),
-      getShaderParameter: vi.fn(() => true),
-      deleteShader: vi.fn(),
-      createProgram: vi.fn(() => ({})),
-      attachShader: vi.fn(),
-      linkProgram: vi.fn(),
-      getProgramParameter: vi.fn(() => true),
-      deleteProgram: vi.fn(),
+      ...frameGlMethods(),
       getUniformLocation: vi.fn(() => ({})),
-      createVertexArray: vi.fn(() => ({})),
-      deleteVertexArray: vi.fn(),
-      createTexture: vi.fn(() => ({})),
-      deleteTexture: vi.fn(),
-      bindTexture: vi.fn(),
-      texParameteri: vi.fn(),
-      viewport: vi.fn(),
-      useProgram: vi.fn(),
-      bindVertexArray: vi.fn(),
-      activeTexture: vi.fn(),
-      pixelStorei: vi.fn(),
-      texImage2D,
       texSubImage2D,
-      uniform1i: vi.fn(),
-      uniform2f: vi.fn(),
-      uniform1f: vi.fn(),
-      drawArrays: vi.fn(),
       getExtension: vi.fn(() => null),
     };
     const canvas = {
@@ -411,11 +382,11 @@ describe("3D viewer GPU context & material disposal", () => {
     const frame = {} as CanvasImageSource;
     expect(renderer.present(frame, 100, 200)).toBe(true);
     expect(renderer.present(frame, 100, 200)).toBe(true);
-    expect(texImage2D).toHaveBeenCalledTimes(1);
+    expect(gl.texImage2D).toHaveBeenCalledTimes(1);
     expect(texSubImage2D).toHaveBeenCalledTimes(1);
     // Size change reallocates with texImage2D
     expect(renderer.present(frame, 200, 100)).toBe(true);
-    expect(texImage2D).toHaveBeenCalledTimes(2);
+    expect(gl.texImage2D).toHaveBeenCalledTimes(2);
     renderer.dispose();
   });
 });

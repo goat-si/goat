@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ConnectorApprovalPreview, ConnectorsSnapshot } from "@goat2/contracts-rs";
-import { act, type ReactElement } from "react";
+import { act, type ComponentProps, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../../host/client.ts";
@@ -20,13 +20,9 @@ function mount(node: ReactElement) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(<V1I18n>{node}</V1I18n>);
-  });
+  act(() => root.render(<V1I18n>{node}</V1I18n>));
   cleanup = () => {
-    act(() => {
-      root.unmount();
-    });
+    act(() => root.unmount());
     container.remove();
   };
   return container;
@@ -110,6 +106,51 @@ const MOCK_SNAPSHOT: ConnectorsSnapshot = {
   ],
 };
 
+const externalAction = {
+  kind: "external_action",
+  approvalHash: "sha256:abc",
+  accountId: "work",
+  effectivePayloadHash: "sha256:def",
+  policyVersion: 1,
+  botId: "bot-1",
+  expiresAtMs: 1765679000000,
+} as const;
+
+type Connector = ConnectorsSnapshot["connectors"][number];
+type HubProps = Partial<ComponentProps<typeof ConnectorsHubSection>>;
+
+function connector(overrides: Partial<Connector>): Connector {
+  return { ...MOCK_SNAPSHOT.connectors[0]!, ...overrides };
+}
+
+async function mountLiveHub(props: HubProps) {
+  const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive {...props} />);
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  return el;
+}
+
+function mountSnapshot(overrides: Partial<ConnectorsSnapshot>, props: HubProps = {}) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ...MOCK_SNAPSHOT, ...overrides }));
+  return mountLiveHub(props);
+}
+
+function mountSidecar(props: HubProps = {}) {
+  const sidecar = connector({
+    id: "local-bot",
+    displayName: "Local bot",
+    tier: "tier3_sidecar",
+    spec: { tierKind: "sidecar", slot_id: "local-bot" },
+  });
+  const snapshot = { ...MOCK_SNAPSHOT, connectors: [sidecar] };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(JSON.stringify(snapshot), { status: 200, headers: { "content-type": "application/json" } }),
+  );
+  return mountLiveHub(props);
+}
+
 describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () => {
   afterEach(() => {
     cleanup?.();
@@ -163,22 +204,16 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     const el = mount(
       <ConnectorApprovalCard
         preview={{
-          kind: "external_action",
+          ...externalAction,
           approvalId: "cap_external_1",
-          approvalHash: "sha256:abc",
           requestId: "request-1",
           connectorId: "slack",
-          accountId: "work",
           toolName: "post_message",
           actionClass: "external_send",
           recipientOrTarget: "#ops-alerts",
           argumentsPreview: '{"channel":"#ops-alerts","text":"Deploy complete"}',
-          effectivePayloadHash: "sha256:def",
-          policyVersion: 1,
-          botId: "bot-1",
           allowedScopes: ["once", "standing_grant_exact"],
           reason: "external_send",
-          expiresAtMs: 1765679000000,
         }}
         busy={false}
         onDecide={(id, _hash, approve, scope) => decisions.push({ id, approve, scope })}
@@ -210,21 +245,15 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     const el = mount(
       <ConnectorApprovalCard
         preview={{
-          kind: "external_action",
+          ...externalAction,
           approvalId: "cap_read_1",
-          approvalHash: "sha256:abc",
           requestId: "request-2",
           connectorId: "gmail",
-          accountId: "work",
           toolName: "list_messages",
           actionClass: "read_only",
           argumentsPreview: '{"limit":10}',
-          effectivePayloadHash: "sha256:def",
-          policyVersion: 1,
-          botId: "bot-1",
           allowedScopes: ["once", "always_for_this_bot_read_only"],
           reason: "needs_approval",
-          expiresAtMs: 1765679000000,
         }}
         busy={false}
         onDecide={(_id, _hash, _approve, scope) => decisions.push(scope ?? "")}
@@ -311,22 +340,11 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
       macosOnly: false,
       channelPlatform: id,
     });
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json({ ...MOCK_SNAPSHOT, catalog: [builtin("github", "GitHub"), builtin("slack", "Slack")] }),
-    );
     const opened: string[] = [];
-    const el = mount(
-      <ConnectorsHubSection
-        remoteMachineId={null}
-        targetLabel="This Mac"
-        isLive={true}
-        onOpenChannel={(platform) => opened.push(platform)}
-      />,
+    const el = await mountSnapshot(
+      { catalog: [builtin("github", "GitHub"), builtin("slack", "Slack")] },
+      { onOpenChannel: (platform) => opened.push(platform) },
     );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
     const listed = [...el.querySelectorAll("[data-connector-channel]")].map((row) => row.getAttribute("data-connector-channel"));
     expect(listed).toEqual(["slack", "discord", "telegram"]);
     act(() => el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"slack\"]")?.click());
@@ -369,14 +387,10 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
   });
 
   it("keeps an MCP server a person named github, with its brand chip", async () => {
-    const own = { ...MOCK_SNAPSHOT.connectors[0], id: "github", displayName: "My GitHub server", origin: "chat_drafted", catalogPresetId: "github" };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json({ ...MOCK_SNAPSHOT, connectors: [own] }),
-    );
-    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    const el = await mountSnapshot({
+      connectors: [
+        connector({ id: "github", displayName: "My GitHub server", origin: "chat_drafted", catalogPresetId: "github" }),
+      ],
     });
     const card = el.querySelector("[data-connector-card=\"github\"]");
     expect(card?.textContent).toContain("My GitHub server");
@@ -384,20 +398,11 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
   });
 
   it("marks a connector it cannot reach with the warning dot, unlike one that is stopped", async () => {
-    const [base] = MOCK_SNAPSHOT.connectors;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json({
-        ...MOCK_SNAPSHOT,
-        connectors: [
-          { ...base, id: "away", displayName: "Away", health: "unreachable" },
-          { ...base, id: "off", displayName: "Off", enabled: false, onboardingState: "disabled", health: "stopped" },
-        ],
-      }),
-    );
-    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    const el = await mountSnapshot({
+      connectors: [
+        connector({ id: "away", displayName: "Away", health: "unreachable" }),
+        connector({ id: "off", displayName: "Off", enabled: false, onboardingState: "disabled", health: "stopped" }),
+      ],
     });
     const tones = (id: string) =>
       Object.fromEntries(
@@ -411,49 +416,13 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
   });
 
   it("mounts sidecar slot status for a sidecar-tier connector", async () => {
-    const sidecar = MOCK_SNAPSHOT.connectors[0];
-    const snapshot = {
-      ...MOCK_SNAPSHOT,
-      connectors: [{
-        ...sidecar,
-        id: "local-bot",
-        displayName: "Local bot",
-        tier: "tier3_sidecar" as const,
-        spec: { tierKind: "sidecar" as const, slot_id: "local-bot" },
-      }],
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200, headers: { "content-type": "application/json" } }),
-    );
-    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const el = await mountSidecar();
     expect(el.querySelector('[data-connector-card="local-bot"]')).not.toBeNull();
     expect(el.querySelector('[data-connector-sidecar="local-bot"]')).not.toBeNull();
   });
 
   it("never shows this host's sidecar status on another machine's connector card", async () => {
-    const sidecar = MOCK_SNAPSHOT.connectors[0];
-    const snapshot = {
-      ...MOCK_SNAPSHOT,
-      connectors: [{
-        ...sidecar,
-        id: "local-bot",
-        displayName: "Local bot",
-        tier: "tier3_sidecar" as const,
-        spec: { tierKind: "sidecar" as const, slot_id: "local-bot" },
-      }],
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(snapshot), { status: 200, headers: { "content-type": "application/json" } }),
-    );
-    const el = mount(<ConnectorsHubSection remoteMachineId="studio-mac" targetLabel="Studio Mac" isLive />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const el = await mountSidecar({ remoteMachineId: "studio-mac", targetLabel: "Studio Mac" });
     expect(el.querySelector('[data-connector-card="local-bot"]')).not.toBeNull();
     expect(el.querySelector("[data-connector-sidecar]")).toBeNull();
   });

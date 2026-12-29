@@ -32,6 +32,10 @@ const cleanup: Array<() => void> = [];
 const root = document.documentElement;
 const image = () => root.style.getPropertyValue("--theme-background-image");
 
+function waitForBlobImage() {
+  return vi.waitFor(() => expect(image()).toMatch(/^url\("blob:/));
+}
+
 async function connect(studio: boolean) {
   const fake = new FakeHost(demoWorld(), { connect: "open" });
   fake.setThemeStudioSupported(studio);
@@ -88,19 +92,19 @@ it("keeps an older host's image and CSS on this device, through a reload, a new 
   await vi.waitFor(() => expect(JSON.stringify(fake.getAppearance().customThemes)).toContain(theme.id));
   expect(JSON.stringify(fake.getAppearance())).not.toMatch(/backgroundImage|border-radius|"marks"/);
   expect(JSON.stringify(localStorage)).not.toContain("base64");
-  await vi.waitFor(() => expect(image()).toMatch(/^url\("blob:/));
+  await waitForBlobImage();
   expect(root.style.getPropertyValue("--theme-background-opacity")).toBe("0.5");
 
   await applyThemeBackground(null);
   reload();
   await vi.waitFor(() => expect(shownCustomTheme()).toMatchObject({ id: theme.id, css: theme.css, marks: theme.marks }));
-  await vi.waitFor(() => expect(image()).toMatch(/^url\("blob:/));
+  await waitForBlobImage();
   const first = image();
 
   const next = await png("blue");
   const saved = shownCustomTheme()!;
   expect(await saveStudioTheme(saved, { file: next, url: URL.createObjectURL(next) })).toMatchObject({ ok: true });
-  await vi.waitFor(() => expect(image()).toMatch(/^url\("blob:/));
+  await waitForBlobImage();
   await vi.waitFor(() => expect(image()).not.toBe(first));
 
   expect(await saveStudioTheme(shownCustomTheme()!, null)).toMatchObject({ ok: true });
@@ -109,14 +113,19 @@ it("keeps an older host's image and CSS on this device, through a reload, a new 
   expect(shownCustomTheme()).not.toHaveProperty("backgroundImage");
 });
 
-it("takes a theme away after 15 seconds without an answer", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-  const onKeep = vi.fn();
-  const onUndo = vi.fn();
+function paperTrial(onKeep: () => void, onUndo: () => void) {
   let bar!: ShadowRoot;
   act(() => {
     cleanup.push(startTrial({ name: "Paper", onKeep, onUndo }, (shadow) => { bar = shadow; }));
   });
+  return bar;
+}
+
+it("takes a theme away after 15 seconds without an answer", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  const onKeep = vi.fn();
+  const onUndo = vi.fn();
+  const bar = paperTrial(onKeep, onUndo);
   await act(() => vi.advanceTimersByTimeAsync(14_000));
   expect(bar.querySelector(".detail")?.textContent).toContain("1 seconds");
   expect(onUndo).not.toHaveBeenCalled();
@@ -155,10 +164,15 @@ const INK: EnvironmentThemeRecord = {
   id: "agent-ink", label: "Ink", appearance: "light", colors: { canvas: "#ffffff", text: "#111111" }, updatedAt: "2026-12-24T00:00:00.000Z",
 };
 
-it("shows the agent's theme a person is asked to keep, whatever the draft", async () => {
+async function editCanvas() {
   const fake = await connect(true);
   const host = openStudio();
   write(canvasField(host), "#fff4e0");
+  return { fake, host };
+}
+
+it("shows the agent's theme a person is asked to keep, whatever the draft", async () => {
+  const { fake, host } = await editCanvas();
   expect(shownCustomTheme()?.id).toMatch(/^custom-/);
   act(() => {
     fake.agentAppearanceWrite({ theme: INK });
@@ -170,9 +184,7 @@ it("shows the agent's theme a person is asked to keep, whatever the draft", asyn
 });
 
 it("answers Keep while the person points at the app", async () => {
-  await connect(true);
-  const host = openStudio();
-  write(canvasField(host), "#fff4e0");
+  const { host } = await editCanvas();
   act(() => host.querySelector<HTMLButtonElement>("[data-studio-inspect]")!.click());
   // Another bar in the guard's element gets its clicks while the inspector runs.
   const guard = document.createElement(APPEARANCE_GUARD_TAG);
@@ -207,15 +219,26 @@ it("changes neither the mode nor the host while JSON is typed, and saves no text
   expect(saveButton(host).disabled).toBe(true);
 });
 
-it("leaves the saved theme as it was when the new image does not arrive", async () => {
-  const fake = await connect(true);
+async function saveWithBackground() {
   const url = "/api/appearance/themes/custom-goat-copy/background?v=1";
   const saved = { ...draft(), backgroundImage: { fileName: "a.png", mimeType: "image/png", url } };
   expect(await saveStudioTheme(saved, undefined)).toMatchObject({ ok: true });
+  return saved;
+}
+
+function failImageRequest(status: number, code: string, message: string) {
+  vi.spyOn(window, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify({ error: { code, message } }), { status }),
+  );
+  cleanup.push(() => vi.restoreAllMocks());
+}
+
+it("leaves the saved theme as it was when the new image does not arrive", async () => {
+  const fake = await connect(true);
+  const saved = await saveWithBackground();
   const themes = () => fake.getAppearance().customThemes?.map(({ updatedAt: _saved, ...theme }) => theme);
   const before = themes();
-  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "full", message: "No space left" } }), { status: 507 }));
-  cleanup.push(() => vi.restoreAllMocks());
+  failImageRequest(507, "full", "No space left");
   const file = await png("red");
   const image = { file, url: URL.createObjectURL(file) };
   expect(await saveStudioTheme({ ...saved, label: "Renamed" }, image)).toEqual({ ok: false, reason: "No space left" });
@@ -227,27 +250,21 @@ it("leaves the saved theme as it was when the new image does not arrive", async 
 
 it("says so when the host did not remove the image", async () => {
   await connect(true);
-  const url = "/api/appearance/themes/custom-goat-copy/background?v=1";
-  const saved = { ...draft(), backgroundImage: { fileName: "a.png", mimeType: "image/png", url } };
-  expect(await saveStudioTheme(saved, undefined)).toMatchObject({ ok: true });
-  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "io", message: "The disk is read-only" } }), { status: 500 }));
-  cleanup.push(() => vi.restoreAllMocks());
+  const saved = await saveWithBackground();
+  failImageRequest(500, "io", "The disk is read-only");
   expect(await saveStudioTheme(saved, null)).toEqual({ ok: false, reason: "The disk is read-only" });
 });
 
 it("takes a missing image as removed", async () => {
   await connect(true);
-  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "not_found", message: "No image" } }), { status: 404 }));
-  cleanup.push(() => vi.restoreAllMocks());
+  failImageRequest(404, "not_found", "No image");
   expect(await saveStudioTheme(draft(), null)).toEqual({ ok: true, device: false });
 });
 
 it("ends its own question for an agent's theme, and keeps the draft", async () => {
-  const fake = await connect(true);
-  const host = openStudio();
-  write(canvasField(host), "#fff4e0");
+  const { fake, host } = await editCanvas();
   expect(shownCustomTheme()?.id).toMatch(/^custom-/);
-  act(() => host.querySelector<HTMLButtonElement>("[data-studio-save]")!.click());
+  act(() => saveButton(host).click());
   expect(document.querySelector("[data-theme-trial]")).not.toBeNull();
   act(() => {
     fake.agentAppearanceWrite({ theme: INK });
@@ -255,8 +272,8 @@ it("ends its own question for an agent's theme, and keeps the draft", async () =
   await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).not.toBeNull());
   await vi.waitFor(() => expect(document.querySelector("[data-theme-trial]")).toBeNull());
   expect(shownCustomTheme()?.id).toBe("agent-ink");
-  expect(host.querySelector<HTMLButtonElement>("[data-studio-save]")!.disabled).toBe(true);
-  expect(host.querySelector<HTMLInputElement>('[data-studio-color="canvas"] input[type="color"]')!.value).toBe("#fff4e0");
+  expect(saveButton(host).disabled).toBe(true);
+  expect(canvasField(host).value).toBe("#fff4e0");
 });
 
 it("leaves Stop, Approve and the studio as they are under CSS made to hide every button", async () => {
@@ -322,6 +339,25 @@ it("moves between the tabs with the arrow keys", () => {
   }
 });
 
+it("changes the model error color but keeps control shadows stable across light and dark", () => {
+  const wasDark = root.classList.contains("dark");
+  cleanup.push(() => { root.classList.toggle("dark", wasDark); });
+  function palette(dark: boolean) {
+    root.classList.toggle("dark", dark);
+    const style = getComputedStyle(root);
+    const danger = style.getPropertyValue("--goat2-danger").trim();
+    const shadows = ["--goat2-shadow-effort-thumb", "--goat2-shadow-switch-thumb"]
+      .map((name) => style.getPropertyValue(name).trim());
+    expect(CSS.supports("color", danger)).toBe(true);
+    for (const shadow of shadows) expect(CSS.supports("box-shadow", shadow)).toBe(true);
+    return { danger, shadows };
+  }
+  const day = palette(false);
+  const night = palette(true);
+  expect(night.danger).not.toBe(day.danger);
+  expect(night.shadows).toEqual(day.shadows);
+});
+
 it("keeps the part to choose and the edge of a swatch visible on the dark panel", () => {
   document.documentElement.classList.add("dark");
   cleanup.push(() => document.documentElement.classList.remove("dark"));
@@ -351,10 +387,7 @@ it("asks beside the studio, with a name, and tells the time left every five seco
   await page.viewport(1024, 768);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   const host = openStudio();
-  let bar!: ShadowRoot;
-  act(() => {
-    cleanup.push(startTrial({ name: "Paper", onKeep: () => {}, onUndo: () => {} }, (shadow) => { bar = shadow; }));
-  });
+  const bar = paperTrial(() => {}, () => {});
   const dialog = bar.querySelector<HTMLElement>('[role="alertdialog"]')!;
   const studio = host.querySelector("[data-theme-studio-panel]")!.getBoundingClientRect();
   const box = dialog.getBoundingClientRect();

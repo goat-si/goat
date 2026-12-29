@@ -82,7 +82,7 @@ describe("deriveLiveVoiceOrbState", () => {
   });
 
   it("maps keys to call actions: Escape never ends a call, Alt shortcuts yield to text fields", () => {
-    const key = (init: Partial<{ key: string; code: string; altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }>) => ({
+    const key = (init: Partial<Parameters<typeof resolveLiveVoiceKey>[0]>) => ({
       key: "",
       code: "",
       altKey: false,
@@ -93,18 +93,20 @@ describe("deriveLiveVoiceOrbState", () => {
     });
     const call = { active: true, terminalView: false, expanded: true, typing: false, canType: true };
     const free = { inTextField: false, escapeOwned: false };
-    expect(resolveLiveVoiceKey(key({ key: "Escape" }), call, free)).toBe("collapse");
-    expect(resolveLiveVoiceKey(key({ key: "Escape" }), { ...call, typing: true }, free)).toBe("exit_typing");
-    expect(resolveLiveVoiceKey(key({ key: "Escape" }), { ...call, expanded: false }, free)).toBeNull();
-    expect(resolveLiveVoiceKey(key({ key: "Escape" }), call, { ...free, escapeOwned: true })).toBeNull();
-    expect(resolveLiveVoiceKey(key({ key: "Escape" }), { ...call, active: false, terminalView: true }, free)).toBe("close");
-    expect(resolveLiveVoiceKey(key({ code: "KeyM", altKey: true }), call, free)).toBe("mute");
-    expect(resolveLiveVoiceKey(key({ code: "Period", altKey: true }), call, free)).toBe("stop_speaking");
-    expect(resolveLiveVoiceKey(key({ code: "KeyT", altKey: true }), call, free)).toBe("type");
-    expect(resolveLiveVoiceKey(key({ code: "KeyT", altKey: true }), { ...call, canType: false }, free)).toBeNull();
-    expect(resolveLiveVoiceKey(key({ code: "KeyM", altKey: true }), call, { ...free, inTextField: true })).toBeNull();
+    const escape = () => key({ key: "Escape" });
+    const alt = (code: string) => key({ code, altKey: true });
+    expect(resolveLiveVoiceKey(escape(), call, free)).toBe("collapse");
+    expect(resolveLiveVoiceKey(escape(), { ...call, typing: true }, free)).toBe("exit_typing");
+    expect(resolveLiveVoiceKey(escape(), { ...call, expanded: false }, free)).toBeNull();
+    expect(resolveLiveVoiceKey(escape(), call, { ...free, escapeOwned: true })).toBeNull();
+    expect(resolveLiveVoiceKey(escape(), { ...call, active: false, terminalView: true }, free)).toBe("close");
+    expect(resolveLiveVoiceKey(alt("KeyM"), call, free)).toBe("mute");
+    expect(resolveLiveVoiceKey(alt("Period"), call, free)).toBe("stop_speaking");
+    expect(resolveLiveVoiceKey(alt("KeyT"), call, free)).toBe("type");
+    expect(resolveLiveVoiceKey(alt("KeyT"), { ...call, canType: false }, free)).toBeNull();
+    expect(resolveLiveVoiceKey(alt("KeyM"), call, { ...free, inTextField: true })).toBeNull();
     expect(resolveLiveVoiceKey(key({ code: "KeyM", altKey: true, shiftKey: true }), call, free)).toBeNull();
-    expect(resolveLiveVoiceKey(key({ code: "KeyM", altKey: true }), { ...call, active: false }, free)).toBeNull();
+    expect(resolveLiveVoiceKey(alt("KeyM"), { ...call, active: false }, free)).toBeNull();
   });
 
   it("formats elapsed call duration in MM:SS", () => {
@@ -205,6 +207,14 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     delete (window as { goat2Host?: unknown }).goat2Host;
     localStorage.clear();
   });
+  const startThread = (threadId: string) =>
+    startLiveVoiceSession({ scopeKey: threadId, mode: "thread_live", threadId });
+
+  function switchWithFakeTimers() {
+    vi.useFakeTimers();
+    return switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+  }
+
   /** A host that admits one session at a time, as the real one does, and lets go only when a stop was answered. */
   function lockingHost() {
     let holder: string | null = null;
@@ -258,13 +268,13 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     host.holdAnswers = true;
     host.holdStops = true;
     vi.useFakeTimers();
-    void startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    void startThread("thr-1");
     await settle(0);
     expect(host.posts).toEqual([201]);
     // The person starts Live elsewhere while the first start is still on its way. The host already holds
     // the microphone for the first one, so the second is refused for now.
     host.holdAnswers = false;
-    const second = startLiveVoiceSession({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2" });
+    const second = startThread("thr-2");
     await settle(0);
     expect(host.posts).toEqual([201, 409]);
     await settle(2_000);
@@ -287,11 +297,10 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
 
   it("waits for a slow teardown instead of giving up after a fixed time", async () => {
     const host = lockingHost();
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await startThread("thr-1");
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "live-1" });
     host.holdStops = true;
-    vi.useFakeTimers();
-    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    const switching = switchWithFakeTimers();
     await settle(0);
     expect(host.stops.map((stop) => stop.id)).toEqual(["live-1"]);
     // The old session takes seconds to go (its provider bridge is still shutting down).
@@ -306,10 +315,9 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
 
   it("keeps asking through a teardown that no answer marks the end of", async () => {
     const host = lockingHost();
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await startThread("thr-1");
     host.stopFindsNothing = true;
-    vi.useFakeTimers();
-    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    const switching = switchWithFakeTimers();
     await settle(0);
     // The HTTP stop answered "not found" at once; the microphone is still held.
     expect(host.stops.map((stop) => stop.id)).toEqual(["live-1"]);
@@ -325,10 +333,9 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
 
   it("gives up with the microphone busy when the host never lets go, within its bound", async () => {
     const host = lockingHost();
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await startThread("thr-1");
     host.stopFindsNothing = true;
-    vi.useFakeTimers();
-    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    const switching = switchWithFakeTimers();
     await settle(12_000);
     await switching;
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "mic_busy" });
@@ -351,7 +358,9 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
         return busy ? json({ code: "audio_busy" }, 409) : json({ sessionId: "live-2" }, 201);
       }),
     );
-    const posting = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: tornDownAt, isCurrent: () => true });
+    const post = (releasedAtMs: number, isCurrent = () => true) =>
+      postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs, isCurrent });
+    const posting = post(tornDownAt);
     await vi.advanceTimersByTimeAsync(3_000);
     // Still asking 6.5 s after the teardown began: the old 3 s window had already expired before the first ask.
     expect(asked.length).toBeGreaterThan(4);
@@ -362,7 +371,7 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     // A host that never lets go is given up on when the teardown bound has passed, and not asked again.
     busy = true;
     asked.length = 0;
-    const stuck = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: tornDownAt, isCurrent: () => true });
+    const stuck = post(tornDownAt);
     await vi.advanceTimersByTimeAsync(10_000);
     expect((await stuck).status).toBe(409);
     expect(Math.max(...asked)).toBeLessThanOrEqual(10_500);
@@ -372,7 +381,7 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     // A start that was replaced while it waited posts nothing more.
     let current = true;
     asked.length = 0;
-    const replaced = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: Date.now(), isCurrent: () => current });
+    const replaced = post(Date.now(), () => current);
     await vi.advanceTimersByTimeAsync(600);
     current = false;
     await vi.advanceTimersByTimeAsync(5_000);
@@ -397,12 +406,11 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
       return json({ ok: true });
     });
     vi.stubGlobal("fetch", fetchMock);
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await startThread("thr-1");
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening" });
     // The call moves to another target; the host still holds the microphone for the old session.
     busy = true;
-    vi.useFakeTimers();
-    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    const switching = switchWithFakeTimers();
     await vi.advanceTimersByTimeAsync(700);
     const askedBefore = v2Posts;
     expect(askedBefore).toBeGreaterThanOrEqual(2);
@@ -424,7 +432,7 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     host.fetchMock.mockImplementation(async (url: string) =>
       url.endsWith("/api/speech/live/sessions") ? json({ code: "audio_busy", message: "The microphone is in use." }, 409) : (other?.(url) ?? json({ ok: true })),
     );
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await startThread("thr-1");
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "mic_busy" });
     expect(host.fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/sessions"))).toHaveLength(1);
   });

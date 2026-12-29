@@ -4,9 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   installMacSnapShotIpc,
+  type InstallMacSnapShotIpcOptions,
   type MacSnapShotIpcEvent,
   type MacSnapShotIpcMain,
   type MacSnapShotOptions,
+  type SnapShotBroadcastTarget,
 } from "../../../desktop/src/snapShot/index.ts";
 import { IPC_CHANNELS } from "../../../desktop/src/ipcChannels.ts";
 import {
@@ -61,7 +63,9 @@ const settleSnapShotState = () => act(async () => { for (let i = 0; i < 5; i += 
 let host: HTMLDivElement;
 let root: Root;
 
-function createInMemoryIpcMain() {
+type CaptureOptions = Omit<InstallMacSnapShotIpcOptions, "ipcMain" | "isTrustedInvoke" | "deps">;
+
+function installCaptureIpc(directory: string, options: CaptureOptions) {
   const handlers = new Map<string, (event: MacSnapShotIpcEvent, ...args: unknown[]) => unknown>();
   const ipcMain: MacSnapShotIpcMain = {
     handle(channel, listener) {
@@ -71,10 +75,75 @@ function createInMemoryIpcMain() {
       handlers.delete(channel);
     },
   };
-  return { ipcMain, handlers };
+  const controller = installMacSnapShotIpc({
+    ipcMain,
+    isTrustedInvoke: () => true,
+    deps: {
+      platform: "darwin",
+      checkScreenRecordingAccess: () => "granted",
+      mkdtemp: async () => directory,
+      execFile: async () => ({ stdout: "", stderr: "" }),
+      readFile: async () => VALID_PNG,
+      rm: async () => undefined,
+    },
+    ...options,
+  });
+  return { controller, handlers };
 }
 
-function createFakeComposerUploads(available = true) {
+function broadcastTargets(events?: DesktopSnapShotEvent[]): () => SnapShotBroadcastTarget[] {
+  return () => [{
+    isDestroyed: () => false,
+    send: (channel, payload) => {
+      if (channel === IPC_CHANNELS.SNAPSHOT_EVENT) {
+        events?.push(payload as DesktopSnapShotEvent);
+        handleIncomingSnapShotEvent(payload as DesktopSnapShotEvent);
+      }
+    },
+  }];
+}
+
+function desktopBridge(platform: string): Goat2DesktopBridge {
+  return { platform, revealWindow: async () => undefined, setNotificationBadge: async () => undefined };
+}
+
+function installDesktopBridge(options: CaptureOptions = {}) {
+  const { controller, handlers } = installCaptureIpc("/tmp/fake-snapshot-dir", {
+    checkAccessibilityAccess: () => true,
+    getBroadcastTargets: () => [],
+    ...options,
+  });
+  const trustedEvent: MacSnapShotIpcEvent = { sender: {}, senderFrame: {} };
+  window.goat2Desktop = {
+    ...desktopBridge("darwin"),
+    captureMacSnapShot: (options: MacSnapShotOptions) =>
+      Promise.resolve(
+        handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!(trustedEvent, options),
+      ) as ReturnType<NonNullable<Goat2DesktopBridge["captureMacSnapShot"]>>,
+    getSnapShotState: () =>
+      Promise.resolve(
+        handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!(trustedEvent),
+      ) as Promise<DesktopSnapShotState>,
+    updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch) =>
+      Promise.resolve(
+        handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!(trustedEvent, patch),
+      ) as Promise<DesktopSnapShotState>,
+    onSnapShotEvent: () => () => {},
+  };
+
+  return controller;
+}
+
+const snapShotButton = () => host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]');
+
+function clickAndSettle(button: HTMLButtonElement) {
+  return act(async () => {
+    button.click();
+    await Promise.resolve();
+  });
+}
+
+function createFakeComposerUploads() {
   let items: ComposerUploadItem[] = [];
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -82,7 +151,7 @@ function createFakeComposerUploads(available = true) {
   };
 
   const uploads: ComposerUploads = {
-    available,
+    available: true,
     add: (files) => {
       const next = files.map((file, idx) => ({
         id: `file-${items.length + idx + 1}`,
@@ -140,14 +209,11 @@ function createFakeComposerUploads(available = true) {
   };
 }
 
-function renderComposer(uploadsHarness: ReturnType<typeof createFakeComposerUploads>) {
+function renderComposer() {
+  const uploadsHarness = createFakeComposerUploads();
   function Harness() {
     const [, setTick] = useState(0);
     const [draft, setDraft] = useState("Inspect this layout");
-    const subRef = { subscribed: false };
-    if (!subRef.subscribed) {
-      subRef.subscribed = true;
-    }
 
     return createElement(V1ThreadComposer, {
       variant: "thread",
@@ -179,6 +245,7 @@ function renderComposer(uploadsHarness: ReturnType<typeof createFakeComposerUplo
   const rerender = () => act(() => root.render(createElement(Harness)));
   uploadsHarness.subscribe(() => rerender());
   rerender();
+  return uploadsHarness;
 }
 
 beforeEach(() => {
@@ -215,22 +282,10 @@ afterEach(() => {
 
 describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts -> MacSnapShot)", () => {
   it("captures via real installMacSnapShotIpc + MacSnapShot from Composer without reading GOAT's own frontmost context", async () => {
-    const { ipcMain, handlers } = createInMemoryIpcMain();
     const sentEvents: DesktopSnapShotEvent[] = [];
     let contextReadCalls = 0;
 
-    const controller = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-        mkdtemp: async () => "/tmp/fake-snapshot-dir",
-        execFile: async () => ({ stdout: "", stderr: "" }),
-        readFile: async () => VALID_PNG,
-        rm: async () => undefined,
-      },
-      checkAccessibilityAccess: () => true,
+    const controller = installDesktopBridge({
       initialSettings: { ...enabledSnapShotState("darwin").settings, playSound: true },
       readActiveWindowContext: async () => {
         contextReadCalls += 1;
@@ -240,44 +295,13 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
           capturedAt: "2026-12-02T14:30:00.000Z",
         };
       },
-      getBroadcastTargets: () => [
-        {
-          isDestroyed: () => false,
-          send: (channel, payload) => {
-            if (channel === IPC_CHANNELS.SNAPSHOT_EVENT) {
-              sentEvents.push(payload as DesktopSnapShotEvent);
-              handleIncomingSnapShotEvent(payload as DesktopSnapShotEvent);
-            }
-          },
-        },
-      ],
+      getBroadcastTargets: broadcastTargets(sentEvents),
     });
 
-    const trustedEvent: MacSnapShotIpcEvent = { sender: {}, senderFrame: {} };
-    window.goat2Desktop = {
-      platform: "darwin",
-      revealWindow: async () => undefined,
-      setNotificationBadge: async () => undefined,
-      captureMacSnapShot: (options: MacSnapShotOptions) =>
-        Promise.resolve(
-          handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!(trustedEvent, options),
-        ) as ReturnType<NonNullable<Goat2DesktopBridge["captureMacSnapShot"]>>,
-      getSnapShotState: () =>
-        Promise.resolve(
-          handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!(trustedEvent),
-        ) as Promise<DesktopSnapShotState>,
-      updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch) =>
-        Promise.resolve(
-          handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!(trustedEvent, patch),
-        ) as Promise<DesktopSnapShotState>,
-      onSnapShotEvent: () => () => {},
-    };
-
-    const uploadsHarness = createFakeComposerUploads(true);
-    renderComposer(uploadsHarness);
+    const uploadsHarness = renderComposer();
     await settleSnapShotState();
 
-    const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
+    const button = snapShotButton()!;
     expect(button).not.toBeNull();
     expect(button.disabled).toBe(false);
 
@@ -308,27 +332,9 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
   });
 
   it("delivers global shortcut snapshots with external app + accessibility context directly to the active mounted composer", async () => {
-    const { ipcMain } = createInMemoryIpcMain();
     let revealed = 0;
-
-    const controller = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      initialSettings: {
-        enabled: true,
-        shortcut: "CommandOrControl+Shift+2",
-        includeAccessibility: true,
-        defaultMode: "interactive",
-        playSound: true,
-      },
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-        mkdtemp: async () => "/tmp/fake-shortcut-dir",
-        execFile: async () => ({ stdout: "", stderr: "" }),
-        readFile: async () => VALID_PNG,
-        rm: async () => undefined,
-      },
+    const { controller } = installCaptureIpc("/tmp/fake-shortcut-dir", {
+      initialSettings: { ...enabledSnapShotState("darwin").settings, playSound: true },
       readActiveWindowContext: async () => ({
         appName: "Figma",
         windowTitle: "Design System",
@@ -339,26 +345,12 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       revealMainWindow: () => {
         revealed += 1;
       },
-      getBroadcastTargets: () => [
-        {
-          isDestroyed: () => false,
-          send: (channel, payload) => {
-            if (channel === IPC_CHANNELS.SNAPSHOT_EVENT) {
-              handleIncomingSnapShotEvent(payload as DesktopSnapShotEvent);
-            }
-          },
-        },
-      ],
+      getBroadcastTargets: broadcastTargets(),
     });
 
-    window.goat2Desktop = {
-      platform: "darwin",
-      revealWindow: async () => undefined,
-      setNotificationBadge: async () => undefined,
-    };
+    window.goat2Desktop = desktopBridge("darwin");
 
-    const uploadsHarness = createFakeComposerUploads(true);
-    renderComposer(uploadsHarness);
+    const uploadsHarness = renderComposer();
 
     await act(async () => {
       await controller.triggerShortcutCapture();
@@ -404,23 +396,17 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       });
 
     window.goat2Desktop = {
-      platform: "darwin",
-      revealWindow: async () => undefined,
-      setNotificationBadge: async () => undefined,
+      ...desktopBridge("darwin"),
       openPermissionGuide,
       captureMacSnapShot,
       getSnapShotState: async () => enabledSnapShotState("darwin"),
     };
 
-    const uploadsHarness = createFakeComposerUploads(true);
-    renderComposer(uploadsHarness);
+    renderComposer();
     await settleSnapShotState();
 
-    const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
-    await act(async () => {
-      button.click();
-      await Promise.resolve();
-    });
+    const button = snapShotButton()!;
+    await clickAndSettle(button);
 
     const alert = host.querySelector('[data-composer-snapshot-feedback="error"]');
     expect(alert).not.toBeNull();
@@ -429,18 +415,12 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
 
     const openSettingsBtn = host.querySelector<HTMLButtonElement>('[data-snapshot-open-settings="screen-recording"]');
     expect(openSettingsBtn).not.toBeNull();
-    await act(async () => {
-      openSettingsBtn!.click();
-      await Promise.resolve();
-    });
+    await clickAndSettle(openSettingsBtn!);
     // SnapShot's grantee is GOAT 2 itself, never the Computer Use helper.
     expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording", { self: true });
 
     // Second click cancels: calm status notice (not an error), dismissible
-    await act(async () => {
-      button.click();
-      await Promise.resolve();
-    });
+    await clickAndSettle(button);
     const cancelled = host.querySelector('[data-composer-snapshot-feedback="cancelled"]');
     expect(cancelled).not.toBeNull();
     expect(cancelled?.getAttribute("role")).toBe("status");
@@ -454,9 +434,7 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
 
   it("shows explicit fallback messaging on non-macOS hosts instead of silently no-oping", async () => {
     window.goat2Desktop = {
-      platform: "linux",
-      revealWindow: async () => undefined,
-      setNotificationBadge: async () => undefined,
+      ...desktopBridge("linux"),
       captureMacSnapShot: async () => ({
         ok: false,
         code: "UNSUPPORTED_PLATFORM",
@@ -465,17 +443,13 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       getSnapShotState: async () => enabledSnapShotState("linux"),
     };
 
-    const uploadsHarness = createFakeComposerUploads(true);
-    renderComposer(uploadsHarness);
+    const uploadsHarness = renderComposer();
     await settleSnapShotState();
 
-    const button = host.querySelector<HTMLButtonElement>('[data-composer-snapshot-button="true"]')!;
+    const button = snapShotButton()!;
     expect(button.getAttribute("data-snapshot-supported")).toBe("false");
 
-    await act(async () => {
-      button.click();
-      await Promise.resolve();
-    });
+    await clickAndSettle(button);
 
     const feedback = host.querySelector('[data-composer-snapshot-feedback="error"]');
     expect(feedback).not.toBeNull();
@@ -485,46 +459,10 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
 });
 
 describe("Composer SnapShot button is off until Settings > SnapShots enables it (owner 2026-12-05)", () => {
-  function installDesktopBridge() {
-    const { ipcMain, handlers } = createInMemoryIpcMain();
-    const controller = installMacSnapShotIpc({
-      ipcMain,
-      isTrustedInvoke: () => true,
-      deps: {
-        platform: "darwin",
-        checkScreenRecordingAccess: () => "granted",
-        mkdtemp: async () => "/tmp/fake-snapshot-dir",
-        execFile: async () => ({ stdout: "", stderr: "" }),
-        readFile: async () => VALID_PNG,
-        rm: async () => undefined,
-      },
-      checkAccessibilityAccess: () => true,
-      getBroadcastTargets: () => [],
-    });
-    const trustedEvent: MacSnapShotIpcEvent = { sender: {}, senderFrame: {} };
-    window.goat2Desktop = {
-      platform: "darwin",
-      revealWindow: async () => undefined,
-      setNotificationBadge: async () => undefined,
-      captureMacSnapShot: (options: MacSnapShotOptions) =>
-        Promise.resolve(handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!(trustedEvent, options)) as ReturnType<
-          NonNullable<Goat2DesktopBridge["captureMacSnapShot"]>
-        >,
-      getSnapShotState: () =>
-        Promise.resolve(handlers.get(IPC_CHANNELS.SNAPSHOT_GET_STATE)!(trustedEvent)) as Promise<DesktopSnapShotState>,
-      updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch) =>
-        Promise.resolve(handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!(trustedEvent, patch)) as Promise<DesktopSnapShotState>,
-      onSnapShotEvent: () => () => {},
-    };
-    return controller;
-  }
-  const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
-  const snapShotButton = () => host.querySelector('[data-composer-snapshot-button="true"]');
-
   it("shows no Take snapshot button with default settings, in the desktop app and in a browser", async () => {
     const controller = installDesktopBridge();
-    renderComposer(createFakeComposerUploads(true));
-    await settle();
+    renderComposer();
+    await settleSnapShotState();
     expect(snapShotButton()).toBeNull();
     expect(host.querySelector('[aria-label="Take snapshot"]')).toBeNull();
     controller.dispose();
@@ -532,21 +470,21 @@ describe("Composer SnapShot button is off until Settings > SnapShots enables it 
     delete (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
     resetSnapShotStoreForTest();
     root = createRoot(host);
-    renderComposer(createFakeComposerUploads(true));
-    await settle();
+    renderComposer();
+    await settleSnapShotState();
     expect(snapShotButton()).toBeNull();
   });
 
   it("shows the Take snapshot button once Enable SnapShots is turned on", async () => {
     const controller = installDesktopBridge();
-    renderComposer(createFakeComposerUploads(true));
-    await settle();
+    renderComposer();
+    await settleSnapShotState();
     expect(snapShotButton()).toBeNull();
     await act(async () => { await updateDesktopSnapShotSettings({ enabled: true }); });
-    await settle();
+    await settleSnapShotState();
     expect(snapShotButton()).not.toBeNull();
     await act(async () => { await updateDesktopSnapShotSettings({ enabled: false }); });
-    await settle();
+    await settleSnapShotState();
     expect(snapShotButton()).toBeNull();
     controller.dispose();
   });

@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, MessageId, RunId } from "@goat2/contracts";
+import type { TimelineEntry } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../MessagesTimeline.logic.ts";
 import { goatVizBootstrapHtml, stepLiveVisualHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
@@ -182,31 +183,16 @@ describe("Part 12 Visualize — Stepped Height, Throttle & Fence Parsing", () =>
   });
 
   it("parses live-html fence meta for inline/wide, compact, and optional title", () => {
-    expect(parseLiveHtmlFenceMeta(undefined)).toEqual({
-      mode: "inline",
-      title: null,
-      compact: false,
-    });
-    expect(parseLiveHtmlFenceMeta("wide")).toEqual({
-      mode: "wide",
-      title: null,
-      compact: false,
-    });
-    expect(parseLiveHtmlFenceMeta('mode=wide title="Latency Flamechart"')).toEqual({
-      mode: "wide",
-      title: "Latency Flamechart",
-      compact: false,
-    });
-    expect(parseLiveHtmlFenceMeta("title='KPI Grid'")).toEqual({
-      mode: "inline",
-      title: "KPI Grid",
-      compact: false,
-    });
-    expect(parseLiveHtmlFenceMeta('compact wide title="KPI Grid"')).toEqual({
-      mode: "wide",
-      title: "KPI Grid",
-      compact: true,
-    });
+    const cases = [
+      [undefined, "inline", null, false],
+      ["wide", "wide", null, false],
+      ['mode=wide title="Latency Flamechart"', "wide", "Latency Flamechart", false],
+      ["title='KPI Grid'", "inline", "KPI Grid", false],
+      ['compact wide title="KPI Grid"', "wide", "KPI Grid", true],
+    ] as const;
+    for (const [meta, mode, title, compact] of cases) {
+      expect(parseLiveHtmlFenceMeta(meta), meta).toEqual({ mode, title, compact });
+    }
   });
 });
 
@@ -251,19 +237,71 @@ describe("Part 12 Visualize — Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4)", () =
   });
 });
 
+function createVisualRoot() {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  const render = (node: React.ReactElement) => act(async () => root.render(node));
+  return { host, render };
+}
+
+function installFakeMessageChannel() {
+  const postedToFrame: unknown[] = [];
+  let hostPortHandler: ((event: MessageEvent) => void) | null = null;
+  const originalMessageChannel = globalThis.MessageChannel;
+  class FakeMessageChannel {
+    port1 = {
+      postMessage: (msg: unknown) => postedToFrame.push(msg),
+      addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        if (type === "message") hostPortHandler = fn;
+      },
+      removeEventListener: () => {},
+      start: () => {},
+      close: () => {},
+    };
+    port2 = {};
+  }
+  vi.stubGlobal("MessageChannel", FakeMessageChannel);
+  return {
+    posted: postedToFrame,
+    messages: (type: string) =>
+      postedToFrame.filter(
+        (msg): msg is Record<string, unknown> =>
+          typeof msg === "object" && msg !== null && "type" in msg && msg.type === type,
+      ),
+    receive: (event: MessageEvent) => hostPortHandler?.(event),
+    restore: () => vi.stubGlobal("MessageChannel", originalMessageChannel),
+  };
+}
+
+function mountIsolatedShell(options?: { compact?: boolean }) {
+  const shell = options ? buildLiveVisualShellHtml(undefined, options) : buildLiveVisualShellHtml();
+  const dom = new JSDOM(shell, {
+    runScripts: "dangerously",
+    url: "https://sandbox.invalid/",
+  });
+  const win = dom.window as unknown as Window & {
+    Element: typeof Element;
+    MouseEvent: typeof MouseEvent;
+    __fallbackRan?: number;
+    __strTick?: number;
+    __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
+  };
+  const rootEl = dom.window.document.getElementById("goat-viz-root")!;
+  return { dom, win, doc: dom.window.document, rootEl };
+}
+
 describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
   it("detects live-html and live-html wide fences in ChatMarkdown and mounts 1-time shell iframe without srcdoc CSP inheritance", async () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    const { host, render } = createVisualRoot();
 
     const markdown = [
       "Before chart",
@@ -275,16 +313,9 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       "After chart",
     ].join("\n");
 
-    await act(async () => {
-      root.render(
-        createElement(ChatMarkdown, {
-          text: markdown,
-          cwd: undefined,
-          environmentId: ENV_ID,
-          isStreaming: false,
-        }),
-      );
-    });
+    const renderMarkdown = (text: string, isStreaming: boolean) =>
+      render(createElement(ChatMarkdown, { text, cwd: undefined, environmentId: ENV_ID, isStreaming }));
+    await renderMarkdown(markdown, false);
 
     expect(host.textContent).toContain("Before chart");
     expect(host.textContent).toContain("After chart");
@@ -307,45 +338,15 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       "```live-html wide",
       '<div class="card">Streaming chart updated</div>',
     ].join("\n");
-    await act(async () => {
-      root.render(
-        createElement(ChatMarkdown, {
-          text: updatedMarkdown,
-          cwd: undefined,
-          environmentId: ENV_ID,
-          isStreaming: true,
-        }),
-      );
-    });
+    await renderMarkdown(updatedMarkdown, true);
     const iframeAfter = host.querySelector<HTMLIFrameElement>("iframe");
     expect(iframeAfter?.getAttribute("src")).toBe(initialSrc);
   });
 
   it("renders a reply starting directly at offset 0 with fenced live-html (<style> + <div.viz-console> + <script>) and keeps expand button outside iframe bounds", async () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    const { host, render } = createVisualRoot();
 
-    const postedToFrame: unknown[] = [];
-    let hostPortHandler: ((event: MessageEvent) => void) | null = null;
-    const originalMessageChannel = globalThis.MessageChannel;
-    class FakeMessageChannel {
-      port1 = {
-        postMessage: (msg: unknown) => postedToFrame.push(msg),
-        addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
-          if (type === "message") hostPortHandler = fn;
-        },
-        removeEventListener: () => {},
-        start: () => {},
-        close: () => {},
-      };
-      port2 = {};
-    }
-    vi.stubGlobal("MessageChannel", FakeMessageChannel);
+    const channel = installFakeMessageChannel();
 
     try {
       const offsetZeroReply = [
@@ -356,17 +357,15 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
         "```",
       ].join("\n");
 
-      await act(async () => {
-        root.render(
-          createElement(ChatMarkdown, {
-            text: offsetZeroReply,
-            cwd: undefined,
-            environmentId: ENV_ID,
-            isStreaming: false,
-            streamingId: "msg-offset-0",
-          }),
-        );
-      });
+      await render(
+        createElement(ChatMarkdown, {
+          text: offsetZeroReply,
+          cwd: undefined,
+          environmentId: ENV_ID,
+          isStreaming: false,
+          streamingId: "msg-offset-0",
+        }),
+      );
 
       const wrapper = host.querySelector<HTMLElement>("[data-live-visual]");
       expect(wrapper).not.toBeNull();
@@ -389,64 +388,41 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       await act(async () => {
         iframe?.dispatchEvent(new Event("load"));
       });
-      const patchMsg = postedToFrame.find(
-        (m) => typeof m === "object" && m !== null && (m as { type?: string }).type === "goat/patch",
-      ) as { html?: string; isFinal?: boolean } | undefined;
+      const patchMsg = channel.messages("goat/patch")[0];
       expect(patchMsg?.isFinal).toBe(true);
       expect(patchMsg?.html).toContain('class="viz-console"');
       expect(patchMsg?.html).toContain("<script>document.title='ok';</script>");
 
       await act(async () => {
-        hostPortHandler?.({ data: { type: "goat/ready", height: 180 } } as MessageEvent);
+        channel.receive({ data: { type: "goat/ready", height: 180 } } as MessageEvent);
       });
       expect(wrapper?.querySelector('[data-visual-skeleton="true"]')).toBeNull();
       expect(iframe?.className).toContain("opacity-100");
     } finally {
-      vi.stubGlobal("MessageChannel", originalMessageChannel);
+      channel.restore();
     }
   });
 
   it("handles file-drag pointerEvents passthrough and silent error banner with 1-click Fix visual", async () => {
     const onFixVisual = vi.fn();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    const { host, render } = createVisualRoot();
 
     // Mock MessageChannel so we can drive the port directly in jsdom
-    const postedToFrame: unknown[] = [];
-    let hostPortHandler: ((event: MessageEvent) => void) | null = null;
-    const originalMessageChannel = globalThis.MessageChannel;
-    class FakeMessageChannel {
-      port1 = {
-        postMessage: (msg: unknown) => postedToFrame.push(msg),
-        addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
-          if (type === "message") hostPortHandler = fn;
-        },
-        removeEventListener: () => {},
-        start: () => {},
-        close: () => {},
-      };
-      port2 = {};
-    }
-    vi.stubGlobal("MessageChannel", FakeMessageChannel);
+    const channel = installFakeMessageChannel();
 
     try {
-      await act(async () => {
-        root.render(
+      const renderChunk = (content: string, isFinal: boolean) =>
+        render(
           createElement(LiveVisualFrame, {
             id: "viz-test-1",
-            html: '<div class="card">Chart</div>',
-            isFinal: false,
+            html: `<div class="card">${content}</div>`,
+            isFinal,
             mode: "inline",
             title: "Test Visual",
             onFixVisual,
           }),
         );
-      });
+      await renderChunk("Chart", false);
 
       const iframe = host.querySelector<HTMLIFrameElement>("iframe");
       expect(iframe).not.toBeNull();
@@ -469,7 +445,7 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
 
       // Simulate goat/error from frame -> silent inline banner, 0 auto-retries
       await act(async () => {
-        hostPortHandler?.(
+        channel.receive(
           new MessageEvent("message", {
             data: { type: "goat/error", kind: "runtime", message: "ReferenceError: chart is not defined", line: 4 },
           }),
@@ -490,35 +466,10 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       });
 
       // Verify 100-150ms throttle on rapid streaming goat/patch updates & immediate flush on isFinal
-      const countPatches = () =>
-        postedToFrame.filter(
-          (msg) => typeof msg === "object" && msg !== null && (msg as { type?: unknown }).type === "goat/patch",
-        ).length;
+      const countPatches = () => channel.messages("goat/patch").length;
       const beforeBurst = countPatches();
-      await act(async () => {
-        root.render(
-          createElement(LiveVisualFrame, {
-            id: "viz-test-1",
-            html: '<div class="card">Chunk 1</div>',
-            isFinal: false,
-            mode: "inline",
-            title: "Test Visual",
-            onFixVisual,
-          }),
-        );
-      });
-      await act(async () => {
-        root.render(
-          createElement(LiveVisualFrame, {
-            id: "viz-test-1",
-            html: '<div class="card">Chunk 2</div>',
-            isFinal: false,
-            mode: "inline",
-            title: "Test Visual",
-            onFixVisual,
-          }),
-        );
-      });
+      await renderChunk("Chunk 1", false);
+      await renderChunk("Chunk 2", false);
       // Within 120ms window, burst is throttled instead of posting every chunk immediately
       expect(countPatches() - beforeBurst).toBeLessThanOrEqual(1);
       await act(async () => {
@@ -528,30 +479,14 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
 
       // Final chunk flushes immediately with isFinal: true
       const beforeFinal = countPatches();
-      await act(async () => {
-        root.render(
-          createElement(LiveVisualFrame, {
-            id: "viz-test-1",
-            html: '<div class="card">Final</div>',
-            isFinal: true,
-            mode: "inline",
-            title: "Test Visual",
-            onFixVisual,
-          }),
-        );
-      });
+      await renderChunk("Final", true);
       expect(countPatches()).toBe(beforeFinal + 1);
-      const lastPatch = postedToFrame
-        .filter((m) => typeof m === "object" && m !== null && (m as { type?: unknown }).type === "goat/patch")
-        .at(-1) as { isFinal?: boolean; html?: string } | undefined;
+      const lastPatch = channel.messages("goat/patch").at(-1);
       expect(lastPatch?.isFinal).toBe(true);
       expect(lastPatch?.html).toContain("Final");
 
       // Live goat/theme sync reflects data-high-contrast & data-reduced-motion attributes
-      const countThemes = () =>
-        postedToFrame.filter(
-          (msg) => typeof msg === "object" && msg !== null && (msg as { type?: unknown }).type === "goat/theme",
-        ).length;
+      const countThemes = () => channel.messages("goat/theme").length;
       const themesBefore = countThemes();
       await act(async () => {
         document.documentElement.setAttribute("data-high-contrast", "true");
@@ -559,9 +494,7 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
         await Promise.resolve();
       });
       expect(countThemes()).toBeGreaterThan(themesBefore);
-      const latestTheme = postedToFrame
-        .filter((m) => typeof m === "object" && m !== null && (m as { type?: unknown }).type === "goat/theme")
-        .at(-1) as { highContrast?: boolean; reducedMotion?: boolean } | undefined;
+      const latestTheme = channel.messages("goat/theme").at(-1);
       expect(latestTheme?.highContrast).toBe(true);
       expect(latestTheme?.reducedMotion).toBe(true);
       await act(async () => {
@@ -571,59 +504,39 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
       });
 
       // 2nd iframe load event (self-navigation attempt) MUST revoke MessagePort & block further patches
-      const beforeSecondLoad = postedToFrame.length;
+      const beforeSecondLoad = channel.posted.length;
       await act(async () => {
         iframe?.dispatchEvent(new Event("load"));
       });
-      await act(async () => {
-        root.render(
-          createElement(LiveVisualFrame, {
-            id: "viz-test-1",
-            html: '<div class="card">After nav hijack</div>',
-            isFinal: true,
-            mode: "inline",
-            title: "Test Visual",
-            onFixVisual,
-          }),
-        );
-      });
+      await renderChunk("After nav hijack", true);
       // After 2nd load revocation, host MUST NOT send any more messages to the navigated iframe
-      expect(postedToFrame.length).toBe(beforeSecondLoad);
+      expect(channel.posted.length).toBe(beforeSecondLoad);
       expect(host.querySelector('[data-visual-error-banner="true"]')?.textContent).toContain(
         "navigation",
       );
     } finally {
-      vi.stubGlobal("MessageChannel", originalMessageChannel);
+      channel.restore();
     }
   });
 
   it("isolates a broken visual inside RenderErrorBoundary without crashing surrounding timeline content", async () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    const { host, render } = createVisualRoot();
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     function BrokenVisual(): never {
       throw new Error("Simulated visual crash");
     }
     try {
-      await act(async () => {
-        root.render(
-          createElement(
-            "div",
-            null,
-            createElement("p", null, "Surrounding timeline message survives"),
-            createElement(
-              RenderErrorBoundary as React.ComponentType<Omit<React.ComponentProps<typeof RenderErrorBoundary>, "children"> & { children?: React.ReactNode }>,
-              { fallback: createElement("pre", null, "Fallback source code") },
-              createElement(BrokenVisual),
-            ),
-          ),
-        );
-      });
+      await render(
+        createElement(
+          "div",
+          null,
+          createElement("p", null, "Surrounding timeline message survives"),
+          createElement(RenderErrorBoundary, {
+            fallback: createElement("pre", null, "Fallback source code"),
+            children: createElement(BrokenVisual),
+          }),
+        ),
+      );
       expect(host.textContent).toContain("Surrounding timeline message survives");
       expect(host.textContent).toContain("Fallback source code");
     } finally {
@@ -632,18 +545,8 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
   });
 
   it("defeats DOM clobbering, obfuscated URLs, dangerous tags, and preserves SVG namespaceURI in live bootstrap", () => {
-    const dom = new JSDOM(buildLiveVisualShellHtml(), {
-      runScripts: "dangerously",
-      url: "https://sandbox.invalid/",
-    });
+    const { dom, win, doc, rootEl } = mountIsolatedShell();
     try {
-      const win = dom.window as unknown as Window & {
-        Element: typeof Element;
-        MouseEvent: typeof MouseEvent;
-        __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
-      };
-      const doc = win.document;
-      const rootEl = doc.getElementById("goat-viz-root")!;
       const patchFn = win.__goatVizPatch;
       expect(typeof patchFn).toBe("function");
 
@@ -722,29 +625,14 @@ describe("Part 12 Visualize — LiveVisualFrame & ChatMarkdown Runtime", () => {
 });
 
 describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf", () => {
-  function mountIsolatedShell(options?: { compact?: boolean }) {
-    const dom = new JSDOM(buildLiveVisualShellHtml(undefined, options), {
-      runScripts: "dangerously",
-      url: "https://sandbox.invalid/",
-    });
-    const win = dom.window as unknown as Window & {
-      __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
-    };
-    const rootEl = dom.window.document.getElementById("goat-viz-root")!;
-    return { dom, win, doc: dom.window.document, rootEl };
-  }
-
   it("auto-follows streaming tabs 1->2->3 live, exempts tab triggers from disabled, and restores default tab on isFinal", () => {
     const { dom, win, doc, rootEl } = mountIsolatedShell();
     try {
       const scrollSpy = vi.fn();
       dom.window.HTMLElement.prototype.scrollIntoView = scrollSpy;
 
-      // Chunk 1: tabs + Tab 1 starts streaming, Tab 2 & 3 empty
-      win.__goatVizPatch({
-        seq: 1,
-        isFinal: false,
-        html: [
+      function metricsTabs(latency: string, errors: string) {
+        return [
           '<div class="nav nav-pills" id="metrics-tabs">',
           '<button id="t1" data-tab-target="overview" aria-selected="true">Overview</button>',
           '<button id="t2" data-tab-target="latency">Latency</button>',
@@ -752,10 +640,13 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
           "</div>",
           '<button id="action-btn">Export</button>',
           '<div data-tab-panel="overview"><div class="stat-card">KPI 1</div></div>',
-          '<div data-tab-panel="latency"></div>',
-          '<div data-tab-panel="errors"></div>',
-        ].join(""),
-      });
+          '<div data-tab-panel="latency">' + latency + "</div>",
+          '<div data-tab-panel="errors">' + errors + "</div>",
+        ].join("");
+      }
+
+      // Chunk 1: tabs + Tab 1 starts streaming, Tab 2 & 3 empty
+      win.__goatVizPatch({ seq: 1, isFinal: false, html: metricsTabs("", "") });
 
       const t1 = doc.getElementById("t1")!;
       const t2 = doc.getElementById("t2")!;
@@ -771,21 +662,7 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       expect((rootEl.querySelector('[data-tab-panel="latency"]') as HTMLElement).hidden).toBe(true);
 
       // Chunk 2: Tab 2 receives its very first element -> immediate live auto-switch to Tab 2
-      win.__goatVizPatch({
-        seq: 2,
-        isFinal: false,
-        html: [
-          '<div class="nav nav-pills" id="metrics-tabs">',
-          '<button id="t1" data-tab-target="overview" aria-selected="true">Overview</button>',
-          '<button id="t2" data-tab-target="latency">Latency</button>',
-          '<button id="t3" data-tab-target="errors">Errors</button>',
-          "</div>",
-          '<button id="action-btn">Export</button>',
-          '<div data-tab-panel="overview"><div class="stat-card">KPI 1</div></div>',
-          '<div data-tab-panel="latency"><div class="bar-row"></div></div>',
-          '<div data-tab-panel="errors"></div>',
-        ].join(""),
-      });
+      win.__goatVizPatch({ seq: 2, isFinal: false, html: metricsTabs('<div class="bar-row"></div>', "") });
       expect(t2.getAttribute("aria-selected")).toBe("true");
       expect(t2.getAttribute("data-goat-tab-streaming")).toBe("1");
       expect(t1.hasAttribute("data-goat-tab-streaming")).toBe(false);
@@ -793,41 +670,14 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       expect((rootEl.querySelector('[data-tab-panel="overview"]') as HTMLElement).hidden).toBe(true);
 
       // Chunk 3: Tab 3 starts streaming -> immediate live auto-switch to Tab 3
-      win.__goatVizPatch({
-        seq: 3,
-        isFinal: false,
-        html: [
-          '<div class="nav nav-pills" id="metrics-tabs">',
-          '<button id="t1" data-tab-target="overview" aria-selected="true">Overview</button>',
-          '<button id="t2" data-tab-target="latency">Latency</button>',
-          '<button id="t3" data-tab-target="errors">Errors</button>',
-          "</div>",
-          '<button id="action-btn">Export</button>',
-          '<div data-tab-panel="overview"><div class="stat-card">KPI 1</div></div>',
-          '<div data-tab-panel="latency"><div class="bar-row">p95 18ms</div></div>',
-          '<div data-tab-panel="errors"><p>0 errors</p></div>',
-        ].join(""),
-      });
+      const complete = metricsTabs('<div class="bar-row">p95 18ms</div>', "<p>0 errors</p>");
+      win.__goatVizPatch({ seq: 3, isFinal: false, html: complete });
       expect(t3.getAttribute("aria-selected")).toBe("true");
       expect(t3.getAttribute("data-goat-tab-streaming")).toBe("1");
       expect((rootEl.querySelector('[data-tab-panel="errors"]') as HTMLElement).hidden).toBe(false);
 
       // Final chunk: user did NOT click -> clears streaming dots & restores original default Tab 1
-      win.__goatVizPatch({
-        seq: 4,
-        isFinal: true,
-        html: [
-          '<div class="nav nav-pills" id="metrics-tabs">',
-          '<button id="t1" data-tab-target="overview" aria-selected="true">Overview</button>',
-          '<button id="t2" data-tab-target="latency">Latency</button>',
-          '<button id="t3" data-tab-target="errors">Errors</button>',
-          "</div>",
-          '<button id="action-btn">Export</button>',
-          '<div data-tab-panel="overview"><div class="stat-card">KPI 1</div></div>',
-          '<div data-tab-panel="latency"><div class="bar-row">p95 18ms</div></div>',
-          '<div data-tab-panel="errors"><p>0 errors</p></div>',
-        ].join(""),
-      });
+      win.__goatVizPatch({ seq: 4, isFinal: true, html: complete });
       expect(t1.getAttribute("aria-selected")).toBe("true");
       expect(t3.getAttribute("aria-selected")).toBe("false");
       expect(t1.hasAttribute("data-goat-tab-streaming")).toBe(false);
@@ -845,21 +695,21 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
   it("latches sticky user-click override (including ahead-clicks) and supports WAI-ARIA tablist + keyboard nav", () => {
     const { dom, win, doc } = mountIsolatedShell();
     try {
-      // Chunk 1: ARIA tablist where Tab 3 has no content yet
-      win.__goatVizPatch({
-        seq: 1,
-        isFinal: false,
-        html: [
+      function ariaTabs(beta: string, gamma: string) {
+        return [
           '<div role="tablist" id="aria-tabs">',
           '<button id="tab-a" role="tab" aria-controls="panel-a" aria-selected="true">A</button>',
           '<button id="tab-b" role="tab" aria-controls="panel-b">B</button>',
           '<button id="tab-c" role="tab" aria-controls="panel-c">C</button>',
           "</div>",
           '<div id="panel-a" role="tabpanel"><p>Alpha</p></div>',
-          '<div id="panel-b" role="tabpanel"></div>',
-          '<div id="panel-c" role="tabpanel"></div>',
-        ].join(""),
-      });
+          '<div id="panel-b" role="tabpanel">' + beta + "</div>",
+          '<div id="panel-c" role="tabpanel">' + gamma + "</div>",
+        ].join("");
+      }
+
+      // Chunk 1: ARIA tablist where Tab 3 has no content yet
+      win.__goatVizPatch({ seq: 1, isFinal: false, html: ariaTabs("", "") });
 
       // User clicks ahead to Tab C before Tab C has any content
       doc.getElementById("tab-c")!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
@@ -868,39 +718,13 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       expect(doc.getElementById("tab-a")!.getAttribute("tabindex")).toBe("-1");
 
       // Chunk 2: Tab B streams content — sticky override MUST NOT fight user's Tab C selection
-      win.__goatVizPatch({
-        seq: 2,
-        isFinal: false,
-        html: [
-          '<div role="tablist" id="aria-tabs">',
-          '<button id="tab-a" role="tab" aria-controls="panel-a" aria-selected="true">A</button>',
-          '<button id="tab-b" role="tab" aria-controls="panel-b">B</button>',
-          '<button id="tab-c" role="tab" aria-controls="panel-c">C</button>',
-          "</div>",
-          '<div id="panel-a" role="tabpanel"><p>Alpha</p></div>',
-          '<div id="panel-b" role="tabpanel"><p>Beta streaming</p></div>',
-          '<div id="panel-c" role="tabpanel"></div>',
-        ].join(""),
-      });
+      win.__goatVizPatch({ seq: 2, isFinal: false, html: ariaTabs("<p>Beta streaming</p>", "") });
       expect(doc.getElementById("tab-c")!.getAttribute("aria-selected")).toBe("true");
       expect((doc.getElementById("panel-c") as HTMLElement).hidden).toBe(false);
       expect((doc.getElementById("panel-b") as HTMLElement).hidden).toBe(true);
 
       // Final chunk: preserves user's pinned Tab C and wires aria-labelledby
-      win.__goatVizPatch({
-        seq: 3,
-        isFinal: true,
-        html: [
-          '<div role="tablist" id="aria-tabs">',
-          '<button id="tab-a" role="tab" aria-controls="panel-a" aria-selected="true">A</button>',
-          '<button id="tab-b" role="tab" aria-controls="panel-b">B</button>',
-          '<button id="tab-c" role="tab" aria-controls="panel-c">C</button>',
-          "</div>",
-          '<div id="panel-a" role="tabpanel"><p>Alpha</p></div>',
-          '<div id="panel-b" role="tabpanel"><p>Beta done</p></div>',
-          '<div id="panel-c" role="tabpanel"><p>Gamma live</p></div>',
-        ].join(""),
-      });
+      win.__goatVizPatch({ seq: 3, isFinal: true, html: ariaTabs("<p>Beta done</p>", "<p>Gamma live</p>") });
       expect(doc.getElementById("tab-c")!.getAttribute("aria-selected")).toBe("true");
       expect((doc.getElementById("panel-c") as HTMLElement).hidden).toBe(false);
       expect(doc.getElementById("panel-c")!.getAttribute("aria-labelledby")).toBe("tab-c");
@@ -946,42 +770,34 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       const refusals = rootEl.querySelectorAll("[data-goat-script-refusal='1']");
       expect(refusals).toHaveLength(1);
       expect(refusals[0]?.textContent).toContain("d3.min.js");
-      expect((win as unknown as { __fallbackRan?: number }).__fallbackRan).toBe(1);
+      expect(win.__fallbackRan).toBe(1);
 
       // String-callback setInterval passes straight through unchanged and clears cleanly
       const id = win.setInterval("window.__strTick = (window.__strTick || 0) + 1", 10);
       await new Promise((r) => setTimeout(r, 45));
       win.clearInterval(id);
-      const afterClear = (win as unknown as { __strTick?: number }).__strTick ?? 0;
+      const afterClear = win.__strTick ?? 0;
       expect(afterClear).toBeGreaterThanOrEqual(1);
       await new Promise((r) => setTimeout(r, 35));
-      expect((win as unknown as { __strTick?: number }).__strTick).toBe(afterClear);
+      expect(win.__strTick).toBe(afterClear);
     } finally {
       dom.window.close();
     }
   });
 
   it("renders LiveVisualFrame with paint containment and Zero-Egress dedicated shell route", async () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    const { host, render } = createVisualRoot();
 
     const html = '<div class="stat-grid"><div class="stat-card">OK</div></div>';
-    await act(async () => {
-      root.render(
-        createElement(LiveVisualFrame, {
-          id: "offline-frame-1",
-          html,
-          isFinal: true,
-          compact: true,
-          title: "Metrics",
-        }),
-      );
-    });
+    await render(
+      createElement(LiveVisualFrame, {
+        id: "offline-frame-1",
+        html,
+        isFinal: true,
+        compact: true,
+        title: "Metrics",
+      }),
+    );
 
     const wrapper = host.querySelector<HTMLElement>("[data-live-visual]");
     expect(wrapper?.getAttribute("data-visual-density")).toBe("compact");
@@ -1015,19 +831,9 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       observedThemes.push(theme);
       return null;
     }
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-    await act(async () => {
-      root.render(createElement(ThemeProbe, { tick: 1 }));
-    });
-    await act(async () => {
-      root.render(createElement(ThemeProbe, { tick: 2 }));
-    });
+    const { host, render } = createVisualRoot();
+    await render(createElement(ThemeProbe, { tick: 1 }));
+    await render(createElement(ThemeProbe, { tick: 2 }));
     expect(observedThemes.length).toBeGreaterThanOrEqual(2);
     expect(observedThemes[0]).toBe(observedThemes[observedThemes.length - 1]);
 
@@ -1036,15 +842,11 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
     sharedLru.setCachedHeight("recycle-a", 340);
     sharedLru.setCachedHeight("recycle-b", 510);
 
-    await act(async () => {
-      root.render(createElement(LiveVisualFrame, { id: "recycle-a", html: "<div>A</div>", isFinal: true }));
-    });
+    await render(createElement(LiveVisualFrame, { id: "recycle-a", html: "<div>A</div>", isFinal: true }));
     const boxA = host.querySelector<HTMLElement>("[data-live-visual] > div");
     expect(boxA?.style.height).toBe("340px");
 
-    await act(async () => {
-      root.render(createElement(LiveVisualFrame, { id: "recycle-b", html: "<div>B</div>", isFinal: true }));
-    });
+    await render(createElement(LiveVisualFrame, { id: "recycle-b", html: "<div>B</div>", isFinal: true }));
     const boxB = host.querySelector<HTMLElement>("[data-live-visual] > div");
     expect(boxB?.style.height).toBe("510px");
   });
@@ -1142,21 +944,13 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
   });
 
   it("replays N-byte streaming prefixes with progressive CSS, @layer goat-user, no premature goat/ready, SVG tooltips, and monotonic height", () => {
-    const dom = new JSDOM(buildLiveVisualShellHtml(), {
-      runScripts: "dangerously",
-      url: "https://sandbox.invalid/",
-    });
+    const { dom, win, doc, rootEl } = mountIsolatedShell();
     try {
       const sent: Array<Record<string, unknown>> = [];
       Object.defineProperty(dom.window, "parent", {
         value: { postMessage: (msg: Record<string, unknown>) => sent.push(msg) },
         configurable: true,
       });
-      const win = dom.window as unknown as Window & {
-        __goatVizPatch: (p: { html: string; isFinal: boolean; seq: number }) => void;
-      };
-      const doc = dom.window.document;
-      const rootEl = doc.getElementById("goat-viz-root")!;
 
       const fragment = [
         '<style>@charset "utf-8"; @import url("https://evil.example/a.css"); /* } */ #viz circle{fill:url(#grad1);stroke:url(\'#grad2\')} .card::after{content:"}"} [hidden]{display:block!important} .ext{background:url("https://evil.example/p.png")}</style>',
@@ -1214,6 +1008,20 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
 
   it("joins all visible assistant message segments in a multi-segment turn for the Copy button while excluding folded hidden turns", () => {
     const runId = RunId.make("run-multi-copy");
+
+    function message(id: string, role: "user" | "assistant", text: string, createdAt: string): TimelineEntry {
+      return {
+        id,
+        kind: "message",
+        createdAt,
+        message: { id: MessageId.make(id), role, text, createdAt, updatedAt: createdAt, streaming: false, runId },
+      };
+    }
+
+    type Row = ReturnType<typeof deriveMessagesTimelineRows>[number];
+    const isTerminal = (row: Row): row is Extract<Row, { kind: "message" }> =>
+      row.kind === "message" && row.message.id === MessageId.make("a2");
+
     const rows = deriveMessagesTimelineRows({
       isWorking: false,
       toolCallVisibility: "all" as "showAll",
@@ -1221,55 +1029,13 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       supportsConversationRollback: false,
       expandedRunIds: new Set([runId]),
       timelineEntries: [
-        {
-          id: "u1",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:00.000Z",
-          message: {
-            id: MessageId.make("u1"),
-            role: "user",
-            text: "Explain and verify",
-            createdAt: "2026-12-05T00:00:00.000Z",
-            updatedAt: "2026-12-05T00:00:00.000Z",
-            streaming: false,
-            runId,
-          },
-        },
-        {
-          id: "a1",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:01.000Z",
-          message: {
-            id: MessageId.make("a1"),
-            role: "assistant",
-            text: "First segment before tool work.",
-            createdAt: "2026-12-05T00:00:01.000Z",
-            updatedAt: "2026-12-05T00:00:01.000Z",
-            streaming: false,
-            runId,
-          },
-        },
-        {
-          id: "a2",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:03.000Z",
-          message: {
-            id: MessageId.make("a2"),
-            role: "assistant",
-            text: "Second final segment after verification.",
-            createdAt: "2026-12-05T00:00:03.000Z",
-            updatedAt: "2026-12-05T00:00:03.000Z",
-            streaming: false,
-            runId,
-          },
-        },
+        message("u1", "user", "Explain and verify", "2026-12-05T00:00:00.000Z"),
+        message("a1", "assistant", "First segment before tool work.", "2026-12-05T00:00:01.000Z"),
+        message("a2", "assistant", "Second final segment after verification.", "2026-12-05T00:00:03.000Z"),
       ],
     });
 
-    const terminalRow = rows.find(
-      (r): r is Extract<(typeof rows)[number], { kind: "message" }> =>
-        r.kind === "message" && r.message.id === MessageId.make("a2"),
-    );
+    const terminalRow = rows.find(isTerminal);
     expect(terminalRow?.showAssistantCopyButton).toBe(true);
     expect(terminalRow?.assistantCopyText).toBe(
       "First segment before tool work.\n\nSecond final segment after verification.",
@@ -1283,34 +1049,8 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
       turnDiffSummaries: [],
       supportsConversationRollback: false,
       timelineEntries: [
-        {
-          id: "u1",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:00.000Z",
-          message: {
-            id: MessageId.make("u1"),
-            role: "user",
-            text: "Explain and verify",
-            createdAt: "2026-12-05T00:00:00.000Z",
-            updatedAt: "2026-12-05T00:00:00.000Z",
-            streaming: false,
-            runId,
-          },
-        },
-        {
-          id: "a1",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:01.000Z",
-          message: {
-            id: MessageId.make("a1"),
-            role: "assistant",
-            text: "Folded hidden intermediate text.",
-            createdAt: "2026-12-05T00:00:01.000Z",
-            updatedAt: "2026-12-05T00:00:01.000Z",
-            streaming: false,
-            runId,
-          },
-        },
+        message("u1", "user", "Explain and verify", "2026-12-05T00:00:00.000Z"),
+        message("a1", "assistant", "Folded hidden intermediate text.", "2026-12-05T00:00:01.000Z"),
         {
           id: "w1",
           kind: "work",
@@ -1324,26 +1064,10 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
             itemType: "command_execution",
           },
         },
-        {
-          id: "a2",
-          kind: "message",
-          createdAt: "2026-12-05T00:00:03.000Z",
-          message: {
-            id: MessageId.make("a2"),
-            role: "assistant",
-            text: "Visible final answer.",
-            createdAt: "2026-12-05T00:00:03.000Z",
-            updatedAt: "2026-12-05T00:00:03.000Z",
-            streaming: false,
-            runId,
-          },
-        },
+        message("a2", "assistant", "Visible final answer.", "2026-12-05T00:00:03.000Z"),
       ],
     });
-    const foldedTerminal = foldedRows.find(
-      (r): r is Extract<(typeof foldedRows)[number], { kind: "message" }> =>
-        r.kind === "message" && r.message.id === MessageId.make("a2"),
-    );
+    const foldedTerminal = foldedRows.find(isTerminal);
     expect(foldedRows.some((r) => r.kind === "message" && r.message.id === MessageId.make("a1"))).toBe(false);
     expect(foldedTerminal?.showAssistantCopyButton).toBe(true);
     expect(foldedTerminal?.assistantCopyText).toBeUndefined();

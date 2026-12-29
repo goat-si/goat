@@ -7,9 +7,6 @@ import {
   serializeComposerDoc,
 } from "./composerMarkdown.ts";
 
-const shouldSubmitComposerOnEnter = (
-  input: Omit<Parameters<typeof resolveComposerEnterSubmission>[0], "isRunning">,
-): boolean => resolveComposerEnterSubmission({ ...input, isRunning: false }) !== null;
 import {
   __resetComposerDraftStoreForTests,
   addComposerLargePaste,
@@ -33,6 +30,7 @@ import {
   mergePromptHistoryEntries,
   recordSentPrompt,
   stepPromptHistory,
+  type PromptHistoryCursor,
 } from "./composerPromptHistory.ts";
 import {
   __resetPromptStashForTests,
@@ -56,6 +54,22 @@ import {
   utf8ByteLength,
 } from "./largePaste.ts";
 import { splitDroppedComposerFiles } from "./folderDrop.ts";
+
+type EnterInput = Parameters<typeof resolveComposerEnterSubmission>[0];
+
+function enter(
+  keys: Partial<EnterInput["event"]> = {},
+  options: Partial<Omit<EnterInput, "event">> = {},
+) {
+  return resolveComposerEnterSubmission({
+    event: { key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, ...keys },
+    sendShortcut: "enter",
+    prompt: "hi",
+    macPlatform: true,
+    isRunning: true,
+    ...options,
+  });
+}
 
 class MemoryStorage implements Storage {
   private readonly map = new Map<string, string>();
@@ -155,54 +169,62 @@ describe("composerMarkdown (TipTap schema round-trip & Enter shortcut rules)", (
   });
 
   it("honors sendShortcut modes and blocks Enter during IME composition", () => {
-    const base = { key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
-    expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "enter", prompt: "hi", macPlatform: true })).toBe(true);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, shiftKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, isComposing: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, keyCode: 229 }, sendShortcut: "enter", prompt: "hi", macPlatform: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, repeat: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true })).toBe(false);
+    function submits(
+      keys: Partial<EnterInput["event"]> = {},
+      options: Partial<Omit<EnterInput, "event" | "isRunning">> = {},
+    ) {
+      return enter(keys, { ...options, isRunning: false }) !== null;
+    }
+    expect(submits()).toBe(true);
+    expect(submits({ shiftKey: true })).toBe(false);
+    expect(submits({ isComposing: true })).toBe(false);
+    expect(submits({ keyCode: 229 })).toBe(false);
+    expect(submits({ repeat: true })).toBe(false);
 
     // mod-enter always
-    expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true })).toBe(true);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, ctrlKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: false })).toBe(true);
+    expect(submits({}, { sendShortcut: "mod-enter" })).toBe(false);
+    expect(submits({ metaKey: true }, { sendShortcut: "mod-enter" })).toBe(true);
+    expect(submits({ ctrlKey: true }, { sendShortcut: "mod-enter", macPlatform: false })).toBe(true);
 
     // mod-enter-multiline
-    expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "mod-enter-multiline", prompt: "single line", macPlatform: true })).toBe(true);
-    expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true })).toBe(true);
+    expect(submits({}, { sendShortcut: "mod-enter-multiline", prompt: "single line" })).toBe(true);
+    expect(submits({}, { sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2" })).toBe(false);
+    expect(submits({ metaKey: true }, { sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2" })).toBe(true);
 
     // P2-7: inside codeBlock or listItem, plain Enter does not submit under "enter"; Mod+Enter still submits
-    expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "enter", prompt: "- item", macPlatform: true, inMultilineBlock: true })).toBe(false);
-    expect(shouldSubmitComposerOnEnter({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "- item", macPlatform: true, inMultilineBlock: true })).toBe(true);
+    expect(submits({}, { prompt: "- item", inMultilineBlock: true })).toBe(false);
+    expect(submits({ metaKey: true }, { prompt: "- item", inMultilineBlock: true })).toBe(true);
   });
 
   it("resolves one-shot opposite-mode modifier chords while running and preserves IME guards", () => {
-    const base = { key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
-
     // sendShortcut = "enter": Enter sends normally; Mod+Enter sends opposite while running
-    expect(resolveComposerEnterSubmission({ event: base, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: false, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toBeNull();
+    expect(enter()).toEqual({ alternateModifier: false });
+    expect(enter({ metaKey: true })).toEqual({ alternateModifier: true });
+    expect(enter({ ctrlKey: true }, { macPlatform: false })).toEqual({ alternateModifier: true });
+    expect(enter({ metaKey: true, shiftKey: true })).toBeNull();
     // Idle: Mod+Enter submits normally (not alternate)
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: false })).toEqual({ alternateModifier: false });
+    expect(enter({ metaKey: true }, { isRunning: false })).toEqual({ alternateModifier: false });
 
+    const mod = { sendShortcut: "mod-enter" } as const;
     // sendShortcut = "mod-enter": Mod+Enter sends normally; Mod+Shift+Enter sends opposite while running
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: false, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: false })).toBeNull();
+    expect(enter({ metaKey: true }, mod)).toEqual({ alternateModifier: false });
+    expect(enter({ metaKey: true, shiftKey: true }, mod)).toEqual({ alternateModifier: true });
+    expect(enter({ ctrlKey: true, shiftKey: true }, { ...mod, macPlatform: false })).toEqual({ alternateModifier: true });
+    expect(enter({ metaKey: true, shiftKey: true }, { ...mod, isRunning: false })).toBeNull();
 
+    const multiline = { sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2" } as const;
     // sendShortcut = "mod-enter-multiline": Mod+Enter for single-line, Mod+Shift+Enter for multiline
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "single line", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(enter({ metaKey: true }, { ...multiline, prompt: "single line" })).toEqual({ alternateModifier: true });
+    expect(enter({ metaKey: true }, multiline)).toEqual({ alternateModifier: false });
+    expect(enter({ metaKey: true, shiftKey: true }, multiline)).toEqual({ alternateModifier: true });
 
     // Mod+Enter / Mod+Shift+Enter chords still submit during Korean/CJK IME composition (plain Enter stays blocked above).
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, isComposing: true }, sendShortcut: "enter", prompt: "한글", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true, keyCode: 229 }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
-    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true, isComposing: true }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: false, isRunning: false })).toEqual({ alternateModifier: false });
+    expect(enter({ metaKey: true, isComposing: true }, { prompt: "한글" })).toEqual({ alternateModifier: true });
+    const koreanMod = { ...mod, prompt: "한글" };
+    expect(enter({ metaKey: true, shiftKey: true, keyCode: 229 }, koreanMod)).toEqual({ alternateModifier: true });
+    expect(
+      enter({ ctrlKey: true, isComposing: true }, { ...koreanMod, macPlatform: false, isRunning: false }),
+    ).toEqual({ alternateModifier: false });
   });
 });
 
@@ -278,65 +300,32 @@ describe("composerPromptHistory (ArrowUp/ArrowDown stepping from empty composer)
     const entries = ["first prompt", "second prompt", "third prompt"];
     const draftChip = createLargePasteChip("a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), { id: "p-hist" });
 
+    function step(
+      direction: "backward" | "forward",
+      cursor: PromptHistoryCursor | null,
+      currentText: string,
+      currentLargePastes: typeof draftChip[] = [],
+    ) {
+      return stepPromptHistory({ direction, entries, cursor, currentText, currentLargePastes });
+    }
+
     // P2-8: ArrowUp on a non-empty draft (text or largePastes) must NOT overwrite what the user is typing.
-    expect(
-      stepPromptHistory({
-        direction: "backward",
-        entries,
-        cursor: null,
-        currentText: "work in progress",
-        currentLargePastes: [],
-      }),
-    ).toBeNull();
-    expect(
-      stepPromptHistory({
-        direction: "backward",
-        entries,
-        cursor: null,
-        currentText: "",
-        currentLargePastes: [draftChip],
-      }),
-    ).toBeNull();
+    expect(step("backward", null, "work in progress")).toBeNull();
+    expect(step("backward", null, "", [draftChip])).toBeNull();
 
     // ArrowUp from an empty composer recalls newest entry.
-    const up1 = stepPromptHistory({
-      direction: "backward",
-      entries,
-      cursor: null,
-      currentText: "",
-      currentLargePastes: [],
-    });
+    const up1 = step("backward", null, "");
     expect(up1?.text).toBe("third prompt");
     expect(up1?.largePastes).toEqual([]);
 
-    // ArrowUp again -> second prompt
-    const up2 = stepPromptHistory({
-      direction: "backward",
-      entries,
-      cursor: up1!.cursor,
-      currentText: up1!.text,
-      currentLargePastes: [],
-    });
+    const up2 = step("backward", up1!.cursor, up1!.text);
     expect(up2?.text).toBe("second prompt");
 
-    // ArrowDown -> third prompt
-    const down1 = stepPromptHistory({
-      direction: "forward",
-      entries,
-      cursor: up2!.cursor,
-      currentText: up2!.text,
-      currentLargePastes: [],
-    });
+    const down1 = step("forward", up2!.cursor, up2!.text);
     expect(down1?.text).toBe("third prompt");
 
     // ArrowDown past newest -> returns to empty composer
-    const down2 = stepPromptHistory({
-      direction: "forward",
-      entries,
-      cursor: down1!.cursor,
-      currentText: down1!.text,
-      currentLargePastes: [],
-    });
+    const down2 = step("forward", down1!.cursor, down1!.text);
     expect(down2?.cursor).toBeNull();
     expect(down2?.text).toBe("");
     expect(down2?.largePastes).toEqual([]);
@@ -429,12 +418,13 @@ describe("promptStashStore (persistent bounded stash, pop/restore, delete, short
   });
 
   it("matches ONLY Mod+S (Cmd+S / Ctrl+S) and never hijacks Alt+S (Option+S -> ß on macOS)", () => {
-    expect(isPromptStashShortcut({ key: "s", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true)).toBe(true);
-    expect(isPromptStashShortcut({ key: "s", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }, false)).toBe(true);
+    const base = { key: "s", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+    expect(isPromptStashShortcut({ ...base, metaKey: true }, true)).toBe(true);
+    expect(isPromptStashShortcut({ ...base, ctrlKey: true }, false)).toBe(true);
     // P1-6: Alt+S must NOT trigger stash
-    expect(isPromptStashShortcut({ key: "s", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false }, true)).toBe(false);
-    expect(isPromptStashShortcut({ key: "ß", code: "KeyS", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false }, true)).toBe(false);
-    expect(isPromptStashShortcut({ key: "s", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true)).toBe(false);
+    expect(isPromptStashShortcut({ ...base, altKey: true }, true)).toBe(false);
+    expect(isPromptStashShortcut({ ...base, key: "ß", code: "KeyS", altKey: true }, true)).toBe(false);
+    expect(isPromptStashShortcut({ ...base, metaKey: true, shiftKey: true }, true)).toBe(false);
   });
 });
 
@@ -517,19 +507,12 @@ describe("largePaste (5 KiB UTF-8 / 25-line threshold, smart bypasses, reverse u
   });
 
   it("detects Cmd+Shift+V (mac) / Ctrl+Shift+V (non-mac) and arms one-shot paste window", () => {
-    expect(
-      isPasteAsPlainTextShortcut({ key: "V", code: "KeyV", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true),
-    ).toBe(true);
-    expect(
-      isPasteAsPlainTextShortcut({ key: "v", code: "KeyV", metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }, false),
-    ).toBe(true);
+    const paste = { key: "V", code: "KeyV", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    expect(isPasteAsPlainTextShortcut(paste, true)).toBe(true);
+    expect(isPasteAsPlainTextShortcut({ ...paste, key: "v", metaKey: false, ctrlKey: true }, false)).toBe(true);
     // Non-Latin layout fallback via KeyV
-    expect(
-      isPasteAsPlainTextShortcut({ key: "ㅍ", code: "KeyV", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true),
-    ).toBe(true);
-    expect(
-      isPasteAsPlainTextShortcut({ key: "v", code: "KeyV", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true),
-    ).toBe(false);
+    expect(isPasteAsPlainTextShortcut({ ...paste, key: "ㅍ" }, true)).toBe(true);
+    expect(isPasteAsPlainTextShortcut({ ...paste, key: "v", shiftKey: false }, true)).toBe(false);
 
     const arm = createPasteAsTextArm(1000);
     expect(arm.isArmed(100)).toBe(false);

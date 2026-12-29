@@ -29,11 +29,27 @@ afterEach(() => { host.unmount(); vi.restoreAllMocks(); });
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
 const card = (id: string) => { const c = $('[data-account-card="' + id + '"]'); if (!c) throw new Error("no card " + id); return c; };
+const instanceWrites = () => host.sent("goat2.setProviderInstance");
 const cardIds = () => [...document.querySelectorAll<HTMLElement>("[data-account-card]")].map((c) => c.dataset.accountCard);
 const dialog = () => { const d = $('[role="dialog"], [role="alertdialog"]'); if (!d) throw new Error("no dialog"); return d; };
 const submit = async () => { await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }); };
 
+function holdRequest(method: "goat2.deleteProviderInstance" | "goat2.setProviderInstance") {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  host.gate(method, promise);
+  return resolve;
+}
+
 describe("account cards", () => {
+  async function renameWork(name: string) {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex-2"), "Rename Work"));
+    await type(card("codex-2").querySelector("input"), name);
+    await act(async () => {
+      card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  }
+
   it("lists an Antigravity account's Gemini windows only", () => {
     const window = (id: string, label: string, usedPercent: number) => ({ id, kind: "weekly" as const, label, usedPercent });
     const accounts = demoProviderEntries("2026-12-22T00:00:00.000Z").filter((e) => e.driver === "codex").map((e, i) => {
@@ -78,7 +94,7 @@ describe("account cards", () => {
     host.render(<Page id="codex" />);
     await click(buttonNamed(card("codex-2"), "Pause Work"));
     expect(card("codex-2").textContent).toContain("Paused");
-    expect(host.sent("goat2.setProviderInstance")).toEqual([expect.objectContaining({ instanceId: "codex-2", enabled: false, displayName: "Work" })]);
+    expect(instanceWrites()).toEqual([expect.objectContaining({ instanceId: "codex-2", enabled: false, displayName: "Work" })]);
     host.unmount();
     host = accountsTestHost();
     host.refuse.set("goat2.setProviderInstance", "The host is busy.");
@@ -103,37 +119,26 @@ describe("account cards", () => {
   });
 
   it("keeps a rename and a pause made right after each other", async () => {
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(card("codex-2"), "Rename Work"));
-    await type(card("codex-2").querySelector("input"), "Team");
-    await act(async () => {
-      card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
+    await renameWork("Team");
     await click(buttonNamed(card("codex-2"), "Pause Team"));
-    expect(host.sent("goat2.setProviderInstance").at(-1)).toMatchObject({ instanceId: "codex-2", displayName: "Team", enabled: false });
+    expect(instanceWrites().at(-1)).toMatchObject({ instanceId: "codex-2", displayName: "Team", enabled: false });
     expect(host.fake.entries.find((e) => e.instanceId === "codex-2")).toMatchObject({ displayName: "Team", enabled: false });
   });
 
   it("renames in place: Enter saves, Escape leaves the name alone", async () => {
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(card("codex-2"), "Rename Work"));
-    await type(card("codex-2").querySelector("input"), "Team");
-    await act(async () => { card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await renameWork("Team");
     expect(card("codex-2").querySelector("[data-account-name]")?.textContent).toBe("Team");
-    expect(host.sent("goat2.setProviderInstance")).toEqual([expect.objectContaining({ instanceId: "codex-2", enabled: true, displayName: "Team" })]);
+    expect(instanceWrites()).toEqual([expect.objectContaining({ instanceId: "codex-2", enabled: true, displayName: "Team" })]);
     await click(buttonNamed(card("codex-2"), "Rename Team"));
     await act(async () => { card("codex-2").querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(card("codex-2").querySelector("form")).toBeNull();
     expect(document.activeElement).toBe(buttonNamed(card("codex-2"), "Rename Team"));
-    expect(host.sent("goat2.setProviderInstance")).toHaveLength(1);
+    expect(instanceWrites()).toHaveLength(1);
   });
 
   it("clears a name through the older full-instance write", async () => {
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(card("codex-2"), "Rename Work"));
-    await type(card("codex-2").querySelector("input"), "");
-    await act(async () => { card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-    expect(host.sent("goat2.setProviderInstance").at(-1)).toEqual({ instanceId: "codex-2", driver: "codex", enabled: true });
+    await renameWork("");
+    expect(instanceWrites().at(-1)).toEqual({ instanceId: "codex-2", driver: "codex", enabled: true });
     expect(card("codex-2").textContent).toContain("y•••@example.com");
   });
 });
@@ -164,6 +169,12 @@ describe("signing one account out", () => {
 });
 
 describe("deleting an account from its card", () => {
+  function holdConfirmation() {
+    let answer: (yes: boolean) => void;
+    confirm.mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    return (yes: boolean) => act(async () => { answer(yes); });
+  }
+
   const add = (instanceId: string, displayName?: string) => act(async () => {
     host.fake.run({ type: "set_provider_instance", instanceId, driver: "codex", enabled: true, ...(displayName ? { displayName } : {}) });
   });
@@ -218,21 +229,18 @@ describe("deleting an account from its card", () => {
   });
 
   it("asks once however often the button is pressed", async () => {
-    let answer = (_yes: boolean) => {};
-    confirm.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const say = holdConfirmation();
     host.render(<Page id="codex" />);
     await press("codex-2", "Work");
     await press("codex-2", "Work");
     expect(confirm).toHaveBeenCalledTimes(1);
-    await act(async () => { answer(false); });
+    await say(false);
     await press("codex-2", "Work");
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
   it("deletes only what the question named: an account changed meanwhile is asked about again, a removed one is left", async () => {
-    let answer = (_yes: boolean) => {};
-    confirm.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
-    const say = (yes: boolean) => act(async () => { answer(yes); });
+    const say = holdConfirmation();
     const drop = (id: string) => act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === id), 1); host.fake.run({ type: "refresh_providers" }); });
     host.render(<Page id="codex" />);
     await press("codex-2", "Work");
@@ -252,8 +260,7 @@ describe("deleting an account from its card", () => {
   });
 
   it("does not move the focus on another machine's page", async () => {
-    let answer = () => {};
-    host.gate("goat2.deleteProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    const answer = holdRequest("goat2.deleteProviderInstance");
     host.render(<Page id="codex" />);
     await press("codex-2", "Work");
     host.unmount();
@@ -284,8 +291,7 @@ describe("deleting an account from its card", () => {
 
   it("leaves the focus alone when the person went on before the host answered", async () => {
     await add("codex-3", "Side");
-    let answer = () => {};
-    host.gate("goat2.deleteProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    const answer = holdRequest("goat2.deleteProviderInstance");
     host.render(<Page id="codex" />);
     await press("codex-3", "Side");
     card("codex").querySelector<HTMLElement>("[data-account-name]")?.focus();
@@ -306,10 +312,13 @@ describe("deleting an account from its card", () => {
 });
 
 describe("adding an account", () => {
+  const openAdd = () => {
+    host.render(<Page id="codex" />);
+    return click(buttonNamed(document, "Add another account"));
+  };
   const start = async (name: string) => {
     vi.spyOn(window, "open").mockReturnValue(null);
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     expect(host.calls).toEqual([]);
     await type(dialog().querySelector("input"), name);
     await submit();
@@ -325,7 +334,7 @@ describe("adding an account", () => {
 
   it("starts the sign-in at once and keeps the account when it finishes", async () => {
     await start("Side");
-    expect(host.sent("goat2.setProviderInstance")).toEqual([expect.objectContaining({ instanceId: "codex-3", displayName: "Side", enabled: true })]);
+    expect(instanceWrites()).toEqual([expect.objectContaining({ instanceId: "codex-3", displayName: "Side", enabled: true })]);
     expect(host.sent("providerAuth.start")).toEqual([{ instanceId: "codex-3" }]);
     await finish("side@example.com");
     expect(dialog().textContent).toContain("Side is ready");
@@ -336,7 +345,7 @@ describe("adding an account", () => {
 
   it("adds an unnamed account and shows its automatic name after sign-in", async () => {
     await start("");
-    expect(host.sent("goat2.setProviderInstance")).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, createOnly: true, clientRequestId: expect.any(String) })]);
+    expect(instanceWrites()).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, createOnly: true, clientRequestId: expect.any(String) })]);
     expect(host.sent("providerAuth.start")).toEqual([{ instanceId: "codex-3" }]);
     await finish("alice@example.com");
     expect(dialog().textContent).toContain("a•••@example.com is ready");
@@ -344,31 +353,40 @@ describe("adding an account", () => {
     expect(card("codex-3").textContent).toContain("a•••@example.com");
   });
 
-  it("can be closed while the host has not answered yet, and removes the account when it does", async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    let answer = () => {};
-    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+  async function holdSideCreation() {
+    const answer = holdRequest("goat2.setProviderInstance");
+    await openAdd();
     await type(dialog().querySelector("input"), "Side");
     await submit();
+    return answer;
+  }
+
+  function createElsewhere(answer: () => void) {
+    host.loseAnswer("goat2.setProviderInstance");
+    return act(async () => {
+      host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Other" });
+      answer();
+    });
+  }
+
+  it("can be closed while the host has not answered yet, and removes the account when it does", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const answer = await holdSideCreation();
     await click(buttonNamed(dialog(), "Cancel"));
     await vi.waitFor(() => expect($("[data-add-account]")).toBeNull());
     host.loseAnswer("goat2.setProviderInstance");
     await act(async () => { answer(); await Promise.resolve(); });
     await vi.waitFor(() => expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]));
-    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+    expect(instanceWrites()[0]).toEqual(instanceWrites()[1]);
     expect(exists()).toBe(false);
     expect(host.sent("providerAuth.start")).toEqual([]);
   });
 
   it("keeps an account another window made in the same slot when the answer to a closed add comes late", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
-    let answer = () => {};
-    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    const answer = holdRequest("goat2.setProviderInstance");
     host.loseAnswer("goat2.setProviderInstance");
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await submit();
     await click(buttonNamed(dialog(), "Cancel"));
     await act(async () => {
@@ -377,7 +395,7 @@ describe("adding an account", () => {
       host.fake.completeAuth("codex-3", "bea@example.com");
     });
     await act(async () => { answer(); await Promise.resolve(); });
-    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(2));
+    await vi.waitFor(() => expect(instanceWrites()).toHaveLength(2));
     await act(async () => { await Promise.resolve(); });
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
     expect(exists()).toBe(true);
@@ -386,8 +404,7 @@ describe("adding an account", () => {
   it("never lets the clean-up of an add that was left behind delete a later account", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     let giveUp = () => {};
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await type(dialog().querySelector("input"), "Side");
     // The first request never reaches the list and gives up only after the second account is finished.
     host.loseRequest("goat2.setProviderInstance", new Promise<void>((resolve) => { giveUp = resolve; }));
@@ -398,7 +415,7 @@ describe("adding an account", () => {
     await click(buttonNamed(document, "Add another account"));
     await type(dialog().querySelector("input"), "Side");
     await submit();
-    const second = String(host.sent("goat2.setProviderInstance").at(-1)?.instanceId);
+    const second = String(instanceWrites().at(-1)?.instanceId);
     expect(second).toBe("codex-4");
     await act(async () => { host.fake.completeAuth(second, "side@example.com"); });
     await click(buttonNamed(dialog(), "Done"));
@@ -411,8 +428,7 @@ describe("adding an account", () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const elsewhere = (displayName: string) => act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName }); });
     host.refuse.set("goat2.setProviderInstance", "Not now.");
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await type(dialog().querySelector("input"), "Side");
     await submit();
     await elsewhere("Side");
@@ -423,8 +439,7 @@ describe("adding an account", () => {
   });
 
   it("asks for the API key method when that was chosen", async () => {
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await type(dialog().querySelector("input"), "Key");
     await click(dialog().querySelector('input[value="api-key"]'));
     await submit();
@@ -473,47 +488,43 @@ describe("adding an account", () => {
 
   it("replays a lost create answer instead of making a second account", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await type(dialog().querySelector("input"), "Side");
     host.loseAnswer("goat2.setProviderInstance");
     await submit();
     await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Side"));
     await click(buttonNamed(dialog(), "Don't add"));
     expect(exists()).toBe(false);
-    expect(host.sent("goat2.setProviderInstance")).toHaveLength(2);
-    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+    expect(instanceWrites()).toHaveLength(2);
+    expect(instanceWrites()[0]).toEqual(instanceWrites()[1]);
   });
 
-  it("keeps an unanswered request and retries the same id and key on the next click", async () => {
+  async function loseCreateRequest() {
     vi.spyOn(window, "open").mockReturnValue(null);
     host.loseRequest("goat2.setProviderInstance", Promise.resolve());
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
+    await openAdd();
     await type(dialog().querySelector("input"), "Side");
     await submit();
     await vi.waitFor(() => expect(dialog().textContent).toContain("The host did not answer."));
-    expect(host.sent("goat2.setProviderInstance")).toHaveLength(2);
+  }
+
+  it("keeps an unanswered request and retries the same id and key on the next click", async () => {
+    await loseCreateRequest();
+    expect(instanceWrites()).toHaveLength(2);
     host.reset("goat2.setProviderInstance");
     await submit();
     await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Side"));
-    expect(host.sent("goat2.setProviderInstance")[2]).toEqual(host.sent("goat2.setProviderInstance")[0]);
+    expect(instanceWrites()[2]).toEqual(instanceWrites()[0]);
     await click(buttonNamed(dialog(), "Don't add"));
   });
 
   it("uses a different id and request when the name changes after an unknown outcome", async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    host.loseRequest("goat2.setProviderInstance", Promise.resolve());
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
-    await type(dialog().querySelector("input"), "Side");
-    await submit();
-    await vi.waitFor(() => expect(dialog().textContent).toContain("The host did not answer."));
+    await loseCreateRequest();
     host.reset("goat2.setProviderInstance");
     await type(dialog().querySelector("input"), "Work 2");
     await submit();
     await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Work 2"));
-    const [first, , next] = host.sent("goat2.setProviderInstance");
+    const [first, , next] = instanceWrites();
     expect(first?.instanceId).toBe("codex-3");
     expect(next?.instanceId).toBe("codex-4");
     expect(next?.clientRequestId).not.toBe(first?.clientRequestId);
@@ -523,33 +534,21 @@ describe("adding an account", () => {
 
   it("skips an id created in another window without overwriting or adopting it", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
-    let answer = () => {};
-    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
-    await type(dialog().querySelector("input"), "Side");
-    await submit();
-    host.loseAnswer("goat2.setProviderInstance");
-    await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Other" }); answer(); });
-    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(3));
+    const answer = await holdSideCreation();
+    await createElsewhere(answer);
+    await vi.waitFor(() => expect(instanceWrites()).toHaveLength(3));
     expect(host.fake.entries.find((e) => e.instanceId === "codex-3")?.displayName).toBe("Other");
     expect(host.fake.entries.find((e) => e.instanceId === "codex-4")?.displayName).toBe("Side");
-    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
-    expect(host.sent("goat2.setProviderInstance")[0]?.clientRequestId).not.toBe(host.sent("goat2.setProviderInstance")[2]?.clientRequestId);
+    expect(instanceWrites()[0]).toEqual(instanceWrites()[1]);
+    expect(instanceWrites()[0]?.clientRequestId).not.toBe(instanceWrites()[2]?.clientRequestId);
   });
 
   it("does not delete another window's account when closed before a create is refused", async () => {
-    let answer = () => {};
-    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
-    await type(dialog().querySelector("input"), "Side");
-    await submit();
+    const answer = await holdSideCreation();
     await click(buttonNamed(dialog(), "Cancel"));
-    host.loseAnswer("goat2.setProviderInstance");
-    await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Other" }); answer(); });
-    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(2));
-    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+    await createElsewhere(answer);
+    await vi.waitFor(() => expect(instanceWrites()).toHaveLength(2));
+    expect(instanceWrites()[0]).toEqual(instanceWrites()[1]);
     expect(host.fake.entries.find((e) => e.instanceId === "codex-3")?.displayName).toBe("Other");
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
   });
@@ -565,6 +564,7 @@ describe("adding an account", () => {
 });
 
 describe("rate-limit recovery", () => {
+  const choices = () => [...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice);
   const LIMIT = { label: "Usage limit reached", detail: "Resets at 3:00." };
 
   it("moves only this thread to the next account with room, and Wait puts the bar away", async () => {
@@ -613,14 +613,14 @@ describe("rate-limit recovery", () => {
 
   it("offers no switch while the thread's model is locked", () => {
     host.render(<ThreadRateLimitRecovery {...LIMIT} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running onDefer={vi.fn()} onChange={null} onOtherProvider={vi.fn()} />);
-    expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["wait"]);
+    expect(choices()).toEqual(["wait"]);
   });
 
   it("offers a paid way only when there is one, and says when no other account can take over", () => {
     host.render(<RateLimitRecoveryBar {...LIMIT} nextAccount="none" onOtherProvider={null} onWait={vi.fn()} />);
-    expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["account", "wait"]);
+    expect(choices()).toEqual(["account", "wait"]);
     expect($('[data-limit-choice="account"]')?.getAttribute("aria-disabled")).toBe("true");
     host.render(<RateLimitRecoveryBar {...LIMIT} nextAccount={null} onOtherProvider={vi.fn()} paid={{ kind: "reset-credit", onUse: vi.fn() }} onWait={vi.fn()} />);
-    expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["provider", "reset-credit", "wait"]);
+    expect(choices()).toEqual(["provider", "reset-credit", "wait"]);
   });
 });

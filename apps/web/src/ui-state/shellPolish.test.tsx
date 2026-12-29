@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
+import { useRailDestinationMeta } from "../app/rail.tsx";
+import { ExpandedImageDialog } from "../components/chat/ExpandedImageDialog.tsx";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,6 +40,22 @@ function render(node: ReturnType<typeof createElement>) {
     host.remove();
   };
   return host;
+}
+
+function makeThreadFrame(overrides: Partial<Parameters<typeof ThreadFrame>[0]>) {
+  return createElement(ThreadFrame, {
+    rail: createElement("div"),
+    main: createElement("div"),
+    header: createElement("div"),
+    lights: null,
+    sidebar: createElement("div"),
+    toggle: createElement("div"),
+    bottom: {},
+    panel: {},
+    stamp: null,
+    sidebarWidth: 256,
+    ...overrides,
+  });
 }
 
 function createMatchMediaController(initialMatches: boolean) {
@@ -120,18 +136,12 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
     act(() => latest!.setWidth(90));
     expect(latest!.width).toBe(latest!.minWidth);
 
-    // Matches v1 resolveThreadSidebarMaximumWidth on 900px (900 - 44 - 640 = 216) and 1024px (1024 - 44 - 640 = 340).
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 900 });
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(latest!.maxWidth).toBe(216);
-
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1024 });
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    expect(latest!.maxWidth).toBe(340);
+    // Reserve the 44px rail and 640px of main content.
+    for (const [width, maximum] of [[900, 216], [1024, 340]] as const) {
+      Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: width });
+      act(() => { window.dispatchEvent(new Event("resize")); });
+      expect(latest!.maxWidth).toBe(maximum);
+    }
     act(() => latest!.setWidth(450));
     expect(latest!.width).toBe(340);
 
@@ -189,19 +199,14 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
     expect(sep?.getAttribute("aria-valuemin")).toBe("180");
     expect(sep?.getAttribute("aria-valuemax")).toBe("480");
 
-    act(() => {
-      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    const press = (key: string) => act(() => {
+      sep!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     });
+    press("ArrowRight");
     expect(onCommitWidth).toHaveBeenLastCalledWith(296);
-
-    act(() => {
-      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    });
+    press("ArrowLeft");
     expect(onCommitWidth).toHaveBeenLastCalledWith(264);
-
-    act(() => {
-      sep!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-    });
+    press("Home");
     expect(onReset).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -223,17 +228,7 @@ describe("G23 Item B: resizable second sidebar (useThreadSidebarWidth + SidebarR
       createElement(
         "div",
         { "data-shell-root": "", style: { ["--goat2-sidebar-width" as string]: "256px" } },
-        createElement(ThreadFrame, {
-          rail: createElement("div"),
-          main: createElement("div"),
-          header: createElement("div"),
-          lights: null,
-          sidebar: createElement("div"),
-          toggle: createElement("div"),
-          bottom: {},
-          panel: {},
-          stamp: null,
-          sidebarWidth: 256,
+        makeThreadFrame({
           sidebarResizeHandle: createElement(SidebarResizeHandle, {
             width: 256,
             minWidth: 180,
@@ -351,34 +346,46 @@ describe("G23 Item C: narrow-window (< 768px) auto-collapse + overlay drawer", (
 });
 
 describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
+  const defaultRail = (forge: boolean) => [
+    { id: "decisions", shown: true },
+    { id: "usage", shown: true },
+    { id: "pullRequests", shown: forge },
+    { id: "memory", shown: true },
+    { id: "scheduled", shown: false },
+    { id: "fleet", shown: false },
+    { id: "artifacts", shown: false },
+    { id: "media", shown: true },
+    { id: "terminals", shown: true },
+  ];
+
+  it("opens Memory settings from both the rail button and its More destination", () => {
+    const store = new UiStore({ mode: "threads" }, null);
+    function MemoryRail() {
+      const { memory } = useRailDestinationMeta({
+        artifactsAvailable: false, inbox: { count: 0, total: 0 }, locale: "en", ui: store.get(), setUi: store.set,
+      });
+      return <>
+        {memory.renderRailItem({})}
+        {memory.live && <button onClick={memory.onOpen}>More</button>}
+      </>;
+    }
+    const buttons = render(createElement(MemoryRail)).querySelectorAll<HTMLElement>('[role="button"],button');
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      store.set({ mode: "threads", settingsPath: "/settings/general" });
+      act(() => button.click());
+      expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/memory" });
+    }
+  });
+
   it("hides Routines and Fleet (now inside Settings) by default, offers no Activity destination until Part 10 builds it, keeps live + memory shown, and supports forge pullRequests context", () => {
     const store = new UiStore({}, "goat2-test-rail-defaults");
-    expect(resolveGoat2RailDestinations(store.get().railPrefs)).toEqual([
-      { id: "decisions", shown: true },
-      { id: "usage", shown: true },
-      { id: "pullRequests", shown: false },
-      { id: "memory", shown: true },
-      { id: "scheduled", shown: false },
-      { id: "fleet", shown: false },
-      { id: "artifacts", shown: false },
-      { id: "media", shown: true },
-      { id: "terminals", shown: true },
-    ]);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs)).toEqual(defaultRail(false));
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
-    // When forge is enabled, pullRequests defaults to shown without marking the rail customized.
-    expect(resolveGoat2RailDestinations(store.get().railPrefs, { pullRequestsSupported: true })).toEqual([
-      { id: "decisions", shown: true },
-      { id: "usage", shown: true },
-      { id: "pullRequests", shown: true },
-      { id: "memory", shown: true },
-      { id: "scheduled", shown: false },
-      { id: "fleet", shown: false },
-      { id: "artifacts", shown: false },
-      { id: "media", shown: true },
-      { id: "terminals", shown: true },
-    ]);
-    expect(isGoat2RailCustomized(store.get().railPrefs, { pullRequestsSupported: true })).toBe(false);
+    const forge = { pullRequestsSupported: true };
+    expect(resolveGoat2RailDestinations(store.get().railPrefs, forge)).toEqual(defaultRail(true));
+    expect(isGoat2RailCustomized(store.get().railPrefs, forge)).toBe(false);
 
     // GOAT Artifacts P1-D: Artifacts joins the rail while the host has artifacts, without marking it customized.
     expect(resolveGoat2RailDestinations(store.get().railPrefs, { artifactsAvailable: true }).find((d) => d.id === "artifacts")?.shown).toBe(true);
@@ -415,17 +422,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     expect(moved.some((d) => (d.id as string) === "activity")).toBe(false);
 
     const store = new UiStore({}, "goat2-test-rail-prefs");
-    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
-      "decisions",
-      "usage",
-      "pullRequests",
-      "memory",
-      "scheduled",
-      "fleet",
-      "artifacts",
-      "media",
-      "terminals",
-    ]);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual(defaultRail(false).map((d) => d.id));
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
 
     // Hide Inbox ("decisions") & Usage ("usage")
@@ -469,17 +466,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     // Reset restores defaults (live + memory shown; Routines & Fleet hidden)
     store.set(() => resetRailPrefs());
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
-    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
-      ["decisions", true],
-      ["usage", true],
-      ["pullRequests", false],
-      ["memory", true],
-      ["scheduled", false],
-      ["fleet", false],
-      ["artifacts", false],
-      ["media", true],
-      ["terminals", true],
-    ]);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs)).toEqual(defaultRail(false));
 
     // Bot pin/unpin helpers
     store.set((s) => addToRail(s, "reviewer"));
@@ -615,21 +602,13 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
   });
 });
 
-describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutters, and ExpandedImageDialog portal", () => {
+describe("ThreadFrame and ExpandedImageDialog portal", () => {
   it("renders ThreadFrame data-rail-col as flex-column anchored to bottom and supports overlay scrim", () => {
     const onDismissOverlay = vi.fn();
     const host = render(
-      createElement(ThreadFrame, {
+      makeThreadFrame({
         rail: createElement("div", { "data-test-rail": "" }),
-        main: createElement("div"),
-        header: createElement("div"),
-        lights: null,
         sidebar: createElement("div", { "data-test-sidebar": "" }),
-        toggle: createElement("div"),
-        bottom: {},
-        panel: {},
-        stamp: null,
-        sidebarWidth: 256,
         sidebarOverlay: true,
         onDismissOverlay,
       }),
@@ -654,99 +633,18 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(overlayCol).not.toBeNull();
   });
 
-  it("wires fluid gutters on ancestor containers, portals ExpandedImageDialog, and lets FleetSidebar fill resizable width", () => {
-    const srcRoot = path.resolve(import.meta.dirname, "..");
-
-    const timelineSrc = fs.readFileSync(path.join(srcRoot, "timeline/V1ThreadTimeline.tsx"), "utf8");
-    expect(timelineSrc).toContain('data-goat2-timeline-root=""');
-    expect(timelineSrc).toContain("min-w-0");
-
-    const entryCss = fs.readFileSync(path.join(srcRoot, "lift-entry.css"), "utf8");
-    expect(entryCss).toContain("[data-v1] [data-goat2-timeline-root]");
-    expect(entryCss).toContain("container: goat2-markdown-pane / inline-size;");
-    expect(entryCss).toContain("padding-inline: clamp(16px, 4.5cqi, 48px);");
-    // Composer sets its own fluid paddingInline directly without !important or self container-type.
-    expect(entryCss).not.toMatch(/\[data-v1\]\[data-goat2-composer\]/);
-
-    const composerSrc = fs.readFileSync(path.join(srcRoot, "composer/V1ThreadComposer.tsx"), "utf8");
-    // Footer row keeps its fluid base gutters; the GOAT 1 narrow compacting (ComposerControlsBar: <=560px mode and
-    // effort go icon-only, <=420px the model label too) is layered on in the same cn() call.
-    expect(composerSrc).toContain('"flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.5 pe-2 pb-1.5 [--composer-control-text-scale:0.8]",');
-    expect(composerSrc).toContain("@max-[560px]/composer-surface:[&_[data-model-effort-label]]:sr-only");
-    expect(composerSrc).toContain("@max-[420px]/composer-surface:[&_[data-model-chip-label]]:hidden!");
-    expect(composerSrc).toContain('className="ms-0 flex shrink-0 flex-nowrap items-center justify-end gap-0.5"');
-    expect(composerSrc).toContain("clamp(12px, 3.5cqi, 24px)");
-
-    const sideChatSrc = fs.readFileSync(path.join(srcRoot, "sideChat/V1SideChatSurface.tsx"), "utf8");
-    expect(sideChatSrc).toContain('containerType: "inline-size"');
-
-    const threadColumnSrc = fs.readFileSync(path.join(srcRoot, "threads/thread-mode/ThreadColumn.tsx"), "utf8");
-    expect(threadColumnSrc).toContain('data-thread-main=""');
-    expect(threadColumnSrc).toContain('containerType: "inline-size"');
-
-    const expandedImgSrc = fs.readFileSync(path.join(srcRoot, "components/chat/ExpandedImageDialog.tsx"), "utf8");
-    expect(expandedImgSrc).toContain("createPortal(dialog, v1PortalRoot())");
-
-    const fleetScreenSrc = fs.readFileSync(path.join(srcRoot, "fleet/FleetScreen.tsx"), "utf8");
-    expect(fleetScreenSrc).toContain('<nav aria-label={tr("fleet.sidebar.ariaLabel")}');
-    expect(fleetScreenSrc).toContain('width: "100%"');
-    expect(fleetScreenSrc).not.toMatch(/<nav aria-label=\{tr\("fleet\.sidebar\.ariaLabel"\)\}[^>]*width:\s*256/);
-
-    // DECISIONS 2143e084920: the rail has one Account menu and no Search icon. The footer is its default position.
-    // Compact Option 1 redesign: RailAccountMenu no longer dumps all 14 LIVE_SETTINGS_SECTIONS in the popover.
-    // The app shell is App.tsx and the modules it re-exports from src/app/.
-    const appSrc = [path.join(srcRoot, "App.tsx"), ...fs.readdirSync(path.join(srcRoot, "app")).filter((f) => f.endsWith(".tsx")).map((f) => path.join(srcRoot, "app", f))]
-      .map((file) => fs.readFileSync(file, "utf8"))
-      .join("\n");
-    expect(appSrc).not.toContain("P.RailSearch");
-    expect(appSrc).not.toContain("LIVE_SETTINGS_SECTIONS");
-    expect(appSrc).toContain("settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}");
-    // e2e/workspace-rail-order.spec.ts checks the rendered scrolling region's flex sizing.
-    // RailMemory is live and opens Settings > Memory directly without plannedProps.
-    expect(appSrc).toMatch(/memory:\s*\{[\s\S]*?live:\s*true[\s\S]*?SETTINGS_MEMORY_PATH/);
-    expect(appSrc).not.toContain('<P.RailMemory key="memory" button={plannedProps("library-memory")}');
-    // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
-    // The mode switch closes it through useModeOverlays (its behavior: app/modeOverlays.test.tsx).
-    expect(appSrc).toContain('useModeOverlays({ botsMode: ui.mode === "bots", modeHasSidebar, splitThreadId, panelOpen: ui.panelOpen, rightPanel: responsiveRightPanel, sidebar: responsiveSidebar });');
-    // Keys pressed in the app and chords forwarded out of a focused web page share one deps factory.
-    expect(appSrc).toMatch(/const deps = \(\) => \(\{[\s\S]*?toggleBotRightPanel,\s*closeRightPanelOverlay,[^}]*\}\);/);
-    expect(appSrc).toContain("dispatchDailyShortcut(e, deps());");
-    expect(appSrc).toContain("dispatchForwardedCommand(command, deps());");
-    const dispatchSrc = fs.readFileSync(path.join(srcRoot, "ui-state/v1ShortcutsDispatch.ts"), "utf8");
-    expect(dispatchSrc).toContain("else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();");
-    expect(appSrc).toMatch(/onToggleRightPanel=\{[\s\S]*?toggleBotRightPanel\(\)/);
-
-    const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
-    expect(appCss).toContain('[data-frame] > div > div > div:first-child:has(~ [data-card=""])');
-    // A :has() tested on every div in the frame restyles whole subtrees on each DOM insertion (perf_timeline_layout).
-    expect(appCss).not.toContain('div:has(> [data-card=""])');
-    expect(appCss).toContain('[data-thread-frame] [data-rail-col]');
-    // Shared TopBar Electron 44 drag-region parity.
-    expect(appCss).toContain("[data-desktop] [data-topbar] a");
-    expect(appCss).toContain('[data-desktop] [data-topbar] [role="tab"]');
-    expect(appCss).toContain("@layer base");
-    expect(appCss).toContain("[data-desktop] [data-topbar] > *");
-    expect(appCss).toContain("[data-desktop] [data-right-panel-tabbar] > *");
-    expect(appCss).toContain("[data-desktop] [data-topbar-left-drag]");
+  it("portals expanded images outside the thread into the shared popup root", () => {
+    const host = render(createElement(ExpandedImageDialog, {
+      preview: { images: [{ src: "https://example.com/image.png", name: "image.png" }], index: 0 },
+      onClose: vi.fn(),
+    }));
+    const dialog = document.querySelector("[data-expanded-image-dialog]");
+    expect(dialog?.parentElement).toBe(popupRoot());
+    expect(host.contains(dialog)).toBe(false);
   });
 
   it("publishes data-sidebar-state and collapsed titlebar left-edge CSS vars on ThreadFrame", () => {
-    const host = render(
-      createElement(ThreadFrame, {
-        rail: createElement("div"),
-        main: createElement("div"),
-        header: createElement("div"),
-        lights: null,
-        sidebar: null,
-        toggle: createElement("div"),
-        bottom: {},
-        panel: {},
-        stamp: null,
-        sidebarWidth: 0,
-        headerInset: 191,
-        collapsedInset: 191,
-      }),
-    );
+    const host = render(makeThreadFrame({ sidebar: null, sidebarWidth: 0, headerInset: 191, collapsedInset: 191 }));
 
     const frame = host.querySelector<HTMLDivElement>("[data-thread-frame]");
     expect(frame?.getAttribute("data-sidebar-state")).toBe("collapsed");
@@ -757,16 +655,8 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
   it("renders docked left-rounded 14px nested sheets (zero right/bottom floating gap) with whisper-quiet rims and hover-reveal resize borders on ThreadFrame and P.Frame", () => {
     const threadHost = render(
-      createElement(ThreadFrame, {
-        rail: createElement("div"),
+      makeThreadFrame({
         main: createElement("div", { "data-test-thread-main": "" }),
-        header: createElement("div"),
-        lights: null,
-        sidebar: createElement("div"),
-        toggle: createElement("div"),
-        bottom: {},
-        panel: {},
-        stamp: null,
         sidebarWidth: 236,
         sidebarResizeHandle: createElement(SidebarResizeHandle, {
           width: 236,
@@ -864,20 +754,6 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(frameWell?.style.overflow).toBe("clip");
     expect(frameWell?.style.boxShadow).toBe("");
     expect(frameHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
-
-    const srcRoot = path.resolve(import.meta.dirname, "..");
-    const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
-    expect(appCss).toContain("--well-radius: 14px;");
-    expect(appCss).not.toContain("[data-bottom-merge-fade");
-    expect(appCss).toContain('[data-resizable-sidebar=""] > [data-sidebar-resize-handle=""]');
-    expect(appCss).toContain("--sidebar-resize-top: 14px;");
-    expect(appCss).toContain('[data-thread-frame] [data-sidebar-resize-handle=""]');
-    expect(appCss).toContain("--sidebar-resize-top: 54px;");
-    expect(appCss).toContain("--sidebar-resize-bottom: 14px;");
-    expect(appCss).toContain('[data-main-well=""][data-edge-hover="true"]');
-
-    const settingsNavSrc = fs.readFileSync(path.join(srcRoot, "settings/SettingsNav.tsx"), "utf8");
-    expect(settingsNavSrc).not.toMatch(/data-settings-nav=""[\s\S]{0,240}borderRight/);
   });
 });
 

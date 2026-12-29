@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { StrictMode, act } from "react";
+import { StrictMode, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, LiveViewControlState, PreviewFrameEvent } from "@goat2/contracts-rs";
@@ -11,6 +11,7 @@ import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import {
   buildDevicePreviewScreenshotRequest,
+  type LiveDevicePreviewTarget,
   resetLiveDeviceFramesForTests,
 } from "./livePictureSource.ts";
 
@@ -34,6 +35,9 @@ class ScriptedTransport implements Transport {
     return () => {};
   }
   close(): void {}
+  reply(reqId: string, value: NonNullable<Extract<HostFrame, { type: "command_result" }>["value"]>) {
+    this.emit({ type: "command_result", reqId, ok: true, value });
+  }
   emit(frame: HostFrame): void {
     for (const cb of this.frameCbs) cb(frame);
   }
@@ -48,17 +52,72 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function jpegFrame(width: number, height: number, data: string): PreviewFrameEvent {
+  return { type: "frame", mime: "image/jpeg", width, height, data, capturedAt: Date.now() } as PreviewFrameEvent;
+}
+
+function grantBrowser(tabId: string, viewportWidth: number, viewportHeight: number): LiveViewControlState {
+  return {
+    threadId: "t-br",
+    surface: "browser",
+    tabId,
+    controller: "you",
+    canOperate: true,
+    generation: 1,
+    viewportWidth,
+    viewportHeight,
+  };
+}
+
+function scriptedClient() {
+  const transport = new ScriptedTransport();
+  const options = { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1];
+  return { transport, client: new HostClient(transport, options) };
+}
+
+function pictureHost({ desktop, strict }: { desktop: boolean; strict: boolean }) {
+  const { transport, client } = scriptedClient();
+  const ctx: HostContextValue = { client, now: () => new Date(), desktop, build: null };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+    client.close();
+  };
+  const render = (picture: ReactNode) => act(async () => {
+    const tree = <HostProvider value={ctx}>{picture}</HostProvider>;
+    root.render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+  });
+  return { transport, container, render };
+}
+
+async function mountBrowser(card: Pick<PreviewCard, "id" | "runtimeTabId">, options: { interactiveLiveView?: true } = {}) {
+  const host = pictureHost({ desktop: false, strict: false });
+  const browser: PreviewCard = {
+    ...card,
+    threadId: "t-br",
+    tabId: "tab-1",
+    target: "app.example.test",
+    thread: "Headless checkout",
+    status: "working",
+    kind: "browser",
+  };
+  await host.render(<PreviewSessionPicture card={browser} {...options} />);
+  return host;
+}
+
 describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
   it("HostClient sends surface/tabId on subscribe_preview_frames, routes live_view_* commands without clientRequestId on live_view_input, and notifies live_view_control_changed", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
+    const { transport, client } = scriptedClient();
 
+    const browserTarget = () => ({ threadId: "t-br", surface: "browser", tabId: "tab-oauth" } as const);
+    const expectedTarget = { threadId: "t-br", surface: "browser", tabId: "tab-oauth" };
     const receivedFrames: PreviewFrameEvent[] = [];
     const unsubscribe = client.subscribePreviewFrames(
       {
-        threadId: "t-br",
-        surface: "browser",
-        tabId: "tab-oauth",
+        ...browserTarget(),
         maxWidth: 640,
         frameIntervalMs: 250,
       },
@@ -68,9 +127,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     const subFrame = transport.sent.find((f) => f.type === "subscribe_preview_frames");
     expect(subFrame).toMatchObject({
       type: "subscribe_preview_frames",
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
+      ...expectedTarget,
       maxWidth: 640,
       frameIntervalMs: 250,
     });
@@ -79,61 +136,29 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     const offControl = client.subscribeLiveViewControl((control) => controlUpdates.push(control));
 
     // Take control sends live_view_take_control with surface + tabId and notifies listeners on reply.
-    const takePromise = client.liveViewTakeControl({
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
-    });
+    const takePromise = client.liveViewTakeControl(browserTarget());
     const takeFrame = transport.sent.find((f) => f.type === "live_view_take_control");
-    expect(takeFrame).toMatchObject({
-      type: "live_view_take_control",
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
-    });
-    const humanControl: LiveViewControlState = {
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
-      controller: "you",
-      canOperate: true,
-      generation: 1,
-      viewportWidth: 1280,
-      viewportHeight: 800,
-    };
-    transport.emit({
-      type: "command_result",
-      reqId: (takeFrame as Extract<ClientFrame, { type: "live_view_take_control" }>).reqId,
-      ok: true,
-      value: { liveViewControl: humanControl },
-    });
+    expect(takeFrame).toMatchObject({ type: "live_view_take_control", ...expectedTarget });
+    const humanControl = grantBrowser("tab-oauth", 1280, 800);
+    transport.reply(takeFrame!.reqId, { liveViewControl: humanControl });
     const takeResult = await takePromise;
     expect(takeResult.ok).toBe(true);
     expect(controlUpdates).toEqual([humanControl]);
 
     // liveViewInput sends live_view_input WITHOUT clientRequestId (exact Rust schema contract).
     const inputPromise = client.liveViewInput({
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
+      ...browserTarget(),
       event: { type: "probe", x: 100, y: 200 },
     });
     const inputFrame = transport.sent.find((f) => f.type === "live_view_input");
     expect(inputFrame).toBeDefined();
-    expect("clientRequestId" in (inputFrame as Record<string, unknown>)).toBe(false);
+    expect("clientRequestId" in inputFrame!).toBe(false);
     expect(inputFrame).toMatchObject({
       type: "live_view_input",
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
+      ...expectedTarget,
       event: { type: "probe", x: 100, y: 200 },
     });
-    transport.emit({
-      type: "command_result",
-      reqId: (inputFrame as Extract<ClientFrame, { type: "live_view_input" }>).reqId,
-      ok: true,
-      value: { liveViewInput: { editable: true } },
-    });
+    transport.reply(inputFrame!.reqId, { liveViewInput: { editable: true } });
     const inputResult = await inputPromise;
     expect(inputResult.ok).toBe(true);
     expect(inputResult.value?.liveViewInput?.editable).toBe(true);
@@ -149,24 +174,10 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     expect(controlUpdates.at(-1)).toEqual(revokedControl);
 
     // Release control sends live_view_release_control.
-    const releasePromise = client.liveViewReleaseControl({
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
-    });
+    const releasePromise = client.liveViewReleaseControl(browserTarget());
     const releaseFrame = transport.sent.find((f) => f.type === "live_view_release_control");
-    expect(releaseFrame).toMatchObject({
-      type: "live_view_release_control",
-      threadId: "t-br",
-      surface: "browser",
-      tabId: "tab-oauth",
-    });
-    transport.emit({
-      type: "command_result",
-      reqId: (releaseFrame as Extract<ClientFrame, { type: "live_view_release_control" }>).reqId,
-      ok: true,
-      value: { liveViewControl: revokedControl },
-    });
+    expect(releaseFrame).toMatchObject({ type: "live_view_release_control", ...expectedTarget });
+    transport.reply(releaseFrame!.reqId, { liveViewControl: revokedControl });
     expect((await releasePromise).ok).toBe(true);
 
     offControl();
@@ -175,74 +186,15 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
   });
 
   it("PreviewSessionPicture subscribes browser live frames by the card's scoped runtime tab id", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
     const runtimeTabId = JSON.stringify(["goat2-local", "t-br", null, "tab-1"]);
-    const browserCard: PreviewCard = {
-      id: "br-live-runtime",
-      threadId: "t-br",
-      tabId: "tab-1",
-      runtimeTabId,
-      target: "app.example.test",
-      thread: "Headless checkout",
-      status: "working",
-      kind: "browser",
-    };
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-      client.close();
-    };
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
-          <PreviewSessionPicture card={browserCard} />
-        </HostProvider>,
-      );
-    });
-    const sub = transport.sent.find((f) => f.type === "subscribe_preview_frames") as
-      | Extract<ClientFrame, { type: "subscribe_preview_frames" }>
-      | undefined;
+    const { transport } = await mountBrowser({ id: "br-live-runtime", runtimeTabId });
+    const sub = transport.sent.find((f) => f.type === "subscribe_preview_frames");
     expect(sub).toMatchObject({ surface: "browser", tabId: runtimeTabId });
   });
 
   it("PreviewSessionPicture renders live browser frames and wires Take control -> mouse/wheel/key input -> Give back", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
-
-    const browserCard: PreviewCard = {
-      id: "br-live-1",
-      threadId: "t-br",
-      tabId: "tab-1",
-      target: "app.example.test",
-      thread: "Headless checkout",
-      status: "working",
-      kind: "browser",
-    };
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-      client.close();
-    };
-
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
-          <PreviewSessionPicture card={browserCard} interactiveLiveView />
-        </HostProvider>,
-      );
-    });
-
-    const sub = transport.sent.find((f) => f.type === "subscribe_preview_frames") as
-      | Extract<ClientFrame, { type: "subscribe_preview_frames" }>
-      | undefined;
+    const { transport, container } = await mountBrowser({ id: "br-live-1" }, { interactiveLiveView: true });
+    const sub = transport.sent.find((f) => f.type === "subscribe_preview_frames");
     expect(sub).toBeDefined();
     expect(sub?.surface).toBe("browser");
     expect(sub?.tabId).toBe("tab-1");
@@ -253,14 +205,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
         type: "preview_frame",
         subId: sub!.subId,
         threadId: "t-br",
-        event: {
-          type: "frame",
-          mime: "image/jpeg",
-          width: 1000,
-          height: 500,
-          data: "AA==",
-          capturedAt: Date.now(),
-        } as unknown as PreviewFrameEvent,
+        event: jpegFrame(1000, 500, "AA=="),
       });
     });
 
@@ -273,29 +218,10 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       takeBtn?.click();
       await Promise.resolve();
     });
-    const takeFrame = transport.sent.find((f) => f.type === "live_view_take_control") as Extract<
-      ClientFrame,
-      { type: "live_view_take_control" }
-    >;
+    const takeFrame = transport.sent.find((f) => f.type === "live_view_take_control");
     expect(takeFrame).toBeDefined();
     await act(async () => {
-      transport.emit({
-        type: "command_result",
-        reqId: takeFrame.reqId,
-        ok: true,
-        value: {
-          liveViewControl: {
-            threadId: "t-br",
-            surface: "browser",
-            tabId: "tab-1",
-            controller: "you",
-            canOperate: true,
-            generation: 1,
-            viewportWidth: 1000,
-            viewportHeight: 500,
-          },
-        },
-      });
+      transport.reply(takeFrame!.reqId, { liveViewControl: grantBrowser("tab-1", 1000, 500) });
     });
 
     const interactiveSurface = container.querySelector<HTMLDivElement>('[data-live-view-interactive="true"]')!;
@@ -312,6 +238,11 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       toJSON: () => ({}),
     });
 
+    const inputEvent = (type: "wheel" | "mouse") =>
+      transport.sent
+        .filter((frame) => frame.type === "live_view_input")
+        .find((frame) => frame.event.type === type)?.event;
+
     // Non-passive wheel event cancels default, clamps oversized deltas to [-32768, 32768], and sends scaled coords.
     const wheel = new WheelEvent("wheel", {
       clientX: 250,
@@ -325,10 +256,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       interactiveSurface.dispatchEvent(wheel);
     });
     expect(wheel.defaultPrevented).toBe(true);
-    const wheelFrame = transport.sent.find(
-      (f) => f.type === "live_view_input" && f.event.type === "wheel",
-    ) as Extract<ClientFrame, { type: "live_view_input" }> | undefined;
-    expect(wheelFrame?.event).toEqual({
+    expect(inputEvent("wheel")).toEqual({
       type: "wheel",
       x: 500,
       y: 250,
@@ -349,10 +277,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     act(() => {
       interactiveSurface.dispatchEvent(pointerDown);
     });
-    const mouseFrame = transport.sent.find(
-      (f) => f.type === "live_view_input" && f.event.type === "mouse",
-    ) as Extract<ClientFrame, { type: "live_view_input" }> | undefined;
-    expect(mouseFrame?.event).toMatchObject({
+    expect(inputEvent("mouse")).toMatchObject({
       type: "mouse",
       action: "down",
       x: 200,
@@ -379,33 +304,17 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
   });
 
   it("streams portrait live device frames for physical iOS and simulator/Android cards and revokes blob URLs on unmount (C-F06)", async () => {
-    expect(
-      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
-        deviceId: "00008130-IOS",
-        platform: "ios",
-        physical: true,
-      }),
-    ).toEqual({
+    const request = (target: LiveDevicePreviewTarget) =>
+      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", target);
+    expect(request({ deviceId: "00008130-IOS", platform: "ios", physical: true })).toEqual({
       url: "http://127.0.0.1:49201/api/device/physical-ios/00008130-IOS/screenshot",
       method: "GET",
     });
-    expect(
-      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
-        deviceId: "emulator-5554",
-        platform: "android",
-        physical: false,
-      }),
-    ).toEqual({
+    expect(request({ deviceId: "emulator-5554", platform: "android", physical: false })).toEqual({
       url: "http://127.0.0.1:49201/api/device-hub/vendor/serve-emu/api/screenshot?device=emulator-5554",
       method: "POST",
     });
-    expect(
-      buildDevicePreviewScreenshotRequest("http://127.0.0.1:49201", {
-        deviceId: "SIM-1",
-        platform: "ios",
-        physical: false,
-      }),
-    ).toEqual({
+    expect(request({ deviceId: "SIM-1", platform: "ios", physical: false })).toEqual({
       url: "http://127.0.0.1:49201/api/device-hub/vendor/serve-sim/api/screenshot?device=SIM-1",
       method: "POST",
     });
@@ -484,10 +393,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
 
   it("commits retained frame memory outside render under StrictMode without render-phase setState warnings (R3-A-P2-2)", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
-    const ctx: HostContextValue = { client, now: () => new Date(), desktop: true, build: null };
-
+    const { transport, container, render } = pictureHost({ desktop: true, strict: true });
     const runningCard: PreviewCard = {
       id: "card-strict",
       threadId: "t-strict",
@@ -498,29 +404,9 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       tabId: "tab-strict",
     };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-      client.close();
-    };
+    await render(<PreviewSessionPicture card={runningCard} />);
 
-    await act(async () => {
-      root.render(
-        <StrictMode>
-          <HostProvider value={ctx}>
-            <PreviewSessionPicture card={runningCard} />
-          </HostProvider>
-        </StrictMode>,
-      );
-    });
-
-    const subs = transport.sent.filter(
-      (frame): frame is Extract<ClientFrame, { type: "subscribe_preview_frames" }> =>
-        frame.type === "subscribe_preview_frames",
-    );
+    const subs = transport.sent.filter((frame) => frame.type === "subscribe_preview_frames");
     const sub = subs.at(-1);
     expect(sub).toBeDefined();
 
@@ -528,14 +414,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       transport.emit({
         type: "preview_frame",
         subId: sub!.subId,
-        event: {
-          type: "frame",
-          mime: "image/jpeg",
-          data: "AAAA",
-          width: 1280,
-          height: 800,
-          capturedAt: Date.now(),
-        } as PreviewFrameEvent,
+        event: jpegFrame(1280, 800, "AAAA"),
       } as unknown as HostFrame);
     });
 
@@ -543,15 +422,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
 
     // Transition to stopped: an explicitly stopped card wipes its retained frame (no stale pixels after Stop),
     // still with 0 StrictMode render-phase errors.
-    await act(async () => {
-      root.render(
-        <StrictMode>
-          <HostProvider value={ctx}>
-            <PreviewSessionPicture card={{ ...runningCard, status: "stopped" }} stopped />
-          </HostProvider>
-        </StrictMode>,
-      );
-    });
+    await render(<PreviewSessionPicture card={{ ...runningCard, status: "stopped" }} stopped />);
 
     expect(container.querySelector('img[src="data:image/jpeg;base64,AAAA"]')).toBeNull();
     expect(errorSpy).not.toHaveBeenCalled();

@@ -123,8 +123,14 @@ function approvalNotice(seq: number): LogLine {
   } as unknown as LogLine;
 }
 
-async function renderStack(fake: FakeHost, client: HostClient, card: ThreadCard, lines: LogLine[]) {
-  await act(async () => {
+function renderStack(
+  fake: FakeHost,
+  client: HostClient,
+  card: ThreadCard,
+  lines: LogLine[],
+  options: { hideCodexHooksBanner?: boolean } = {},
+) {
+  return act(async () => {
     root.render(
       createElement(HostProvider, {
         value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
@@ -141,6 +147,7 @@ async function renderStack(fake: FakeHost, client: HostClient, card: ThreadCard,
           hasBlockingTopDrawer: false,
           composerHasContent: false,
           providerDriver: "codex",
+          ...options,
           stoppingBackgroundWork: false,
           currentCheckoutBranch: null,
           restoringBranch: false,
@@ -151,54 +158,43 @@ async function renderStack(fake: FakeHost, client: HostClient, card: ThreadCard,
       }),
     );
   });
-  await flushMicrotasks();
+}
+
+function renderSettings(fake: FakeHost, client: HostClient) {
+  const codexEntry: ServerProviderEntry = {
+    instanceId: "codex",
+    driver: "codex",
+    enabled: true,
+    probe: { installed: true, status: "ready", models: [], checkedAt: AT },
+    auth: { status: "authenticated" },
+  } as unknown as ServerProviderEntry;
+
+  return act(async () => {
+    root.render(
+      createElement(HostProvider, {
+        value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
+        children: createElement(CodexHooksSection, { e: codexEntry }),
+      }),
+    );
+  });
 }
 
 describe("Codex hooks approval flow (Web UI)", () => {
+  const trustAllSelector = "[data-codex-hooks-banner-trust-all]";
+
   it("shows banner on Codex thread and atomically approves all pending hooks on Trust all", async () => {
     const { fake, client } = makeFakeClient();
     const card = makeCodexCard();
 
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
-          children: createElement(ThreadComposerBannerStack, {
-            threadId: card.id,
-            card,
-            cards: { [card.id]: card },
-            lines: [],
-            runningItems: {},
-            agents: [],
-            isRunning: false,
-            fenced: false,
-            parentAwaitingUser: false,
-            hasBlockingTopDrawer: false,
-            composerHasContent: false,
-            providerDriver: "codex",
-            stoppingBackgroundWork: false,
-            currentCheckoutBranch: null,
-            restoringBranch: false,
-            onOpenThread: vi.fn(),
-            onStopBackgroundWork: vi.fn(async () => {}),
-            onRestoreBranch: vi.fn(),
-          }),
-        }),
-      );
-    });
-    const trustAllBtn = await waitForSelector<HTMLButtonElement>(
-      hostEl,
-      "[data-codex-hooks-banner-trust-all]",
-    );
+    await renderStack(fake, client, card, []);
+    const trustAllBtn = await waitForSelector<HTMLButtonElement>(hostEl, trustAllSelector);
     expect(trustAllBtn.textContent).toContain("Trust all (3)");
     expect(hostEl.textContent).toContain("2 from projects, 1 from config");
 
-    await act(async () => {
-      trustAllBtn.click();
-    });
+    await act(async () => trustAllBtn.click());
     await vi.waitFor(async () => {
       await flushMicrotasks(4);
-      expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+      expect(hostEl.querySelector(trustAllSelector)).toBeNull();
     });
 
     // Verify ONE atomic update frame pinning all 3 non-managed pending hooks' exact hashes.
@@ -215,7 +211,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
     ]);
 
     // Banner disappears once all pending hooks are trusted.
-    expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+    expect(hostEl.querySelector(trustAllSelector)).toBeNull();
   });
 
   it("lists a remote thread's hooks again after Codex refuses one for approval, and shows the changed hooks", async () => {
@@ -225,14 +221,16 @@ describe("Codex hooks approval flow (Web UI)", () => {
     const card = makeCodexCard({ machine: { nodeId: "remote-node", name: "DESKTOP-WIN" } });
     await renderStack(fake, client, card, []);
     await flushMicrotasks();
-    expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+    await flushMicrotasks();
+    expect(hostEl.querySelector(trustAllSelector)).toBeNull();
     const before = codexHookLists(fake).length;
 
     // The plugin changed while GOAT ran: Codex refuses its hooks and the thread shows the notice.
     const first = hooksState.entries[0]?.hooks[0];
     if (first) first.trustStatus = "modified";
     await renderStack(fake, client, card, [approvalNotice(1)]);
-    await waitForSelector(hostEl, "[data-codex-hooks-banner-trust-all]");
+    await flushMicrotasks();
+    await waitForSelector(hostEl, trustAllSelector);
     const lists = codexHookLists(fake);
     expect(lists).toHaveLength(before + 1);
     expect(lists.at(-1)).toMatchObject({ machine: card.machine, request: { op: "list", threadId: card.id, forceRefresh: true } });
@@ -251,12 +249,13 @@ describe("Codex hooks approval flow (Web UI)", () => {
     });
     const card = makeCodexCard();
     await renderStack(fake, client, card, [approvalNotice(1)]);
+    await flushMicrotasks();
     const retry = await waitForSelector<HTMLButtonElement>(hostEl, "[data-codex-hooks-banner-retry]");
     expect(hostEl.textContent).toContain("Could not load Codex hooks.");
     expect(hostEl.textContent).toContain("Could not initialize Codex app-server.");
     failLists = false;
     await act(async () => retry.click());
-    await waitForSelector(hostEl, "[data-codex-hooks-banner-trust-all]");
+    await waitForSelector(hostEl, trustAllSelector);
     expect(hostEl.querySelector("[data-codex-hooks-banner-retry]")).toBeNull();
   });
 
@@ -264,37 +263,10 @@ describe("Codex hooks approval flow (Web UI)", () => {
     const { fake, client } = makeFakeClient();
     const card = makeCodexCard();
 
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
-          children: createElement(ThreadComposerBannerStack, {
-            threadId: card.id,
-            card,
-            cards: { [card.id]: card },
-            lines: [],
-            runningItems: {},
-            agents: [],
-            isRunning: false,
-            fenced: false,
-            parentAwaitingUser: false,
-            hasBlockingTopDrawer: false,
-            composerHasContent: false,
-            providerDriver: "codex",
-            hideCodexHooksBanner: true,
-            stoppingBackgroundWork: false,
-            currentCheckoutBranch: null,
-            restoringBranch: false,
-            onOpenThread: vi.fn(),
-            onStopBackgroundWork: vi.fn(async () => {}),
-            onRestoreBranch: vi.fn(),
-          }),
-        }),
-      );
-    });
+    await renderStack(fake, client, card, [], { hideCodexHooksBanner: true });
     await flushMicrotasks();
 
-    expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+    expect(hostEl.querySelector(trustAllSelector)).toBeNull();
     const hookFrames = fake.received.filter((f) => f.type === "codex_hooks");
     expect(hookFrames).toHaveLength(0);
   });
@@ -303,41 +275,10 @@ describe("Codex hooks approval flow (Web UI)", () => {
     const { fake, client } = makeFakeClient();
     const card = makeCodexCard();
 
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
-          children: createElement(ThreadComposerBannerStack, {
-            threadId: card.id,
-            card,
-            cards: { [card.id]: card },
-            lines: [],
-            runningItems: {},
-            agents: [],
-            isRunning: false,
-            fenced: false,
-            parentAwaitingUser: false,
-            hasBlockingTopDrawer: false,
-            composerHasContent: false,
-            providerDriver: "codex",
-            stoppingBackgroundWork: false,
-            currentCheckoutBranch: null,
-            restoringBranch: false,
-            onOpenThread: vi.fn(),
-            onStopBackgroundWork: vi.fn(async () => {}),
-            onRestoreBranch: vi.fn(),
-          }),
-        }),
-      );
-    });
-    const reviewBtn = await waitForSelector<HTMLButtonElement>(
-      hostEl,
-      "[data-codex-hooks-banner-review]",
-    );
+    await renderStack(fake, client, card, []);
+    const reviewBtn = await waitForSelector<HTMLButtonElement>(hostEl, "[data-codex-hooks-banner-review]");
 
-    await act(async () => {
-      reviewBtn.click();
-    });
+    await act(async () => reviewBtn.click());
 
     const modal = await waitForSelector(document.body, "[data-codex-hook-review-modal]");
     expect(modal).not.toBeNull();
@@ -361,27 +302,20 @@ describe("Codex hooks approval flow (Web UI)", () => {
     });
     expect(document.activeElement).toBe(firstRowCheckbox);
 
+    async function clickAllowAll() {
+      const button = await waitForSelector<HTMLButtonElement>(document.body, "[data-codex-hooks-allow-all]");
+      await act(async () => button.click());
+    }
+
     // Force a TOCTOU conflict on the first attempt, verify alert appears and modal stays open.
     fake.setNextCodexHooksUpdateStatus("conflict");
-    const allowAllBtn = await waitForSelector<HTMLButtonElement>(
-      document.body,
-      "[data-codex-hooks-allow-all]",
-    );
-    await act(async () => {
-      allowAllBtn.click();
-    });
+    await clickAllowAll();
 
     const alert = await waitForSelector(document.body, "[data-codex-hook-modal-alert]");
     expect(alert.textContent).toContain("Hooks changed on disk");
 
     // Second click approves the refreshed hashes and closes the modal.
-    const allowAllRetry = await waitForSelector<HTMLButtonElement>(
-      document.body,
-      "[data-codex-hooks-allow-all]",
-    );
-    await act(async () => {
-      allowAllRetry.click();
-    });
+    await clickAllowAll();
     await vi.waitFor(async () => {
       await flushMicrotasks(4);
       expect(document.body.querySelector("[data-codex-hook-review-modal]")).toBeNull();
@@ -390,27 +324,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
 
   it("renders Settings > Providers > CodexHooksSection with grouped hooks, Trust all, and enable toggle", async () => {
     const { fake, client } = makeFakeClient();
-    const codexEntry: ServerProviderEntry = {
-      instanceId: "codex",
-      driver: "codex",
-      enabled: true,
-      probe: {
-        installed: true,
-        status: "ready",
-        models: [],
-        checkedAt: AT,
-      },
-      auth: { status: "authenticated" },
-    } as unknown as ServerProviderEntry;
-
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
-          children: createElement(CodexHooksSection, { e: codexEntry }),
-        }),
-      );
-    });
+    await renderSettings(fake, client);
     await waitForSelector(hostEl, "[data-codex-hooks-group='projects']");
     expect(hostEl.querySelector("[data-codex-hooks-group='config']")).not.toBeNull();
     expect(hostEl.querySelector("[data-codex-hooks-group='plugins']")).not.toBeNull();
@@ -433,26 +347,20 @@ describe("Codex hooks approval flow (Web UI)", () => {
     expect(hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']")).toBeNull();
 
     // Expanding reveals the unified compact list; toggling a hook keeps the list open and shows "applies from the next turn".
-    await act(async () => {
-      pluginsToggle?.click();
-    });
+    await act(async () => pluginsToggle?.click());
     expect(pluginsToggle?.getAttribute("aria-expanded")).toBe("true");
     const pluginRow = hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']");
     expect(pluginRow).not.toBeNull();
     const pluginSwitch = pluginRow?.querySelector<HTMLButtonElement>("button[role='switch']");
     expect(pluginSwitch?.disabled).toBe(false);
-    await act(async () => {
-      pluginSwitch?.click();
-    });
+    await act(async () => pluginSwitch?.click());
     await vi.waitFor(async () => {
       await flushMicrotasks(4);
       expect(pluginRow?.textContent).toContain("applies from the next turn");
     });
 
     // Collapsing again hides the plugin hook rows cleanly.
-    await act(async () => {
-      pluginsToggle?.click();
-    });
+    await act(async () => pluginsToggle?.click());
     expect(pluginsToggle?.getAttribute("aria-expanded")).toBe("false");
     expect(hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']")).toBeNull();
 
@@ -462,9 +370,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
       "button[data-provider-action='codex-hooks-trust-all']",
     );
     expect(settingsTrustAll.textContent).toContain("Trust all (3)");
-    await act(async () => {
-      settingsTrustAll.click();
-    });
+    await act(async () => settingsTrustAll.click());
     await vi.waitFor(async () => {
       await flushMicrotasks(4);
       expect(hostEl.querySelector("button[data-provider-action='codex-hooks-trust-all']")).toBeNull();
@@ -515,22 +421,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
         errors: [{ path: "/Users/demo/.codex/plugins/handoff/hooks.json", message: "script missing" }],
       },
     ];
-    const codexEntry: ServerProviderEntry = {
-      instanceId: "codex",
-      driver: "codex",
-      enabled: true,
-      probe: { installed: true, status: "ready", models: [], checkedAt: AT },
-      auth: { status: "authenticated" },
-    } as unknown as ServerProviderEntry;
-
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
-          children: createElement(CodexHooksSection, { e: codexEntry }),
-        }),
-      );
-    });
+    await renderSettings(fake, client);
     const untrustedPlugin = await waitForSelector(hostEl, "[data-codex-hook-item='plugin_untrusted_01']");
     // Even though disabled and from a plugin, untrusted hook stays surfaced with verbatim command.
     expect(untrustedPlugin.textContent).toContain(

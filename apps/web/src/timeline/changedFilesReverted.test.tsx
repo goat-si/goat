@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -81,6 +81,31 @@ function makeCard(id: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
   } as unknown as ThreadCard;
 }
 
+const t0 = "2026-12-01T10:00:00.000Z";
+
+function checkpoints(lastTurn: number) {
+  return {
+    isGitRepo: true,
+    loaded: true,
+    turns: Array.from({ length: lastTurn + 1 }, (_, turn) => ({
+      turn,
+      runId: turn === 0 ? null : `r-${turn}`,
+      status: "ready" as const,
+      capturedAt: t0,
+    })),
+  };
+}
+
+function expectReverted(
+  state: Parameters<typeof isTurnSummaryReverted>[1],
+  turns: Record<number, boolean>,
+  check = isTurnSummaryReverted,
+) {
+  for (const [turn, expected] of Object.entries(turns)) {
+    expect(check({ runId: `r-${turn}`, checkpointTurnCount: Number(turn) }, state), `turn ${turn}`).toBe(expected);
+  }
+}
+
 describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdict #90)", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -102,139 +127,109 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
 
   it("marks reverted turn cards in EN and KO across rollback, dismiss, undo, and subsequent turns", async () => {
     const world = demoWorld();
-    const t0 = "2026-12-01T10:00:00.000Z";
     const t1 = "2026-12-01T10:02:00.000Z";
     const card: ThreadCard = {
       ...makeCard("t-rb-cards"),
       lastRun: { runId: "r-2", outcome: "completed", finishedAt: t1 },
     } as unknown as ThreadCard;
-    const twoTurns: LogLine[] = [
-      makeLine(1, t0, { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
-      makeLine(2, t0, { type: "input.accepted", inputId: "in-1", text: "Edit first file", mode: "followup", from: { kind: "user" } } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(3, t0, {
-        type: "item.completed",
-        runId: "r-1",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-1", "fc-1", t0, { type: "file_change", fileName: "src/first.ts", additions: 3, deletions: 1 }),
-      }),
-      makeLine(4, t0, {
-        type: "item.completed",
-        runId: "r-1",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-1", "am-1", t0, { type: "assistant_message", messageId: "m-a1", text: "Updated first file.", streaming: false }),
-      }),
-      makeLine(5, t0, { type: "run.finished", runId: "r-1", outcome: "completed" }),
-      makeLine(6, t1, { type: "run.started", runId: "r-2", inputIds: ["in-2"], generation: 1, engineRef: null }),
-      makeLine(7, t1, { type: "input.accepted", inputId: "in-2", text: "Edit second file", mode: "followup", from: { kind: "user" } } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(8, t1, {
-        type: "item.completed",
-        runId: "r-2",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-2", "fc-2", t1, { type: "file_change", fileName: "src/second.ts", additions: 5, deletions: 2 }),
-      }),
-      makeLine(9, t1, {
-        type: "item.completed",
-        runId: "r-2",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-2", "am-2", t1, { type: "assistant_message", messageId: "m-a2", text: "Updated second file.", streaming: false }),
-      }),
-      makeLine(10, t1, { type: "run.finished", runId: "r-2", outcome: "completed" }),
+    const edits = [
+      { turn: 1, at: t0, name: "first", prompt: "Edit first file", additions: 3, deletions: 1 },
+      { turn: 2, at: t1, name: "second", prompt: "Edit second file", additions: 5, deletions: 2 },
+      { turn: 3, at: "2026-12-01T10:04:00.000Z", name: "third", prompt: "New edit", additions: 2, deletions: 0 },
     ];
+    function editLines({ turn, at, name, prompt, additions, deletions }: typeof edits[number]): LogLine[] {
+      const runId = `r-${turn}`;
+      const inputId = `in-${turn}`;
+      const seq = (turn - 1) * 5;
+      return [
+        makeLine(seq + 1, at, { type: "run.started", runId, inputIds: [inputId], generation: 1, engineRef: null }),
+        makeLine(seq + 2, at, {
+          type: "input.accepted", inputId, text: prompt, mode: "followup", from: { kind: "user" },
+        } as unknown as Parameters<typeof makeLine>[2]),
+        makeLine(seq + 3, at, {
+          type: "item.completed", runId, engineLocator: null,
+          item: makeItem(card.id, runId, `fc-${turn}`, at, {
+            type: "file_change", fileName: `src/${name}.ts`, additions, deletions,
+          }),
+        }),
+        makeLine(seq + 4, at, {
+          type: "item.completed", runId, engineLocator: null,
+          item: makeItem(card.id, runId, `am-${turn}`, at, {
+            type: "assistant_message", messageId: `m-a${turn}`, text: `Updated ${name} file.`, streaming: false,
+          }),
+        }),
+        makeLine(seq + 5, at, { type: "run.finished", runId, outcome: "completed" }),
+      ];
+    }
+    const twoTurns = edits.slice(0, 2).flatMap(editLines);
     world.threads[card.id] = { card, lines: [...twoTurns] };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const checkpoint = ({ turn, at, additions, deletions }: typeof edits[number]) => ({
+      turn, runId: `r-${turn}`, status: "ready", capturedAt: at, files: { count: 1, additions, deletions },
+    });
     let hostTurns = [
       { turn: 0, runId: null, status: "ready", capturedAt: t0, files: { count: 0, additions: 0, deletions: 0 } },
-      { turn: 1, runId: "r-1", status: "ready", capturedAt: t0, files: { count: 1, additions: 3, deletions: 1 } },
-      { turn: 2, runId: "r-2", status: "ready", capturedAt: t1, files: { count: 1, additions: 5, deletions: 2 } },
+      ...edits.slice(0, 2).map(checkpoint),
     ];
-    vi.spyOn(client, "vcsDiff").mockImplementation(async (input) => ({
-      scope: "turn",
-      state: "ready",
-      ...(input.runId ? { runId: input.runId } : {}),
-      files:
-        input.runId === "r-1"
-          ? [{ path: "src/first.ts", previousPath: null, changeType: "change", additions: 3, deletions: 1 }]
-          : input.runId === "r-2"
-            ? [{ path: "src/second.ts", previousPath: null, changeType: "change", additions: 5, deletions: 2 }]
-            : input.runId === "r-3"
-              ? [{ path: "src/third.ts", previousPath: null, changeType: "change", additions: 2, deletions: 0 }]
-              : [],
-      totals:
-        input.runId === "r-1"
-          ? { count: 1, additions: 3, deletions: 1 }
-          : input.runId === "r-2"
-            ? { count: 1, additions: 5, deletions: 2 }
-            : input.runId === "r-3"
-              ? { count: 1, additions: 2, deletions: 0 }
-              : { count: 0, additions: 0, deletions: 0 },
-      turns: hostTurns,
-    }));
+    vi.spyOn(client, "vcsDiff").mockImplementation(async ({ runId }) => {
+      const edit = edits.find(({ turn }) => `r-${turn}` === runId);
+      return {
+        scope: "turn",
+        state: "ready",
+        ...(runId ? { runId } : {}),
+        files: edit ? [{
+          path: `src/${edit.name}.ts`, previousPath: null, changeType: "change",
+          additions: edit.additions, deletions: edit.deletions,
+        }] : [],
+        totals: edit ? checkpoint(edit).files : { count: 0, additions: 0, deletions: 0 },
+        turns: hostTurns,
+      };
+    });
     vi.spyOn(toastManager, "add").mockReturnValue("toast-reverted-cards");
 
     await new Promise((r) => setTimeout(r, 30));
 
-    const renderTimeline = (lines: LogLine[]) => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(V1I18n, {
-            children: createElement(V1ThreadTimeline, {
-              threadId: card.id,
-              cwd: "/repo",
-              lines,
-              streaming: {},
-              onOpenThread: vi.fn(),
-            }),
-          }),
-        } as Parameters<typeof HostProvider>[0]),
-      );
-    };
-
-    await act(async () => {
-      renderTimeline(twoTurns);
+    const changedCard = (turn: number) => container.querySelector(`[data-changed-files-card="r-${turn}"]`);
+    const renderTimeline = (lines: LogLine[]) => root.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1I18n>
+          <V1ThreadTimeline threadId={card.id} cwd="/repo" lines={lines} streaming={{}} onOpenThread={vi.fn()} />
+        </V1I18n>
+      </HostProvider>,
+    );
+    const showTurns = (lines: LogLine[]) => act(async () => {
+      renderTimeline(lines);
       await new Promise((r) => setTimeout(r, 40));
     });
-    expect(container.querySelector('[data-changed-files-card="r-1"]')?.textContent).toContain("1 file changed");
-    expect(container.querySelector('[data-changed-files-card="r-1"]')?.textContent).not.toContain("Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).toContain("1 file changed");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).not.toContain("Reverted");
+    const rollback = (options: { turn: number; completedRunCount: number; restoreFiles: boolean } |
+      { undo: true; restoreFiles: true }) => act(async () => {
+      const result = await executeCheckpointRollback({ client, threadId: card.id, ...options });
+      expect(result.ok).toBe(true);
+    });
+
+    await showTurns(twoTurns);
+    expect(changedCard(1)?.textContent).toContain("1 file changed");
+    expect(changedCard(1)?.textContent).not.toContain("Reverted");
+    expect(changedCard(2)?.textContent).toContain("1 file changed");
+    expect(changedCard(2)?.textContent).not.toContain("Reverted");
 
     // Conversation-only rollback (restoreFiles: false) does NOT mark changed files as reverted.
-    await act(async () => {
-      const noRestore = await executeCheckpointRollback({
-        client,
-        threadId: card.id,
-        turn: 1,
-        restoreFiles: false,
-        completedRunCount: 2,
-      });
-      expect(noRestore.ok).toBe(true);
-    });
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).not.toContain("Reverted");
+    await rollback({ turn: 1, restoreFiles: false, completedRunCount: 2 });
+    expect(changedCard(2)?.textContent).not.toContain("Reverted");
 
     // Revert files to turn 1 -> turn 2 card shows Reverted, turn 1 stays active.
-    await act(async () => {
-      const res = await executeCheckpointRollback({
-        client,
-        threadId: card.id,
-        turn: 1,
-        restoreFiles: true,
-        completedRunCount: 2,
-      });
-      expect(res.ok).toBe(true);
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    expect(container.querySelector('[data-changed-files-card="r-1"]')?.textContent).not.toContain("Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).toContain("1 file changed · Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.getAttribute("data-changed-files-reverted")).toBe("true");
+    await rollback({ turn: 1, restoreFiles: true, completedRunCount: 2 });
+    expect(changedCard(1)?.textContent).not.toContain("Reverted");
+    expect(changedCard(2)?.textContent).toContain("1 file changed · Reverted");
+    expect(changedCard(2)?.getAttribute("data-changed-files-reverted")).toBe("true");
 
     // Verify KO translation through webT.
     act(() => {
       setWebLocaleForTest("ko");
       renderTimeline(twoTurns);
     });
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).toContain("파일 1개 변경됨 · 되돌림");
+    expect(changedCard(2)?.textContent).toContain("파일 1개 변경됨 · 되돌림");
     act(() => {
       setWebLocaleForTest("en");
       renderTimeline(twoTurns);
@@ -244,69 +239,25 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
     act(() => {
       useCheckpointRollbackStore.getState().clearUndoAvailable(card.id, { dismissed: true });
     });
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).toContain("1 file changed · Reverted");
+    expect(changedCard(2)?.textContent).toContain("1 file changed · Reverted");
 
     // Undo restores pre-revert files and clears Reverted on turn 2.
-    await act(async () => {
-      const undoRes = await executeCheckpointRollback({
-        client,
-        threadId: card.id,
-        restoreFiles: true,
-        undo: true,
-      });
-      expect(undoRes.ok).toBe(true);
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).not.toContain("Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.getAttribute("data-changed-files-reverted")).toBeNull();
+    await rollback({ restoreFiles: true, undo: true });
+    expect(changedCard(2)?.textContent).not.toContain("Reverted");
+    expect(changedCard(2)?.getAttribute("data-changed-files-reverted")).toBeNull();
 
     // Revert to turn 1 again, then complete turn 3 -> turn 2 stays Reverted, turn 3 is active.
-    await act(async () => {
-      const res = await executeCheckpointRollback({
-        client,
-        threadId: card.id,
-        turn: 1,
-        restoreFiles: true,
-        completedRunCount: 2,
-      });
-      expect(res.ok).toBe(true);
-    });
-    const t2 = "2026-12-01T10:04:00.000Z";
-    hostTurns = [
-      ...hostTurns,
-      { turn: 3, runId: "r-3", status: "ready", capturedAt: t2, files: { count: 1, additions: 2, deletions: 0 } },
-    ];
-    const threeTurns: LogLine[] = [
-      ...twoTurns,
-      makeLine(11, t2, { type: "run.started", runId: "r-3", inputIds: ["in-3"], generation: 1, engineRef: null }),
-      makeLine(12, t2, { type: "input.accepted", inputId: "in-3", text: "New edit", mode: "followup", from: { kind: "user" } } as unknown as Parameters<typeof makeLine>[2]),
-      makeLine(13, t2, {
-        type: "item.completed",
-        runId: "r-3",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-3", "fc-3", t2, { type: "file_change", fileName: "src/third.ts", additions: 2, deletions: 0 }),
-      }),
-      makeLine(14, t2, {
-        type: "item.completed",
-        runId: "r-3",
-        engineLocator: null,
-        item: makeItem("t-rb-cards", "r-3", "am-3", t2, { type: "assistant_message", messageId: "m-a3", text: "Updated third file.", streaming: false }),
-      }),
-      makeLine(15, t2, { type: "run.finished", runId: "r-3", outcome: "completed" }),
-    ];
-    await act(async () => {
-      renderTimeline(threeTurns);
-      await new Promise((r) => setTimeout(r, 40));
-    });
-    expect(container.querySelector('[data-changed-files-card="r-1"]')?.textContent).not.toContain("Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-2"]')?.textContent).toContain("1 file changed · Reverted");
-    expect(container.querySelector('[data-changed-files-card="r-3"]')?.textContent).toContain("1 file changed");
-    expect(container.querySelector('[data-changed-files-card="r-3"]')?.textContent).not.toContain("Reverted");
+    await rollback({ turn: 1, restoreFiles: true, completedRunCount: 2 });
+    hostTurns = [...hostTurns, checkpoint(edits[2]!)];
+    await showTurns([...twoTurns, ...editLines(edits[2]!)]);
+    expect(changedCard(1)?.textContent).not.toContain("Reverted");
+    expect(changedCard(2)?.textContent).toContain("1 file changed · Reverted");
+    expect(changedCard(3)?.textContent).toContain("1 file changed");
+    expect(changedCard(3)?.textContent).not.toContain("Reverted");
   });
 
   it("bounds reverted turns without preloaded checkpoints, preserves multi-epoch reverts, and toggles on Undo-of-Undo", async () => {
     const world = demoWorld();
-    const t0 = "2026-12-01T10:00:00.000Z";
     const card = makeCard("t-rb-edge");
     const lines: LogLine[] = [
       makeLine(1, t0, { type: "run.started", runId: "r-1", inputIds: ["i1"], generation: 1, engineRef: null }),
@@ -323,47 +274,25 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
 
     // Rollback without preloaded checkpointsByThread or completedRunCount -> derives bound from thread lines so turn 3 is NOT marked reverted.
     const res1 = await executeCheckpointRollback({
-      client,
-      threadId: card.id,
-      turn: 1,
-      restoreFiles: true,
+      client, threadId: card.id, turn: 1, restoreFiles: true,
     });
     expect(res1.ok).toBe(true);
     const state1 = useCheckpointRollbackStore.getState().revertedByThread[card.id];
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, state1)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, state1)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, state1)).toBe(false);
+    expectReverted(state1, { 1: false, 2: true, 3: false });
 
     // Multi-epoch rollback: turns 3 & 4 run, then revert to Turn 3 -> Turn 2 stays reverted alongside Turn 4.
-    useCheckpointRollbackStore.getState().setThreadCheckpoints(card.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-        { turn: 3, runId: "r-3", status: "ready", capturedAt: t0 },
-        { turn: 4, runId: "r-4", status: "ready", capturedAt: t0 },
-      ],
-    });
+    useCheckpointRollbackStore.getState().setThreadCheckpoints(card.id, checkpoints(4));
     const res2 = await executeCheckpointRollback({
-      client,
-      threadId: card.id,
-      turn: 3,
-      restoreFiles: true,
-      completedRunCount: 4,
+      client, threadId: card.id, turn: 3, restoreFiles: true, completedRunCount: 4,
     });
     expect(res2.ok).toBe(true);
     const state2 = useCheckpointRollbackStore.getState().revertedByThread[card.id];
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, state2)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, state2)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-4", checkpointTurnCount: 4 }, state2)).toBe(true);
+    expectReverted(state2, { 2: true, 3: false, 4: true });
 
     // Undo swaps back to state1 (Turn 4 active, Turn 2 reverted), and a second Undo (real-host Undo-of-Undo) restores state2 (both Turn 2 and Turn 4 reverted).
     await executeCheckpointRollback({ client, threadId: card.id, restoreFiles: true, undo: true });
     const afterFirstUndo = useCheckpointRollbackStore.getState().revertedByThread[card.id];
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, afterFirstUndo)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-4", checkpointTurnCount: 4 }, afterFirstUndo)).toBe(false);
+    expectReverted(afterFirstUndo, { 2: true, 4: false });
 
     vi.spyOn(client, "revertCheckpoint").mockResolvedValueOnce({
       ok: true,
@@ -379,23 +308,15 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
     const secondUndoRes = await executeCheckpointRollback({ client, threadId: card.id, restoreFiles: true, undo: true });
     expect(secondUndoRes.ok).toBe(true);
     const afterSecondUndo = useCheckpointRollbackStore.getState().revertedByThread[card.id];
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, afterSecondUndo)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-4", checkpointTurnCount: 4 }, afterSecondUndo)).toBe(true);
+    expectReverted(afterSecondUndo, { 2: true, 4: true });
 
     // Restoring checkpoint 4 (from a later epoch after Turn 2 was already reverted) keeps Turn 2 reverted while Turn 4 becomes active.
     const resRestore4 = await executeCheckpointRollback({
-      client,
-      threadId: card.id,
-      turn: 4,
-      restoreFiles: true,
-      completedRunCount: 4,
+      client, threadId: card.id, turn: 4, restoreFiles: true, completedRunCount: 4,
     });
     expect(resRestore4.ok).toBe(true);
     const stateAfterRestore4 = useCheckpointRollbackStore.getState().revertedByThread[card.id];
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, stateAfterRestore4)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, stateAfterRestore4)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, stateAfterRestore4)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-4", checkpointTurnCount: 4 }, stateAfterRestore4)).toBe(false);
+    expectReverted(stateAfterRestore4, { 1: false, 2: true, 3: false, 4: false });
 
     // Unbounded null upToTurn never matches future turns by checkpointTurnCount alone.
     expect(
@@ -408,57 +329,31 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
 
   it("preserves Turn 2 as Reverted when restoring checkpoint 0 then checkpoint 3 captured without Turn 2", async () => {
     // 1. Pure transition chain: complete 1 & 2 -> restore 1 -> complete 3 -> restore 0 -> restore 3.
-    const afterRestore1 = applyRevertedCheckpoint({
-      previous: null,
-      effectiveTurn: 1,
-      upToTurn: 2,
-      revertedRunIds: ["r-2"],
-    });
-    const afterRestore0 = applyRevertedCheckpoint({
-      previous: afterRestore1,
-      effectiveTurn: 0,
-      upToTurn: 3,
-      revertedRunIds: ["r-1", "r-2", "r-3"],
-    });
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, afterRestore0)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, afterRestore0)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, afterRestore0)).toBe(true);
+    function restore(
+      previous: ReturnType<typeof applyRevertedCheckpoint>,
+      effectiveTurn: number,
+      upToTurn: number,
+      revertedRunIds: string[],
+    ) {
+      return applyRevertedCheckpoint({ previous, effectiveTurn, upToTurn, revertedRunIds });
+    }
+    const afterRestore1 = restore(null, 1, 2, ["r-2"]);
+    const afterRestore0 = restore(afterRestore1, 0, 3, ["r-1", "r-2", "r-3"]);
+    expectReverted(afterRestore0, { 1: true, 2: true, 3: true });
 
-    const afterRestore3 = applyRevertedCheckpoint({
-      previous: afterRestore0,
-      effectiveTurn: 3,
-      upToTurn: 3,
-      revertedRunIds: [],
-    });
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, afterRestore3)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, afterRestore3)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, afterRestore3)).toBe(false);
+    const afterRestore3 = restore(afterRestore0, 3, 3, []);
+    expectReverted(afterRestore3, { 1: false, 2: true, 3: false });
 
     // Restoring checkpoint 2 (captured before the revert to 1) restores Turn 2 and reverts Turn 3;
     // restoring checkpoint 3 again brings back Turn 3 and keeps Turn 2 Reverted.
-    const afterRestore2 = applyRevertedCheckpoint({
-      previous: afterRestore3,
-      effectiveTurn: 2,
-      upToTurn: 3,
-      revertedRunIds: ["r-3"],
-    });
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, afterRestore2)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, afterRestore2)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, afterRestore2)).toBe(true);
+    const afterRestore2 = restore(afterRestore3, 2, 3, ["r-3"]);
+    expectReverted(afterRestore2, { 1: false, 2: false, 3: true });
 
-    const backTo3 = applyRevertedCheckpoint({
-      previous: afterRestore2,
-      effectiveTurn: 3,
-      upToTurn: 3,
-      revertedRunIds: [],
-    });
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, backTo3)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, backTo3)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, backTo3)).toBe(false);
+    const backTo3 = restore(afterRestore2, 3, 3, []);
+    expectReverted(backTo3, { 1: false, 2: true, 3: false });
 
     // 2. Store + reload + Undo-before-turn-3 control case via executeCheckpointRollback.
     const world = demoWorld();
-    const t0 = "2026-12-01T10:00:00.000Z";
     const cardA = makeCard("t-rb-0-then-3");
     const cardB = makeCard("t-rb-undo-then-3");
     world.threads[cardA.id] = { card: cardA, lines: [] };
@@ -470,119 +365,45 @@ describe("ChangedFilesCard reverted wiring through TimelineAssistantRows (Verdic
     vi.spyOn(toastManager, "add").mockReturnValue("toast-0-3");
     await new Promise((r) => setTimeout(r, 30));
 
-    // Thread A: restore 1 at 2 turns -> turn 3 runs -> restore 0 -> reload -> restore 3 -> Turn 2 stays Reverted.
-    useCheckpointRollbackStore.getState().setThreadCheckpoints(cardA.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-      ],
-    });
-    expect(
-      (await executeCheckpointRollback({ client, threadId: cardA.id, turn: 1, restoreFiles: true, completedRunCount: 2 })).ok,
-    ).toBe(true);
-    useCheckpointRollbackStore.getState().setThreadCheckpoints(cardA.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-        { turn: 3, runId: "r-3", status: "ready", capturedAt: t0 },
-      ],
-    });
-    expect(
-      (await executeCheckpointRollback({ client, threadId: cardA.id, turn: 0, restoreFiles: true, completedRunCount: 3 })).ok,
-    ).toBe(true);
+    const rollback = async (
+      execute: typeof executeCheckpointRollback,
+      threadId: string,
+      target: { turn: number; completedRunCount: number } | { undo: true },
+    ) => {
+      expect((await execute({ client, threadId, restoreFiles: true, ...target })).ok).toBe(true);
+    };
 
-    // Simulate reload from localStorage before restoring checkpoint 3.
+    // Thread A restores 1, completes 3 and restores 0. Reload before restoring 3.
+    useCheckpointRollbackStore.getState().setThreadCheckpoints(cardA.id, checkpoints(2));
+    await rollback(executeCheckpointRollback, cardA.id, { turn: 1, completedRunCount: 2 });
+    useCheckpointRollbackStore.getState().setThreadCheckpoints(cardA.id, checkpoints(3));
+    await rollback(executeCheckpointRollback, cardA.id, { turn: 0, completedRunCount: 3 });
+
     vi.resetModules();
     const reloaded = await import("../state/checkpointRollback.ts");
-    reloaded.useCheckpointRollbackStore.getState().setThreadCheckpoints(cardA.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-        { turn: 3, runId: "r-3", status: "ready", capturedAt: t0 },
-      ],
-    });
-    expect(
-      (
-        await reloaded.executeCheckpointRollback({
-          client,
-          threadId: cardA.id,
-          turn: 3,
-          restoreFiles: true,
-          completedRunCount: 3,
-        })
-      ).ok,
-    ).toBe(true);
-    const reloadedStateA = reloaded.useCheckpointRollbackStore.getState().revertedByThread[cardA.id];
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, reloadedStateA)).toBe(false);
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, reloadedStateA)).toBe(true);
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, reloadedStateA)).toBe(false);
+    const store = reloaded.useCheckpointRollbackStore;
+    store.getState().setThreadCheckpoints(cardA.id, checkpoints(3));
+    await rollback(reloaded.executeCheckpointRollback, cardA.id, { turn: 3, completedRunCount: 3 });
+    const reloadedStateA = store.getState().revertedByThread[cardA.id];
+    expectReverted(reloadedStateA, { 1: false, 2: true, 3: false }, reloaded.isTurnSummaryReverted);
 
-    // Thread B (control): restore 1 at 2 turns -> Undo (Turn 2 back on disk) -> turn 3 runs -> restore 0 -> restore 3 -> Turn 2 is NOT Reverted.
-    reloaded.useCheckpointRollbackStore.getState().setThreadCheckpoints(cardB.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-      ],
-    });
-    expect(
-      (await reloaded.executeCheckpointRollback({ client, threadId: cardB.id, turn: 1, restoreFiles: true, completedRunCount: 2 })).ok,
-    ).toBe(true);
-    expect(
-      (await reloaded.executeCheckpointRollback({ client, threadId: cardB.id, restoreFiles: true, undo: true })).ok,
-    ).toBe(true);
-    reloaded.useCheckpointRollbackStore.getState().setThreadCheckpoints(cardB.id, {
-      isGitRepo: true,
-      loaded: true,
-      turns: [
-        { turn: 0, runId: null, status: "ready", capturedAt: t0 },
-        { turn: 1, runId: "r-1", status: "ready", capturedAt: t0 },
-        { turn: 2, runId: "r-2", status: "ready", capturedAt: t0 },
-        { turn: 3, runId: "r-3", status: "ready", capturedAt: t0 },
-      ],
-    });
-    expect(
-      (await reloaded.executeCheckpointRollback({ client, threadId: cardB.id, turn: 0, restoreFiles: true, completedRunCount: 3 })).ok,
-    ).toBe(true);
-    expect(
-      (await reloaded.executeCheckpointRollback({ client, threadId: cardB.id, turn: 3, restoreFiles: true, completedRunCount: 3 })).ok,
-    ).toBe(true);
-    const reloadedStateB = reloaded.useCheckpointRollbackStore.getState().revertedByThread[cardB.id];
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, reloadedStateB)).toBe(false);
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, reloadedStateB)).toBe(false);
-    expect(reloaded.isTurnSummaryReverted({ runId: "r-3", checkpointTurnCount: 3 }, reloadedStateB)).toBe(false);
+    // Thread B undoes the rollback before turn 3, so restoring 3 also brings back turn 2.
+    store.getState().setThreadCheckpoints(cardB.id, checkpoints(2));
+    await rollback(reloaded.executeCheckpointRollback, cardB.id, { turn: 1, completedRunCount: 2 });
+    await rollback(reloaded.executeCheckpointRollback, cardB.id, { undo: true });
+    store.getState().setThreadCheckpoints(cardB.id, checkpoints(3));
+    await rollback(reloaded.executeCheckpointRollback, cardB.id, { turn: 0, completedRunCount: 3 });
+    await rollback(reloaded.executeCheckpointRollback, cardB.id, { turn: 3, completedRunCount: 3 });
+    const reloadedStateB = store.getState().revertedByThread[cardB.id];
+    expectReverted(reloadedStateB, { 1: false, 2: false, 3: false }, reloaded.isTurnSummaryReverted);
 
     // 3. Long checkpoint history (> 32 restores) never drops Turn 2's Reverted badge.
-    let state = applyRevertedCheckpoint({
-      previous: null,
-      effectiveTurn: 1,
-      upToTurn: 2,
-      revertedRunIds: ["r-2"],
-    });
+    let state = restore(null, 1, 2, ["r-2"]);
     for (let step = 1; step <= 40; step += 1) {
       const latestTurn = 2 + step * 2;
       const keepTurn = latestTurn - 1;
-      state = applyRevertedCheckpoint({
-        previous: state,
-        effectiveTurn: keepTurn,
-        upToTurn: latestTurn,
-        revertedRunIds: [`r-${latestTurn}`],
-      });
+      state = restore(state, keepTurn, latestTurn, [`r-${latestTurn}`]);
     }
-    expect(isTurnSummaryReverted({ runId: "r-1", checkpointTurnCount: 1 }, state)).toBe(false);
-    expect(isTurnSummaryReverted({ runId: "r-2", checkpointTurnCount: 2 }, state)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-82", checkpointTurnCount: 82 }, state)).toBe(true);
-    expect(isTurnSummaryReverted({ runId: "r-81", checkpointTurnCount: 81 }, state)).toBe(false);
+    expectReverted(state, { 1: false, 2: true, 82: true, 81: false });
   });
 });

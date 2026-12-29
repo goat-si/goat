@@ -11,7 +11,9 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
 import { openDefaultComputerUseSettings } from "./DockQueueChrome.tsx";
-import { useV1RequestDock, type Goat2ResolveRequest, type V1RequestDock } from "./useRequestDock.tsx";
+import {
+  useV1RequestDock, type Goat2ResolveRequest, type V1RequestDock, type V1RequestDockInput,
+} from "./useRequestDock.tsx";
 import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import { DOCK_PANELS } from "./deferredDockPanels.tsx";
 
@@ -30,13 +32,17 @@ afterEach(() => {
   vi.useRealTimers();
   setWebLocaleForTest(null);
   resetKeptRequestDocksForTests();
+  unmountDock();
+});
+
+function unmountDock() {
   if (root) {
     act(() => root?.unmount());
     root = null;
   }
   container?.remove();
   container = null;
-});
+}
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -47,7 +53,7 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
 
 function mountDock(props: {
   openRequests: ReadonlyArray<Goat2OpenRequest>;
-  machine?: { readonly nodeId: string; readonly name?: string };
+  machine?: V1RequestDockInput["machine"];
   requestItems?: Readonly<Record<string, TurnItem>>;
   client?: HostClient | null;
   initialDraft?: string;
@@ -75,7 +81,7 @@ function mountDock(props: {
       draft,
       setDraft,
       resolve: resolveFn,
-    } as unknown as Parameters<typeof useV1RequestDock>[0]);
+    });
     state.dock = dock;
     return (
       <div>
@@ -91,64 +97,87 @@ function mountDock(props: {
     );
   }
 
-  container = document.createElement("div");
-  document.body.appendChild(container);
-  root = createRoot(container);
+  const host = document.createElement("div");
+  container = host;
+  document.body.appendChild(host);
+  root = createRoot(host);
   const renderWith = (openRequests: ReadonlyArray<Goat2OpenRequest>) => {
+    const harness = <Harness openRequests={openRequests} />;
     const tree = props.client ? (
       <HostProvider value={{ client: props.client, now: () => new Date(), desktop: false, build: null }}>
-        <Harness openRequests={openRequests} />
+        {harness}
       </HostProvider>
-    ) : (
-      <Harness openRequests={openRequests} />
-    );
-    act(() => {
-      root?.render(tree);
-    });
+    ) : harness;
+    act(() => root?.render(tree));
   };
   renderWith(props.openRequests);
-  return { state, resolved, container, rerender: renderWith };
+  const defer = () => act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+  const expand = () => act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer-expand]")?.click());
+  return { state, resolved, container: host, rerender: renderWith, defer, expand };
+}
+
+function openRequest(
+  requestId: string, kind: Goat2OpenRequest["kind"], summary: string, itemId: string | null = null,
+): Goat2OpenRequest {
+  return { requestId, runId: "r1", itemId, kind, summary, at: T };
+}
+
+function mountApprovals() {
+  function approval(requestId: string, itemId: string, prompt: string) {
+    const turnItem = item("t-1", "r1", itemId, T, {
+      type: "approval_request",
+      requestId,
+      requestKind: "command",
+      prompt,
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "decline", label: "Decline" },
+      ],
+    });
+    return [openRequest(requestId, "approval", prompt, itemId), turnItem] as const;
+  }
+  const [reqA, itemA] = approval("req-a", "it-a", "Run npm test");
+  const [reqB, itemB] = approval("req-b", "it-b", "Run git status");
+  const dock = mountDock({
+    openRequests: [reqA, reqB],
+    requestItems: { "req-a": itemA, "req-b": itemB },
+  });
+  return { ...dock, reqA, reqB };
+}
+
+function secretRequest(id: string, label: string, reason: string): Goat2OpenRequest {
+  return { ...openRequest(id, "secret", "API token"), secret: { kind: "secret", label, reason } };
+}
+
+function handoffRequest(id: string, title: string): Goat2OpenRequest {
+  return {
+    ...openRequest(id, "handoff", title),
+    handoff: { target: { kind: "browser", tabId: "tab-1" }, title, location: "Browser" },
+  };
+}
+
+function dockClient(commands: Pick<HostClient, "handoffTakeOver"> & Partial<Pick<HostClient, "answerSecretRequest">>) {
+  return {
+    ...commands,
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state: { cards: {} } }),
+  } as unknown as HostClient;
 }
 
 /** A sensitive handoff's actions stay disabled for the clickjacking arming delay (#5152). */
-function armProtectedActions(button: HTMLButtonElement) {
+async function takeOver(button: HTMLButtonElement) {
   expect(button.disabled).toBe(true);
   act(() => {
     vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS);
   });
   expect(button.disabled).toBe(false);
+  await act(async () => button.click());
 }
 
 describe("DockQueueChrome pager expand-all, deferral, and remote machine routing", () => {
   it("toggles between 1/N pager and Show all stack, and supports Not now + typing deferral without stealing focus", async () => {
-    const approvalA = item("t-1", "r1", "it-a", T, {
-      type: "approval_request",
-      requestId: "req-a",
-      requestKind: "command",
-      prompt: "Run npm test",
-      options: [
-        { decision: "accept", label: "Approve" },
-        { decision: "decline", label: "Decline" },
-      ],
-    });
-    const approvalB = item("t-1", "r1", "it-b", T, {
-      type: "approval_request",
-      requestId: "req-b",
-      requestKind: "command",
-      prompt: "Run git status",
-      options: [
-        { decision: "accept", label: "Approve" },
-        { decision: "decline", label: "Decline" },
-      ],
-    });
-    const reqA: Goat2OpenRequest = { requestId: "req-a", runId: "r1", itemId: "it-a", kind: "approval", summary: "Run npm test", at: T };
-    const reqB: Goat2OpenRequest = { requestId: "req-b", runId: "r1", itemId: "it-b", kind: "approval", summary: "Run git status", at: T };
-    const reqC: Goat2OpenRequest = { requestId: "req-c", runId: "r1", itemId: null, kind: "signin", summary: "Sign in to GitHub", at: T };
-
-    const { state, container: host, rerender } = mountDock({
-      openRequests: [reqA, reqB],
-      requestItems: { "req-a": approvalA, "req-b": approvalB },
-    });
+    const { state, container: host, rerender, reqA, reqB, defer, expand } = mountApprovals();
+    const reqC = openRequest("req-c", "signin", "Sign in to GitHub");
 
     const toggleBtn = host.querySelector<HTMLButtonElement>("[data-dock-expand-toggle]");
     expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
@@ -163,23 +192,19 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
 
     const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
     textarea.focus();
-    act(() => {
-      state.dock?.onInput("Hold on, run lint instead");
-    });
+    act(() => state.dock?.onInput("Hold on, run lint instead"));
     expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
     expect(document.activeElement).toBe(textarea);
 
-    act(() => {
-      state.dock?.onInput("");
-    });
+    act(() => state.dock?.onInput(""));
     expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();
 
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    defer();
     expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer-expand]")?.click());
+    expand();
     expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();
 
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    defer();
     expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
     rerender([reqA, reqB, reqC]);
     expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();
@@ -190,44 +215,13 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     const answerSecretRequest = vi.fn<HostClient["answerSecretRequest"]>().mockResolvedValue({ ok: true, value: {} } as CommandResult);
     const handoffTakeOver = vi.fn<HostClient["handoffTakeOver"]>().mockResolvedValue({ ok: true, value: {} } as CommandResult);
     const remoteMachine = { nodeId: "peer-remote", name: "Mac Studio" };
-    const fakeClient = {
-      answerSecretRequest,
-      handoffTakeOver,
-      setDocumentHidden: () => {},
-      getSnapshot: () => ({ state: { cards: {} } }),
-    } as unknown as HostClient;
-
-    const secretReq: Goat2OpenRequest = {
-      requestId: "sec-remote-1",
-      runId: "r1",
-      itemId: null,
-      kind: "secret",
-      summary: "API token",
-      secret: {
-        kind: "secret",
-        label: "OpenAI API key",
-        reason: "Needed on remote host",
-      },
-      at: T,
-    };
-    const handoffReq: Goat2OpenRequest = {
-      requestId: "ho-remote-1",
-      runId: "r1",
-      itemId: null,
-      kind: "handoff",
-      summary: "Complete 2FA",
-      handoff: {
-        target: { kind: "browser", tabId: "tab-1" },
-        title: "Complete 2FA",
-        location: "Browser",
-      },
-      at: T,
-    };
+    const secretReq = secretRequest("sec-remote-1", "OpenAI API key", "Needed on remote host");
+    const handoffReq = handoffRequest("ho-remote-1", "Complete 2FA");
 
     const { container: host, rerender } = mountDock({
       openRequests: [secretReq],
       machine: remoteMachine,
-      client: fakeClient,
+      client: dockClient({ answerSecretRequest, handoffTakeOver }),
     });
 
     const input = host.querySelector<HTMLInputElement>("input[type='password'], input");
@@ -256,10 +250,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
       (b) => /take over/i.test(b.textContent ?? ""),
     );
     expect(takeOverBtn).toBeDefined();
-    armProtectedActions(takeOverBtn!);
-    await act(async () => {
-      takeOverBtn?.click();
-    });
+    await takeOver(takeOverBtn!);
     expect(handoffTakeOver).toHaveBeenCalledWith({
       threadId: "t-1",
       requestId: "ho-remote-1",
@@ -273,36 +264,13 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
       ok: false,
       error: { code: "request_not_found", message: "Handoff request already closed" },
     } as unknown as CommandResult);
-    const fakeClient = {
-      handoffTakeOver,
-      setDocumentHidden: () => {},
-      getSnapshot: () => ({ state: { cards: {} } }),
-    } as unknown as HostClient;
-
-    const handoffReq: Goat2OpenRequest = {
-      requestId: "ho-err-1",
-      runId: "r1",
-      itemId: null,
-      kind: "handoff",
-      summary: "Sign in",
-      handoff: {
-        target: { kind: "browser", tabId: "tab-1" },
-        title: "Sign in",
-        location: "Browser",
-      },
-      at: T,
-    };
-
     const { state, container: host } = mountDock({
-      openRequests: [handoffReq],
-      client: fakeClient,
+      openRequests: [handoffRequest("ho-err-1", "Sign in")],
+      client: dockClient({ handoffTakeOver }),
     });
     const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
     expect(takeOverBtn).not.toBeNull();
-    armProtectedActions(takeOverBtn!);
-    await act(async () => {
-      takeOverBtn?.click();
-    });
+    await takeOver(takeOverBtn!);
     expect(state.dock?.error).toBe("Handoff request already closed");
     expect(host.textContent).toContain("Handoff request already closed");
   });
@@ -312,30 +280,21 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     const openSystemSettings = vi.fn().mockResolvedValue(true);
     const navigateFallback = vi.fn();
 
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { platform: "win32", openPermissionGuide, openSystemSettings },
-    });
-    openDefaultComputerUseSettings("Accessibility", navigateFallback);
-    expect(openPermissionGuide).not.toHaveBeenCalled();
-    expect(openSystemSettings).not.toHaveBeenCalled();
-    expect(navigateFallback).toHaveBeenCalledTimes(1);
+    const setPlatform = (platform: string) =>
+      Object.defineProperty(window, "goat2Desktop", {
+        configurable: true,
+        value: { platform, openPermissionGuide, openSystemSettings },
+      });
+    for (const [platform, permission] of [["win32", "Accessibility"], ["linux", null]] as const) {
+      setPlatform(platform);
+      openDefaultComputerUseSettings(permission, navigateFallback);
+      expect(openPermissionGuide).not.toHaveBeenCalled();
+      expect(openSystemSettings).not.toHaveBeenCalled();
+      expect(navigateFallback).toHaveBeenCalledTimes(1);
+      navigateFallback.mockClear();
+    }
 
-    navigateFallback.mockClear();
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { platform: "linux", openPermissionGuide, openSystemSettings },
-    });
-    openDefaultComputerUseSettings(null, navigateFallback);
-    expect(openPermissionGuide).not.toHaveBeenCalled();
-    expect(openSystemSettings).not.toHaveBeenCalled();
-    expect(navigateFallback).toHaveBeenCalledTimes(1);
-
-    navigateFallback.mockClear();
-    Object.defineProperty(window, "goat2Desktop", {
-      configurable: true,
-      value: { platform: "darwin", openPermissionGuide, openSystemSettings },
-    });
+    setPlatform("darwin");
     openDefaultComputerUseSettings("Screen Recording", navigateFallback);
     expect(openPermissionGuide).toHaveBeenCalledWith("screen-recording");
     expect(navigateFallback).not.toHaveBeenCalled();
@@ -393,14 +352,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
         { id: "env", header: "Environment", question: "Which region?", options: [], allowCustomAnswer: true },
       ],
     });
-    const reqQuestion: Goat2OpenRequest = {
-      requestId: "req-q",
-      runId: "r1",
-      itemId: "it-q",
-      kind: "question",
-      summary: "Which region?",
-      at: T,
-    };
+    const reqQuestion = openRequest("req-q", "question", "Which region?", "it-q");
 
     const qMount = mountDock({
       initialDraft: "unsent chat draft",
@@ -412,7 +364,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     expect(qMount.state.draft).toBe("");
 
     // Clicking "Not now" folds the question, restores chat draft, and releases placeholder/primary/submit.
-    act(() => qMount.container.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    qMount.defer();
     expect(qMount.container.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
     expect(qMount.state.dock?.active).toBeNull();
     expect(qMount.state.dock?.placeholder).toBeNull();
@@ -427,36 +379,17 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     expect(qMount.resolved).toEqual([]);
 
     // Unfolding brings back the question with untouched empty custom answer.
-    act(() => qMount.container.querySelector<HTMLButtonElement>("[data-dock-defer-expand]")?.click());
+    qMount.expand();
     expect(qMount.state.dock?.active).toBe("question");
     expect(qMount.state.draft).toBe("");
 
     // Cleanly reset for secret + signin checks.
-    act(() => root?.unmount());
-    root = null;
-    container?.remove();
-    container = null;
-
-    const reqSecret: Goat2OpenRequest = {
-      requestId: "sec-1",
-      runId: "r1",
-      itemId: null,
-      kind: "secret",
-      summary: "API token",
-      secret: { kind: "secret", label: "Token", reason: "Deploy" },
-      at: T,
-    };
-    const reqSignin: Goat2OpenRequest = {
-      requestId: "signin-1",
-      runId: "r1",
-      itemId: null,
-      kind: "signin",
-      summary: "Sign in to Codex",
-      at: T,
-    };
+    unmountDock();
+    const reqSecret = secretRequest("sec-1", "Token", "Deploy");
+    const reqSignin = openRequest("signin-1", "signin", "Sign in to Codex");
     const sMount = mountDock({ openRequests: [reqSecret] });
     expect(sMount.state.dock?.inputDisabled).toBe(true);
-    act(() => sMount.container.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    sMount.defer();
     expect(sMount.state.dock?.inputDisabled).toBe(false);
     expect(sMount.state.dock?.placeholder).toBeNull();
     act(() => sMount.state.dock?.onInput("chat while secret deferred"));
@@ -467,34 +400,14 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     // Signin deferred via Not now must NEVER silently call acceptSignin on submit.
     sMount.rerender([reqSignin]);
     expect(sMount.state.dock?.inputDisabled).toBe(true);
-    act(() => sMount.container.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    sMount.defer();
     expect(sMount.state.dock?.inputDisabled).toBe(false);
     expect(await sMount.state.dock?.submit("chat while signin deferred")).toBe(true);
     expect(sMount.resolved).toEqual([]);
   });
 
   it("unfolds typing-deferred approvals on external setDraft('') and does not re-fold older requests after a new arrival resolves", () => {
-    const approvalA = item("t-1", "r1", "it-a", T, {
-      type: "approval_request",
-      requestId: "req-a",
-      requestKind: "command",
-      prompt: "Run npm test",
-      options: [{ decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }],
-    });
-    const approvalB = item("t-1", "r1", "it-b", T, {
-      type: "approval_request",
-      requestId: "req-b",
-      requestKind: "command",
-      prompt: "Run git status",
-      options: [{ decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }],
-    });
-    const reqA: Goat2OpenRequest = { requestId: "req-a", runId: "r1", itemId: "it-a", kind: "approval", summary: "Run npm test", at: T };
-    const reqB: Goat2OpenRequest = { requestId: "req-b", runId: "r1", itemId: "it-b", kind: "approval", summary: "Run git status", at: T };
-
-    const { state, container: host, rerender } = mountDock({
-      openRequests: [reqA, reqB],
-      requestItems: { "req-a": approvalA, "req-b": approvalB },
-    });
+    const { state, container: host, rerender, reqA, reqB, defer } = mountApprovals();
 
     // Typing folds [reqA, reqB]; external setDraft("") (e.g. after host send) must immediately unfold [reqB].
     act(() => state.dock?.onInput("redirect message"));
@@ -505,7 +418,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
 
     // Defer [reqA] manually -> [reqB] arrives and auto-unfolds -> [reqB] resolves -> [reqA] must stay unfolded.
     rerender([reqA]);
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
+    defer();
     expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
     rerender([reqA, reqB]);
     expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();

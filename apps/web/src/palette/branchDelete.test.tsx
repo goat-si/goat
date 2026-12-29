@@ -2,8 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
-import type { VcsRef } from "@goat2/contracts";
-import type { ClientFrame, HostFrame, Project } from "@goat2/contracts-rs";
+import type { ClientFrame, CommandError, HostFrame, Project, VcsRef } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
@@ -33,12 +32,9 @@ const SAMPLE_PROJECT: Project = {
   deletedAt: null,
 };
 
-function makeRef(
-  name: string,
-  overrides: Partial<VcsRef> = {},
-): VcsRef {
+function makeRef(name: string, overrides: Partial<VcsRef> = {}): VcsRef {
   return {
-    name: name as VcsRef["name"],
+    name,
     current: false,
     isDefault: false,
     isRemote: false,
@@ -47,34 +43,62 @@ function makeRef(
   };
 }
 
-function makeHarness() {
+type DeleteRequest = Extract<ClientFrame, { type: "git_delete_branch" }>;
+
+function connectRefsClient() {
   const sent: ClientFrame[] = [];
-  let frameCb: ((frame: HostFrame) => void) | null = null;
-  let stateCb: ((state: ConnectionState) => void) | null = null;
+  const listeners: { frame?: (frame: HostFrame) => void; state?: (state: ConnectionState) => void } = {};
   const transport: Transport = {
     send(frame: ClientFrame) {
       sent.push(frame);
     },
     onFrame(cb: Parameters<Transport["onFrame"]>[0]) {
-      frameCb = cb;
+      listeners.frame = cb;
       return () => {
-        frameCb = null;
+        delete listeners.frame;
       };
     },
     onState(cb: Parameters<Transport["onState"]>[0]) {
-      stateCb = cb;
+      listeners.state = cb;
       return () => {
-        stateCb = null;
+        delete listeners.state;
       };
     },
     close() {},
   } as unknown as Transport;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
+  listeners.state?.("open");
+  setGoat2RefsClient(client);
+
+  async function reply(frame: HostFrame) {
+    await act(async () => {
+      listeners.frame?.(frame);
+    });
+    await flush();
+  }
+
   return {
-    client,
     sent,
-    open: () => stateCb?.("open"),
-    emit: (frame: HostFrame) => frameCb?.(frame),
+    reply,
+    refuseDelete(request: DeleteRequest | undefined, message: string) {
+      if (!request) throw new Error("Missing git_delete_branch request");
+      return reply({
+        type: "command_result",
+        reqId: request.reqId,
+        ok: false,
+        // Preserve the legacy precondition response without a reason.
+        error: { code: "precondition", message, retryable: false } as unknown as CommandError,
+      });
+    },
+    finishDelete(request: DeleteRequest | undefined, branch: string, forced: boolean, deletedSha: string) {
+      if (!request) throw new Error("Missing git_delete_branch request");
+      return reply({
+        type: "command_result",
+        reqId: request.reqId,
+        ok: true,
+        value: { gitDeleteBranch: { branch, forced, deletedSha } },
+      });
+    },
   };
 }
 
@@ -96,33 +120,20 @@ function setupJsdom(): void {
   Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
   const measureHeight = (el: Element) =>
     typeof el.className === "string" && el.className.includes("overflow-x-hidden") ? 800 : 36;
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get() {
-      return measureHeight(this);
-    },
+  for (const prefix of ["client", "offset"]) {
+    Object.defineProperty(HTMLElement.prototype, `${prefix}Height`, {
+      configurable: true,
+      get() {
+        return measureHeight(this);
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, `${prefix}Width`, { configurable: true, value: 520 });
+  }
+  const rect = (height: number) => ({
+    width: 520, height, top: 0, left: 0, right: 520, bottom: height, x: 0, y: 0, toJSON: () => ({}),
   });
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 520 });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get() {
-      return measureHeight(this);
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 520 });
   HTMLElement.prototype.getBoundingClientRect = function () {
-    const h = measureHeight(this);
-    return {
-      width: 520,
-      height: h,
-      top: 0,
-      left: 0,
-      right: 520,
-      bottom: h,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect;
+    return rect(measureHeight(this));
   };
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
     private cb: ResizeObserverCallback;
@@ -135,13 +146,13 @@ function setupJsdom(): void {
         [
           {
             target,
-            contentRect: { width: 520, height: h, top: 0, left: 0, right: 520, bottom: h, x: 0, y: 0, toJSON: () => ({}) },
+            contentRect: rect(h),
             borderBoxSize: [{ blockSize: h, inlineSize: 520 }],
             contentBoxSize: [{ blockSize: h, inlineSize: 520 }],
             devicePixelContentBoxSize: [{ blockSize: h, inlineSize: 520 }],
-          } as unknown as ResizeObserverEntry,
+          },
         ],
-        this as unknown as ResizeObserver,
+        this,
       );
     }
     unobserve() {}
@@ -155,6 +166,44 @@ async function flush(): Promise<void> {
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+function pickerProps(branch: VcsRef, index = 0, currentBranch = "main") {
+  return {
+    branch,
+    projectCwd: "/repo",
+    branchCwd: "/repo",
+    currentBranch,
+    canWriteSourceControl: true,
+    index,
+    onClick: () => {},
+  };
+}
+
+function openMenuByKeyboard(target: HTMLElement | null) {
+  act(() => {
+    target?.focus();
+    target?.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+  });
+}
+
+function clickControl(button: HTMLElement | null | undefined) {
+  return act(async () => button?.click());
+}
+
+async function requestUnmergedDelete() {
+  await clickControl(document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/unmerged"]'));
+  await clickControl(document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/unmerged"]'));
+}
+
+function paletteOptions() {
+  return [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+}
+
+function chooseOption(text: string, options = paletteOptions()) {
+  const option = options.find((el) => el.textContent?.includes(text));
+  expect(option, text).toBeDefined();
+  return clickControl(option);
 }
 
 describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete branch)", () => {
@@ -180,10 +229,29 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     vi.restoreAllMocks();
   });
 
+  async function renderPicker(refs: VcsRef[], currentBranch: string, onDeleted?: () => void) {
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <Combobox items={refs.map((r) => r.name)} open value={currentBranch}>
+            <ComboboxPopup>
+              {refs.map((branch, index) => (
+                <BranchPickerDeletableItem
+                  key={branch.name}
+                  {...pickerProps(branch, index, currentBranch)}
+                  {...(onDeleted && { onDeleted })}
+                />
+              ))}
+            </ComboboxPopup>
+          </Combobox>
+        </V1Boundary>,
+      );
+    });
+    await flush();
+  }
+
   it("hides the ⋯ menu on current, default (main/master/isDefault), and remote refs; deletes merged branches with Undo restore via deletedSha", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
     const onDeleted = vi.fn();
     const toastAddSpy = vi.spyOn(toastManager, "add");
 
@@ -195,30 +263,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
       makeRef("feat/merged"),
     ];
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <Combobox items={refs.map((r) => r.name)} open value="feat/current">
-            <ComboboxPopup>
-              {refs.map((branch, index) => (
-                <BranchPickerDeletableItem
-                  key={branch.name}
-                  branch={branch}
-                  projectCwd="/repo"
-                  branchCwd="/repo"
-                  currentBranch="feat/current"
-                  canWriteSourceControl
-                  index={index}
-                  onClick={() => {}}
-                  onDeleted={onDeleted}
-                />
-              ))}
-            </ComboboxPopup>
-          </Combobox>
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderPicker(refs, "feat/current", onDeleted);
 
     // Never renders delete menu trigger on current, default, main, master, or remote branches.
     expect(document.body.querySelector('[data-branch-actions-trigger="feat/current"]')).toBeNull();
@@ -232,16 +277,12 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     expect(document.body.querySelector('[data-branch-delete-action="feat/merged"]')).toBeNull();
 
     // Click ⋯ -> opens menu with "Delete branch".
-    await act(async () => {
-      trigger?.click();
-    });
+    await clickControl(trigger);
     const deleteItem = document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/merged"]');
     expect(deleteItem?.textContent).toContain("Delete branch");
 
     // Click "Delete branch" -> sends git_delete_branch(force: false).
-    await act(async () => {
-      deleteItem?.click();
-    });
+    await clickControl(deleteItem);
     const deleteFrame = h.sent.find((f) => f.type === "git_delete_branch");
     expect(deleteFrame).toMatchObject({
       type: "git_delete_branch",
@@ -250,23 +291,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
       force: false,
       cwdOnlyIntent: "project",
     });
-    if (deleteFrame?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: deleteFrame.reqId,
-          ok: true,
-          value: {
-            gitDeleteBranch: {
-              branch: "feat/merged",
-              forced: false,
-              deletedSha: "deadbeef9876543210",
-            },
-          },
-        });
-      });
-    }
-    await flush();
+    await h.finishDelete(deleteFrame, "feat/merged", false, "deadbeef9876543210");
 
     expect(onDeleted).toHaveBeenCalledTimes(1);
     const undoToastCall = toastAddSpy.mock.calls.find(
@@ -291,58 +316,16 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
   });
 
   it("shows inline confirmation row for unmerged branches with Cancel and Force delete", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
     const onDeleted = vi.fn();
 
-    const ref = makeRef("feat/unmerged");
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <Combobox items={[ref.name]} open value="main">
-            <ComboboxPopup>
-              <BranchPickerDeletableItem
-                branch={ref}
-                projectCwd="/repo"
-                branchCwd="/repo"
-                currentBranch="main"
-                canWriteSourceControl
-                index={0}
-                onClick={() => {}}
-                onDeleted={onDeleted}
-              />
-            </ComboboxPopup>
-          </Combobox>
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderPicker([makeRef("feat/unmerged")], "main", onDeleted);
 
     // Open ⋯ -> Delete branch -> host refuses as unmerged (with count 3).
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/unmerged"]')?.click();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/unmerged"]')?.click();
-    });
+    await requestUnmergedDelete();
     const firstDelete = h.sent.find((f) => f.type === "git_delete_branch");
     expect(firstDelete).toMatchObject({ type: "git_delete_branch", branch: "feat/unmerged", force: false });
-    if (firstDelete?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: firstDelete.reqId,
-          ok: false,
-          error: {
-            code: "precondition",
-            message: "Branch 'feat/unmerged' has 3 unmerged commits and is not fully merged.",
-            retryable: false,
-          } as unknown as import("@goat2/contracts-rs").CommandError,
-        });
-      });
-    }
-    await flush();
+    await h.refuseDelete(firstDelete, "Branch 'feat/unmerged' has 3 unmerged commits and is not fully merged.");
 
     // Inline confirmation row appears with "3 unmerged commits", Cancel, and Force delete.
     const confirmRow = document.body.querySelector('[data-branch-delete-confirm="feat/unmerged"]');
@@ -352,40 +335,17 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     expect(confirmRow?.textContent).toContain("Force delete");
 
     // Cancel dismisses inline row without calling force delete.
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-delete-cancel="feat/unmerged"]')?.click();
-    });
+    await clickControl(document.body.querySelector<HTMLButtonElement>('[data-branch-delete-cancel="feat/unmerged"]'));
     expect(document.body.querySelector('[data-branch-delete-confirm="feat/unmerged"]')).toBeNull();
     expect(h.sent.filter((f) => f.type === "git_delete_branch")).toHaveLength(1);
 
     // Retry delete -> host refuses -> click Force delete -> calls git_delete_branch(force: true).
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/unmerged"]')?.click();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/unmerged"]')?.click();
-    });
+    await requestUnmergedDelete();
     const secondDelete = h.sent.filter((f) => f.type === "git_delete_branch").at(-1);
-    if (secondDelete?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: secondDelete.reqId,
-          ok: false,
-          error: {
-            code: "precondition",
-            message: "Branch 'feat/unmerged' is not fully merged. Pass force: true to delete it anyway.",
-            retryable: false,
-          } as unknown as import("@goat2/contracts-rs").CommandError,
-        });
-      });
-    }
-    await flush();
+    await h.refuseDelete(secondDelete, "Branch 'feat/unmerged' is not fully merged. Pass force: true to delete it anyway.");
 
     expect(document.body.querySelector('[data-branch-delete-confirm="feat/unmerged"]')?.textContent).toContain("Unmerged commits");
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-branch-delete-force="feat/unmerged"]')?.click();
-    });
+    await clickControl(document.body.querySelector<HTMLButtonElement>('[data-branch-delete-force="feat/unmerged"]'));
     const forceFrame = h.sent.filter((f) => f.type === "git_delete_branch").at(-1);
     expect(forceFrame).toMatchObject({
       type: "git_delete_branch",
@@ -393,30 +353,12 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
       branch: "feat/unmerged",
       force: true,
     });
-    if (forceFrame?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: forceFrame.reqId,
-          ok: true,
-          value: {
-            gitDeleteBranch: {
-              branch: "feat/unmerged",
-              forced: true,
-              deletedSha: "feedface12345678",
-            },
-          },
-        });
-      });
-    }
-    await flush();
+    await h.finishDelete(forceFrame, "feat/unmerged", true, "feedface12345678");
     expect(onDeleted).toHaveBeenCalledTimes(1);
   });
 
   it("exposes Delete branch… in Command Palette for eligible local branches with unmerged force confirm and Undo toast", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
     const toastAddSpy = vi.spyOn(toastManager, "add");
 
     const paletteProps: V1CommandPaletteProps = {
@@ -445,106 +387,51 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     // Answer list_refs with current, default, and one eligible branch.
     const listRefsFrame = h.sent.find((f) => f.type === "list_refs");
     expect(listRefsFrame).toBeDefined();
-    if (listRefsFrame?.type === "list_refs") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: listRefsFrame.reqId,
-          ok: true,
-          value: {
-            listRefs: {
-              isRepo: true,
-              hasPrimaryRemote: true,
-              nextCursor: null,
-              totalCount: 3,
-              refs: [
-                makeRef("main", { isDefault: true }),
-                makeRef("feat/active", { current: true }),
-                makeRef("feat/cleanup"),
-              ],
-            },
-          } as never,
-        });
-      });
-    }
-    await flush();
+    await h.reply({
+      type: "command_result",
+      reqId: listRefsFrame!.reqId,
+      ok: true,
+      value: {
+        listRefs: {
+          isRepo: true,
+          hasPrimaryRemote: true,
+          nextCursor: null,
+          totalCount: 3,
+          refs: [
+            makeRef("main", { isDefault: true }),
+            makeRef("feat/active", { current: true }),
+            makeRef("feat/cleanup"),
+          ],
+        },
+      },
+    });
 
     // Find and click "Delete branch…" submenu action.
-    const deleteBranchRow = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (el) => el.textContent?.includes("Delete branch…"),
-    );
-    expect(deleteBranchRow).toBeDefined();
-    await act(async () => {
-      deleteBranchRow?.click();
-    });
+    await chooseOption("Delete branch…");
     await flush();
 
     // Submenu lists ONLY feat/cleanup (never main or feat/active).
-    const optionTexts = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map(
-      (el) => el.textContent ?? "",
-    );
+    const optionTexts = paletteOptions().map((el) => el.textContent ?? "");
     expect(optionTexts.some((text) => text.includes("feat/cleanup"))).toBe(true);
     expect(optionTexts.some((text) => text.includes("main"))).toBe(false);
     expect(optionTexts.some((text) => text.includes("feat/active"))).toBe(false);
 
     // Click feat/cleanup -> host refuses as unmerged -> Command Palette transitions to Force delete / Cancel confirmation!
-    const cleanupOption = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (el) => el.textContent?.includes("feat/cleanup"),
-    );
-    expect(cleanupOption).toBeDefined();
-    await act(async () => {
-      cleanupOption?.click();
-    });
+    await chooseOption("feat/cleanup");
     const firstDelete = h.sent.find((f) => f.type === "git_delete_branch");
     expect(firstDelete).toMatchObject({ type: "git_delete_branch", branch: "feat/cleanup", force: false });
-    if (firstDelete?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: firstDelete.reqId,
-          ok: false,
-          error: {
-            code: "precondition",
-            message: "Branch 'feat/cleanup' is not fully merged. Pass force: true to delete it anyway.",
-            retryable: false,
-          } as unknown as import("@goat2/contracts-rs").CommandError,
-        });
-      });
-    }
-    await flush();
+    await h.refuseDelete(firstDelete, "Branch 'feat/cleanup' is not fully merged. Pass force: true to delete it anyway.");
 
-    const confirmOptions = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+    const confirmOptions = paletteOptions();
     expect(confirmOptions.length).toBeGreaterThanOrEqual(2);
     // Cancel MUST be first (default focused) — never Force delete!
     expect(confirmOptions[0]?.textContent).toContain("Cancel");
     expect(confirmOptions[1]?.textContent).toContain("Force delete feat/cleanup");
 
-    const forceOption = confirmOptions.find(
-      (el) => el.textContent?.includes("Force delete feat/cleanup"),
-    );
-    expect(forceOption).toBeDefined();
-    await act(async () => {
-      forceOption?.click();
-    });
+    await chooseOption("Force delete feat/cleanup", confirmOptions);
     const forceDelete = h.sent.filter((f) => f.type === "git_delete_branch").at(-1);
     expect(forceDelete).toMatchObject({ type: "git_delete_branch", branch: "feat/cleanup", force: true });
-    if (forceDelete?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: forceDelete.reqId,
-          ok: true,
-          value: {
-            gitDeleteBranch: {
-              branch: "feat/cleanup",
-              forced: true,
-              deletedSha: "1234567890abcdef",
-            },
-          },
-        });
-      });
-    }
-    await flush();
+    await h.finishDelete(forceDelete, "feat/cleanup", true, "1234567890abcdef");
 
     expect(
       toastAddSpy.mock.calls.some(
@@ -557,31 +444,9 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
   });
 
   it("focuses Cancel on inline unmerged confirm, restores focus on dismiss, supports Shift+F10/Escape/outside-click on ⋯ menu, and avoids micro-text or border+shadow-md stacking", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
 
-    const ref = makeRef("feat/focus-safe", { worktreePath: "/repo-wt" });
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <Combobox items={[ref.name]} open value="main">
-            <ComboboxPopup>
-              <BranchPickerDeletableItem
-                branch={ref}
-                projectCwd="/repo"
-                branchCwd="/repo"
-                currentBranch="main"
-                canWriteSourceControl
-                index={0}
-                onClick={() => {}}
-              />
-            </ComboboxPopup>
-          </Combobox>
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderPicker([makeRef("feat/focus-safe", { worktreePath: "/repo-wt" })], "main");
 
     const trigger = document.body.querySelector<HTMLButtonElement>('[data-branch-actions-trigger="feat/focus-safe"]');
     expect(trigger).not.toBeNull();
@@ -591,10 +456,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     expect(document.body.innerHTML).not.toContain("text-3xs");
 
     // Shift+F10 on the trigger opens the ⋯ menu and moves focus to the menuitem.
-    act(() => {
-      trigger?.focus();
-      trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
-    });
+    openMenuByKeyboard(trigger);
     const menu = document.body.querySelector<HTMLElement>('[data-branch-actions-menu="feat/focus-safe"]');
     expect(menu).not.toBeNull();
     // Menu must not stack border + shadow-md.
@@ -630,21 +492,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     expect(document.activeElement).toBe(trigger);
     expect(document.activeElement).not.toBe(document.body);
     const req = h.sent.find((f) => f.type === "git_delete_branch");
-    if (req?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: req.reqId,
-          ok: false,
-          error: {
-            code: "precondition",
-            message: "Branch 'feat/focus-safe' has 2 unmerged commits and is not fully merged.",
-            retryable: false,
-          } as unknown as import("@goat2/contracts-rs").CommandError,
-        });
-      });
-    }
-    await flush();
+    await h.refuseDelete(req, "Branch 'feat/focus-safe' has 2 unmerged commits and is not fully merged.");
 
     const confirmRow = document.body.querySelector<HTMLElement>('[data-branch-delete-confirm="feat/focus-safe"]');
     expect(confirmRow).not.toBeNull();
@@ -666,9 +514,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
   });
 
   it("opens the ⋯ menu via Shift+F10 from the combobox search input and moves focus to search input after delete succeeds", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
     const ref = makeRef("feat/highlighted");
     let mounted = true;
     const renderPicker = () => (
@@ -678,13 +524,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
           <Combobox items={[ref.name]} open value="main">
             {mounted ? (
               <BranchPickerDeletableItem
-                branch={ref}
-                projectCwd="/repo"
-                branchCwd="/repo"
-                currentBranch="main"
-                canWriteSourceControl
-                index={0}
-                onClick={() => {}}
+                {...pickerProps(ref)}
                 onDeleted={() => {
                   mounted = false;
                   root.render(renderPicker());
@@ -708,12 +548,7 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     // Base UI Combobox marks the highlighted row with data-highlighted while focus stays in the search input.
     comboboxItem?.setAttribute("data-highlighted", "");
 
-    act(() => {
-      searchInput?.focus();
-      searchInput?.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }),
-      );
-    });
+    openMenuByKeyboard(searchInput);
     const deleteAction = document.body.querySelector<HTMLButtonElement>('[data-branch-delete-action="feat/highlighted"]');
     expect(deleteAction).not.toBeNull();
     expect(document.activeElement).toBe(deleteAction);
@@ -723,30 +558,12 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     });
     const req = h.sent.find((f) => f.type === "git_delete_branch");
     expect(req).toBeDefined();
-    if (req?.type === "git_delete_branch") {
-      await act(async () => {
-        h.emit({
-          type: "command_result",
-          reqId: req.reqId,
-          ok: true,
-          value: {
-            gitDeleteBranch: {
-              branch: "feat/highlighted",
-              forced: false,
-              deletedSha: "deadbeef1234567890",
-            },
-          },
-        });
-      });
-    }
-    await flush();
+    await h.finishDelete(req, "feat/highlighted", false, "deadbeef1234567890");
     expect(document.activeElement).toBe(searchInput);
   });
 
   it("F-1: forwards remote threadId to list_refs when loading Command Palette Delete branch items", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefsClient();
     function Probe() {
       useCommandPaletteDeleteBranchItem({ open: true, cwd: "/srv/repo", threadId: "studio-node::thr_r1" } as unknown as Parameters<typeof useCommandPaletteDeleteBranchItem>[0]);
       return null;

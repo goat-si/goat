@@ -58,24 +58,18 @@ async function mountWaitingThread(theme: "light" | "dark") {
     model: "gpt-6-astra",
     cwd: "/demo/repo",
   });
-  const makeCard = (activeProcesses: ReadonlyArray<Record<string, unknown>>): ThreadCard =>
+  const makeCard = (waiting: boolean): ThreadCard =>
     ({
       ...baseCard,
       cardSeq: 9,
       status: "idle",
       activeRunId: null as unknown as string,
       appliedSeq: 3,
-      activeBackgroundProcesses: activeProcesses,
+      activeBackgroundProcesses: waiting
+        ? [{ processId: "proc-watch-1", label: WAITING_LABEL, mode: "command", startedAt: AT }]
+        : [],
     }) as unknown as ThreadCard;
-
-  const initialCard = makeCard([
-    {
-      processId: "proc-watch-1",
-      label: WAITING_LABEL,
-      mode: "command",
-      startedAt: AT,
-    },
-  ]);
+  const initialCard = makeCard(true);
 
   const lines: LogLine[] = [
     line(1, AT, {
@@ -112,9 +106,7 @@ async function mountWaitingThread(theme: "light" | "dark") {
     get state() {
       return fake.state;
     },
-    send(frame) {
-      fake.send(frame);
-    },
+    send: (frame) => fake.send(frame),
     close: () => fake.close(),
     onState: (cb) => fake.onState(cb),
     onFrame: (cb) => {
@@ -154,7 +146,8 @@ async function mountWaitingThread(theme: "light" | "dark") {
     expect(surface?.textContent).toContain(WAITING_LABEL);
   });
 
-  const emitCard = (card: ThreadCard) => {
+  const emitCard = (waiting: boolean) => {
+    const card = makeCard(waiting);
     const subId = client.getSnapshot().state.cardsSubId;
     const frame: HostFrame = { type: "card_changed", subId, card } as unknown as HostFrame;
     for (const cb of listeners) cb(frame);
@@ -162,9 +155,6 @@ async function mountWaitingThread(theme: "light" | "dark") {
 
   return {
     host,
-    root,
-    client,
-    makeCard,
     emitCard,
     cleanup: () => {
       root.unmount();
@@ -172,6 +162,19 @@ async function mountWaitingThread(theme: "light" | "dark") {
       host.remove();
     },
   };
+}
+
+function expectTrimmedBanner(surface: HTMLElement) {
+  const before = getComputedStyle(surface, "::before");
+  expect(before.backdropFilter).toBe("none");
+  expect(before.maskImage).toBe("none");
+  expect(Number.parseFloat(before.bottom)).toBeCloseTo(16, 1);
+}
+
+function expectStableRect(element: HTMLElement, before: DOMRect) {
+  const after = element.getBoundingClientRect();
+  expect(Math.abs(after.top - before.top)).toBeLessThan(0.1);
+  expect(Math.abs(after.height - before.height)).toBeLessThan(0.1);
 }
 
 describe("Async waiting bottom composer stability", () => {
@@ -188,10 +191,7 @@ describe("Async waiting bottom composer stability", () => {
         expect(composerMain).not.toBeNull();
 
         // 1. Opaque trimmed pseudo-element: zero backdrop-filter, zero mask-image, bottom stops at 1rem (16px).
-        const beforeStyle = getComputedStyle(bannerSurface!, "::before");
-        expect(beforeStyle.backdropFilter).toBe("none");
-        expect(beforeStyle.maskImage).toBe("none");
-        expect(Number.parseFloat(beforeStyle.bottom)).toBeCloseTo(16, 1);
+        expectTrimmedBanner(bannerSurface!);
 
         const composerArea =
           ctx.host.querySelector<HTMLElement>("[data-chat-composer-area]") ??
@@ -221,16 +221,7 @@ describe("Async waiting bottom composer stability", () => {
 
         resetRenderCounts();
         for (let i = 0; i < 5; i += 1) {
-          ctx.emitCard(
-            ctx.makeCard([
-              {
-                processId: "proc-watch-1",
-                label: WAITING_LABEL,
-                mode: "command",
-                startedAt: AT,
-              },
-            ]),
-          );
+          ctx.emitCard(true);
           await raf(4);
         }
         await raf(10);
@@ -249,15 +240,11 @@ describe("Async waiting bottom composer stability", () => {
         expect(bannerAfter).toBe(bannerSurface);
         expect(composerAfter).toBe(composerMain);
 
-        const bannerRectAfter = bannerAfter!.getBoundingClientRect();
-        const composerRectAfter = composerAfter!.getBoundingClientRect();
-        expect(Math.abs(bannerRectAfter.top - bannerRectBefore.top)).toBeLessThan(0.1);
-        expect(Math.abs(bannerRectAfter.height - bannerRectBefore.height)).toBeLessThan(0.1);
-        expect(Math.abs(composerRectAfter.top - composerRectBefore.top)).toBeLessThan(0.1);
-        expect(Math.abs(composerRectAfter.height - composerRectBefore.height)).toBeLessThan(0.1);
+        expectStableRect(bannerAfter!, bannerRectBefore);
+        expectStableRect(composerAfter!, composerRectBefore);
 
         // 4. Genuine background process completion still updates immediately and clears the banner.
-        ctx.emitCard(ctx.makeCard([]));
+        ctx.emitCard(false);
         await vi.waitFor(() => {
           expect(ctx.host.querySelector('[data-composer-banner-surface="attached"]')).toBeNull();
         });
@@ -394,12 +381,7 @@ describe("Async waiting bottom composer stability", () => {
         await raf(3);
         const surfaces = [...host.querySelectorAll<HTMLElement>('[data-composer-banner-surface="attached"]')];
         expect(surfaces).toHaveLength(2);
-        for (const surface of surfaces) {
-          const before = getComputedStyle(surface, "::before");
-          expect(before.backdropFilter).toBe("none");
-          expect(before.maskImage).toBe("none");
-          expect(Number.parseFloat(before.bottom)).toBeCloseTo(16, 1);
-        }
+        for (const surface of surfaces) expectTrimmedBanner(surface);
         await page.screenshot({
           element: host,
           path: `../../../../.vitest/async-waiting-dock-and-stash-${theme}.png`,
