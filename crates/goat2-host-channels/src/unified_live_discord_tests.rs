@@ -447,3 +447,28 @@ async fn new_command(turn: &Turn, id: &str) -> Result<(), String> {
     let supervisor = turn.mgr.supervisor();
     supervisor.test_discord_frame(&turn.sink, frame).await
 }
+
+#[tokio::test]
+async fn discord_bot_delivery_failure_allows_same_message_retry() {
+    let mut turn = Turn::new(false).await;
+    turn.mgr.discord().configure_test_mentions("dc:11:22");
+    let question = json!({"id": "m-bot", "type": 0, "guild_id": "G1", "channel_id": "11",
+        "content": "<@9001> status?", "mentions": [{"id": "9001"}],
+        "author": {"id": "22", "username": "automation", "bot": true}});
+    turn.run.inner.refuses.store(true, Ordering::SeqCst);
+    turn.gateway_event("MESSAGE_CREATE", question.clone());
+    assert!(turn.seen().await.contains("couldn't confirm delivery"));
+    assert!(turn.run.inner.accepted.lock().unwrap().is_empty());
+    turn.run.inner.refuses.store(false, Ordering::SeqCst);
+    turn.gateway_event("MESSAGE_CREATE", question);
+    let message = tokio::time::timeout(TEST_TIMEOUT, turn.inbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.client_request_id, "discord:dc:m-bot");
+    assert_eq!(
+        message.text,
+        "External Discord automation question: status?"
+    );
+    turn.mgr.shutdown().await;
+}

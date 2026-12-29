@@ -19,6 +19,12 @@ use super::tests::spawn_axum;
 use super::*;
 use crate::secrets::store::{FileSecretStore, SecretStore};
 
+impl DiscordChannelManager {
+    pub(crate) fn configure_test_mentions(&self, config: &str) {
+        *self.bot_mentions.lock().unwrap() = super::bot_mentions::Policy::from_config(config);
+    }
+}
+
 fn make_manager(base_url: &str, dir: &tempfile::TempDir) -> DiscordChannelManager {
     let api: Arc<dyn DiscordApiClient> =
         Arc::new(DiscordRestClient::with_base_url(base_url).unwrap());
@@ -332,7 +338,7 @@ async fn admission_enforces_linked_default_workspace_ceiling_dedup_and_pinned_de
         mgr.admit_event(bot.clone(), None, 1010).unwrap(),
         DiscordIngestOutcome::OwnMessage
     );
-    *mgr.bot_mentions.lock().unwrap() = super::bot_mentions::Policy::from_config("disc-1:11:22");
+    mgr.configure_test_mentions("disc-1:11:22");
     for text in ["<@bot-1> /approve", "/link secret", "> <@bot-1> quote"] {
         let mut denied = bot.clone();
         denied.text = text.into();

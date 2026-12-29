@@ -417,9 +417,10 @@ pub(super) async fn process_discord_inbound(
         .clone()
         .or_else(|| event.interaction_id.clone())
         .unwrap_or_else(short_id);
+    let mut turn = None;
     let outcome = deps
         .discord
-        .admit_event(event, None, now)
+        .reserve_event(event, None, now, &mut turn)
         .map_err(|e| e.to_string())?;
     match outcome {
         DiscordIngestOutcome::Accepted(acc) => {
@@ -653,7 +654,12 @@ pub(super) async fn process_discord_inbound(
                     let _ = deps.discord.store().insert_or_get_conversation(&conv);
                 }
             }
-            let _ = deps.discord.commit_admitted(&acc.dedup_keys, now_ms());
+            deps.discord
+                .commit_admitted(&acc.dedup_keys, now_ms())
+                .map_err(|e| e.to_string())?;
+            if let Some(turn) = turn {
+                turn.commit();
+            }
         }
         DiscordIngestOutcome::AccountLinked { .. }
         | DiscordIngestOutcome::BotNotice { .. }

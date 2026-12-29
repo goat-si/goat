@@ -224,9 +224,13 @@ impl DiscordChannelManager {
         bot_catalog: Option<&DiscordBotCatalog>,
         now_ms: u64,
     ) -> Result<DiscordIngestOutcome, DiscordManagerError> {
-        let outcome = self.admit_event(event, bot_catalog, now_ms)?;
+        let mut turn = None;
+        let outcome = self.reserve_event(event, bot_catalog, now_ms, &mut turn)?;
         if let DiscordIngestOutcome::Accepted(accepted) = &outcome {
             self.commit_admitted(&accepted.dedup_keys, now_ms)?;
+            if let Some(turn) = turn {
+                turn.commit();
+            }
         }
         Ok(outcome)
     }
@@ -236,6 +240,16 @@ impl DiscordChannelManager {
         event: DiscordInboundEvent,
         bot_catalog: Option<&DiscordBotCatalog>,
         now_ms: u64,
+    ) -> Result<DiscordIngestOutcome, DiscordManagerError> {
+        self.reserve_event(event, bot_catalog, now_ms, &mut None)
+    }
+
+    pub(crate) fn reserve_event<'a>(
+        &'a self,
+        event: DiscordInboundEvent,
+        bot_catalog: Option<&DiscordBotCatalog>,
+        now_ms: u64,
+        turn: &mut Option<super::bot_mentions::Reservation<'a>>,
     ) -> Result<DiscordIngestOutcome, DiscordManagerError> {
         let record = self.require_connection(&event.connection_id)?;
 
@@ -331,7 +345,7 @@ impl DiscordChannelManager {
                 };
             }
             LinkCommandMatch::Malformed => {
-                let mut conversation_key = build_conversation_key(
+                let conversation_key = build_conversation_key(
                     event.guild_id.as_deref(),
                     channel_id,
                     event.discord_thread_id.as_deref(),
@@ -401,13 +415,25 @@ impl DiscordChannelManager {
                 ),
             };
 
+        let reservation = super::bot_mentions::Reservation::reserve(
+            &self.bot_mentions,
+            &event.connection_id,
+            event.discord_thread_id.as_deref().unwrap_or(channel_id),
+            event.author_is_bot.then_some(user_id),
+            now_ms,
+        );
+
         // 6. Read-only dedup check (committed only via `commit_admitted`).
         if let Some(kind) = self.check_event_duplicate(&event, now_ms)? {
             return Ok(DiscordIngestOutcome::Duplicate { key_kind: kind });
         }
 
+        let Ok(reservation) = reservation else {
+            return Ok(DiscordIngestOutcome::OwnMessage);
+        };
+
         // 7. Pinned-conversation / deleted-bot / `bot_bindings` routing + `/goat` & `/new` parsing.
-        let conversation_key = build_conversation_key(
+        let mut conversation_key = build_conversation_key(
             event.guild_id.as_deref(),
             channel_id,
             event.discord_thread_id.as_deref(),
@@ -447,16 +473,6 @@ impl DiscordChannelManager {
             PromptCommandMatch::Plain => (event.text.clone(), false),
         };
 
-        if !self.bot_mentions.lock().is_ok_and(|mut policy| {
-            policy.admit(
-                &event.connection_id,
-                event.discord_thread_id.as_deref().unwrap_or(channel_id),
-                event.author_is_bot.then_some(user_id),
-                now_ms,
-            )
-        }) {
-            return Ok(DiscordIngestOutcome::OwnMessage);
-        }
         let existing_conv = if start_new_conversation {
             None
         } else {
@@ -564,6 +580,7 @@ impl DiscordChannelManager {
             message_id: message_id_str,
         };
 
+        *turn = reservation;
         Ok(DiscordIngestOutcome::Accepted(Box::new(
             AcceptedDiscordInput {
                 connection_id: event.connection_id,
