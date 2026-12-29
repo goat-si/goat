@@ -66,17 +66,28 @@ Unify the duplicated iOS (~2,200L across `Thread*.swift`) and Android (~1,060L a
 ## Decisions
 - **Reuse over reimplementation:** Delegated settled/project thread ordering to `thread_groups::order_threads`, group summary/counts to `thread_groups::GroupCounts`, project bucketing to `project_sections::project_sections`, child classification & nested fold/lifts/unfolded counts to `composer_subagent::{classify_thread_child, fold_nested_thread_tree}`, priority flag checks to `indexes::{card_is_priority, effective_priority_flags}`, and remote/scoped ID normalization to `indexes::decode_remote_machine_thread_id` + `ingest::normalize_thread_lookup_key`.
 - **Zero-conflict file layout:** Kept all edits strictly within `crates/goat2-client-core/src/domains/thread_groups/`, `crates/goat2-client-core/tests/`, `crates/goat2-client-ffi/src/thread_groups_ffi.rs` + `crates/goat2-client-ffi/src/thread_groups_ffi/`, and this devlog. Did not touch `lib.rs`, `domains/mod.rs`, `Cargo.toml`, `crates/goat2-host-core/src/*`, `apps/mobile-ios/*`, `apps/mobile-android/*`, or `scripts/*`.
-- **Module sizing:** Split core and FFI logic into focused submodules (all production `.rs` files <= 740L, well below the 1,000L cap).
+- **Module sizing:** Split core and FFI logic into focused submodules (largest production `.rs` file is `partition.rs` at 730L, well below the 1,000L cap).
 - **FFI panic containment:** Every new UniFFI export in `crates/goat2-client-ffi/src/thread_groups_ffi/` wraps execution in `std::panic::catch_unwind(AssertUnwindSafe(...))` with deterministic fallbacks (`FfiThreadListLayout::panic_recovered` distinguishes a contained panic from a legitimately empty account).
-- **C4 Review R1 fixes:** Resolved all 4 P1 findings (bot-coding subagent root classification when shown, strict prompt/created ordering without `updated_at_ms` churn, `kept_job_row_ids` + clearing promoted child parent links before on-screen root resolution, and clamping `page_one_limit` to `scoped.len()`) plus all 5 P2 findings (strict total orders in `sort_priority_threads`/`sort_pinned_threads`, zero host child counts in folded `own_lift`, `lineage_parent_thread_id` subagent bridging, `repo:` filter matching for empty project sections, and legacy `launched_by_via`/`launched_by_environment_id` fields) and all 3 P3 docs items.
+- **C4 Cross-Model Review (codex / Claude Opus 5.6 high):**
+  - Round 1 on `3e2f60ba742b259ce1857b439ae3b0f482bb40fb` -> `REQUEST_CHANGES` (0 P0, 4 P1, 5 P2, 3 P3). All 4 P1 + 5 P2 + 3 P3 resolved with regression tests in `9e22f4cc9d1bc82f7f2119e6c4a33876cf1d8370`.
+  - Round 2 on `9e22f4cc9d1bc82f7f2119e6c4a33876cf1d8370` -> `APPROVE` (0 P0, 0 P1, 2 P2, 2 P3). Both remaining P2s (order `without_job_threads` before cross-machine joined-descendant filtering; use raw classification for unlisted hidden subagent bridges) and P3 (`repo:` identity normalization) resolved with regression tests in `f274ce0bacca21931f685a89c9934b187821f89a`.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/client-core-thread-list-partition-ssot` | MOB-2 lane | Rust-First Mobile SSOT for Thread List V2 Partitioning, Launch Fold, and Bot Visibility + UniFFI exports | Pending commit (2026-12-29) |
+| `feat/client-core-thread-list-partition-ssot` | MOB-2 lane | Rust-First Mobile SSOT for Thread List V2 Partitioning, Launch Fold, and Bot Visibility + UniFFI exports | Code tip `f274ce0bacca21931f685a89c9934b187821f89a` (2026-12-29) |
 
 ## Verification Proofs
-- `NOT RUN:` Full verification suite (`cargo fmt --all -- --check`, `cargo clippy`, `cargo test`, `pnpm check:ratchets`, `python3 scripts/check-layers.py --manifests`, `node scripts/check-discipline.ts origin/goat2 HEAD`, C4 cross-model review) pending build completion.
+All observed fresh on code tip `f274ce0bacca21931f685a89c9934b187821f89a` (base `origin/goat2` `52ab93e2`):
+- `cargo fmt --all -- --check` -> PASS (0 diffs).
+- `CARGO_BUILD_JOBS=2 cargo clippy --locked --all-targets -p goat2-client-core -p goat2-client-ffi -- -D warnings` -> PASS (0 warnings).
+- `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test --locked -p goat2-client-core -p goat2-client-ffi` -> PASS (958 core unit tests incl. 67 `domains::thread_groups` tests + all core integration tests incl. `thread_list_partition_golden` + 421 FFI lib tests + all FFI integration tests, 0 failures; single-threaded used to avoid host SQLite scheduler contention seen in unrelated lifecycle tests at 4 threads).
+- `python3 scripts/check-layers.py --manifests` -> PASS (80 crates, 0 without a layer, 0 layer violations).
+- `pnpm check:ratchets` -> PASS (all ratchets green, 0 new files > 1,000L, 0 production `unwrap()`/`expect()`).
+- `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`.
+- `git diff --stat origin/goat2..HEAD -- crates/goat2-host-core/src` -> `0` lines.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> run on final commit including this devlog.
+- `NOT RUN:` Full workspace `cargo test --workspace`, iOS Swift build/tests, Android Kotlin build/tests (out of scope for PR 1 pure Rust SSOT; Swift/Kotlin migration follows in PR 2).
 
 ## Open Gaps
 - PR 2 (separate follow-up lane): replace Swift (`apps/mobile-ios/Sources/Features/Threads/List/Thread*.swift`) and Kotlin (`apps/mobile-android/.../ThreadsBotVisibility.kt`, `ThreadsListV2Partition.kt`, etc.) implementations with thin adapters calling the new UniFFI exports after Swift/Kotlin bindings regeneration.
