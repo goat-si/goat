@@ -13,12 +13,16 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_engine_api::path_env::resolve_program;
+use goat2_engine_api::spawn_guard::{GroupSignal, ProcessTree, spawn_retrying_text_busy};
+pub use goat2_engine_api::spawn_guard::{
+    group_exists, group_rss_bytes as group_rss_bytes_of, process_exists,
+};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -26,7 +30,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use goat2_engine_api::windows_shim;
 
 /// How to start a child.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -43,6 +47,28 @@ pub struct Launch {
     /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
     /// a session for its scope; everything else stays where the host is (the default).
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
+}
+
+impl std::fmt::Debug for Launch {
+    /// Names only: variable values (API keys, tokens), argument values and paths are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<_> = self
+            .env_set
+            .iter()
+            .map(|(k, _)| k.to_string_lossy())
+            .collect();
+        f.debug_struct("Launch")
+            .field("program", &"<redacted>")
+            .field("args", &format_args!("<{} redacted>", self.args.len()))
+            .field("cwd", &self.cwd.as_ref().map(|_| "<redacted>"))
+            .field("env_remove", &self.env_remove)
+            .field("env_remove_prefixes", &self.env_remove_prefixes)
+            .field("env_set", &env)
+            .field("nice", &self.nice)
+            .field("memory_limit", &self.memory_limit)
+            .field("kill_grace", &self.kill_grace)
+            .finish()
+    }
 }
 
 impl Launch {
@@ -107,10 +133,14 @@ impl Launch {
             return Some(value.clone());
         }
         let removed = self.env_remove.iter().any(|removed| same(removed))
-            || self
-                .env_remove_prefixes
-                .iter()
-                .any(|prefix| name.starts_with(prefix.as_str()));
+            || self.env_remove_prefixes.iter().any(|prefix| {
+                if windows {
+                    name.get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                } else {
+                    name.starts_with(prefix.as_str())
+                }
+            });
         if removed { None } else { inherited(name) }
     }
 
@@ -211,109 +241,6 @@ impl Launch {
                 .map(OsString::from),
         );
         self
-    }
-}
-
-/// The program to hand to std, always absolute on Unix: a name with a path separator joined to the
-/// child's working directory, a bare name resolved the way `execvp` would in the child, against
-/// `child_path` (None = `/usr/bin:/bin`) with relative entries joined to the child's working
-/// directory. Keeps std on `posix_spawn`, which forks never (module docs): on macOS std declines
-/// `posix_spawn` for a relative program when a cwd is set (Rust 1.95 `sys/process/unix/unix.rs`),
-/// and joining a relative cwd here as well as in the child's chdir would apply it twice. A name found
-/// nowhere is the ENOENT error std's own spawn returns, without spawning anything.
-pub fn resolve_program(
-    program: &Path,
-    child_path: Option<&std::ffi::OsStr>,
-    cwd: Option<&Path>,
-) -> io::Result<PathBuf> {
-    let text = program.as_os_str();
-    if !cfg!(unix) || program.is_absolute() || text.is_empty() {
-        return Ok(program.to_path_buf());
-    }
-    // The directory the child runs in, absolute: a relative cwd is taken from the host's.
-    let child_cwd = || -> io::Result<PathBuf> {
-        match cwd {
-            Some(dir) if dir.is_absolute() => Ok(dir.to_path_buf()),
-            Some(dir) => Ok(std::env::current_dir()?.join(dir)),
-            None => std::env::current_dir(),
-        }
-    };
-    if text.to_string_lossy().contains('/') {
-        return Ok(child_cwd()?.join(program));
-    }
-    let default = std::ffi::OsString::from("/usr/bin:/bin");
-    let search = child_path.unwrap_or(&default);
-    // execvp: an entry that exists but cannot be executed is skipped and remembered, so the
-    // search ends in EACCES rather than ENOENT (final review 9 finding 1).
-    let mut denied = false;
-    for entry in goat2_engine_api::path_env::split_paths(search) {
-        // An empty entry is the current directory, as in execvp.
-        let dir = if entry.as_os_str().is_empty() {
-            child_cwd()?
-        } else if entry.is_relative() {
-            child_cwd()?.join(entry)
-        } else {
-            entry
-        };
-        let candidate = dir.join(program);
-        match executable(&candidate) {
-            Candidate::Runs => return Ok(candidate),
-            Candidate::Denied => denied = true,
-            Candidate::Missing => {}
-        }
-    }
-    Err(io::Error::from_raw_os_error(spawn_errno(denied)))
-}
-
-/// ENOENT, or EACCES when a candidate existed but could not be executed.
-fn spawn_errno(denied: bool) -> i32 {
-    #[cfg(unix)]
-    {
-        if denied { libc::EACCES } else { libc::ENOENT }
-    }
-    #[cfg(not(unix))]
-    {
-        if denied { 13 } else { 2 }
-    }
-}
-
-enum Candidate {
-    Runs,
-    /// Exists, but this process may not execute it (or it is a directory).
-    Denied,
-    Missing,
-}
-
-/// Whether this process may execute the path as execvp decides it: access(X_OK) with the
-/// process's own ids, on a regular file.
-fn executable(path: &Path) -> Candidate {
-    // A directory on the way that cannot be searched is EACCES to execvp, as is the file.
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Candidate::Denied,
-        Err(_) => return Candidate::Missing,
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-            return Candidate::Missing;
-        };
-        // SAFETY: plain syscall on a NUL-terminated path.
-        let may_run = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
-        if meta.is_file() && may_run {
-            Candidate::Runs
-        } else {
-            Candidate::Denied
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if meta.is_file() {
-            Candidate::Runs
-        } else {
-            Candidate::Denied
-        }
     }
 }
 
@@ -432,13 +359,7 @@ impl ChildProcess {
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
         #[cfg(unix)]
-        {
-            let target = unix::target_priority(launch.nice);
-            // SAFETY: plain syscall on the child just spawned; it may already have exited.
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target);
-            }
-        }
+        let _ = goat2_engine_api::process::lower_spawned_priority(pid, launch.nice);
         // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
         // happens elsewhere or for a child that does not opt in). Placing runs in the background
         // and never delays or fails the start.
@@ -552,7 +473,7 @@ impl ChildProcess {
     /// Kill the whole group now (host memory policy, Drop).
     pub fn kill_group(&mut self) {
         self.stdin.take();
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.tree.kill(&mut self.child);
     }
 
@@ -561,27 +482,16 @@ impl ChildProcess {
         self.kill_group();
     }
 
-    /// Sum of the resident memory of every live member of the group, in bytes. 0 when the group
-    /// is gone. Uses `/bin/ps -A -o pgid=,rss=` (KiB on macOS and Linux).
+    /// Sum of the resident memory of every live member of the group ([group_rss_bytes_of]).
     pub fn group_rss_bytes(&self) -> io::Result<u64> {
-        #[cfg(unix)]
-        {
-            unix::group_rss_bytes(self.pid)
-        }
-        #[cfg(not(unix))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "group memory is measured on unix only",
-            ))
-        }
+        group_rss_bytes_of(self.pid)
     }
 
     /// Whether any member of the group is still alive.
     pub fn group_alive(&self) -> bool {
         #[cfg(unix)]
         {
-            !self.group_gone && unix::group_alive(self.pid)
+            !self.group_gone && group_exists(self.pid)
         }
         #[cfg(not(unix))]
         {
@@ -593,7 +503,7 @@ impl ChildProcess {
         let mut signalled = false;
         if self.group_alive() {
             signalled = true;
-            self.signal_group(Signal::Term);
+            self.signal_group(GroupSignal::Term);
             while self.group_alive() && tokio::time::Instant::now() < deadline {
                 if self.reaped.is_none()
                     && let Ok(Some(status)) = self.child.try_wait()
@@ -603,7 +513,7 @@ impl ChildProcess {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             if self.group_alive() {
-                self.signal_group(Signal::Kill);
+                self.signal_group(GroupSignal::Kill);
             }
         }
         if self.reaped.is_none() {
@@ -637,13 +547,13 @@ impl ChildProcess {
         }
     }
 
-    fn signal_group(&mut self, signal: Signal) {
+    fn signal_group(&mut self, signal: GroupSignal) {
         if self.group_gone {
             return;
         }
         #[cfg(unix)]
         {
-            if !unix::signal_group(self.pid, signal) {
+            if !goat2_engine_api::spawn_guard::signal_group(self.pid, signal) {
                 // ESRCH: the group is empty; never signal this pgid again (it could be reused).
                 self.group_gone = true;
             }
@@ -658,140 +568,8 @@ impl ChildProcess {
 
 impl Drop for ChildProcess {
     fn drop(&mut self) {
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.group_gone = true;
-    }
-}
-
-/// Whether any process of the group `pgid` still exists (for a group id held elsewhere, after
-/// its [ChildProcess] was dropped). Windows (Part 2) cannot tell and answers false.
-pub fn group_exists(pgid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        pgid != 0 && unix::group_alive(pgid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        false
-    }
-}
-
-/// Whether the process `pid` still exists. Windows (Part 2) cannot tell and answers true, so a
-/// caller never removes what a live process may own.
-pub fn process_exists(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        pid != 0 && unix::process_alive(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
-/// [ChildProcess::group_rss_bytes] for a process group id held elsewhere.
-pub fn group_rss_bytes_of(pgid: u32) -> io::Result<u64> {
-    #[cfg(unix)]
-    {
-        unix::group_rss_bytes(pgid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "group memory is measured on unix only",
-        ))
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Signal {
-    Term,
-    Kill,
-}
-
-#[cfg(unix)]
-mod unix {
-    use super::Signal;
-    use std::io;
-    use std::process::Command;
-
-    /// The host's priority plus `nice`, capped at 19.
-    pub fn target_priority(nice: i32) -> i32 {
-        // SAFETY: plain syscall. getpriority can legitimately return -1, so errno is cleared first.
-        let current = unsafe {
-            *errno_location() = 0;
-            libc::getpriority(libc::PRIO_PROCESS, 0)
-        };
-        (current + nice).clamp(-20, 19)
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    unsafe fn errno_location() -> *mut libc::c_int {
-        unsafe { libc::__error() }
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    unsafe fn errno_location() -> *mut libc::c_int {
-        unsafe { libc::__errno_location() }
-    }
-
-    /// Returns false when the group no longer exists.
-    pub fn signal_group(pgid: u32, signal: Signal) -> bool {
-        let sig = match signal {
-            Signal::Term => libc::SIGTERM,
-            Signal::Kill => libc::SIGKILL,
-        };
-        // SAFETY: plain syscall on our own child's group id.
-        let rc = unsafe { libc::kill(-(pgid as libc::pid_t), sig) };
-        rc == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-
-    pub fn group_alive(pgid: u32) -> bool {
-        // SAFETY: signal 0 only checks existence.
-        let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
-        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-
-    pub fn process_alive(pid: u32) -> bool {
-        // A pid beyond `pid_t` would turn negative and probe a process group (every process as
-        // -1), so it counts as alive: no caller removes what such a process may own.
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return true;
-        };
-        // SAFETY: signal 0 only checks existence and delivers nothing.
-        let rc = unsafe { libc::kill(pid, 0) };
-        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-
-    pub fn group_rss_bytes(pgid: u32) -> io::Result<u64> {
-        // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-        // the wait runs outside it.
-        let mut ps = Command::new("/bin/ps");
-        ps.args(["-A", "-o", "pgid=,rss="])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let output =
-            goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())?.wait_with_output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!("ps failed: {}", output.status)));
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut total_kib: u64 = 0;
-        for line in text.lines() {
-            let mut fields = line.split_whitespace();
-            let (Some(group), Some(rss)) = (fields.next(), fields.next()) else {
-                continue;
-            };
-            if group.parse::<u32>().ok() == Some(pgid) {
-                total_kib += rss.parse::<u64>().unwrap_or(0);
-            }
-        }
-        Ok(total_kib * 1024)
     }
 }
 
@@ -882,6 +660,15 @@ mod child_env_tests {
             Some(r"C:\inherited".into())
         );
 
+        // A prefix removes it whatever its case too.
+        let mut prefixed = Launch::new("pi");
+        prefixed.env_remove_prefixes.push("pat".into());
+        assert_eq!(prefixed.child_var_with("PATH", true, inherited), None);
+        assert_eq!(
+            prefixed.child_var_with("PATH", false, inherited),
+            Some(r"C:\inherited".into())
+        );
+
         // The last setting wins, as in the child's environment block.
         let mut both = Launch::new("pi");
         both.env_set.push(("PATH".into(), r"C:\first".into()));
@@ -891,100 +678,6 @@ mod child_env_tests {
             Some(r"C:\last".into())
         );
     }
-}
-
-/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
-/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
-const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
-
-/// Linux `ETXTBSY` ("Text file busy") can occur when tests or installs and wrappers write
-/// an executable in the host process. Even after the writer closes its handle, a child forked
-/// by another host thread while the file was open can retain the write fd until it execs.
-/// The race cannot be closed in-process without a lock taken by every spawner (tokio, std,
-/// and other crates). Retry after a yield and then a short pause; return other errors at once.
-/// Only Linux refuses exec of a file open for writing; elsewhere the first result is final.
-pub(crate) fn retry_text_busy<T>(
-    mut attempt: impl FnMut() -> io::Result<T>,
-    mut pause: impl FnMut(Duration),
-) -> io::Result<T> {
-    for wait in TEXT_BUSY_PAUSES {
-        match attempt() {
-            Err(error) if is_text_busy(&error) => pause(wait),
-            done => return done,
-        }
-    }
-    attempt()
-}
-
-fn pause_for_text_busy(wait: Duration) {
-    if wait.is_zero() {
-        std::thread::yield_now();
-    } else {
-        std::thread::sleep(wait);
-    }
-}
-
-/// Spawn `command` with [retry_text_busy].
-pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
-    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
-}
-
-/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
-/// fork race.
-fn spawn_once(command: &mut Command) -> io::Result<Child> {
-    #[cfg(all(test, unix))]
-    if text_busy_seam::take() {
-        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
-    }
-    // Under the host's spawn lock (goat2_engine_api::spawn_guard): the agent's stdio pipes are made here,
-    // so no guarded spawn on another thread inherits them. Each retry attempt takes the lock on its own.
-    goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-}
-
-/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
-#[cfg(all(test, unix))]
-pub(crate) mod text_busy_seam {
-    use std::cell::Cell;
-
-    thread_local! {
-        static REMAINING: Cell<u32> = const { Cell::new(0) };
-        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-    }
-
-    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
-    pub(crate) fn fail_next(count: u32) {
-        REMAINING.with(|r| r.set(count));
-        ATTEMPTS.with(|a| a.set(0));
-    }
-
-    /// Spawn attempts made on this thread since [fail_next].
-    pub(crate) fn attempts() -> u32 {
-        ATTEMPTS.with(Cell::get)
-    }
-
-    pub(super) fn take() -> bool {
-        ATTEMPTS.with(|a| a.set(a.get() + 1));
-        REMAINING.with(|r| {
-            let left = r.get();
-            if left == 0 {
-                return false;
-            }
-            if left != u32::MAX {
-                r.set(left - 1);
-            }
-            true
-        })
-    }
-}
-
-#[cfg(unix)]
-fn is_text_busy(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ETXTBSY)
-}
-
-#[cfg(not(unix))]
-fn is_text_busy(_: &io::Error) -> bool {
-    false
 }
 
 #[cfg(all(test, unix))]

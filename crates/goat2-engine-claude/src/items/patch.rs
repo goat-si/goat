@@ -2,6 +2,8 @@
 //! Edit/Write/MultiEdit input or structured results, bounded and redacted.
 
 use super::*;
+use goat2_engine_api::tool_redaction::quote_diff_path;
+pub(crate) use goat2_engine_api::tool_redaction::scrub_unified_patch_with;
 
 /// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item.
 pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
@@ -66,29 +68,6 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
     }
     let common = row[new.len()] as usize;
     Some(((new.len() - common) as u32, (old.len() - common) as u32))
-}
-
-fn quote_diff_path(path: &str) -> String {
-    let mut quoted = String::with_capacity(path.len());
-    let mut needs = false;
-    for c in path.chars() {
-        let code = c as u32;
-        let escaped = match c {
-            '"' | '\\' => format!("\\{c}"),
-            '\t' => "\\t".into(),
-            '\n' => "\\n".into(),
-            '\r' => "\\r".into(),
-            _ if code < 0x20 || code == 0x7f => format!("\\{code:03o}"),
-            _ => c.to_string(),
-        };
-        needs |= escaped.len() != c.len_utf8() || !escaped.starts_with(c);
-        quoted.push_str(&escaped);
-    }
-    if needs {
-        format!("\"{quoted}\"")
-    } else {
-        path.to_owned()
-    }
 }
 
 fn diff_header_path(prefix: &str, path: &str) -> String {
@@ -352,89 +331,6 @@ fn build_unified_diff_section(
     Some(format!(
         "diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{hunks}"
     ))
-}
-
-/// Redacts a unified diff patch through `redact`.
-///
-/// Within each hunk:
-/// 1. Each body line has its 1-byte `+`/`-`/` ` prefix stripped before redaction so rules whose
-///    boundary excludes `-` (such as `sk-...` and `eyJ...`) still catch column-0 deleted secrets.
-/// 2. The hunk's reconstructed old-side view (` ` + `-` lines) and new-side view (` ` + `+` lines)
-///    are each passed through `redact` so multi-line patterns (such as `"api_key":\n"secret"` across
-///    context and added/deleted lines, or across consecutive `+`/`-` lines) are redacted too.
-/// 3. Header lines and the final assembled patch also pass through `redact`.
-pub(crate) fn scrub_unified_patch_with(
-    patch: &str,
-    mut redact: impl FnMut(&str) -> String,
-) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut hunk_body_indices: Vec<usize> = Vec::new();
-
-    let scrub_hunk_sides =
-        |lines: &mut [String], indices: &mut Vec<usize>, redact: &mut dyn FnMut(&str) -> String| {
-            if indices.is_empty() {
-                return;
-            }
-            for include_prefix in [b'-', b'+'] {
-                let side: Vec<(usize, u8)> = indices
-                    .iter()
-                    .copied()
-                    .filter_map(|idx| {
-                        let first = lines[idx].as_bytes().first().copied()?;
-                        (first == b' ' || first == include_prefix).then_some((idx, first))
-                    })
-                    .collect();
-                if side.len() < 2 {
-                    continue;
-                }
-                let view = side
-                    .iter()
-                    .map(|&(idx, _)| &lines[idx][1..])
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let scrubbed = redact(&view);
-                if scrubbed == view {
-                    continue;
-                }
-                let scrubbed_lines: Vec<&str> = scrubbed.split('\n').collect();
-                if scrubbed_lines.len() == side.len() {
-                    for (&(idx, prefix), new_body) in side.iter().zip(scrubbed_lines) {
-                        if &lines[idx][1..] != new_body {
-                            let mut rebuilt = String::with_capacity(1 + new_body.len());
-                            rebuilt.push(prefix as char);
-                            rebuilt.push_str(new_body);
-                            lines[idx] = rebuilt;
-                        }
-                    }
-                }
-            }
-            indices.clear();
-        };
-
-    for line in patch.split('\n') {
-        let is_header = line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("diff --git ")
-            || line.starts_with("@@ ");
-        if !is_header
-            && let Some(first) = line.as_bytes().first().copied()
-            && matches!(first, b'+' | b'-' | b' ')
-        {
-            let scrubbed = redact(&line[1..]);
-            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
-            rebuilt.push(first as char);
-            rebuilt.push_str(&scrubbed);
-            hunk_body_indices.push(lines.len());
-            lines.push(rebuilt);
-        } else {
-            if is_header {
-                scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-            }
-            lines.push(redact(line));
-        }
-    }
-    scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-    redact(&lines.join("\n"))
 }
 
 fn scrub_unified_patch(patch: &str) -> String {

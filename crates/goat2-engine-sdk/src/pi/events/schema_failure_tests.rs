@@ -1,14 +1,13 @@
 //! A Claude answer that could not satisfy its output schema, and empty thinking deltas, through Pi.
 
 use super::*;
-use goat2_contracts::ProviderFailureClass;
+use goat2_contracts::{ContentStreamKind, ProviderFailureClass};
 use goat2_engine_api::TurnOutcome;
 use serde_json::json;
 
 fn translator(secrets: &[&str]) -> Translator {
-    let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
-    t.secrets = secrets.iter().map(|s| (*s).to_owned()).collect();
-    t
+    Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into())
+        .with_secrets(secrets.iter().map(|s| (*s).to_owned()))
 }
 
 const TEXT: &str = "Output did not match a strict schema (schema_enforcement_failed); SECRET";

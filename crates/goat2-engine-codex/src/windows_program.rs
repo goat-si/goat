@@ -15,6 +15,9 @@
 //!
 //! Paths are Windows strings joined with `\`, independent of the host, so the tests run anywhere.
 
+use goat2_engine_api::windows_shim::{
+    join_windows_path, names_absolute_path, path_extensions, read_head,
+};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,17 +44,8 @@ fn is_separator(c: char) -> bool {
     c == '\\' || c == '/'
 }
 
-fn is_absolute(text: &str) -> bool {
-    let mut chars = text.chars();
-    match (chars.next(), chars.next(), chars.next()) {
-        (Some(a), Some(b), _) if is_separator(a) && is_separator(b) => true,
-        (Some(drive), Some(':'), Some(sep)) => drive.is_ascii_alphabetic() && is_separator(sep),
-        _ => false,
-    }
-}
-
 pub fn classify(program: &str) -> ProgramKind {
-    if is_absolute(program) {
+    if names_absolute_path(program) {
         ProgramKind::Absolute
     } else if program.contains(':') {
         ProgramKind::NotFullPath
@@ -106,36 +100,6 @@ impl From<WindowsLookupError> for io::Error {
     }
 }
 
-fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with(is_separator) {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}\\{name}")
-    }
-}
-
-/// v1 `shell.ts:378-394`, keeping only well-formed entries (a dot and 1-8 letters or digits, so no
-/// entry can leave the PATH folder): upper-cased, duplicates dropped; none left is the default.
-fn path_extensions(pathext: Option<&OsStr>) -> Vec<String> {
-    let raw = pathext.map(OsStr::to_string_lossy).unwrap_or_default();
-    let mut parsed: Vec<String> = Vec::new();
-    for entry in raw.split(';') {
-        let entry = entry.trim();
-        let well_formed = entry.strip_prefix('.').is_some_and(|rest| {
-            (1..=8).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-        });
-        let ext = entry.to_uppercase();
-        if well_formed && !parsed.contains(&ext) {
-            parsed.push(ext);
-        }
-    }
-    if parsed.is_empty() {
-        [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec()
-    } else {
-        parsed
-    }
-}
-
 /// The upper-cased extension of a file name (`.CMD`); a leading dot alone is none.
 fn extension(name: &str) -> Option<String> {
     match name.rfind('.') {
@@ -177,7 +141,7 @@ fn bare_hits(
     path: Option<&OsStr>,
     pathext: Option<&OsStr>,
 ) -> impl Iterator<Item = PathBuf> + use<> {
-    let extensions = path_extensions(pathext);
+    let extensions = path_extensions(pathext.map(OsStr::to_string_lossy).as_deref());
     // v1 shell.ts:396-423: each extension upper- and lower-cased (a case-sensitive folder).
     let candidates: Vec<String> = match extension(name) {
         Some(ext) if extensions.contains(&ext) => vec![name.to_owned()],
@@ -194,12 +158,12 @@ fn bare_hits(
     path.map(|path| goat2_engine_api::path_env::split_windows(&path.to_string_lossy()))
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| is_absolute(entry.trim()))
+        .filter(|entry| names_absolute_path(entry.trim()))
         .flat_map(move |entry| {
             candidates
                 .clone()
                 .into_iter()
-                .map(move |candidate| PathBuf::from(join(entry.trim(), &candidate)))
+                .map(move |candidate| PathBuf::from(join_windows_path(entry.trim(), &candidate)))
         })
 }
 
@@ -244,16 +208,25 @@ fn npm_payloads(
     if !starts_codex {
         return None;
     }
-    let package = join(dir, r"node_modules\@openai\codex");
-    let manifest: serde_json::Value =
-        serde_json::from_str(&read(Path::new(&join(&package, "package.json")))?).ok()?;
+    let package = join_windows_path(dir, r"node_modules\@openai\codex");
+    let manifest: serde_json::Value = serde_json::from_str(&read(Path::new(&join_windows_path(
+        &package,
+        "package.json",
+    )))?)
+    .ok()?;
     if manifest.get("name").and_then(serde_json::Value::as_str) != Some("@openai/codex") {
         return None;
     }
     // codex.js finds its platform package the way Node resolves it: nested in the package
     // first, then hoisted beside it (require.resolve("@openai/codex-win32-x64/package.json")).
     let binary = format!(r"node_modules\@openai\{platform}\vendor\{triple}\bin\codex.exe");
-    Some([join(&package, &binary), join(dir, &binary)].map(PathBuf::from))
+    Some(
+        [
+            join_windows_path(&package, &binary),
+            join_windows_path(dir, &binary),
+        ]
+        .map(PathBuf::from),
+    )
 }
 
 fn fallback_candidates_windows(
@@ -272,7 +245,7 @@ fn fallback_candidates_windows(
         } else if let Some(files) = npm_payloads(&hit, arch, read) {
             files.into_iter().find(|file| is_file(file))
         } else if first {
-            // Preserve the explicit refusal from resolve_on_host.
+            // Preserve the explicit refusal from resolve_with.
             break;
         } else {
             None
@@ -325,10 +298,11 @@ fn npm_cmd_shim_target(body: &str) -> Option<String> {
 
 /// The program std is handed on Windows (process::resolve_program): an absolute path as given;
 /// a folder-relative one joined to the child's working folder (as on Unix); a bare name looked up
-/// by [resolve_bare_windows] with the child's PATH and this host's PATHEXT; anything else refused.
-pub fn resolve_on_host(
+/// by [resolve_bare_windows] with the child's PATH and PATHEXT; anything else refused.
+pub(crate) fn resolve_with(
     program: &Path,
     child_path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
     let text = program.to_string_lossy();
@@ -350,9 +324,8 @@ pub fn resolve_on_host(
             Ok(base.join(program))
         }
         ProgramKind::Bare => {
-            let pathext = std::env::var_os("PATHEXT");
             let is_file = |candidate: &Path| candidate.is_file();
-            match resolve_bare_windows(&text, child_path, pathext.as_deref(), &is_file) {
+            match resolve_bare_windows(&text, child_path, pathext, &is_file) {
                 Err(WindowsLookupError::Script { path }) => {
                     npm_native_codex(&path, std::env::consts::ARCH, &read_head, &is_file)
                         .ok_or_else(|| WindowsLookupError::Script { path }.into())
@@ -367,7 +340,7 @@ pub fn resolve_on_host(
 #[cfg(windows)]
 pub fn default_cli_path() -> io::Result<PathBuf> {
     let options = crate::engine::instance_options(&crate::CodexEngineOptions::default(), None);
-    resolve_on_host(&options.program, std::env::var_os("PATH").as_deref(), None)
+    crate::process::resolve_program(&options.program, std::env::var_os("PATH").as_deref(), None)
 }
 
 /// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
@@ -443,18 +416,6 @@ pub(crate) fn registered_desktop_root() -> Option<PathBuf> {
         .InstalledPath()
         .ok()?;
     Some(PathBuf::from(root.to_os_string()))
-}
-
-/// The first 64 KiB of a file as text (a shim or a package.json), None when unreadable.
-fn read_head(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[cfg(test)]

@@ -771,9 +771,8 @@ impl Run {
                 .arg(&repair)
                 .arg("-AfterStop")
                 .arg(after_stop);
+            use goat2_engine_api::spawn_guard::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
             use std::os::windows::process::CommandExt;
-            const CREATE_SUSPENDED: u32 = 0x0000_0004;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         }
         #[cfg(not(windows))]

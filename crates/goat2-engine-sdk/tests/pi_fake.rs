@@ -1885,7 +1885,11 @@ async fn external_mcp_config_file_is_private_filtered_redacted_and_cleaned_up() 
         !raw_redacted.contains("pi-http-secret-67890"),
         "{raw_redacted}"
     );
-    assert!(raw_redacted.contains("[redacted]"), "{raw_redacted}");
+    // The shared JSON rules mark a credential field in upper case.
+    assert!(
+        raw_redacted.to_lowercase().contains("[redacted]"),
+        "{raw_redacted}"
+    );
 
     // Read the actual 0600 file on disk before shutdown to verify its exact unredacted JSON payload.
     #[cfg(unix)]
