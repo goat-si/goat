@@ -190,7 +190,7 @@ extension ThreadChromeDestinations {
             Task { @MainActor in
                 defer { ThreadSideChatInFlightGate.startingThreadIDs.remove(clientThreadID) }
                 do {
-                    let child = try await client.startSideChat(threadID: clientThreadID, prompt: "")
+                    let child = try await client.openSideChat(threadID: clientThreadID)
                     guard canCompleteNavigation(for: ref, startedOnStack: startedOnStack, in: navigator) else { return }
                     let targetMachine = child.machineID.isEmpty ? ref.environmentId : child.machineID
                     navigator.openLinkedThread(GoatThreadRef(environmentId: targetMachine, threadId: child.id))

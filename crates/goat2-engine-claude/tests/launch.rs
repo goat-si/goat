@@ -227,6 +227,87 @@ fn thinking_off_drops_summaries() {
     );
 }
 
+/// The thread's mode is the most its launch arguments can give; they may still narrow it.
+#[test]
+fn launch_arguments_never_widen_the_threads_mode() {
+    use PermissionMode as P;
+    let model = model(None);
+    let identity = SessionIdentity::New("s".into());
+    let skip = "--dangerously-skip-permissions";
+    for (words, asked, expected) in [
+        (vec![skip], P::Default, P::Default),
+        (vec![skip], P::AcceptEdits, P::AcceptEdits),
+        (vec![skip], P::Auto, P::Auto),
+        (vec![skip], P::Plan, P::Plan),
+        (vec![skip], P::BypassPermissions, P::BypassPermissions),
+        (
+            vec!["--permission-mode=bypassPermissions"],
+            P::Auto,
+            P::Auto,
+        ),
+        (
+            vec!["--permission-mode", "auto"],
+            P::AcceptEdits,
+            P::AcceptEdits,
+        ),
+        (
+            vec!["--permission-mode", "acceptEdits"],
+            P::Default,
+            P::Default,
+        ),
+        (vec!["--permission-mode", "default"], P::Plan, P::Plan),
+        (vec!["--permission-mode", "default"], P::Auto, P::Default),
+        (vec!["--permission-mode", "dontAsk"], P::Default, P::DontAsk),
+        (
+            vec!["--permission-mode", "plan"],
+            P::BypassPermissions,
+            P::Plan,
+        ),
+        (
+            vec!["--allow-dangerously-skip-permissions"],
+            P::Auto,
+            P::Auto,
+        ),
+        // The flag takes no value, so the short flag after it stays.
+        (
+            vec!["--allow-dangerously-skip-permissions", "-d"],
+            P::Auto,
+            P::Auto,
+        ),
+    ] {
+        let options = LaunchOptions {
+            launch_args: words.iter().map(|w| (*w).to_owned()).collect(),
+            ..LaunchOptions::default()
+        };
+        let (launch, _, mode) = build_launch(
+            &options,
+            &LaunchRequest {
+                cwd: "",
+                model: &model,
+                permission_mode: asked,
+                identity: &identity,
+                mcp_url: None,
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        assert_eq!(mode, expected, "{words:?} on {asked:?}");
+        let argv = args(&launch);
+        let modes: Vec<_> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--permission-mode")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(modes, [expected.as_str()], "{words:?} on {asked:?}");
+        assert_eq!(argv.iter().any(|a| a == "-d"), words.contains(&"-d"));
+        assert_eq!(
+            argv.iter().any(|a| a.contains("skip-permissions")),
+            expected == P::BypassPermissions,
+            "{words:?} on {asked:?}: {argv:?}"
+        );
+    }
+}
+
 #[test]
 fn launch_args_fold_like_v1() {
     let dir = std::env::temp_dir().join(format!("goat2-claude-launch-{}", std::process::id()));
@@ -939,4 +1020,85 @@ fn restore_config_default_preserves_explicit_values() {
         let expected = value.or_else(|| std::env::var_os(KEY).is_none().then_some("1"));
         assert_eq!(values, expected.into_iter().collect::<Vec<_>>());
     }
+}
+
+/// `ENABLE_PROMPT_CACHING_1H` of a launch with this effort, instance environment and launch settings,
+/// away from the settings files of the machine.
+fn long_cache(effort: Option<&str>, env: &[(&str, &str)], settings: Option<&str>) -> Vec<String> {
+    let home = tempfile::tempdir().unwrap();
+    let mut options = LaunchOptions::default();
+    let config = home.path().display().to_string();
+    options
+        .env
+        .push(("CLAUDE_CONFIG_DIR".into(), config.clone()));
+    let own = env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+    options.env.extend(own);
+    if let Some(settings) = settings {
+        options.launch_args = vec!["--settings".into(), settings.into()];
+    }
+    let mut model = model(None);
+    model.effort = effort.map(str::to_owned);
+    let (launch, _, _) = build_launch(
+        &options,
+        &LaunchRequest {
+            cwd: &config,
+            model: &model,
+            permission_mode: PermissionMode::Default,
+            identity: &SessionIdentity::New("s".into()),
+            mcp_url: None,
+            subagents: SubagentPolicy::Default,
+        },
+    )
+    .unwrap();
+    let set = launch.env_set.iter();
+    set.filter(|(k, _)| k == "ENABLE_PROMPT_CACHING_1H")
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_launch_for_long_turns_asks_for_the_one_hour_cache() {
+    for effort in ["high", "xhigh", "max"] {
+        assert_eq!(long_cache(Some(effort), &[], None), ["1"], "{effort}");
+    }
+    for effort in [None, Some("low"), Some("medium")] {
+        assert!(long_cache(effort, &[], None).is_empty(), "{effort:?}");
+    }
+    // A budget the person set counts wherever it was set; the model's own default never does.
+    for name in ["MAX_THINKING_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"] {
+        for (budget, long) in [("16383", false), ("16384", true), ("many", false)] {
+            let expected: &[&str] = if long { &["1"] } else { &[] };
+            assert_eq!(long_cache(None, &[(name, budget)], None), expected);
+            let settings = format!(r#"{{"env":{{"{name}":"{budget}"}}}}"#);
+            assert_eq!(long_cache(None, &[], Some(&settings)), expected);
+        }
+    }
+}
+
+#[test]
+fn a_configured_cache_choice_is_left_alone() {
+    for (name, value) in [
+        ("FORCE_PROMPT_CACHING_5M", "1"),
+        ("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m"),
+        ("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", "5m"),
+        ("ENABLE_PROMPT_CACHING_1H_BEDROCK", "0"),
+        ("DISABLE_PROMPT_CACHING", "1"),
+        ("DISABLE_PROMPT_CACHING_OPUS", "1"),
+    ] {
+        let own = long_cache(Some("max"), &[(name, value)], None);
+        assert!(own.is_empty(), "{name}");
+        let settings = format!(r#"{{"env":{{"{name}":"{value}"}}}}"#);
+        let own = long_cache(Some("max"), &[], Some(&settings));
+        assert!(own.is_empty(), "{name} in settings");
+    }
+    for settings in [
+        r#"{"env":{"DISABLE_PROMPT_CACHING":true}}"#,
+        r#"{"env":{"FORCE_PROMPT_CACHING_5M":1}}"#,
+    ] {
+        assert!(long_cache(Some("max"), &[], Some(settings)).is_empty());
+    }
+    let budget = r#"{"env":{"MAX_THINKING_TOKENS":20000}}"#;
+    assert_eq!(long_cache(None, &[], Some(budget)), ["1"]);
+    let own = long_cache(Some("max"), &[("ENABLE_PROMPT_CACHING_1H", "0")], None);
+    assert_eq!(own, ["0"]);
 }

@@ -992,6 +992,7 @@
               "id": "failed",
               "keepAwake": false,
               "message": "The machine stopped.",
+              "messageIsNote": true,
               "providerId": "devinCloud",
               "providerInstanceId": "devin-2",
               "updatedAt": "2026-12-24T00:05:00Z"
@@ -1429,6 +1430,7 @@
             "id": "failed",
             "lifecycle": "failed",
             "message": "The machine stopped.",
+            "messageIsNote": true,
             "providerId": "devinCloud",
             "providerInstanceId": "devin-2",
             "sessionId": "p-failed",
@@ -1664,6 +1666,153 @@
           "sessionId": "bc-12345678",
           "updatedAt": "2026-12-24T00:05:00Z"
         }
+      }
+    },
+    {
+      "expect": {
+        "data": {
+          "needsYou": 0,
+          "sessions": [
+            {
+              "actions": [
+                {
+                  "action": "wake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "raise_budget",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": true
+                },
+                {
+                  "action": "sleep",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "keep_awake",
+                  "available": false,
+                  "confirm": "costs_money",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "cancel_keep_awake",
+                  "available": false,
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                },
+                {
+                  "action": "stop",
+                  "available": false,
+                  "confirm": "ends_session",
+                  "reason": "provider_unavailable",
+                  "wakes": false
+                }
+              ],
+              "badge": {
+                "key": "running",
+                "tone": "working"
+              },
+              "completedAt": "2026-12-24T00:04:00Z",
+              "createdAt": "2026-12-24T00:00:00Z",
+              "diffStats": {
+                "filesChanged": 2,
+                "linesAdded": 10,
+                "linesRemoved": 3
+              },
+              "effort": "high",
+              "id": "running",
+              "keepAwake": false,
+              "lastPromptAt": "2026-12-24T00:01:00Z",
+              "model": "swe-2",
+              "notice": "provider_unavailable",
+              "providerId": "devinCloud",
+              "providerInstanceId": "devin-2",
+              "timeline": [
+                {
+                  "at": "2026-12-24T00:01:00Z",
+                  "id": 1,
+                  "kind": "user_message",
+                  "text": "Fix it"
+                },
+                {
+                  "at": "2026-12-24T00:02:00Z",
+                  "count": 3,
+                  "id": 2,
+                  "kind": "tool_summary"
+                },
+                {
+                  "at": "2026-12-24T00:04:00Z",
+                  "id": 3,
+                  "kind": "pull_request",
+                  "url": "https://github.com/acme/app/pull/7"
+                },
+                {
+                  "at": "2026-12-24T00:04:00Z",
+                  "id": 4,
+                  "kind": "later_kind"
+                }
+              ],
+              "updatedAt": "2026-12-24T00:05:00Z"
+            }
+          ],
+          "working": 1
+        }
+      },
+      "name": "one session with its conversation",
+      "overview": false,
+      "result": {
+        "kind": "session",
+        "session": {
+          "completedAt": "2026-12-24T00:04:00Z",
+          "createdAt": "2026-12-24T00:00:00Z",
+          "diffStats": {
+            "filesChanged": 2,
+            "linesAdded": 10,
+            "linesRemoved": 3
+          },
+          "effort": "high",
+          "id": "running",
+          "lastPromptAt": "2026-12-24T00:01:00Z",
+          "lifecycle": "running",
+          "model": "swe-2",
+          "providerId": "devinCloud",
+          "providerInstanceId": "devin-2",
+          "sessionId": "p-running",
+          "updatedAt": "2026-12-24T00:05:00Z"
+        },
+        "timeline": [
+          {
+            "at": "2026-12-24T00:01:00Z",
+            "id": 1,
+            "kind": "user_message",
+            "text": "Fix it"
+          },
+          {
+            "at": "2026-12-24T00:02:00Z",
+            "count": 3,
+            "id": 2,
+            "kind": "tool_summary"
+          },
+          {
+            "at": "2026-12-24T00:04:00Z",
+            "id": 3,
+            "kind": "pull_request",
+            "url": "https://github.com/acme/app/pull/7"
+          },
+          {
+            "at": "2026-12-24T00:04:00Z",
+            "id": 4,
+            "kind": "later_kind"
+          }
+        ]
       }
     }
   ],

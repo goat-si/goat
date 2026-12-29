@@ -75,6 +75,8 @@ internal class LiveGoatCoreClientFrames(
     private val coalesceYieldOnly: Boolean = false,
 ) {
     @Volatile var onTerminalFrame: ((String, JSONObject) -> Unit)? = null
+    /** Replaced only by tests. */
+    @Volatile internal var threadWork: LiveThreadWorkStore = LiveThreadWorkStore.shared
     @Volatile var onArtifactFrame: ((String, JSONObject) -> Unit)? = null
     @Volatile var onRecordAttachmentThread: ((String, String, String) -> Unit)? = null
     @Volatile var onCardsCaughtUp: ((String) -> Unit)? = null
@@ -114,6 +116,7 @@ internal class LiveGoatCoreClientFrames(
     internal val cardsStore = LiveGoatCoreClientCardsStore(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
+        usageAndCatalog::providerDriversFor,
         clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly, newestLine = coverage::newest,
     )
 
@@ -236,6 +239,7 @@ internal class LiveGoatCoreClientFrames(
     }
     internal fun forgetSavedCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach { firstCards?.forgetSaved(environmentId, it) }
     fun onEnvironmentDisconnected(environmentId: String) {
+        threadWork.disconnected(environmentId)
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
         inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
@@ -417,7 +421,7 @@ internal class LiveGoatCoreClientFrames(
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
             "thread_groups" -> { handleThreadGroupsFrame(targetEnv, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
-            "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv) }
+            "providers" -> { usageAndCatalog.handleProvidersFrame(environmentId, root, targetEnv); threadModels.providers(targetEnv); cardsStore.onProvidersUpdated(targetEnv) }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
             "settings" -> { root.optJSONObject("settings")?.let { hostSettingsByEnv[targetEnv] = it }; HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
             "memory_status" -> { handleMemoryStatusFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root) }
@@ -493,7 +497,10 @@ internal class LiveGoatCoreClientFrames(
                 val closed = coverage.caughtUp(scopedId)
                 threadFrames.noteReplayGap(scopedId, closed, ThreadReplayGap.of(root))
                 threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(scopedId))
+                threadWork.caughtUp(environmentId, scopedId, root)
             }
+            "thread_live_work" ->
+                threadWork.apply(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()), rawJson)
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type

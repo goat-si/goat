@@ -13,6 +13,7 @@ use goat2_host_ports::core::google_ai_transfer::names_configured_server;
 use goat2_host_ports::core::thread_links::{
     adjacency, collect_known_thread_ids, connected_component,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::thread_actions::detach::linked;
 
 use super::*;

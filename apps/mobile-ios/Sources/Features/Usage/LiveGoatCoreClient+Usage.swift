@@ -75,7 +75,7 @@ public final class UsageRustBridge: @unchecked Sendable {
             evenPaceRemainingPct: cd.evenPaceRemainingPct.map(Int.init)
         )
         #else
-        let targetMs: Int64? = resetsAtEpochMs ?? resetsAtRfc3339.flatMap { RFC3339FastParser.parseDate($0).map { Int64($0.timeIntervalSince1970 * 1000) } }
+        let targetMs: Int64? = resetsAtEpochMs ?? resetsAtRfc3339.flatMap { RFC3339FastParser.parseDate($0).map { Int64(saturating: $0.timeIntervalSince1970 * 1000) } }
         guard let targetMs else { return nil }
         let clampedNow = observedAtEpochMs.map { max(nowEpochMs, $0) } ?? nowEpochMs
         let delay = max(0, targetMs - clampedNow)
@@ -684,7 +684,12 @@ extension LiveGoatCoreClient {
             ?? (ledger["week7d"] as? [String: Any]) ?? (ledger["today"] as? [String: Any]) ?? ledger
     }
 
-    private static func intValue(_ v: Any?) -> Int { (v as? Int) ?? (v as? UInt64).map(Int.init(clamping:)) ?? (v as? NSNumber)?.intValue ?? 0 }
+    /// No more than a number that every client can hold exactly, so that the sums of many rows and computers stay in range.
+    private static func intValue(_ v: Any?) -> Int {
+        let value = (v as? Int) ?? (v as? UInt64).map(Int.init(clamping:)) ?? (v as? NSNumber)?.intValue ?? 0
+        let largest = Int(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        return min(largest, max(-largest, value))
+    }
     private static func doubleValue(_ v: Any?) -> Double { (v as? Double) ?? (v as? NSNumber)?.doubleValue ?? 0 }
     private static func aggCost(_ agg: [String: Any]) -> Double {
         let eff = doubleValue(agg["effectiveCostUsd"])
@@ -734,7 +739,7 @@ extension LiveGoatCoreClient {
             }
             grouped[key] = cur
         }
-        return grouped.keys.sorted().map { k in let v = grouped[k]!; return UsageBucket(key: k, totalTokens: v.0, costUsd: v.1, sessions: v.2, byProvider: v.3) }
+        return grouped.keys.sorted().map { k in let v = grouped[k]!; return UsageBucket(key: k, totalTokens: v.0, costUsd: v.1, sessions: v.2, byProvider: v.3.summedByProvider()) }
     }
 
     private static func parseUsageLimits(_ rows: [[String: Any]]?, machineLabel: String) -> [UsageLimitAccount] {

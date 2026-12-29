@@ -43,6 +43,83 @@ impl AcpSession {
         self.shared.state().available_commands.clone()
     }
 
+    /// Live advertised Aside-native skills so the host skips redundant `<goat_skill>` body
+    /// injection for them while still injecting non-Aside skills normally.
+    pub(super) async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        const ASIDE_NATIVE_SKILL_WAIT: Duration = Duration::from_secs(4);
+        if self.shared.flavor.engine_driver() != goat2_contracts::EngineDriver::Aside
+            || self.shared.strict_mcp_only_tools.is_some()
+        {
+            return Ok(None);
+        }
+        if self.shared.state().available_commands.is_none()
+            && !self.shared.exited.load(Ordering::SeqCst)
+            && !self.shared.closing.load(Ordering::SeqCst)
+            && self.shared.conn.get().is_some()
+        {
+            let mut advertised = self.shared.advertised.subscribe();
+            let mut teardown = self.shared.teardown_done.subscribe();
+            let _ = tokio::time::timeout(ASIDE_NATIVE_SKILL_WAIT, async {
+                loop {
+                    if self.shared.state().available_commands.is_some()
+                        || *teardown.borrow()
+                        || self.shared.exited.load(Ordering::SeqCst)
+                        || self.shared.closing.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
+                    tokio::select! {
+                        changed = advertised.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        done = teardown.changed() => {
+                            if done.is_err() || *teardown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+        }
+        let Some(commands) = self.available_commands() else {
+            return Ok(None);
+        };
+        let advertised = crate::probe::registry::normalize_registry_commands(&commands);
+        let mut seen = HashSet::new();
+        let mut skills = Vec::new();
+        for skill in advertised.skills {
+            let lower = skill.name.to_ascii_lowercase();
+            if lower.starts_with(goat2_contracts::GOAT_SKILL_NAME_PREFIX) {
+                continue;
+            }
+            let path = PathBuf::from(skill.path);
+            if seen.insert(skill.name.clone()) {
+                skills.push(goat2_engine_api::NativeSkill {
+                    name: skill.name,
+                    path: path.clone(),
+                    user_invocation_only: false,
+                });
+            }
+            // Emit the ASCII-lowercased spelling too so mixed-case Aside skill names match
+            // lowercase `$name` mentions in the host's exact-string exclusion check.
+            if seen.insert(lower.clone()) {
+                skills.push(goat2_engine_api::NativeSkill {
+                    name: lower,
+                    path,
+                    user_invocation_only: false,
+                });
+            }
+        }
+        Ok(Some(Arc::new(goat2_engine_api::NativeSkillSnapshot(
+            skills,
+        ))))
+    }
+
     /// Wait up to `models_grace` for a model catalog (when setup had none) and up to
     /// `commands_grace` for the command list, concurrently (v1 probe.ts:500-516).
     pub async fn wait_for_advertisements(&self, models_grace: Duration, commands_grace: Duration) {
@@ -140,12 +217,16 @@ impl AcpSession {
             crate::registry::modes::mode_choices(state.modes.as_ref(), &state.config_options);
         let can_switch_mode = self.shared.flavor.writes_session_modes()
             && crate::capabilities::modes_can_be_switched(&modes);
+        let has_mcp_transport =
+            crate::mcp::builtin_mcp_transport(&init, self.shared.flavor.as_ref())
+                != crate::mcp::BuiltinMcpTransport::None;
         let mut caps = crate::capabilities::negotiated_capabilities(
             &self.shared.flavor.capabilities(),
             &init,
             can_switch,
             can_switch_mode,
             self.shared.flavor.steers_with_prompt(&init),
+            has_mcp_transport,
         );
         if caps.threads.can_fork_thread && self.shared.flavor.forks_at_message(&init) {
             crate::capabilities::offer_turn_fork(&mut caps);
@@ -297,6 +378,11 @@ impl AcpSession {
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
                 settled_tx,
+                resend: shared_resend::ResendState::Ready(Box::new(shared_resend::Resend {
+                    blocks: blocks.clone(),
+                    gate: gate.clone(),
+                    replay_id: replay_id.clone(),
+                })),
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,
@@ -352,9 +438,12 @@ impl AcpSession {
                 turn_id.clone(),
                 prompt_seq,
                 blocks,
-                gate,
-                settings.run_id.clone(),
-                replay_id,
+                PromptDelivery {
+                    gate,
+                    run_id: settings.run_id.clone(),
+                    replay_id,
+                    again: false,
+                },
             )
             .await
         {

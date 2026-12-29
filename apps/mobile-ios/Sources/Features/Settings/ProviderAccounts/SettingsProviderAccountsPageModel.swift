@@ -46,7 +46,8 @@ final class SettingsProviderAccountsPageModel {
     var orderedIDs: [String] {
         var ids = selected.filter { available.contains($0) }
         if let requested, available.contains(requested), !ids.contains(requested) { ids.insert(requested, at: 0) }
-        return SettingsProviderAccountsSelection.orderEnvironments(ids, requested: requested)
+        var seen = Set<String>()
+        return SettingsProviderAccountsSelection.orderEnvironments(ids, requested: requested).filter { seen.insert($0).inserted }
     }
     func updateTargets(available: [String], selected: [String]) {
         self.available = available; self.selected = selected
@@ -79,7 +80,7 @@ final class SettingsProviderAccountsPageModel {
             guard orderedIDs.contains(id), !Task.isCancelled else { return }
             loadErrors.removeValue(forKey: id)
             if revisions[id, default: 0] == revision || !environments.contains(where: { $0.id == id }) {
-                var byID = Dictionary(uniqueKeysWithValues: environments.map { ($0.id, $0) })
+                var byID = Dictionary(environments.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
                 byID[id] = environment
                 environments = orderedIDs.compactMap { byID[$0] }
             }

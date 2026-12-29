@@ -32,6 +32,15 @@ enum ComposerPickerL10n {
     static func hiddenTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Hidden", ko: "숨겨짐", locale: locale) }
     static func unavailableTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Unavailable", ko: "사용할 수 없음", locale: locale) }
     static func account(_ name: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Account \(name)", ko: "계정 \(name)", locale: locale) }
+    static func sourceMenuLabel(provider: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("\(provider) model sources", ko: "\(provider) 모델 소스", locale: locale)
+    }
+    static func sourceSwitchAccessibility(provider: String, source: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("\(provider) source: \(source)", ko: "\(provider) 소스: \(source)", locale: locale)
+    }
+    static func percentLeft(_ percent: Int, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("\("\(percent)%") left", ko: "\(percent)% 남음", locale: locale)
+    }
 
     static func toggleHidden(_ model: String, isHidden: Bool, _ locale: Locale? = nil) -> String {
         isHidden

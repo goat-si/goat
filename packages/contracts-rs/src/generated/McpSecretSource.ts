@@ -3,4 +3,4 @@
 /**
  * Where an external MCP server's secret value is stored on the host.
  */
-export type McpSecretSource = "stored" | "reference";
+export type McpSecretSource = "stored" | "reference" | "secret_ref";

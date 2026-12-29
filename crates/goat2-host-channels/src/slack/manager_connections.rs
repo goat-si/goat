@@ -52,9 +52,12 @@ impl SlackChannelManager {
         slack_user_id: &str,
     ) -> Result<bool, SlackManagerError> {
         self.ensure_exists(connection_id)?;
-        Ok(self
-            .auth
-            .unlink_user(connection_id, team_id, slack_user_id)?)
+        Ok(self.auth.unlink_user(
+            connection_id,
+            team_id,
+            slack_user_id,
+            crate::unified_manager::now_ms(),
+        )?)
     }
 
     /// Lists all linked Slack users for `connection_id`.
@@ -589,14 +592,7 @@ impl SlackChannelManager {
                 .leases
                 .release(connection_id, machine_id, current.lease_seq, now_ms);
         }
-        if let Ok(users) = self.auth.list_linked_users(connection_id) {
-            for user in users {
-                let _ = self
-                    .auth
-                    .unlink_user(connection_id, &user.team_id, &user.slack_user_id);
-            }
-        }
-        self.auth.delete_link_codes_for_connection(connection_id)?;
+        self.auth.delete_links_for_connection(connection_id)?;
         {
             let consume_lock = self.secret_store.consume_lock();
             let _lock = consume_lock

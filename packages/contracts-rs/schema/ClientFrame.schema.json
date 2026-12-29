@@ -6092,6 +6092,24 @@
             "reference"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind an opaque host `secretRef` resolved strictly at child spawn time.",
+          "properties": {
+            "kind": {
+              "const": "secret_ref",
+              "type": "string"
+            },
+            "secretRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "secretRef"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7152,7 +7170,7 @@
       ]
     },
     "ProactiveBotSettings": {
-      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].",
       "properties": {
         "contextualNudgesEnabled": {
           "default": true,
@@ -14767,6 +14785,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Sets [crate::HostSettings::enforce_workspace_transfer_in_full_access]. Absent leaves it;\nnull is invalid. A person's setting: no agent tool writes it.",
           "type": "boolean"
         },
         "excludeApiKeysFromAutoSwitch": {

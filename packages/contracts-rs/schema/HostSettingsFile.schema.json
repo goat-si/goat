@@ -183,7 +183,7 @@
           "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
         },
         "allowedModelProviders": {
-          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).",
+          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).",
           "items": {
             "type": "string"
           },
@@ -327,6 +327,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
+          "type": "boolean"
+        },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Whether Google Workspace data is also checked against the AI account it goes to in chats that run\nin full access. Off by default: full access then never stops it, for a model, another chat or\nanother machine. The other runtime modes always check. A person's setting, never an agent's. Left\nout of the JSON while off.",
           "type": "boolean"
         },
         "excludeApiKeysFromAutoSwitch": {
@@ -782,6 +786,11 @@
           "const": "reference",
           "description": "Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.",
           "type": "string"
+        },
+        {
+          "const": "secret_ref",
+          "description": "Backed by a host-managed opaque `secretRef` (e.g. a `secret_envelopes/2` bound MCP env\nsecret) resolved strictly at subprocess spawn time.",
+          "type": "string"
         }
       ]
     },
@@ -964,7 +973,7 @@
       ]
     },
     "ProactiveBotSettings": {
-      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].",
       "properties": {
         "contextualNudgesEnabled": {
           "default": true,

@@ -4,10 +4,15 @@ use std::panic::catch_unwind;
 
 use goat2_client_core::domains::cloud_agents::{
     CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudSessionAction, CloudStartRetry,
-    CloudStepOutcome, cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents,
-    cloud_refresh_settles, cloud_start_form, cloud_start_request, cloud_start_retry,
-    cloud_step_outcome, project_cloud_agents, project_cloud_preflight,
+    CloudStepOutcome, CloudThread, CloudThreadStatus, cloud_agent_request, cloud_agents_available,
+    cloud_cost_limit_cents, cloud_refresh_settles, cloud_start_form, cloud_start_request,
+    cloud_start_retry, cloud_step_outcome, cloud_threads, project_cloud_agents,
+    project_cloud_preflight,
 };
+use goat2_client_wire::priority::{
+    PriorityThreadCandidate, ThreadRequestKind, ThreadRuntimeStatus,
+};
+use goat2_client_wire::time::parse_rfc3339_ms;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -48,6 +53,58 @@ pub fn cloud_agents_available_json(host_status_json: String) -> bool {
 pub fn project_cloud_agents_json(result_json: String, overview_json: String) -> String {
     envelope("cloud_agents_projection", || {
         project_cloud_agents(&result_json, &overview_json)
+    })
+}
+
+/// A session's row and what the thread list sorts it by.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudThreadRow {
+    thread: CloudThread,
+    candidate: PriorityThreadCandidate,
+}
+
+/// The candidate that [goat2_client_wire::priority] ranks as [CloudThread::rank] says.
+fn candidate(thread: &CloudThread, node_id: Option<&str>) -> PriorityThreadCandidate {
+    let prompted_at_ms = parse_rfc3339_ms(&thread.prompted_at).unwrap_or(0);
+    let asks = thread.status == CloudThreadStatus::NeedsYou;
+    PriorityThreadCandidate {
+        environment_id: node_id.unwrap_or("local").to_owned(),
+        thread_id: thread.key.clone(),
+        created_at_ms: prompted_at_ms,
+        updated_at_ms: prompted_at_ms,
+        latest_user_message_at_ms: Some(prompted_at_ms),
+        has_pending_user_input: asks,
+        request_kind: asks.then_some(ThreadRequestKind::Question),
+        runtime_status: match thread.status {
+            CloudThreadStatus::Queued => Some(ThreadRuntimeStatus::Queued),
+            CloudThreadStatus::Running => Some(ThreadRuntimeStatus::Running),
+            CloudThreadStatus::Failed => Some(ThreadRuntimeStatus::Failed),
+            CloudThreadStatus::NeedsYou | CloudThreadStatus::Idle => None,
+        },
+        // Whether it is unread is decided already.
+        notification_completed_at_ms: Some(thread.unread.then_some(prompted_at_ms + 1)),
+        server_last_visited_at_ms: Some(Some(prompted_at_ms)),
+        ..PriorityThreadCandidate::default()
+    }
+}
+
+/// The sessions of a `sessions` or `session` answer as rows of the thread list, in the envelope of [project_cloud_agents_json]: each a
+/// `thread` and the `candidate` that the Priority sort takes. `node_id` is the machine that answered, or absent for the one the app is
+/// connected to. `marks_json` maps a row's key to `{ visitedAt?, unread? }`, or is empty.
+#[uniffi::export]
+pub fn cloud_threads_json(
+    result_json: String,
+    node_id: Option<String>,
+    marks_json: String,
+) -> String {
+    envelope("cloud_threads", || {
+        let threads = cloud_threads(&result_json, node_id.as_deref(), &marks_json)?;
+        let rows = threads.into_iter().map(|thread| CloudThreadRow {
+            candidate: candidate(&thread, node_id.as_deref()),
+            thread,
+        });
+        Ok(rows.collect::<Vec<_>>())
     })
 }
 
@@ -149,6 +206,34 @@ mod tests {
         match envelope["ok"].as_bool().expect("ok") {
             true => json!({ "data": envelope["data"] }),
             false => json!({ "error": envelope["error"]["code"] }),
+        }
+    }
+
+    /// The rank a session's row says is the one the thread list gives it.
+    #[test]
+    fn a_session_ranks_among_the_threads_as_its_row_says() {
+        use goat2_client_wire::priority::{
+            priority_rank_for_card_status, resolve_thread_card_status,
+        };
+        let fixture = include_str!("../../../goat2-client-core/tests/fixtures/cloud-threads.json");
+        let fixture: Value = serde_json::from_str(fixture).expect("fixture");
+        for case in fixture["cases"].as_array().expect("cases") {
+            let marks = json!({ case["expect"]["key"].as_str().expect("key"): case["marks"] });
+            let answer = json!({ "kind": "sessions", "sessions": [case["session"]] });
+            let node = case["nodeId"].as_str().map(str::to_owned);
+            let rows = cloud_threads_json(answer.to_string(), node, marks.to_string());
+            let rows = outcome(&rows, "cloud_threads");
+            assert_eq!(
+                rows["data"][0]["thread"], case["expect"],
+                "{}",
+                case["name"]
+            );
+            let candidate = rows["data"][0]["candidate"].clone();
+            let candidate: PriorityThreadCandidate =
+                serde_json::from_value(candidate).expect("candidate");
+            let card = resolve_thread_card_status(&candidate, i64::MAX);
+            let rank = priority_rank_for_card_status(&candidate, &card).map(|rank| rank as u8);
+            assert_eq!(json!(rank), case["expect"]["rank"], "{}", case["name"]);
         }
     }
 

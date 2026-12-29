@@ -51,6 +51,10 @@
 //! - `GOAT_ACP_HOLD_STEERS=<file>` (GOAT 2): with `GOAT_ACP_STEERS_WITH_PROMPT=1`, a steer waits unread until the
 //!   file exists. `$/cancel_request` for it is answered -32800 (not with `GOAT_ACP_IGNORE_CANCEL=1`).
 //! - `GOAT_ACP_FAIL_PROMPT=1`: answer `session/prompt` with an error.
+//! - `GOAT_ACP_PROMPT_ERROR=<text>` (GOAT 2): answer `session/prompt` with this error, only the first
+//!   `GOAT_ACP_PROMPT_ERROR_COUNT=<n>` of them when set. `GOAT_ACP_PROMPT_ERROR_DETAILS=1` puts the text in
+//!   `data.details` of an "Internal error"; any other value but 0 is the message around it.
+//!   `GOAT_ACP_PROMPT_ERROR_AFTER_REQUEST=1` asks the client for something first. `GOAT_ACP_PROMPT_ERROR_AFTER=<update>` sends that update first.
 //! - `GOAT_ACP_CRASH_PROMPT=1`: exit during the prompt. (GOAT 2) `GOAT_ACP_CRASH_STDERR=<text>` is printed on stderr
 //!   first; with `GOAT_ACP_CRASH_STDERR_PARTIAL=1` (GOAT 2) without a newline.
 //! - `GOAT_ACP_STDERR_HOLDER=1` (GOAT 2): start a child of the agent that keeps its stderr open and never exits
@@ -1042,6 +1046,32 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
     if flag("GOAT_ACP_FAIL_PROMPT") {
         agent.error(&id, -32603, "Mock prompt failure");
         return;
+    }
+    if let Some(text) = env("GOAT_ACP_PROMPT_ERROR") {
+        static ANSWERED: AtomicU64 = AtomicU64::new(0);
+        let limit = env("GOAT_ACP_PROMPT_ERROR_COUNT").and_then(|n| n.parse().ok());
+        if ANSWERED.fetch_add(1, Ordering::SeqCst) < limit.unwrap_or(u64::MAX) {
+            if let Some(update) = env("GOAT_ACP_PROMPT_ERROR_AFTER") {
+                agent.update(&session, serde_json::from_str(&update).expect("an update"));
+            }
+            if flag("GOAT_ACP_PROMPT_ERROR_AFTER_REQUEST") {
+                let path = json!({"sessionId": session, "path": "/goat2-test/none"});
+                agent.request("fs/read_text_file", path);
+            }
+            match env("GOAT_ACP_PROMPT_ERROR_DETAILS").as_deref() {
+                None | Some("0") => agent.error(&id, -32603, &text),
+                Some(wrapper) => {
+                    let message = if wrapper == "1" {
+                        "Internal error"
+                    } else {
+                        wrapper
+                    };
+                    agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603, "message": message, "data": {"details": text}}}));
+                }
+            }
+            return;
+        }
     }
     if let Some(path) = env("GOAT_ACP_SCRIPT")
         && !play_script(&agent, &id, &session, &path, &cancel_rx)

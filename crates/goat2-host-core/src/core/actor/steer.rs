@@ -1,6 +1,7 @@
 //! Actor methods: Steering the running turn, stale session cleanup, queue cancels and engine session requests.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Actor {
     pub(super) fn is_codex_compact(

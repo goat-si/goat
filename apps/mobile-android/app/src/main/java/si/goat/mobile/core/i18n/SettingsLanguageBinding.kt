@@ -83,6 +83,7 @@ class AndroidSettingsAppLocaleStore(
     companion object {
         const val PREFS_NAME = "goat_settings_app_locale"
         const val KEY_LOCALE = "app_locale"
+        private const val LANGUAGE_SERVICE_AWAY = "Language service is unavailable on this device."
 
         /** Hook for `MainActivity.attachBaseContext` below API 33: returns the saved BCP-47 tag or null for system default. */
         fun readStoredLocaleCode(context: Context): String? =
@@ -110,8 +111,8 @@ class AndroidSettingsAppLocaleStore(
 
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         private fun readPlatformLocale(context: Context): SettingsLocale {
-            val manager = context.getSystemService(LocaleManager::class.java) ?: return SettingsLocale.SYSTEM
-            val locales = manager.applicationLocales
+            // The language service runs in another process and can be away.
+            val locales = runCatching { context.getSystemService(LocaleManager::class.java)?.applicationLocales }.getOrNull() ?: return SettingsLocale.SYSTEM
             if (locales.isEmpty) return SettingsLocale.SYSTEM
             return resolveSettingsLocale(locales[0]?.toLanguageTag())
         }
@@ -119,13 +120,9 @@ class AndroidSettingsAppLocaleStore(
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         private fun writePlatformLocale(context: Context, locale: SettingsLocale): String? {
             val manager = context.getSystemService(LocaleManager::class.java)
-                ?: return "Language service is unavailable on this device."
-            manager.applicationLocales = if (locale == SettingsLocale.SYSTEM) {
-                LocaleList.getEmptyLocaleList()
-            } else {
-                LocaleList.forLanguageTags(locale.code)
-            }
-            return null
+                ?: return LANGUAGE_SERVICE_AWAY
+            val chosen = if (locale == SettingsLocale.SYSTEM) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(locale.code)
+            return if (runCatching { manager.applicationLocales = chosen }.isSuccess) null else LANGUAGE_SERVICE_AWAY
         }
 
         private fun writeStoredLocale(prefs: SharedPreferences, locale: SettingsLocale) {

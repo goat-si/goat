@@ -1,9 +1,9 @@
 // Real-Windows end-to-end check of the desktop updater's Windows path: the NSIS installer from
 // buildWindowsNsisScript and the PowerShell helper from apps/desktop/src/updates/windowsUpdateInstaller.ts, run for
-// real against a probe app. The probe installs as "GOAT 2 Probe (E2E)" under its own uninstall key, so a GOAT install
-// on the same machine is never touched. Its setup adds the probe's goat2 folder to the user PATH, and its uninstall takes
-// that entry away again. Windows only; needs makensis (a portable NSIS zip is enough) and the .NET
-// Framework C# compiler that ships with Windows.
+// real against a probe app. The probe installs as "GOAT 2 Probe (E2E)" with registry entries, a URL scheme and a setup
+// lock of its own and leaves the user PATH alone (windows-probe-installer.ts), so a GOAT install on the same machine is
+// never touched. Windows only; needs makensis (a portable NSIS zip is enough) and the .NET Framework C# compiler that
+// ships with Windows.
 //
 //   node scripts/release/windows-update-e2e.ts --makensis <path to makensis.exe>
 //
@@ -21,6 +21,7 @@ import {
 } from "../../apps/desktop/src/updates/applyVerifiedUpdate.ts";
 import {
   buildWindowsHelperArgs,
+  parseWindowsHelperJobReport,
   readWindowsInstallResult,
   resolveWindowsPowerShell,
   startWindowsUpdateInstall,
@@ -41,9 +42,11 @@ import {
   WINDOWS_UPDATE_FOLDER_MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
 } from "./windows-nsis-script.ts";
+import { isolateInstallerScript } from "./windows-probe-installer.ts";
 
 const APP = "GOAT 2 Probe (E2E)";
 const IDENTITY: WindowsInstallIdentity = { appName: APP, exeName: APP + ".exe", regKey: "GOAT2UpdateProbe" };
+const PROBE = { regKey: IDENTITY.regKey, id: "goat2-update-probe", clsid: "{5E0B9C52-7B0D-4E0C-9D55-60A7E2E20001}" };
 const UNINSTALL_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + IDENTITY.regKey;
 
 function argValue(flag: string): string {
@@ -218,7 +221,7 @@ async function main(): Promise<void> {
       const setup = join(updatesDir, "cache", "GOAT-2-probe-" + version + ".0.0-win-x64-setup.exe");
       const programs = windowsInstalledPrograms(await collectWindowsUninstallInventory(stage));
       await writeFile(join(stage, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")), buildWindowsUninstallCloseScript(IDENTITY.exeName, programs));
-      const nsi = buildWindowsNsisScript({
+      const nsi = isolateInstallerScript(buildWindowsNsisScript({
         appName: APP,
         exeName: IDENTITY.exeName,
         version: version + ".0.0",
@@ -227,8 +230,7 @@ async function main(): Promise<void> {
         stageDir: stage,
         outputExePath: setup,
         uninstallInventory: await collectWindowsUninstallInventory(stage),
-      }).replaceAll("\\GOAT2Nightly\"", "\\" + IDENTITY.regKey + "\"");
-      assert.ok(!nsi.includes("GOAT2Nightly"), "the probe must not use a real GOAT uninstall key");
+      }), PROBE);
       const nsiPath = join(scratch, "probe-" + version + ".nsi");
       await writeFile(nsiPath, nsi);
       assert.equal(await run(makensis, ["/V2", nsiPath]), 0, "makensis v" + version);
@@ -236,7 +238,7 @@ async function main(): Promise<void> {
     }
     const failingSetup = join(updatesDir, "cache", "failing-setup.exe");
     await compile(csc, FAILING_SETUP_SOURCE, failingSetup);
-    const shippedFiles = ["resources\\bin\\probe-host.exe", "resources\\bin\\hc.exe", "resources\\bin\\conpty\\x64\\OpenConsole.exe"];
+    const shippedFiles = ["resources\\bin\\probe-host.exe", "resources\\bin\\hc.exe", "resources\\bin\\conpty\\x64\\OpenConsole.exe", WINDOWS_UNINSTALL_CLOSE_SCRIPT];
     const v1Files = [IDENTITY.exeName, "Uninstall.exe", ...shippedFiles, "resources\\old-only.dll"].sort();
     const v2Files = [IDENTITY.exeName, "Uninstall.exe", ...shippedFiles, "resources\\new-only.dll"].sort();
 
@@ -297,6 +299,7 @@ async function main(): Promise<void> {
     // the processes it waits for; the returned promise is its exit code.
     const runHelper = async (setupPath: string, waitPids: number[], waitSeconds: number) => {
       const readyPath = join(updatesDir, "e2e.ready");
+      const goPath = join(updatesDir, "e2e.go");
       await rm(readyPath, { force: true });
       // startWindowsUpdateInstall removes its own per-start script once the helper answered (#4764): write one here.
       const scriptPath = join(updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME);
@@ -312,13 +315,19 @@ async function main(): Promise<void> {
           currentExe: installedExe,
           logPath: join(updatesDir, WINDOWS_HELPER_LOG_FILENAME),
           readyPath,
+          goPath,
           lockPath: join(updatesDir, WINDOWS_HELPER_LOCK_FILENAME),
           resultPath: join(updatesDir, WINDOWS_HELPER_RESULT_FILENAME),
           waitSeconds,
           relaunchDataDir: dataDir,
         }),
       );
-      await waitFor("the helper's ready marker", async () => (existsSync(readyPath) ? true : undefined), 60_000);
+      // The helper first reports its job and waits for GOAT's go (#5892); this harness lets every job pass.
+      const marker = () => readFile(readyPath, "utf8").catch(() => "");
+      const helper = await waitFor("the helper's job report", async () => parseWindowsHelperJobReport((await marker()).trim()) ?? undefined, 60_000);
+      await writeFile(goPath, "go " + helper.pid, "utf8");
+      await waitFor("the helper's ready marker", async () => ((await marker()).trim() === String(helper.pid) ? true : undefined), 60_000);
+      await rm(goPath, { force: true });
       return { exit };
     };
 
@@ -454,7 +463,8 @@ async function main(): Promise<void> {
     kill(keptRelaunch);
     kill(nested);
     await waitFor("the nested hc to exit", async () => (alive(nested) ? undefined : true), 30_000);
-    await rm(nestedDir, { recursive: true, force: true });
+    // Windows can hold the file of a program that just ended for a moment.
+    await rm(nestedDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     const appSwept = await startProbe(installedExe, "app", [...appsSoFar, appKept, keptRelaunch]);
     const coreAgain = await startProbe(shippedHc, "hc", [core]);
     const consoleAgain = await startProbe(shippedConsole, "console", [consoleHost]);

@@ -146,7 +146,7 @@ fn normalize_stop_reason(reason: Option<&str>) -> &'static str {
         Some("cancelled") => "cancelled",
         Some("max_tokens") => "max_tokens",
         Some("max_turn_requests") => "max_turn_requests",
-        Some("refusal") => "refusal",
+        Some(reason) if goat2_engine_api::is_policy_refusal(reason) => "refusal",
         _ => "end_turn",
     }
 }

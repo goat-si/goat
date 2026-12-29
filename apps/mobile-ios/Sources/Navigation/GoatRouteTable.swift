@@ -122,6 +122,7 @@ extension GoatRouteName {
         case .settingsGoatBot: return "GOAT Bot"
         case .settingsChannels: return GoatL10n.sourceText("Channels", locale: locale)
         case .settingsConnectors: return GoatL10n.sourceText("Connectors", locale: locale)
+        case .settingsAgentApprovals: return GoatL10n.sourceText("Agent approvals", ko: "에이전트 승인", locale: locale)
         case .settingsHubNodes: return GoatL10n.sourceText("Hub devices", locale: locale)
         case .settingsDecisionInbox: return GoatL10n.sourceText("Decision inbox", locale: locale)
         case .settingsLegal: return GoatL10n.sourceText("Legal", locale: locale)
@@ -207,6 +208,7 @@ extension GoatRouteName {
         case .settingsGoatBot: return "settings/goat-bot"
         case .settingsChannels: return "settings/channels"
         case .settingsConnectors: return "settings/connectors"
+        case .settingsAgentApprovals: return "settings/agent-approvals"
         case .settingsHubNodes: return "settings/hub-devices"
         case .settingsDecisionInbox: return "settings/decision-inbox"
         case .settingsLegal: return "settings/legal"

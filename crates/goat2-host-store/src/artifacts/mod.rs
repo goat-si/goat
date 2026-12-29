@@ -110,8 +110,6 @@ pub const ARTIFACTS_DIR: &str = "artifacts";
 const LOCK_FILE: &str = "store.lock";
 /// Default [ArtifactStoreConfig::lock_wait].
 pub const DEFAULT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-/// Poll interval while waiting for `store.lock`.
-const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 /// Writes between automatic WAL maintenance passes.
 const MAINTENANCE_INTERVAL: u64 = 64;
 /// Longest host id, caller scope, project id or thread id.

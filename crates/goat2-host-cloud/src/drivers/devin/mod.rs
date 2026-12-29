@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess,
     CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown,
-    CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
+    CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest, CloudAgentTimelineMode,
 };
 use goat2_engine_acp::registry::agents::AgentKind;
 use goat2_host_engines::providers::ACP_REGISTRY;
@@ -222,6 +222,7 @@ impl DevinCloud {
             // There is nothing to see when a session that works gets one more message.
             Fate::Open(None) if before.works() => Ok(SessionUpdate {
                 message: Some("Devin has not confirmed your message yet.".into()),
+                is_note: true,
                 ..before.update()
             }),
             Fate::Open(said) => {
@@ -234,6 +235,7 @@ impl DevinCloud {
                     let unknown = SessionUpdate {
                         lifecycle: Some(Lifecycle::Unconfirmed),
                         message: Some(text.clone()),
+                        is_note: true,
                         ..SessionUpdate::default()
                     };
                     record.settle(unknown).await;
@@ -286,6 +288,9 @@ impl CloudAgentDriver for DevinCloud {
             resource_samples: false,
             send: None,
             stop: None,
+            // The session list names no message.
+            timeline: Some(CloudAgentTimelineMode::Summary),
+            read_status: None,
         })
     }
 

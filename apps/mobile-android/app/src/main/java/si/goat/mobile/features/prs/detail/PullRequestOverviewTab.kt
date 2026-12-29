@@ -1,7 +1,5 @@
 package si.goat.mobile.features.prs.detail
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.ContextWrapper
@@ -18,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
 import si.goat.mobile.features.prs.files.pullRequestFilesSectionItems
 import androidx.compose.material3.HorizontalDivider
@@ -311,8 +310,7 @@ internal fun OverviewTabContent(
 
 /** RN `pullRequestLink.ts:copyPullRequestLink` using Android system clipboard. */
 internal fun copyToClipboard(context: Context, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText("Pull request link", text))
+    context.copyText("Pull request link", text)
 }
 
 /** RN `pullRequestLink.ts:sharePullRequestLink` using Android system share sheet. */

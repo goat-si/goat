@@ -14,6 +14,7 @@ extension ThreadRowView {
                     slot(part, meta: meta)
                 }
                 if !line.parts.contains(where: { $0.item == .spacer }) { Spacer(minLength: 0) }
+                if index == 0, row.lifecycle.autoReviewActive { ThreadAutoReviewBadgeView(active: true) }
                 if index == 0, showsTrailing { trailing.fixedSize(horizontal: true, vertical: false) }
             }
             .frame(minHeight: line.keepsHeight ? 16 : 0)

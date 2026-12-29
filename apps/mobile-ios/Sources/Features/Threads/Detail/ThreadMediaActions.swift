@@ -122,7 +122,8 @@ enum ThreadMediaSharePresenter {
     private static func present(_ file: URL, waitedForClosingModal: Bool,
                                 completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
         #if canImport(UIKit)
-        guard let top = topController() else {
+        // A controller whose view left its window presents nothing and never calls back.
+        guard let top = topController(), top.viewIfLoaded?.window != nil else {
             // Nothing to present on: the copy is not needed.
             ThreadMediaShare.discard(file)
             completion(.unavailable)
@@ -148,11 +149,14 @@ enum ThreadMediaSharePresenter {
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, completed, _, error in
-            Task { @MainActor in
-                ThreadMediaShare.discard(file)
-                if let error { completion(.failed(error.localizedDescription)) } else { completion(completed ? .completed : .dismissed) }
-            }
+        // Some share extensions and AirDrop report twice.
+        let answer = SingleAnswer<ThreadMediaShareOutcome> { outcome in
+            ThreadMediaShare.discard(file)
+            completion(outcome)
+        }
+        sheet.completionWithItemsHandler = { @Sendable _, completed, _, error in
+            let outcome: ThreadMediaShareOutcome = error.map { .failed($0.localizedDescription) } ?? (completed ? .completed : .dismissed)
+            Task { @MainActor in answer(outcome) }
         }
         sheet.popoverPresentationController?.sourceView = top.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.minY + 60, width: 1, height: 1)
@@ -163,9 +167,13 @@ enum ThreadMediaSharePresenter {
         #endif
     }
 
-    static func shareOutcome(_ file: URL) async -> ThreadMediaShareOutcome {
+    static func shareOutcome(
+        _ file: URL,
+        present: @MainActor (URL, @escaping @MainActor (ThreadMediaShareOutcome) -> Void) -> Void = { present($0, completion: $1) }
+    ) async -> ThreadMediaShareOutcome {
         await withCheckedContinuation { continuation in
-            present(file) { continuation.resume(returning: $0) }
+            let answer = SingleAnswer<ThreadMediaShareOutcome> { continuation.resume(returning: $0) }
+            present(file) { answer($0) }
         }
     }
 
@@ -174,7 +182,8 @@ enum ThreadMediaSharePresenter {
         present: @MainActor (URL, @escaping @MainActor (Bool) -> Void) -> Void = { share($0, completion: $1) }
     ) async -> Bool {
         await withCheckedContinuation { continuation in
-            present(file) { continuation.resume(returning: $0) }
+            let answer = SingleAnswer<Bool> { continuation.resume(returning: $0) }
+            present(file) { answer($0) }
         }
     }
 

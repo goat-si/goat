@@ -42,6 +42,7 @@ impl CuaAppEngine {
     pub(super) async fn stop_for_disabled(&self) {
         self.hard_stop_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.self_ui_leases.revoke_all();
         self.remote_proxy_guard.revoke_all();
         self.abort_active_recordings("computer_use_disabled").await;
         self.live_control_state.revoke_all();
@@ -286,6 +287,7 @@ impl CuaAppEngine {
 
     pub(super) async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
         self.live_control_state.revoke_all();
+        self.self_ui_leases.revoke_all();
         *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.record_zero_rt_crash(inner);
         inner.timeout_suspect = false;

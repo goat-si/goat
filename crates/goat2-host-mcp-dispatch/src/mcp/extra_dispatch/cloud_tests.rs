@@ -1,5 +1,6 @@
 //! The `cloud.*` tools through the MCP router, a real host and its receipts. Only the cloud runtime is scripted.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -69,6 +70,7 @@ fn grant(thread_id: ThreadId, caller: &Caller) -> McpGrant {
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     }
 }
 
@@ -465,10 +467,17 @@ async fn a_credential_reaches_no_answer_and_a_list_is_short() {
 /// No consent covers a cloud account, so nothing a chat with Google Workspace data writes goes there.
 #[tokio::test]
 async fn a_chat_with_google_data_starts_no_cloud_session_and_asks_nobody() {
+    let gmail = ["gmail".to_owned()].into();
+    // Full access is not stopped, until a person turns the check on.
+    let lab = Lab::new(RuntimeMode::FullAccess).await;
+    (lab.host.note_workspace_data(&lab.grant.thread_id, &gmail)).unwrap();
+    let started = lab.call("cloud.start", start("k")).await;
+    assert!(started.is_ok(), "{started:?}");
     for mode in [RuntimeMode::FullAccess, RuntimeMode::ApprovalRequired] {
         let lab = Lab::new(mode).await;
-        lab.host
-            .note_workspace_data(&lab.grant.thread_id, &["gmail".to_owned()].into())
+        (lab.host.note_workspace_data(&lab.grant.thread_id, &gmail)).unwrap();
+        (lab.host.settings_store())
+            .update(|s| s.enforce_workspace_transfer_in_full_access = true)
             .unwrap();
         let refused = error(lab.call("cloud.start", start("k")).await);
         assert_eq!(refused.reason, goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED);

@@ -1000,6 +1000,41 @@ fn status_for_update_reports_only_verified_registered_executable() {
     assert!(status(&fake).is_err());
 }
 
+/// A server that no scheduled task runs (started by hand or over SSH): the updater
+/// restarts it only when the status names it. Without it `update --yes --restart-unmanaged` reported success
+/// and left the old server running.
+#[test]
+fn status_for_update_without_a_task_names_the_running_server() {
+    let tmp = temp();
+    let fake = Fake::default();
+    let (prefix, _, _) = update_fixture(tmp.path(), &fake);
+    {
+        let mut state = fake.0.borrow_mut();
+        state.xml = None;
+        state.pid = None;
+    }
+    let status = |fake: &Fake| {
+        status_for_update_with(fake, tmp.path(), &prefix, "S-1-5-21-123", "S-1-5-21-123").unwrap()
+    };
+    let running = status(&fake);
+    assert_eq!(running["installed"], false);
+    assert_eq!(running["running"], false, "no service runs");
+    assert_eq!(running["server"]["running"], true);
+    assert_eq!(running["server"]["owner"], "service");
+    assert_eq!(running["server"]["pid"], 42);
+    assert_eq!(running["server"]["version"], "old");
+    assert!(crate::update::restarts_unmanaged(true, &running));
+    assert!(!crate::update::restarts_unmanaged(false, &running));
+    // The GOAT app's own server, kept in the background: the app replaces it with the one it ships.
+    let mut kept = running.clone();
+    kept["server"]["ownerId"] = "app-1".into();
+    assert!(!crate::update::restarts_unmanaged(true, &kept));
+
+    fake.0.borrow_mut().host_pid = 0;
+    let stopped = status(&fake);
+    assert_eq!(stopped["server"]["running"], false);
+    assert!(!crate::update::restarts_unmanaged(true, &stopped));
+}
 #[test]
 fn update_stopped_task_restores_exact_definition_after_start_failure() {
     let tmp = temp();

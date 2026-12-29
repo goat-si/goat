@@ -174,7 +174,7 @@ extension GoatBotFullViewModel {
     /// The end of the last turn and the last messages. Not read while a turn runs: its rows change with every word. How the
     /// turn ended comes from its run, as in the bot list: half an answer looks like a whole one.
     private var faceConversation: BotFaceFacts.Conversation {
-        func milliseconds(_ date: Date?) -> Int64? { date.map { Int64($0.timeIntervalSince1970 * 1000) } }
+        func milliseconds(_ date: Date?) -> Int64? { date.map { Int64(saturating: $0.timeIntervalSince1970 * 1000) } }
         var conversation = BotFaceFacts.Conversation()
         let lastOfBot = rows.last { $0.kind != .user && !$0.isDivider }
         conversation.status = if let lastRunEnd {

@@ -640,6 +640,40 @@ struct ThreadSubagentElapsedView: View {
     }
 }
 
+/// Coarse quantized edge-fade state (0 = hidden, 1 = partial, 2 = full) so steady 120Hz scrolling
+/// inside an expanded work-log group triggers ZERO SwiftUI view body re-evaluations.
+struct ThreadWorkGroupEdgeFade: Equatable {
+    var topBucket: UInt8 = 0
+    var bottomBucket: UInt8 = 0
+
+    static func from(offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> Self {
+        let fadeHeight = ThreadWorkLogMetrics.groupEdgeFadeHeight
+        let top = bucket(distance: max(0, offset), fadeHeight: fadeHeight)
+        let bottomDistance = max(0, contentHeight - viewportHeight - offset)
+        let bottom = bucket(distance: bottomDistance, fadeHeight: fadeHeight)
+        return Self(topBucket: top, bottomBucket: bottom)
+    }
+
+    private static func bucket(distance: CGFloat, fadeHeight: CGFloat) -> UInt8 {
+        if distance <= 0.5 { return 0 }
+        if distance < fadeHeight { return 1 }
+        return 2
+    }
+
+    static func opacity(forBucket bucket: UInt8) -> CGFloat {
+        switch bucket {
+        case 0: return 0
+        case 1: return 0.5
+        default: return 1
+        }
+    }
+}
+
+private struct ThreadWorkGroupScrollSnapshot: Equatable {
+    let roundedOffset: Int
+    let fade: ThreadWorkGroupEdgeFade
+}
+
 /// An opened group's rows in a box at most 256pt tall that scrolls on its own, with 12pt edge fades shown only
 /// when there is more to scroll (RN `ThreadWorkGroupList`, `thread-work-log.tsx:654-872`).
 struct ThreadWorkGroupDetailList<Content: View>: View {
@@ -652,39 +686,7 @@ struct ThreadWorkGroupDetailList<Content: View>: View {
     @State private var fadeState = EdgeFadeState()
     @State private var position = ScrollPosition(edge: .top)
 
-    /// Coarse quantized edge-fade state (0 = hidden, 1 = partial, 2 = full) so steady 120Hz scrolling
-    /// inside an expanded work-log group triggers ZERO SwiftUI view body re-evaluations.
-    struct EdgeFadeState: Equatable {
-        var topBucket: UInt8 = 0
-        var bottomBucket: UInt8 = 0
-
-        static func from(offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) -> Self {
-            let fadeHeight = ThreadWorkLogMetrics.groupEdgeFadeHeight
-            let top = bucket(distance: max(0, offset), fadeHeight: fadeHeight)
-            let bottomDistance = max(0, contentHeight - viewportHeight - offset)
-            let bottom = bucket(distance: bottomDistance, fadeHeight: fadeHeight)
-            return Self(topBucket: top, bottomBucket: bottom)
-        }
-
-        private static func bucket(distance: CGFloat, fadeHeight: CGFloat) -> UInt8 {
-            if distance <= 0.5 { return 0 }
-            if distance < fadeHeight { return 1 }
-            return 2
-        }
-
-        static func opacity(forBucket bucket: UInt8) -> CGFloat {
-            switch bucket {
-            case 0: return 0
-            case 1: return 0.5
-            default: return 1
-            }
-        }
-    }
-
-    private struct ScrollSnapshot: Equatable {
-        let roundedOffset: Int
-        let fade: EdgeFadeState
-    }
+    typealias EdgeFadeState = ThreadWorkGroupEdgeFade
 
     var body: some View {
         if staticRendering {
@@ -712,11 +714,11 @@ struct ThreadWorkGroupDetailList<Content: View>: View {
             // An opened group comes back at the offset the reader left it (`thread-work-log.tsx:707-716`).
             if initialOffset > 0 { position.scrollTo(y: initialOffset) }
         }
-        .onScrollGeometryChange(for: ScrollSnapshot.self) { geometry in
+        .onScrollGeometryChange(for: ThreadWorkGroupScrollSnapshot.self) { @Sendable geometry in
             let offset = geometry.contentOffset.y
-            return ScrollSnapshot(
-                roundedOffset: Int(offset.rounded()),
-                fade: EdgeFadeState.from(
+            return ThreadWorkGroupScrollSnapshot(
+                roundedOffset: Int(saturating: offset.rounded()),
+                fade: ThreadWorkGroupEdgeFade.from(
                     offset: offset,
                     contentHeight: geometry.contentSize.height,
                     viewportHeight: geometry.containerSize.height

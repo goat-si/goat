@@ -43,7 +43,7 @@ public struct WatchApprovalTokenIssuer: Sendable {
             ordered.append(action)
         }
         issued = next
-        byToken = Dictionary(uniqueKeysWithValues: ordered.map { ($0.actionToken, $0) })
+        byToken = Dictionary(ordered.map { ($0.actionToken, $0) }, uniquingKeysWith: { _, latest in latest })
         return ordered
     }
 

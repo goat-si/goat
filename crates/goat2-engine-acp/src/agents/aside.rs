@@ -17,11 +17,11 @@ use super::antigravity::selection_option_writes;
 use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
-        AcpFlavor, ConfigWrite, LaunchCommand, ModeContext, ModeWrite, ModelWrite, ResumeMethod,
-        runtime_set_mode,
+        AcpFlavor, ConfigWrite, LaunchCommand, ModeContext, ModeWrite, ModelWrite, PromptError,
+        ResumeMethod, runtime_set_mode,
     },
     policy::{self, Disposition, RuntimePolicy},
-    wire::{ModeState, SessionSetup, config_option_id},
+    wire::{InitializeInfo, ModeState, SessionSetup, config_option_id},
 };
 
 pub const ASIDE_ACP_BIN_ENV: &str = "GOAT2_ASIDE_ACP_BIN";
@@ -112,8 +112,45 @@ impl AcpFlavor for Aside {
         Some(ResumeMethod::Resume)
     }
 
+    /// An `aside-acp` that takes a prompt into the running turn says so. An older one refuses it.
+    fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
+        init.capabilities_meta
+            .as_ref()
+            .and_then(|meta| meta.get("steerWithPrompt"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
     fn screen_approval_identity(&self) -> bool {
         true
+    }
+
+    fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
+        crate::usage_limit::classify_aside_prompt_auth_error(error)
+    }
+
+    fn prompt_usage_limit(
+        &self,
+        error: &PromptError,
+        extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        crate::usage_limit::classify_aside_prompt_usage_limit(error, extra_secrets)
+    }
+
+    fn reads_account_failures(&self) -> bool {
+        true
+    }
+
+    /// `aside-acp` executes `/proactive` in `session/prompt` text blocks to toggle Ultrabrowse
+    /// mode. Defuse matching slash commands outside `EngineInput::verified_authored_range()` so
+    /// untrusted host-composed wrappers cannot trigger `/proactive` while preserving user-authored
+    /// commands verbatim.
+    fn defuses_untrusted_slash_commands(&self) -> bool {
+        true
+    }
+
+    fn untrusted_slash_command_fallbacks(&self) -> &'static [&'static str] {
+        &["proactive"]
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -385,6 +422,81 @@ mod tests {
         assert!(cmd.env.contains(&("ASIDE_ACCOUNT".into(), "u0".into())));
         assert!(cmd.env.contains(&("ASIDE_PROFILE".into(), "work".into())));
         assert!(cmd.env.contains(&("ASIDE_HOST".into(), "local".into())));
+    }
+
+    #[test]
+    fn aside_flavor_wires_prompt_auth_and_usage_limit_classifiers() {
+        use crate::flavor::PromptError;
+        use crate::usage_limit::{
+            ASIDE_AUTH_REQUIRED_CODE, ASIDE_RATE_LIMITED_CODE, resolve_rate_limit_stop,
+        };
+
+        let flavor = Aside::default();
+
+        let signed_out = PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "Sign in first".into(),
+            data: Some(json!({"kind": "signed_out"})),
+        };
+        let auth_msg = flavor
+            .is_prompt_auth_error(&signed_out)
+            .expect("Aside must classify signed_out as AuthRequired");
+        assert!(auth_msg.contains("signed out"), "{auth_msg}");
+        assert_eq!(flavor.prompt_usage_limit(&signed_out, &[]), None);
+
+        let secret = "aside_secret_tok_987654321";
+        let quota = PromptError {
+            code: ASIDE_RATE_LIMITED_CODE,
+            message: format!("Weekly credits exhausted for {secret}"),
+            data: Some(json!({
+                "kind": "rate_limited",
+                "resetsAt": "2026-12-30T00:00:00Z"
+            })),
+        };
+        assert_eq!(flavor.is_prompt_auth_error(&quota), None);
+        let (usage_msg, reset_at) = flavor
+            .prompt_usage_limit(&quota, &[secret.into()])
+            .expect("Aside must classify rate_limited quota errors");
+        assert!(
+            usage_msg.contains("Aside usage limit reached"),
+            "{usage_msg}"
+        );
+        assert!(!usage_msg.contains(secret), "secret leaked: {usage_msg}");
+        assert_eq!(reset_at.as_deref(), Some("2026-12-30T00:00:00Z"));
+
+        let billing = PromptError {
+            code: -32603,
+            message: "PAYMENT_REQUIRED: Pro plan required".into(),
+            data: Some(json!({"kind": "remote_unavailable"})),
+        };
+        let (billing_msg, billing_reset) = flavor
+            .prompt_usage_limit(&billing, &[])
+            .expect("Aside must classify billing errors");
+        assert!(billing_msg.contains("billing"), "{billing_msg}");
+        assert_eq!(billing_reset, None);
+
+        let closed = PromptError {
+            code: -32603,
+            message: "Aside isn\u{2019}t running. Open Aside and sign in first.".into(),
+            data: Some(json!({"kind": "browser_closed"})),
+        };
+        assert_eq!(flavor.is_prompt_auth_error(&closed), None);
+        assert_eq!(flavor.prompt_usage_limit(&closed, &[]), None);
+
+        let (stop_msg, stop_reset) = resolve_rate_limit_stop(
+            &flavor,
+            &json!({"stopReason": "rate_limit", "resetsAt": "2026-12-30T01:00:00Z"}),
+            &[],
+        );
+        assert!(stop_msg.contains("Aside usage limit reached"), "{stop_msg}");
+        assert_eq!(stop_reset.as_deref(), Some("2026-12-30T01:00:00Z"));
+    }
+
+    #[test]
+    fn aside_flavor_enables_untrusted_slash_defusal_with_proactive_fallback() {
+        let flavor = Aside::default();
+        assert!(flavor.defuses_untrusted_slash_commands());
+        assert_eq!(flavor.untrusted_slash_command_fallbacks(), &["proactive"]);
     }
 
     #[test]

@@ -495,8 +495,19 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             aiTransferUnlistedBot: google.unlistedBot,
             aiTransferPerProvider: google.perProvider,
             botsAreKnown: botsAreKnown,
-            googleDisconnectPurgeSupported: (snapshot["googleDisconnectPurgeSupported"] as? Bool) ?? false
+            googleDisconnectPurgeSupported: (snapshot["googleDisconnectPurgeSupported"] as? Bool) ?? false,
+            botReadOnlyAllows: parseRootBotReadOnlyAllows(snapshot["botReadOnlyAllows"] as? [[String: Any]] ?? [])
         )
+    }
+
+    private static func parseRootBotReadOnlyAllows(_ raw: [[String: Any]]) -> [SettingsConnectorBotReadOnlyAllow] {
+        raw.compactMap { obj in
+            guard let connectorID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["connectorId"]),
+                  let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"]),
+                  let accountID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"]),
+                  let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) else { return nil }
+            return SettingsConnectorBotReadOnlyAllow(botID: botID, connectorID: connectorID, accountID: accountID, toolName: toolName)
+        }
     }
 
     static func parseConnectorSnapshot(_ snapshot: [String: Any]) -> [SettingsBotConnector] {
@@ -628,7 +639,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
                 accountID: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"]) ?? "",
                 connectorID: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["connectorId"]) ?? "",
                 action: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["action"]) ?? "",
-                recipientOrTarget: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["recipientOrTarget"]) ?? ""
+                recipientOrTarget: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["recipientOrTarget"]) ?? "",
+                createdAtMs: (obj["createdAtMs"] as? NSNumber)?.int64Value
             )
         }
     }

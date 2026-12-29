@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudAgentSpawnRequest, CommandError } from "@goat2/contracts-rs";
 import { setup, tick } from "../host/client.test-utils.ts";
 import { FakeCloudAgents } from "../host/fakeCloudAgents.ts";
-import { openCloudDialog, handoffStarted, type HandoffRequest } from "./cloudDialogs.ts";
+import { closeCloudHandoff, handoffStarted, openCloudHandoff, type HandoffRequest } from "./cloudHandoffState.ts";
 import { loadCloudAccounts, readCloudAccounts } from "./cloudOverviews.ts";
 import { NO_CHOICES } from "./cloudSpawn.ts";
 import { capabilitiesOf } from "./cloudTargets.ts";
-import { startAndShow } from "./startCloudAgent.ts";
+import { startAndKeep } from "./startCloudAgent.ts";
 import { controlCloudSession, isAnotherStart, startCloudSession, type CloudClient } from "./cloudAgentClient.ts";
 import { checkCloudTarget, runCloudCheck, startDecision, type CloudCheckout } from "./cloudCheck.ts";
 import { forgetOpenStarts, openStarts } from "./cloudStartKeys.ts";
@@ -179,12 +179,12 @@ it("starts nothing when the typed limit cannot go along", async () => {
   await tick();
   const start = { prompt: "Go", repos: [], choices: { ...NO_CHOICES, limit: "5" } };
   // Nothing is known about the provider yet.
-  expect(await startAndShow(client, { ...start, target: { providerId: "devinCloud", providerInstanceId: "devin-work", machine: null } })).toMatchObject({ ok: false, outcome: "refused" });
+  expect(await startAndKeep(client, { ...start, target: { providerId: "devinCloud", providerInstanceId: "devin-work", machine: null } })).toMatchObject({ ok: false, outcome: "refused" });
   await loadCloudAccounts(client, null);
   // Grok keeps no limit.
-  expect(await startAndShow(client, { ...start, target: { providerId: "grokCloud", providerInstanceId: "grok", machine: null } })).toMatchObject({ ok: false, outcome: "refused" });
+  expect(await startAndKeep(client, { ...start, target: { providerId: "grokCloud", providerInstanceId: "grok", machine: null } })).toMatchObject({ ok: false, outcome: "refused" });
   expect(scene.seen.some((frame) => frame.type === "cloud_agent" && frame.request.kind === "spawn")).toBe(false);
-  expect((await startAndShow(client, { ...start, target: { providerId: "devinCloud", providerInstanceId: "devin-work", machine: null } })).ok).toBe(true);
+  expect((await startAndKeep(client, { ...start, target: { providerId: "devinCloud", providerInstanceId: "devin-work", machine: null } })).ok).toBe(true);
   expect(scene.seen.at(-1)).toMatchObject({ request: { kind: "spawn", input: { maxCostCents: 500 } } });
 });
 
@@ -233,24 +233,22 @@ it("keeps a session that changed while the list was being read", async () => {
   expect(state("s-just-started")).toBe("running");
 });
 
-it("never lets another dialog take the place of an open handoff", () => {
+it("never lets another handoff take the place of an open handoff", () => {
   const request = (done: (started: boolean) => void) => ({ done }) as unknown as HandoffRequest;
-  const client = {} as Parameters<typeof startAndShow>[0];
+  const client = {} as Parameters<typeof startAndKeep>[0];
   const [first, second, third] = [vi.fn(), vi.fn(), vi.fn()];
-  openCloudDialog({ kind: "handoff", client, request: request(first) });
-  openCloudDialog({ kind: "handoff", client, request: request(second) });
-  openCloudDialog({ kind: "session", client, id: "s", machine: null });
+  openCloudHandoff(client, request(first));
+  openCloudHandoff(client, request(second));
   // The second one was turned away, and the first is still the open one: closing tells it.
   expect(second).toHaveBeenCalledExactlyOnceWith(false);
   expect(first).not.toHaveBeenCalled();
-  openCloudDialog(null);
+  closeCloudHandoff();
   expect(first).toHaveBeenCalledExactlyOnceWith(false);
 
   // After its start it gives way, and is told only once.
   const mine = request(third);
-  openCloudDialog({ kind: "handoff", client, request: mine });
+  openCloudHandoff(client, mine);
   handoffStarted(mine, null);
-  openCloudDialog({ kind: "session", client, id: "s", machine: null });
-  openCloudDialog(null);
+  closeCloudHandoff();
   expect(third).toHaveBeenCalledExactlyOnceWith(true);
 });

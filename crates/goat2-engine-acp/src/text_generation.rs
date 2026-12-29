@@ -334,6 +334,7 @@ async fn run(
     let mut final_messages: Vec<String> = Vec::new();
     let mut outcome_error: Option<EngineError> = None;
     let mut tool_attempted = false;
+    let mut refused = false;
 
     loop {
         match events.recv().await {
@@ -366,6 +367,9 @@ async fn run(
                 TurnItemBody::CommandExecution { .. } | TurnItemBody::FileChange { .. } => {
                     tool_attempted = true;
                 }
+                TurnItemBody::Error { failure, .. } => {
+                    refused |= failure.code.as_deref() == Some(goat2_engine_api::POLICY_REFUSAL);
+                }
                 _ => {}
             },
             Some(EngineEvent::AuthRequired { .. }) => {
@@ -385,6 +389,12 @@ async fn run(
                         outcome_error = Some(EngineError::Transport(format!(
                             "{label} text generation was cancelled."
                         )));
+                    }
+                    TurnOutcome::Failed { .. } if refused => {
+                        outcome_error = Some(EngineError::Refused {
+                            reason: RefusalReason::Policy,
+                            message: goat2_engine_api::policy_refusal_message(label),
+                        });
                     }
                     TurnOutcome::Failed { .. } => {
                         outcome_error = Some(EngineError::Transport(format!(

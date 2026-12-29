@@ -69,6 +69,10 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
            !isPaired || (!isConnected && peer.transportEnvironmentID != envID && connectedSet.contains(peer.transportEnvironmentID) && peer.isEnabled && peer.isOnline) {
             return makeRemoteTarget(transportEnv: peer.transportEnvironmentID, logicalEnv: peer.nodeID, remoteNode: peer.nodeID, rawID: rawThreadID, nameCandidate: peer.label)
         }
+        // A new thread whose card is still on the way goes the way of the other threads of its machine.
+        if !isPaired, let transport = frames.threadList.transports(ofRemoteNode: envID).filter(connectedSet.contains).min() {
+            return makeRemoteTarget(transportEnv: transport, logicalEnv: envID, remoteNode: envID, rawID: rawThreadID, nameCandidate: nil)
+        }
 
         return ReadPageTarget(
             transportEnvironmentID: envID, logicalEnvironmentID: envID, wireThreadID: rawThreadID,
@@ -346,7 +350,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
     /// The store keeps no time with a page, so the page carries it as its first field.
     static func stamped(_ pageJSON: String, at date: Date) -> String {
         guard pageJSON.first == "{", pageJSON.dropFirst().first(where: { !$0.isWhitespace }) == "\"" else { return pageJSON }
-        return "\(savedAtPrefix)\(Int64(date.timeIntervalSince1970 * 1_000)),\(pageJSON.dropFirst())"
+        return "\(savedAtPrefix)\(Int64(saturating: date.timeIntervalSince1970 * 1_000)),\(pageJSON.dropFirst())"
     }
 
     static func savedDate(ofPage pageJSON: String) -> Date? {

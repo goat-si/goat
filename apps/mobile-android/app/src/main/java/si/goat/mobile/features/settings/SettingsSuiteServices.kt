@@ -55,6 +55,10 @@ interface SettingsSuiteService {
     /** RN MobileSetupChecklistSection.tsx:227 (`updateMobilePreferencesAtom({ onboardingCheckpointJson: null })`). */
     suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("resetChecklistProgress"))
+    /** Revokes a standing grant or bot read-only allow strictly on [environmentId], refusing if that machine went offline or changed. */
+    suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String): M4CResult<SettingsSuiteSnapshot> =
+        apply(SettingsMutation.Act(si.goat.mobile.features.settings.pages.SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX + grantKey))
+
     /** RN SettingsEnvironmentsRouteScreen.tsx:239 (`onReconnectEnvironment(environmentId)`). */
     suspend fun reconnectMachine(machineId: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reconnectMachine"))

@@ -53,7 +53,7 @@ final class ThreadFeedRowPlaces {
 
     var description: String {
         guard let scroll else { return "offset=?" }
-        return "offset=\(Int(scroll.contentOffset.y)) height=\(Int(scroll.contentSize.height)) viewport=\(Int(viewport ?? 0)) shown=\(shown.count)"
+        return "offset=\(Int(saturating: scroll.contentOffset.y)) height=\(Int(saturating: scroll.contentSize.height)) viewport=\(Int(saturating: viewport ?? 0)) shown=\(shown.count)"
     }
 
     /// Moves the feed by one point and back, each with a layout pass, which makes the lazy stack look at its rows again.

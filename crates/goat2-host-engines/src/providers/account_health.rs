@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use goat2_contracts::{
     AccountClosedReason, AccountHealthStatus, ProviderAccountHealth, ProviderUsageSnapshot,
-    ProviderUsageStatus, ServerProviderAuth, ServerProviderAuthStatus, UsageWindowKind,
+    ProviderUsageStatus, ServerProviderAuth, UsageWindowKind,
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal};
 use serde::{Deserialize, Serialize};
 
+use super::account_identity::named;
 use super::usage_account;
 
 const MINUTE_MS: i64 = 60_000;
@@ -239,6 +240,8 @@ pub struct CooldownBook {
     accounts: BTreeMap<String, String>,
     /// Per instance, how it signs in. Kept while its row is checked again, so a paid key stays known as one.
     kinds: BTreeMap<String, AccountKind>,
+    /// Per instance, the account id its last check read. Not saved.
+    checked_ids: BTreeMap<String, String>,
     /// Bumped by every change, so a writer knows what it saved.
     revision: u64,
 }
@@ -309,7 +312,18 @@ impl CooldownBook {
         *self.generations.entry(instance_id.to_owned()).or_default() += 1;
         self.entries.retain(|key, _| key.instance_id != instance_id);
         self.accounts.remove(instance_id);
+        self.checked_ids.remove(instance_id);
         self.revision += 1;
+    }
+
+    /// The account id the last check of the instance read, for a provider whose accounts are known only by it.
+    pub(super) fn checked_id(&self, instance_id: &str) -> Option<&str> {
+        self.checked_ids.get(instance_id).map(String::as_str)
+    }
+
+    /// A new check read the instance. The id it read, if any, comes next ([Self::note_reading]).
+    pub(super) fn forget_checked_id(&mut self, instance_id: &str) {
+        self.checked_ids.remove(instance_id);
     }
 
     /// A check found the instance signed in to account_key. When its cooldowns belong to another account
@@ -399,6 +413,13 @@ impl CooldownBook {
         usage: &ProviderUsageSnapshot,
         now_ms: i64,
     ) -> bool {
+        // Of these providers only a check's reading comes here, never a session's.
+        if usage_account::needs_account_id(driver)
+            && let Some(id) = named(usage.account_id.as_deref())
+        {
+            let instance_id = usage.provider_instance_id.to_string();
+            self.checked_ids.insert(instance_id, id);
+        }
         // Others go on past 100% or report no hard windows, so their readings end nothing.
         if !matches!(driver, CODEX | CLAUDE) || usage.status.is_some() || usage.windows.is_empty() {
             return false;
@@ -680,38 +701,6 @@ pub fn takes_work(health: &ProviderAccountHealth) -> bool {
         health.status,
         AccountHealthStatus::Open | AccountHealthStatus::CreditsActive
     )
-}
-
-/// Who an entry is signed in as: its last check, and the account id its provider reported with its limits.
-#[derive(Debug, Clone, Copy)]
-pub struct SignIn<'a> {
-    pub auth: &'a ServerProviderAuth,
-    pub account_id: Option<&'a str>,
-}
-
-/// Whether two sign-ins of one driver are the same account: the same email and the same workspace. One Codex
-/// email can hold a personal account and several workspaces, which only the account id tells apart. A side
-/// that names no email, reaches a custom endpoint, or is a Codex sign-in whose account id is not known yet
-/// matches nothing, so a login is never refused on a guess.
-pub fn same_account(driver: &str, a: SignIn<'_>, b: SignIn<'_>) -> bool {
-    let key = |SignIn { auth, account_id }: SignIn<'_>| {
-        if auth.status != ServerProviderAuthStatus::Authenticated || auth.endpoint.is_some() {
-            return None;
-        }
-        let named = |id: Option<&'_ str>| {
-            id.map(str::trim)
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-        };
-        let mut scope = named(auth.workspace_id.as_deref());
-        if usage_account::needs_account_id(driver) {
-            scope = named(account_id).or(scope);
-            scope.as_ref()?;
-        }
-        goat2_contracts::usage_account_identity(driver, auth.email.as_deref(), scope.as_deref())
-            .map(|identity| identity.key)
-    };
-    key(a).is_some_and(|a| key(b) == Some(a))
 }
 
 /// Whether the account signs in with an API key, which bills per use.

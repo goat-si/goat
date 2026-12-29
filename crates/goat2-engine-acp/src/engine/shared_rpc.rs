@@ -116,6 +116,10 @@ impl Shared {
     // ---- inbound -------------------------------------------------------------------------
 
     pub(super) fn on_notification(self: &Arc<Self>, method: &str, params: Value) {
+        // An update says itself whether it is work; anything else the agent sends counts as such.
+        if method != "session/update" {
+            self.note_agent_work();
+        }
         if let ("mcp/message", Some(bridge)) = (method, self.mcp_over_acp.get().cloned()) {
             tokio::spawn(async move {
                 let _ = bridge.notify(&params).await;
@@ -152,6 +156,7 @@ impl Shared {
                 let params = self.flavor.normalize_update(params);
                 let active_update = self.on_session_update(&params);
                 if active_update {
+                    self.note_agent_work();
                     self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();

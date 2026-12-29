@@ -48,6 +48,7 @@ impl_fake_host! {
                     _ => goat2_contracts::AgentToolListing::Core,
                 },
                 client: None,
+                aside_turn: None,
             }),
             _ => self
                 .outside_tokens
@@ -945,6 +946,11 @@ impl_fake_host! {
             "secret.locate_peer_vault" => "secret.locate_peer_vault",
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
+            "control.find" => "control.find",
+            "control.plan" => "control.plan",
+            "control.run" => "control.run",
+            "control.status" => "control.status",
+            "control.undo" => "control.undo",
             "device.list" => "device.list",
             "device.open" => "device.open",
             "device.screenshot" => "device.screenshot",

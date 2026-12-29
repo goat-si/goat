@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "GoogleWorkspaceMarkBasis": {
+      "description": "Where a fresh look through the history finds the data of one connector.",
+      "oneOf": [
+        {
+          "const": "used_here",
+          "description": "The chat used the connector itself, or GOAT noted the data as it came in.",
+          "type": "string"
+        },
+        {
+          "const": "received",
+          "description": "It came with a message, a result or the history of another chat.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "Nothing brought it here. Every use GOAT finds happened after the last thing that arrived.",
+          "type": "string"
+        },
+        {
+          "const": "unproven",
+          "description": "Nothing is left that shows it, and part of the history is gone, so GOAT cannot rule it out.",
+          "type": "string"
+        }
+      ]
+    },
+    "GoogleWorkspaceMarkFinding": {
+      "description": "What a fresh look says about one connector of the mark.",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/GoogleWorkspaceMarkBasis"
+        },
+        "connectorId": {
+          "type": "string"
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The chat it came from, for `received`."
+        },
+        "sourceTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "connectorId",
+        "basis"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer of [GOOGLE_WORKSPACE_MARK_REVIEW_PATH]: the mark as it is now, after any clearing.",
+  "properties": {
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/GoogleWorkspaceMarkFinding"
+      },
+      "type": "array"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "findings"
+  ],
+  "title": "GoogleWorkspaceMarkReview",
+  "type": "object"
+}

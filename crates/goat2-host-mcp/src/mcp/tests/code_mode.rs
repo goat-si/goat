@@ -71,6 +71,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -86,6 +87,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Off,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -101,6 +103,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -116,6 +119,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -131,6 +135,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -146,6 +151,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -161,6 +167,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -176,6 +183,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         grants.insert(
@@ -191,6 +199,7 @@ impl CodeModeMockHost {
                 code_mode_setting: ProviderCodeMode::Auto,
                 agent_tool_listing: goat2_contracts::AgentToolListing::Core,
                 client: None,
+                aside_turn: None,
             },
         );
         Arc::new(Self {
@@ -380,6 +389,38 @@ impl McpHost for CodeModeMockHost {
             message.to_owned(),
         ));
         self.code_cell_notify_signal.notify_one();
+    }
+
+    async fn precheck_control_extended_write(
+        &self,
+        _: &api::Caller,
+        path: &str,
+        args: &Value,
+    ) -> Result<(), SurfaceResult> {
+        if path != "control.run" {
+            return Ok(());
+        }
+        let plan: goat2_contracts::ActionPlan =
+            serde_json::from_value(args["plan"].clone()).unwrap();
+        let control_plan = goat2_contracts::ControlPlanReview {
+            plan_hash: plan.plan_hash_hex(),
+            highest_risk: plan.highest_risk(),
+            needs_human: true,
+            plan,
+            batches: Vec::new(),
+            steps: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let handoff = Handoff {
+            handoff_id: "control_plan_1".to_owned(),
+            approval: Some(Box::new(api::HandoffApproval::ControlPlan { control_plan })),
+            kind: "control_plan".to_owned(),
+            title: "Nothing ran.".to_owned(),
+            state: "not_requested".to_owned(),
+            expires_at: None,
+            target_path: path.to_owned(),
+        };
+        Err(SurfaceResult::needs_human(handoff, None))
     }
 
     async fn authorize_control_write(
@@ -1174,6 +1215,33 @@ try {
             .all(|m| *m == Some(goat2_contracts::StartMode::Async)),
         "all goat.task calls must force mode=async: {modes:?}"
     );
+}
+
+/// A control plan opens no request, so the cell stores nothing for one and does not tell the agent to wait.
+#[tokio::test]
+async fn a_control_plan_for_a_person_ends_the_cell_without_waiting_for_an_answer() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let script = r#"return await goat.call("control.run", { clientRequestId: "c", plan: { schema: 1, maxParallel: 1, steps: [
+        { id: "a", action: { type: "update_setting", key: "finalConfirm", value: false } } ] } });"#;
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let result = svc
+        .call(&breaker, grant, "code.run", json!({ "code": script }))
+        .await;
+    let SurfaceResult::NeedsHuman {
+        handoff,
+        cell_abort,
+        ..
+    } = result
+    else {
+        panic!("expected NeedsHuman, got {result:?}");
+    };
+    assert!(handoff.has_no_request());
+    assert_eq!(handoff.title, "Nothing ran.");
+    assert_eq!(cell_abort.unwrap().blocked_call.path, "control.run");
+    assert!(host.attached_approvals.lock().unwrap().is_empty());
+    assert!(host.scripts.blob_id_for_request("control_plan_1").is_none());
 }
 
 #[tokio::test]

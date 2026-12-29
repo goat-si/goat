@@ -3,13 +3,14 @@
 //! [Outgoing] are the persisted outbox the host delivers; [bot_text] words a notice for the bot.
 //! The supervisor that follows the cards and delivers the outbox is goat2-host-core's
 //! `bot::watchdog`, which re-exports every item here at its old path.
+//! [expire_unstarted] gives up work that never got a worker (NEVER_STARTED).
 
 use std::time::Duration;
 
 use goat2_contracts::{BotId, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::work_ledger::{Promotion, WorkLedger, WorkState};
+use super::work_ledger::{Promotion, WorkEntry, WorkLedger, WorkState};
 
 /// The switch: on unless set to "0", "false", "off" or "no" (any case) ([switch_on]).
 pub const SWITCH_ENV: &str = "GOAT2_BOT_WATCHDOG";
@@ -21,6 +22,14 @@ pub const SENT_MAX: usize = 500;
 /// notice is never dropped for failing: its alert flag is already set, so it would be lost.
 pub const RETRY_FIRST_MS: i64 = 30_000;
 pub const RETRY_MAX_MS: i64 = 30 * 60_000;
+
+/// The task and joined notes of work that left the ledger without a worker ([expire_unstarted]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnstartedWork {
+    pub task: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
 
 /// One watchdog finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +45,11 @@ pub enum WatchdogAlert {
         /// worker never started a run).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        /// Set when the work never got a worker and left the ledger ([expire_unstarted]): what it
+        /// was, so the bot can ask for it again. A field and no alert kind of its own, because a
+        /// version without it must still read the ledger file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unstarted: Option<UnstartedWork>,
     },
     SilentDeath {
         bot_id: BotId,
@@ -100,6 +114,13 @@ impl WatchdogAlert {
                 "stall:{thread_id}:{run_id}:{}",
                 activity_text(*last_progress_at_ms)
             ),
+            // Not the id of the "no progress" alert the same quiet stretch may have had before.
+            Self::Stalled {
+                seq,
+                last_progress_at_ms,
+                unstarted: Some(_),
+                ..
+            } => format!("bot-watchdog:unstarted:{seq}:{last_progress_at_ms}"),
             Self::Stalled {
                 seq,
                 last_progress_at_ms,
@@ -122,13 +143,67 @@ impl WatchdogAlert {
     }
 }
 
+/// Released pieces ([release_queued]) whose notice the bot has not got yet, by entry seq.
+fn unannounced(l: &WorkLedger) -> Vec<u64> {
+    (l.outbox.iter())
+        .filter_map(|o| match &o.notice {
+            Notice::Promoted { promotion } => Some(promotion.seq),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Work on this machine that got no worker within `stall_ms` leaves the ledger, and a notice gives
+/// the bot its task back: released work the bot never started, and a start whose call died before
+/// it made the worker ([WorkLedger::request] presumes it lost from then on too). Work that
+/// `may_start` yet stays (the host knows which calls still run and what the bot has not read), and
+/// so does released work the bot was not told about.
+pub fn expire_unstarted(
+    l: &mut WorkLedger,
+    now_ms: i64,
+    may_start: impl Fn(&WorkEntry) -> bool,
+) -> Vec<WatchdogAlert> {
+    let unannounced = unannounced(l);
+    let stall_ms = l.config.stall_ms;
+    let mut out = Vec::new();
+    l.entries.retain(|e| {
+        if e.state != WorkState::Running
+            || e.thread_id.is_some()
+            || e.remote.is_some()
+            || now_ms - e.last_progress_at_ms < stall_ms
+            || (e.request_id.is_none() && unannounced.contains(&e.seq))
+            || may_start(e)
+        {
+            return true;
+        }
+        out.push(WatchdogAlert::Stalled {
+            bot_id: e.bot_id.clone(),
+            work_key: e.work_key.clone(),
+            seq: e.seq,
+            thread_id: None,
+            last_progress_at_ms: e.last_progress_at_ms,
+            run_id: None,
+            unstarted: Some(UnstartedWork {
+                task: e.task.clone(),
+                notes: e.notes.clone(),
+            }),
+        });
+        false
+    });
+    for alert in &out {
+        let alert = alert.clone();
+        enqueue(l, alert.id(), Notice::Alert { alert });
+    }
+    out
+}
+
 /// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported;
-/// remote work silent for `remote_silence_ms` leaves it at once and its lane goes to the next
-/// queued piece (that promotion is queued for delivery here).
+/// remote work silent for `remote_silence_ms` leaves it at once.
 pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
     let mut silent_remote: Vec<u64> = Vec::new();
+    let unannounced = unannounced(l);
     // A run that ended to wait on purpose is superseded once its worker went on: a run of it is
     // live, or a run that started after this one ended and is watched in its place. Run order
     // is by start time (entry seqs are allocation order, which a catch-up does not keep).
@@ -158,6 +233,15 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
         .map(|e| e.seq)
         .collect();
     for e in &mut l.entries {
+        // The bot cannot start such a piece before its notice, which carries the stored task: its
+        // clocks start with the delivery, so it is neither expired nor called stalled before.
+        if e.state == WorkState::Running
+            && e.thread_id.is_none()
+            && e.request_id.is_none()
+            && unannounced.contains(&e.seq)
+        {
+            e.last_progress_at_ms = now_ms;
+        }
         match e.state {
             // No card here to show progress, asks or a run end: only the peer's reports do.
             WorkState::Running if e.remote.is_some() => {
@@ -219,6 +303,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                         thread_id: e.thread_id.clone(),
                         last_progress_at_ms: e.last_progress_at_ms,
                         run_id: e.run.as_ref().map(|r| r.run_id.clone()),
+                        unstarted: None,
                     });
                 }
             }
@@ -249,15 +334,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     l.entries.retain(|e| {
         !(e.state == WorkState::Ended && (e.silent_alerted || superseded.contains(&e.seq)))
     });
-    for seq in silent_remote {
-        let Some(i) = l.entries.iter().position(|e| e.seq == seq) else {
-            continue;
-        };
-        let bot = l.entries.remove(i).bot_id;
-        if let Some(p) = l.promote(&bot, now_ms) {
-            enqueue_promotion(l, p, now_ms);
-        }
-    }
+    l.entries.retain(|e| !silent_remote.contains(&e.seq));
     for (bot_id, f) in &mut l.fanout {
         match f.paused_until_ms {
             Some(until) if until <= now_ms => *f = Default::default(),
@@ -338,9 +415,68 @@ pub fn enqueue(l: &mut WorkLedger, id: String, notice: Notice) -> bool {
     true
 }
 
-pub fn enqueue_promotion(l: &mut WorkLedger, promotion: Promotion, now_ms: i64) {
-    let id = format!("bot-work:promoted:{}:{now_ms}", promotion.seq);
-    enqueue(l, id, Notice::Promoted { promotion });
+/// Start every piece of work an earlier version left queued behind its limit on a bot's lanes,
+/// oldest first. Each becomes running work no call has claimed yet, so the bot's next request
+/// for its key starts it, once ([WorkLedger::request]), and a notice tells the bot to make that
+/// request. The notice's id comes from the entry alone: a release repeated after a crash wakes
+/// the bot with the same clientRequestId. Work of a bot that is not `live` stays queued, because
+/// its notice would be dropped or its Hub transfer is not finished. Returns whether anything was released.
+pub fn release_queued(l: &mut WorkLedger, now_ms: i64, live: impl Fn(&BotId) -> bool) -> bool {
+    let mut released: Vec<(String, Promotion)> = Vec::new();
+    for e in &mut l.entries {
+        if e.state != WorkState::Queued || !live(&e.bot_id) {
+            continue;
+        }
+        e.state = WorkState::Running;
+        e.started_at_ms = Some(now_ms);
+        e.last_progress_at_ms = now_ms;
+        e.request_id = None;
+        let promotion = Promotion {
+            seq: e.seq,
+            bot_id: e.bot_id.clone(),
+            work_key: e.work_key.clone(),
+            task: e.task.clone(),
+            notes: e.notes.clone(),
+            target_machine: e.target_machine.clone(),
+        };
+        let id = format!("bot-work:promoted:{}:{}", e.seq, e.requested_at_ms);
+        released.push((id, promotion));
+    }
+    released.sort_by_key(|(_, p)| p.seq);
+    let any = !released.is_empty();
+    for (id, promotion) in released {
+        enqueue(l, id, Notice::Promoted { promotion });
+    }
+    any
+}
+
+/// Whether the released piece `p` still holds its lane: not started yet, or running. A call the bot
+/// makes for it then starts it or joins its worker. Once it ended, a late notice would start the
+/// work again.
+pub fn still_running(l: &WorkLedger, p: &Promotion) -> bool {
+    l.entries
+        .iter()
+        .any(|e| e.seq == p.seq && e.bot_id == p.bot_id && e.state == WorkState::Running)
+}
+
+/// Whether a notice that asks the bot to start work is out of date: the released piece ended, or
+/// the work given up ([expire_unstarted]) was started again.
+pub fn start_is_moot(l: &WorkLedger, notice: &Notice) -> bool {
+    match notice {
+        Notice::Promoted { promotion } => !still_running(l, promotion),
+        Notice::Alert {
+            alert:
+                WatchdogAlert::Stalled {
+                    bot_id,
+                    work_key,
+                    unstarted: Some(_),
+                    ..
+                },
+        } => l.entries.iter().any(|e| {
+            &e.bot_id == bot_id && &e.work_key == work_key && e.state == WorkState::Running
+        }),
+        _ => false,
+    }
 }
 
 pub fn mark_sent(l: &mut WorkLedger, id: String) {
@@ -377,6 +513,13 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+fn notes_text(notes: &[String]) -> String {
+    notes
+        .iter()
+        .map(|note| format!("\nJoined note: {note}"))
+        .collect()
+}
+
 /// The system message a notice wakes the bot with (None: the notice is not for the bot).
 pub fn bot_text(notice: &Notice) -> Option<String> {
     let text = match notice {
@@ -387,6 +530,19 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 run_id: Some(_),
                 ..
             } => return None,
+            WatchdogAlert::Stalled {
+                work_key,
+                last_progress_at_ms,
+                unstarted: Some(work),
+                ..
+            } => format!(
+                "[GOAT watchdog: NEVER_STARTED] The work {} has had no worker since {}, so GOAT no longer tracks it as running. If it is still needed and you have not started it since, call task.create with title {}.\nTask: {}{}",
+                json(work_key),
+                clock_text(*last_progress_at_ms),
+                json(work_key),
+                work.task,
+                notes_text(&work.notes)
+            ),
             WatchdogAlert::Stalled {
                 work_key,
                 thread_id,
@@ -428,7 +584,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 waiting_on_person: true,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so its lane was freed. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) reported it was waiting on a person and sent nothing more since {}, so GOAT no longer tracks it as running. It may still be waiting there: check it with thread.status (host {}) before starting the same work again, then stop it or tell the person.",
                 json(work_key),
                 json(host),
                 thread_id
@@ -445,7 +601,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 last_heard_at_ms,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) sent no report since {}, so its lane was freed. It may still run there: check it with thread.status (host {}), then retry it, stop it or tell the person.",
+                "[GOAT watchdog: REMOTE_SILENT] Your work {} on {} ({}) sent no report since {}, so GOAT no longer tracks it as running. It may still run there: check it with thread.status (host {}), then retry it, stop it or tell the person.",
                 json(work_key),
                 json(host),
                 thread_id
@@ -460,7 +616,7 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 last_heard_at_ms,
                 ..
             } => format!(
-                "[GOAT watchdog: REMOTE_SILENT] The work {} for {} got a lane at {} but was never started, so its lane was freed. Call task.create again if it is still needed.",
+                "[GOAT watchdog: REMOTE_SILENT] The work {} for {} was cleared to start at {} but never started, so GOAT dropped it. Call task.create again if it is still needed.",
                 json(work_key),
                 json(host),
                 clock_text(*last_heard_at_ms)
@@ -472,17 +628,13 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 .as_deref()
                 .map(|m| format!(", host {}", json(m)))
                 .unwrap_or_default();
-            let mut text = format!(
-                "[GOAT work queue] A lane is free: start the queued work {} now with task.create, title {}{on}.\nTask: {}",
+            format!(
+                "[GOAT work queue] This work was waiting and can start now: start {} with task.create, title {}{on}.\nTask: {}{}",
                 json(&promotion.work_key),
                 json(&promotion.work_key),
-                promotion.task
-            );
-            for note in &promotion.notes {
-                text.push_str("\nJoined note: ");
-                text.push_str(note);
-            }
-            text
+                promotion.task,
+                notes_text(&promotion.notes)
+            )
         }
         Notice::StoppedAgain {
             work_key,

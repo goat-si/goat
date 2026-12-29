@@ -97,7 +97,7 @@ public actor PreviewMediaStudioClient: MediaStudioClientProtocol {
         capabilities: MediaCapabilitiesResponse = MediaStudioPreviewFixtures.sampleCapabilities,
         isOffline: Bool = false
     ) {
-        self.itemsById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        self.itemsById = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         self.providers = capabilities.providers
         self.baseModels = capabilities.models
         self.isOffline = isOffline
@@ -352,7 +352,7 @@ public actor PreviewMediaStudioClient: MediaStudioClientProtocol {
     }
 
     private func currentCapabilities() -> MediaCapabilitiesResponse {
-        let providerById = Dictionary(uniqueKeysWithValues: providers.map { ($0.provider, $0) })
+        let providerById = Dictionary(providers.map { ($0.provider, $0) }, uniquingKeysWith: { _, latest in latest })
         let resolvedModels = baseModels.map { model -> MediaModelCapability in
             let configured: Bool
             if let status = providerById[model.provider] {

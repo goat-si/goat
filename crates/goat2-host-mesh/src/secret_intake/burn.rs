@@ -37,6 +37,22 @@ CREATE TABLE IF NOT EXISTS burned(
   PRIMARY KEY(request_id, thread_id, target_node_id));
 CREATE INDEX IF NOT EXISTS burned_scope ON burned(scope) WHERE discarded_at IS NULL;
 CREATE TABLE IF NOT EXISTS lost(at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS consumed(
+  offer_id TEXT NOT NULL UNIQUE,
+  nonce BLOB NOT NULL,
+  boot_id BLOB NOT NULL,
+  scope TEXT NOT NULL,
+  durability TEXT NOT NULL,
+  source_device TEXT NOT NULL,
+  source_node TEXT,
+  consumed_at INTEGER NOT NULL,
+  stored INTEGER,
+  revoked_at INTEGER,
+  discarded_at INTEGER,
+  PRIMARY KEY(offer_id, nonce, boot_id));
+CREATE INDEX IF NOT EXISTS consumed_scope ON consumed(scope) WHERE discarded_at IS NULL;
+CREATE TABLE IF NOT EXISTS envelope_peers(node_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS replaced(at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger(id TEXT NOT NULL, changes INTEGER NOT NULL);
 ";
 
@@ -103,12 +119,12 @@ impl BurnLedger {
     /// Opens or creates the ledger. Any setting that would weaken durability refuses.
     pub fn open(data_dir: &Path) -> Result<Self, IntakeError> {
         let path = Self::path(data_dir);
-        let opened = match open_connection(data_dir, &path) {
+        let opened = match open_connection(data_dir, &path, false) {
             Err(error) if error.is_damaged() => {
                 tracing::warn!(%error, "the record of used secret requests is damaged; it is set aside");
                 set_aside(&path)
                     .map_err(OpenError::from)
-                    .and_then(|()| open_connection(data_dir, &path))
+                    .and_then(|()| open_connection(data_dir, &path, true))
             }
             opened => opened,
         };
@@ -134,10 +150,7 @@ impl BurnLedger {
         source: &BurnSource<'_>,
         now_ms: i64,
     ) -> Result<(), IntakeError> {
-        self.require_same_file()?;
-        // Before the write, because one that reports an error may still be on disk.
-        self.held.store(true, Ordering::SeqCst);
-        let inserted = self.write(|tx| {
+        let inserted = self.write_answer(|tx| {
             tx.execute(
                 "INSERT INTO burned(request_id, thread_id, target_node_id, canonical_origin,
                    burned_at, scope, source_device, source_key, source_node)
@@ -175,9 +188,7 @@ impl BurnLedger {
             PlainSender::Phone(id) => (id.as_str(), None, format!("plain:phone:{id}")),
             PlainSender::Node(id) => ("", Some(id.as_str()), format!("plain:node:{id}")),
         };
-        self.require_same_file()?;
-        self.held.store(true, Ordering::SeqCst);
-        self.write(|tx| {
+        self.write_answer(|tx| {
             tx.execute(
                 "INSERT INTO burned(request_id, thread_id, target_node_id, burned_at, scope,
                    source_device, source_key, source_node)
@@ -218,7 +229,9 @@ impl BurnLedger {
     pub fn phone_sources(&self) -> Result<BTreeSet<String>, IntakeError> {
         self.read(|conn| {
             conn.prepare(
-                "SELECT DISTINCT source_device FROM burned
+                "SELECT source_device FROM burned
+                 WHERE source_node IS NULL AND revoked_at IS NULL AND discarded_at IS NULL
+                 UNION SELECT source_device FROM consumed
                  WHERE source_node IS NULL AND revoked_at IS NULL AND discarded_at IS NULL",
             )?
             .query_map([], |row| row.get(0))?
@@ -230,7 +243,9 @@ impl BurnLedger {
     pub fn node_sources(&self) -> Result<BTreeSet<String>, IntakeError> {
         self.read(|conn| {
             conn.prepare(
-                "SELECT DISTINCT source_node FROM burned
+                "SELECT source_node FROM burned
+                 WHERE source_node IS NOT NULL AND revoked_at IS NULL AND discarded_at IS NULL
+                 UNION SELECT source_node FROM consumed
                  WHERE source_node IS NOT NULL AND revoked_at IS NULL AND discarded_at IS NULL",
             )?
             .query_map([], |row| row.get(0))?
@@ -245,13 +260,17 @@ impl BurnLedger {
             RevokedSource::Node(id) => ("source_node", id),
         };
         self.write(|tx| {
-            tx.execute(
-                &format!(
-                    "UPDATE burned SET revoked_at = ?1
-                     WHERE {matches} = ?2 AND revoked_at IS NULL AND discarded_at IS NULL"
-                ),
-                params![now_ms, id],
-            )
+            let mut changed = 0;
+            for table in ["burned", "consumed"] {
+                changed += tx.execute(
+                    &format!(
+                        "UPDATE {table} SET revoked_at = ?1
+                         WHERE {matches} = ?2 AND revoked_at IS NULL AND discarded_at IS NULL"
+                    ),
+                    params![now_ms, id],
+                )?;
+            }
+            Ok(changed)
         })
     }
 
@@ -294,7 +313,8 @@ impl BurnLedger {
 
     /// Whether the scope may hold a value from a revoked source that has not expired: one that is marked and not
     /// removed, or any while the list of its kind of source was not compared. After an earlier ledger was lost, every scope
-    /// is blocked until the values of that time have expired.
+    /// is blocked until the values of that time have expired. A bound value that is kept longer than one use has no such
+    /// end: it blocks until [super::SecretIntake::bound_value_removed].
     pub fn is_blocked(
         &self,
         scope: &str,
@@ -308,6 +328,10 @@ impl BurnLedger {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lost WHERE at > ?4) OR EXISTS(SELECT 1 FROM burned
                  WHERE scope = ?1 AND discarded_at IS NULL AND burned_at > ?4 AND (revoked_at IS NOT NULL
+                   OR CASE WHEN source_node IS NULL THEN NOT ?2 ELSE NOT ?3 END))
+                 OR EXISTS(SELECT 1 FROM consumed
+                 WHERE scope = ?1 AND discarded_at IS NULL AND stored IS NOT 0
+                   AND (durability <> 'once' OR consumed_at > ?4) AND (revoked_at IS NOT NULL
                    OR CASE WHEN source_node IS NULL THEN NOT ?2 ELSE NOT ?3 END))",
                 params![scope, phones_compared, nodes_compared, recent],
                 |row| row.get(0),
@@ -319,9 +343,20 @@ impl BurnLedger {
         blocked
     }
 
+    /// [Self::write] for a row that a value may follow.
+    pub(super) fn write_answer(
+        &self,
+        work: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<usize>,
+    ) -> Result<usize, IntakeError> {
+        self.require_same_file()?;
+        // Before the write, because one that reports an error may still be on disk.
+        self.held.store(true, Ordering::SeqCst);
+        self.write(work)
+    }
+
     /// Runs one change, which returns how many rows it changed. The marker follows before this returns, so a copy of the
     /// ledger from before the change is noticed later.
-    fn write(
+    pub(super) fn write(
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<usize>,
     ) -> Result<usize, IntakeError> {
@@ -345,7 +380,7 @@ impl BurnLedger {
         })
     }
 
-    fn read<T>(
+    pub(super) fn read<T>(
         &self,
         work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, IntakeError> {
@@ -448,6 +483,9 @@ struct Marker {
     /// When the last sealed answer was taken, or the end of the time an earlier loss counts from. None: there never was
     /// one, so a lost ledger loses nothing.
     last_answer: Option<i64>,
+    /// Latest `envelope_peers.seen_at` recorded in this ledger, so a clock rollback before ledger
+    /// loss cannot forget v2 peers even when zero sealed answers were ever stored.
+    last_peer_seen: Option<i64>,
 }
 
 enum Marked {
@@ -472,6 +510,7 @@ impl Marker {
     fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split(' ');
         let (id, changes, last) = (parts.next()?, parts.next()?, parts.next()?);
+        let peer_seen = parts.next();
         if id.is_empty() || parts.next().is_some() {
             return None;
         }
@@ -482,6 +521,10 @@ impl Marker {
                 "-" => None,
                 at => Some(at.parse().ok()?),
             },
+            last_peer_seen: match peer_seen {
+                None | Some("-") => None,
+                Some(at) => Some(at.parse().ok()?),
+            },
         })
     }
 
@@ -489,14 +532,27 @@ impl Marker {
         let last = self
             .last_answer
             .map_or_else(|| "-".to_owned(), |at| at.to_string());
-        format!("{} {} {last}", self.id, self.changes)
+        match self.last_peer_seen {
+            Some(seen) => format!("{} {} {last} {seen}", self.id, self.changes),
+            None => format!("{} {} {last}", self.id, self.changes),
+        }
     }
 }
 
 /// The last time a sealed answer may have been stored, as far as this ledger knows.
 fn last_answer(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT MAX(at) FROM (SELECT MAX(burned_at) AS at FROM burned UNION ALL SELECT MAX(at) FROM lost)",
+        "SELECT MAX(at) FROM (SELECT MAX(burned_at) AS at FROM burned UNION ALL SELECT MAX(at) FROM lost
+           UNION ALL SELECT MAX(consumed_at) FROM consumed)",
+        [],
+        |row| row.get(0),
+    )
+}
+
+/// The latest timestamp at which a v2 peer capability or ledger replacement was recorded.
+fn last_peer_seen(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(at) FROM (SELECT MAX(seen_at) AS at FROM envelope_peers UNION ALL SELECT MAX(at) FROM replaced)",
         [],
         |row| row.get(0),
     )
@@ -511,22 +567,31 @@ pub(super) fn may_be_stored(at_ms: i64, now_ms: i64) -> bool {
     at_ms > now_ms.saturating_sub(VALUE_LIFE_MS)
 }
 
+/// Whether the marker is of this ledger. The ledger may be ahead, when the host ended before it wrote the marker.
+fn is_own(marker: &Marker, known: Option<&(String, i64)>) -> bool {
+    known.is_some_and(|(id, changes)| marker.id == *id && marker.changes <= *changes)
+}
+
 /// Since when values may be stored that this ledger does not know, or None.
 fn lost_since(
     marked: &Marked,
     known: Option<&(String, i64)>,
     last_answer: Option<i64>,
 ) -> Option<i64> {
-    match (marked, known) {
-        // The ledger may be ahead, when the host ended before it wrote the marker.
-        (Marked::As(marker), Some((id, changes)))
-            if marker.id == *id && marker.changes <= *changes =>
-        {
-            None
-        }
-        (Marked::As(marker), _) => marker.last_answer,
-        (Marked::Unreadable, _) => Some(real_now_ms()),
-        (Marked::Never, _) => last_answer.map(|_| real_now_ms()),
+    let clamped_now = || {
+        let now = real_now_ms();
+        last_answer.map_or(now, |last| now.max(last))
+    };
+    match marked {
+        Marked::As(marker) if is_own(marker, known) => None,
+        Marked::As(marker) => match (marker.last_answer, last_answer) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(real_now_ms().max(b)),
+            (None, None) => None,
+        },
+        Marked::Unreadable => Some(clamped_now()),
+        Marked::Never => last_answer.map(|last| real_now_ms().max(last)),
     }
 }
 
@@ -540,12 +605,18 @@ fn update_marker(conn: &mut Connection, path: &Path) -> Result<(), OpenError> {
         id,
         changes,
         last_answer: last_answer(&tx)?,
+        last_peer_seen: last_peer_seen(&tx)?,
     };
     write_marker(path, &marker.text())?;
     Ok(())
 }
 
-fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId), OpenError> {
+/// was_damaged: the ledger that was here has just been set aside.
+fn open_connection(
+    data_dir: &Path,
+    path: &Path,
+    was_damaged: bool,
+) -> Result<(Connection, FileId), OpenError> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(OpenError::Setting("path"));
     };
@@ -574,7 +645,8 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
         "journal_size_limit",
         sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
     )?;
-    set_and_check(&conn, "synchronous", 2)?;
+    // EXTRA: with a rollback journal, FULL can lose the last commit when the power fails. With WAL both are the same.
+    set_and_check(&conn, "synchronous", 3)?;
     #[cfg(target_os = "macos")]
     {
         set_and_check(&conn, "fullfsync", 1)?;
@@ -594,9 +666,40 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
             Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?;
-    let lost = lost_since(&marked, known.as_ref(), last_answer(&tx)?);
+    let tx_last_answer = last_answer(&tx)?;
+    let tx_last_peer_seen = last_peer_seen(&tx)?;
+    let lost = lost_since(&marked, known.as_ref(), tx_last_answer);
+    let other_ledger = match &marked {
+        Marked::As(marker) => !is_own(marker, known.as_ref()),
+        Marked::Unreadable => true,
+        // A ledger without its marker can be an older copy. This also counts a first start that ended between the two.
+        Marked::Never => known.is_some(),
+    };
+    if other_ledger || was_damaged {
+        // Date the loss no earlier than any known answer or v2 peer timestamp so a clock rollback
+        // before ledger loss cannot hide prior approvals or v2 peer memories.
+        let mut loss_at = real_now_ms();
+        if let Marked::As(marker) = &marked {
+            if let Some(last) = marker.last_answer {
+                loss_at = loss_at.max(last);
+            }
+            if let Some(seen) = marker.last_peer_seen {
+                loss_at = loss_at.max(seen);
+            }
+        }
+        if let Some(last) = tx_last_answer {
+            loss_at = loss_at.max(last);
+        }
+        if let Some(seen) = tx_last_peer_seen {
+            loss_at = loss_at.max(seen);
+        }
+        // Its used offers and its machines with version 2 are not known here, whether or not it ever had an answer.
+        tx.execute("INSERT INTO replaced(at) VALUES(?1)", params![loss_at])?;
+    }
+    // A new id for a record that is not the one of the marker. With the old id, its lower count of changes would go into
+    // the marker, and a second older copy could then pass for the current one.
     let (id, changes) = match known {
-        Some((id, changes)) if lost.is_none() => (id, changes + 1),
+        Some((id, changes)) if lost.is_none() && !other_ledger => (id, changes + 1),
         _ => (uuid::Uuid::new_v4().simple().to_string(), 1),
     };
     if let Some(at) = lost {

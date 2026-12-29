@@ -4,7 +4,7 @@ import type { HostClient } from "../host/client.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { repositoryAddress } from "./cloudCheck.ts";
-import { openCloudDialog } from "./cloudDialogs.ts";
+import { openCloudHandoff } from "./cloudHandoffState.ts";
 import { NO_CHOICES } from "./cloudSpawn.ts";
 
 type HandoffCard = Pick<ThreadCard, "id" | "title"> & { readonly machine?: MachineRef | null | undefined } & Parameters<typeof effectiveThreadCwd>[0];
@@ -13,11 +13,8 @@ export function openThreadHandoff(client: HostClient, card: HandoffCard, identit
   const cwd = effectiveThreadCwd(card);
   if (!cwd) return;
   const machine = card.machine ?? null;
-  openCloudDialog({
-    kind: "handoff", client,
-    request: {
-      checkout: { cwd, machine, threadId: card.id, ...repositoryAddress(identity), branch: null, fromFolder: true },
-      target: null, choices: NO_CHOICES, prompt: "", title: card.title, thread: threadKey(card.id, card.machine), without: null, done: () => {},
-    },
+  openCloudHandoff(client, {
+    checkout: { cwd, machine, threadId: card.id, ...repositoryAddress(identity), branch: null, fromFolder: true },
+    target: null, choices: NO_CHOICES, prompt: "", title: card.title, thread: threadKey(card.id, card.machine), without: null, done: () => {},
   });
 }

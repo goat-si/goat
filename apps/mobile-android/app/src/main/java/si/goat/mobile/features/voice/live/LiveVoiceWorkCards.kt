@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatDateFormats
+import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -280,7 +281,7 @@ class LiveVoiceStrings private constructor(private val ko: Boolean) {
 
 @Composable
 internal fun liveVoiceStrings(): LiveVoiceStrings =
-    if (GoatDateFormats.isKorean(LocalConfiguration.current.locales[0])) LiveVoiceStrings.Korean else LiveVoiceStrings.English
+    if (GoatDateFormats.isKorean(LocalConfiguration.current.firstLocale)) LiveVoiceStrings.Korean else LiveVoiceStrings.English
 
 private fun LiveV2Activity.icon(): ImageVector = when (this) {
     LiveV2Activity.THREAD_SEARCH -> Icons.Rounded.Search

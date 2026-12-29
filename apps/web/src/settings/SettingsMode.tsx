@@ -66,7 +66,7 @@ export type CanonicalSettingsPath =
 export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
 export type ControlSettingsTab = "computer" | "browser" | "devices";
 export type MemoryStorageTab = "memory" | "storage" | "archived";
-export type SecuritySystemTab = "secrets" | "os-permissions" | "developer" | "about";
+export type SecuritySystemTab = "secrets" | "agent-approvals" | "os-permissions" | "developer" | "about";
 export type FleetSettingsTab = "table" | "routing" | "analysis";
 
 export function parseSettingsChannel(raw: string | null | undefined): ChannelPlatform | null {
@@ -137,9 +137,10 @@ function resolveMemoryStorageTab(search?: Readonly<Record<string, string>>, hash
 
 function resolveSecuritySystemTab(search?: Readonly<Record<string, string>>, hash?: string): SecuritySystemTab {
   const tab = search?.tab;
-  if (tab === "secrets" || tab === "os-permissions" || tab === "developer" || tab === "about") return tab;
+  if (tab === "secrets" || tab === "agent-approvals" || tab === "os-permissions" || tab === "developer" || tab === "about") return tab;
   const h = cleanHash(hash);
   if (h === "secrets" || h === "vault" || h === "vault-passkeys" || h === "certificates") return "secrets";
+  if (h === "agent-approvals") return "agent-approvals";
   if (h === "developer" || h === "diagnostics") return "developer";
   if (h === "about" || h === "app-version" || h === "app-updates" || h === "open-source-licenses") return "about";
   return "os-permissions";

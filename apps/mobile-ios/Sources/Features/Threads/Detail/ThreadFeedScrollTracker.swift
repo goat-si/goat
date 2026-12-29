@@ -48,8 +48,8 @@ struct ThreadFeedCoarseScrollState: Equatable {
             nearTop: metrics.nearTop,
             contentFits: metrics.contentFits,
             topFadeBucket: bucket,
-            roundedContentHeight: Int(metrics.contentHeight.rounded()),
-            roundedViewportHeight: Int(metrics.viewportHeight.rounded()),
+            roundedContentHeight: Int(saturating: metrics.contentHeight.rounded()),
+            roundedViewportHeight: Int(saturating: metrics.viewportHeight.rounded()),
             atBottom: metrics.atBottom,
             pastEnd: metrics.pastEnd
         )

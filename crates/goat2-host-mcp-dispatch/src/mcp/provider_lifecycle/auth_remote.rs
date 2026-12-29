@@ -13,6 +13,7 @@
 //!   `authorizationOrigin` and fixed safe phase descriptions.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use goat2_contracts::{
     ClientFrame, MachineRef, ProviderAuthBrowserAction, ProviderAuthInteraction, ProviderAuthPhase,
@@ -25,15 +26,51 @@ use goat2_host_ports::mcp::provider_lifecycle::{
 };
 use goat2_host_secrets::requests::{SecretRef, UseError};
 use serde_json::json;
+use tokio::time::Instant;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
 use super::audit_lifecycle;
 use super::auth_shared::{
-    extract_validated_auth_url, launch_aside_human_handoff, open_local_browser, project_auth_state,
+    PageWait, await_page, extract_validated_auth_url, launch_aside_human_handoff,
+    note_page_timed_out, open_local_browser, project_auth_state, refused_without_aside,
+    same_sign_in,
 };
 use super::check_wait;
+use super::handoff_receiver;
+
+/// How often the other machine is asked whether the page is there.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+
+/// Asks another machine about a sign-in there until it shows its page, no page can follow, or wait is over. Only an answer
+/// decides: a read that fails is tried again.
+pub(super) async fn until_page_on(
+    host: &Host,
+    machine: &MachineRef,
+    mut state: ProviderAuthState,
+    wait: Duration,
+) -> PageWait {
+    let until = Instant::now() + wait;
+    loop {
+        let list = crate::control::remote_settings::fetch_remote_providers(host, machine);
+        let Ok(list) = tokio::time::timeout_at(until, Box::pin(list)).await else {
+            return PageWait::TimedOut(state);
+        };
+        if let Ok((entries, _)) = list
+            && let Some(now) = same_sign_in(&entries, &state)
+        {
+            state = now;
+            if let Some(decided) = PageWait::decided(&state) {
+                return decided;
+            }
+        }
+        if Instant::now() + ASK_EVERY >= until {
+            return PageWait::TimedOut(state);
+        }
+        tokio::time::sleep(ASK_EVERY).await;
+    }
+}
 
 #[allow(
     clippy::result_large_err,
@@ -82,7 +119,7 @@ pub(super) async fn handle_login(
                 .ok()
                 .flatten()
                 .map(|v| v.origin);
-            return SurfaceResult::ok(project_auth_state(
+            let mut answer = project_auth_state(
                 host,
                 flow,
                 &entry.driver,
@@ -91,7 +128,20 @@ pub(super) async fn handle_login(
                 origin.as_deref(),
                 false,
                 handoff,
-            ));
+            );
+            let receivers = handoff_receiver::for_host(host);
+            if !matches!(
+                flow.phase,
+                ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
+            ) && let Some(flow_id) = flow.flow_id.as_deref()
+            {
+                // The sign-in is over or being checked, also when it was ended in a window: no callback follows.
+                receivers.stop(&actual_machine, &args.instance_id, Some(flow_id));
+            }
+            if let Some(callback) = receivers.seen(&actual_machine, flow) {
+                callback.note(&mut answer);
+            }
+            return SurfaceResult::ok(answer);
         }
         return SurfaceResult::ok(json!({
             "mode": "remote",
@@ -104,7 +154,8 @@ pub(super) async fn handle_login(
         }));
     }
 
-    if action == "start" && handoff == "aside" && entry.driver == "acpRegistry" {
+    let for_aside = action == "start" && handoff == "aside";
+    if for_aside && entry.driver == "acpRegistry" {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "aside_unsupported_for_registry",
@@ -113,7 +164,7 @@ pub(super) async fn handle_login(
         );
     }
 
-    let gate_target = if action == "start" && handoff == "aside" {
+    let gate_target = if for_aside {
         format!("aside:{}:{}", actual_machine.node_id, args.instance_id)
     } else {
         crate::control::remote_settings::gate_target(&actual_machine)
@@ -129,6 +180,9 @@ pub(super) async fn handle_login(
         Ok(g) => g,
         Err(res) => return res,
     };
+    if for_aside && let Some(refused) = refused_without_aside() {
+        return refused;
+    }
 
     let key = crate::control::command_key(caller, PATH, &args.client_request_id);
     let frame = match action {
@@ -156,6 +210,12 @@ pub(super) async fn handle_login(
         }
     };
 
+    let receivers = handoff_receiver::for_host(host);
+    if action == "cancel"
+        && let Some(flow_id) = args.flow_id.as_deref()
+    {
+        receivers.stop(&actual_machine, &args.instance_id, Some(flow_id));
+    }
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &actual_machine, frame).await {
             Ok(v) => v,
@@ -172,7 +232,7 @@ pub(super) async fn handle_login(
                 return res;
             }
         };
-    let Some(state) = value
+    let Some(mut state) = value
         .get("authState")
         .and_then(|v| serde_json::from_value::<ProviderAuthState>(v.clone()).ok())
     else {
@@ -183,6 +243,22 @@ pub(super) async fn handle_login(
             false,
         );
     };
+
+    let mut fenced = Some(fenced);
+    let mut page_timed_out = false;
+    if for_aside && PageWait::decided(&state).is_none() {
+        // The provider shows its page later. Other calls of the run go on meanwhile.
+        drop(fenced.take());
+        let target = Some(gate_target.as_str());
+        match await_page(host, caller, target, Some(&machine), state).await {
+            Ok(awaited) => {
+                state = awaited.state;
+                fenced = awaited.fenced;
+                page_timed_out = awaited.timed_out;
+            }
+            Err(refused) => return refused,
+        }
+    }
 
     let validated = match extract_validated_auth_url(&entry.driver, &state, true) {
         Ok(v) => v,
@@ -206,7 +282,9 @@ pub(super) async fn handle_login(
     };
 
     let mut browser_opened = false;
+    let mut callback = None;
     if action == "start"
+        && fenced.is_some()
         && matches!(
             state.phase,
             ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
@@ -214,10 +292,16 @@ pub(super) async fn handle_login(
         && let Some(ref valid_url) = validated
     {
         if handoff == "aside" {
-            if let Err(res) = launch_aside_human_handoff(valid_url).await {
-                return res;
+            // The browser comes back to this machine, so it listens before the page opens.
+            let listening = receivers.listen(host, caller, &actual_machine, &state, valid_url);
+            callback = listening.await;
+            if !callback.is_some_and(handoff_receiver::Callback::is_replay) {
+                if let Err(res) = launch_aside_human_handoff(valid_url).await {
+                    receivers.launch_failed(&actual_machine, &state, &res);
+                    return res;
+                }
+                browser_opened = true;
             }
-            browser_opened = true;
         } else if matches!(handoff, "auto" | "browser") && entry.driver != "acpRegistry" {
             browser_opened = open_local_browser(valid_url).is_ok();
         }
@@ -234,6 +318,8 @@ pub(super) async fn handle_login(
             "loginAction": action,
             "handoff": handoff,
             "browserOpened": browser_opened,
+            "pageTimedOut": page_timed_out,
+            "callbackListening": callback == Some(handoff_receiver::Callback::Listening),
             "phase": state.phase,
         }),
     );
@@ -252,7 +338,7 @@ pub(super) async fn handle_login(
         );
         return refused;
     }
-    SurfaceResult::ok(project_auth_state(
+    let mut answer = project_auth_state(
         host,
         &state,
         &entry.driver,
@@ -261,7 +347,14 @@ pub(super) async fn handle_login(
         validated.as_ref().map(|v| v.origin.as_str()),
         browser_opened,
         handoff,
-    ))
+    );
+    if page_timed_out {
+        note_page_timed_out(&mut answer);
+    }
+    if let Some(callback) = callback {
+        callback.note(&mut answer);
+    }
+    SurfaceResult::ok(answer)
 }
 
 pub(super) async fn handle_auth_respond(
@@ -272,17 +365,16 @@ pub(super) async fn handle_auth_respond(
 ) -> SurfaceResult {
     const PATH: &str = "provider.auth_respond";
 
-    // Strict Pen 2 credential boundary: static API keys / terminal secrets NEVER cross Pen 2.
+    // Strict Pen 2 credential boundary: static API keys / terminal secrets NEVER cross in plaintext.
+    // Permitted strictly via secret_envelopes/2 + provider_secret_envelope/1 + Pen Lock;
+    // otherwise refused with remote_api_key_local_only or downgrade_refused (checked before
+    // any remote provider fetch so Pen-Lock-off hosts fail closed with zero network traffic).
     if matches!(
         args.response_kind.as_str(),
         "secret_ref" | "terminal_secret_ref"
     ) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "remote_api_key_local_only",
-            "Static API keys and terminal secrets cannot cross Pen 2. Enter API keys directly on the owning machine, or use OAuth with callback_secret_ref.",
-            false,
-        );
+        return super::auth_remote_secret::handle_sealed_remote_secret(host, caller, args, remote)
+            .await;
     }
 
     let (entries, actual_machine) =
@@ -354,13 +446,7 @@ pub(super) async fn handle_auth_respond(
                     false,
                 );
             };
-            let accepts_callback = matches!(
-                active_flow.interaction.as_ref().and_then(Option::as_ref),
-                Some(ProviderAuthInteraction::Browser {
-                    accepts_callback: Some(true),
-                    ..
-                })
-            );
+            let accepts_callback = handoff_receiver::takes_callback_url(active_flow);
             let is_code_credentials = matches!(
                 active_flow.interaction.as_ref().and_then(Option::as_ref),
                 Some(ProviderAuthInteraction::Credentials { fields, .. })
@@ -467,6 +553,11 @@ pub(super) async fn handle_auth_respond(
         }
     };
 
+    if args.response_kind == "callback_secret_ref" {
+        // The person gives the callback by hand, so none is awaited here any more.
+        let receivers = handoff_receiver::for_host(host);
+        receivers.stop(&actual_machine, &args.instance_id, Some(&args.flow_id));
+    }
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &actual_machine, frame).await {
             Ok(v) => v,
@@ -559,6 +650,7 @@ pub(super) async fn handle_logout(
         instance_id: ProviderInstanceId::new(args.instance_id.clone()),
         machine: None,
     };
+    handoff_receiver::for_host(host).stop(&remote, &args.instance_id, None);
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &remote, frame).await {
             Ok(v) => v,

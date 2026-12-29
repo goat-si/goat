@@ -300,6 +300,8 @@ impl EngineSession for PiSession {
         if state.exited
             || state.turn.as_deref() != Some(turn_id)
             || state.deferred_failure.is_some()
+            // A steer sent now would be read into a turn that fails.
+            || state.translator.is_looping()
         {
             return SteerResult::Declined {
                 reason: self.says("turn is not active"),

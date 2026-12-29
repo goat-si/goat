@@ -80,7 +80,7 @@ export interface DeriveComposerTasksOptions {
 function normalizeDriverKey(driver: BannerProviderDriver | null | undefined): string | null {
   if (typeof driver === "string") return driver;
   if (driver && typeof driver === "object" && "acpRegistry" in driver) {
-    return driver.acpRegistry.agentId;
+    return "acpRegistry";
   }
   return null;
 }
@@ -100,7 +100,8 @@ function resolveProviderDriverFromInstance(
 /**
  * Derives GOAT 1 ComposerTasksProgress + ComposerTaskStep[] strictly from todo_list items
  * (matching GOAT 1 session-logic.ts:265-332 and ChatView.tsx:1027-1052).
- * Settled unfinished todo_lists only persist on claudeAgent until superseded by a newer session/run or provider switch.
+ * Settled unfinished todo_lists persist across turns for any provider that emits them
+ * until completed, switched to another provider, or superseded by a newer session/run.
  */
 export function deriveComposerTasksPresentation(
   lines: ReadonlyArray<LogLine> | null | undefined,
@@ -207,11 +208,10 @@ export function deriveComposerTasksPresentation(
     const currentDriver =
       normalizeDriverKey(options?.providerDriver) ??
       resolveProviderDriverFromInstance(options?.currentProviderInstanceId ?? currentInstanceId, options?.providers);
-    if (currentDriver !== "claudeAgent") return null;
     if (lastSwitchIndex > latestTodo.lineIndex) return null;
 
     const emittingRun = latestTodo.runId ? runMetaByRunId.get(latestTodo.runId) : undefined;
-    if (emittingRun?.driver && emittingRun.driver !== "claudeAgent") return null;
+    if (emittingRun?.driver && currentDriver && emittingRun.driver !== currentDriver) return null;
     if (
       emittingRun?.instanceId &&
       options?.currentProviderInstanceId &&
@@ -221,7 +221,16 @@ export function deriveComposerTasksPresentation(
     }
     if (latestStartedRunId && latestTodo.runId && latestStartedRunId !== latestTodo.runId) {
       const latestRun = runMetaByRunId.get(latestStartedRunId);
-      if (latestRun?.driver && latestRun.driver !== "claudeAgent") return null;
+      if (emittingRun?.driver && latestRun?.driver && emittingRun.driver !== latestRun.driver) {
+        return null;
+      }
+      if (
+        emittingRun?.instanceId &&
+        latestRun?.instanceId &&
+        emittingRun.instanceId !== latestRun.instanceId
+      ) {
+        return null;
+      }
       if (emittingRun?.providerThreadId && latestRun?.providerThreadId) {
         if (emittingRun.providerThreadId !== latestRun.providerThreadId) return null;
       } else {

@@ -189,10 +189,10 @@ public struct UsageLimitWindow: Sendable, Equatable, Identifiable {
     public func evenPaceRemaining(now: Date) -> Int? {
         guard let resetsAt, let minutes = windowDurationMins, minutes.isFinite, minutes > 0 else { return nil }
         if let cd = UsageRustBridge.resetCountdown(
-            resetsAtEpochMs: Int64((resetsAt.timeIntervalSince1970 * 1000).rounded()),
+            resetsAtEpochMs: Int64(saturating: (resetsAt.timeIntervalSince1970 * 1000).rounded()),
             nowEpochMs: Int64((now.timeIntervalSince1970 * 1000).rounded()),
-            observedAtEpochMs: observedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) },
-            windowDurationMins: Int32(clamping: Int(minutes.rounded()))
+            observedAtEpochMs: observedAt.map { Int64(saturating: ($0.timeIntervalSince1970 * 1000).rounded()) },
+            windowDurationMins: Int32(clamping: Int(saturating: minutes.rounded()))
         ), let pct = cd.evenPaceRemainingPct {
             return pct
         }

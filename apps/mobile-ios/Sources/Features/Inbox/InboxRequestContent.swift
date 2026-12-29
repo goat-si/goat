@@ -79,10 +79,12 @@ enum InboxRequestContent {
             .filter { !card.singleCallOnly || $0.decision != .acceptForSession }
         let warnings = [words(wire["externalSendWarning"])] + card.options.map(\.warning)
         let approval = wire["approval"] as? [String: Any]
+        let humanApproval = AgentApprovalsCore.projectHumanApprovalCard(wireObject: wire)
         return InboxApprovalRequest(
             detail: card.summary, reason: words(approval?["reason"]), options: options, isLive: true,
             appName: words(approval?["appName"]) ?? (isSignin ? "Sign in" : nil),
-            externalSendWarning: warnings.lazy.compactMap { $0 }.first
+            externalSendWarning: warnings.lazy.compactMap { $0 }.first,
+            humanApproval: humanApproval
         )
     }
 

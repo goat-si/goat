@@ -104,6 +104,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
     public let isCut: Bool
     /// Asks for one app on the computer, which can be allowed for this conversation until it is revoked.
     public let isAppGrant: Bool
+    /// Structured `human_approval/1` signed display fields when present on the request.
+    public let humanApproval: HumanApprovalCardView?
 
     public init(
         requestID: String,
@@ -118,7 +120,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         fullAccessOverride: GoatBotFullAccessOverride? = nil,
         mayOfferSession: Bool = true,
         isCut: Bool = false,
-        isAppGrant: Bool = false
+        isAppGrant: Bool = false,
+        humanApproval: HumanApprovalCardView? = nil
     ) {
         self.requestID = requestID
         self.threadTitle = threadTitle
@@ -133,6 +136,7 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         self.mayOfferSession = mayOfferSession
         self.isCut = isCut
         self.isAppGrant = isAppGrant
+        self.humanApproval = humanApproval
     }
 
     /// RN ChildThreadApprovals heading (ChildThreadApprovals.tsx:38-40); the own chat falls back to "this chat".
@@ -219,7 +223,17 @@ public func goatBotApprovalPresentation(_ approval: GoatBotApproval, locale: Loc
     let combined = "\(appName) \(approval.detail ?? "") \(approval.reason ?? "")"
 
     let base: (badge: String, title: String, symbol: String, fallback: [GoatBotApprovalOption])
-    if appName == "Sign in" {
+    if approval.humanApproval != nil {
+        // Structured human_approval/1 cards always use a fixed localized title, never untrusted root text.
+        base = (
+            BotL10n.chatApprovalNeeded(locale),
+            approval.requestKind.localizedTitle(locale: locale),
+            "exclamationmark.shield",
+            goatBotMatches(goatBotSingleCallTextPattern, combined)
+                ? GoatBotApprovalFallbackOptions.singleCall(locale)
+                : GoatBotApprovalFallbackOptions.standard(locale)
+        )
+    } else if appName == "Sign in" {
         base = (
             BotL10n.chatSignInRequired(locale), BotL10n.chatSignIn(locale),
             "person.crop.circle", GoatBotApprovalFallbackOptions.signIn(locale)

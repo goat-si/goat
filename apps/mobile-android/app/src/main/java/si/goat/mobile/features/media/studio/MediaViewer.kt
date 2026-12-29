@@ -1,7 +1,5 @@
 package si.goat.mobile.features.media.studio
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Star
@@ -58,6 +55,8 @@ import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
 import si.goat.mobile.core.media.MediaLibraryItem
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.richcontent.media.darkOverlayBackground
 
 /**
@@ -203,7 +202,8 @@ fun MediaViewerOverlay(
                     beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
-                    val pageItem = items[page]
+                    // The pager can still draw a page whose item was just deleted.
+                    val pageItem = items.getOrNull(page) ?: return@HorizontalPager
                     val displayed = if (page == safeIndex && showBefore && source != null) source else pageItem
                     val key = "${pageItem.id}-${displayed.id}"
                     ViewerMediaPage(
@@ -361,7 +361,7 @@ private fun ViewerInfoPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = current.prompt,
                 style = MaterialTheme.typography.bodyMedium,
@@ -380,9 +380,5 @@ private fun ViewerInfoPanel(
     }
 }
 
-private fun copyPromptToClipboard(context: Context, prompt: String): Boolean = runCatching {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        ?: return@runCatching false
-    manager.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.a8_media_prompt), prompt))
-    true
-}.getOrDefault(false)
+private fun copyPromptToClipboard(context: Context, prompt: String): Boolean =
+    context.copyText(context.getString(R.string.a8_media_prompt), prompt, notify = false)

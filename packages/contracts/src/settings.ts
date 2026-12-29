@@ -1279,6 +1279,8 @@ export const ServerSettings = Schema.Struct({
   finalConfirm: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Off unless a person turns it on. What it takes away is listed in crates/goat2-contracts/src/settings.rs. */
   vaultFenceEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // Off: full access never stops Google Workspace data on its way to an AI account. Other modes always check it.
+  enforceWorkspaceTransferInFullAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Offer a predicted next prompt in the composer after a run completes. Default true. */
   promptSuggestions: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** "last" and "hub" are reserved choices within the node id syntax. */
@@ -1751,6 +1753,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   finalConfirm: Schema.optionalKey(Schema.Boolean),
   vaultFenceEnabled: Schema.optionalKey(Schema.Boolean),
+  enforceWorkspaceTransferInFullAccess: Schema.optionalKey(Schema.Boolean),
   promptSuggestions: Schema.optionalKey(Schema.Boolean),
   defaultExecutionMachine: Schema.optionalKey(MachineNodeId),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */

@@ -466,14 +466,14 @@ extension LiveGoatCoreClient {
         }
 
         let liveThreads = frames.liveThreads()
-        let projectsByEnv: [String: [String: String]] = Dictionary(uniqueKeysWithValues: state.order.map { envID in
-            let map = Dictionary(uniqueKeysWithValues: frames.catalog.liveProjects(environmentID: envID).compactMap { p -> (String, String)? in
+        let projectsByEnv: [String: [String: String]] = Dictionary(state.order.map { envID in
+            let map = Dictionary(frames.catalog.liveProjects(environmentID: envID).compactMap { p -> (String, String)? in
                 let root = p.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !root.isEmpty else { return nil }
                 return (p.id, root)
-            })
+            }, uniquingKeysWith: { _, latest in latest })
             return (envID, map)
-        })
+        }, uniquingKeysWith: { _, latest in latest })
 
         let threads: [TerminalLauncherThreadInfo] = liveThreads.map { thread in
             let rawID = HostScopedThreadID.rawThreadID(from: thread.id)
@@ -506,7 +506,7 @@ extension LiveGoatCoreClient {
                 projectId: thread.projectID.isEmpty ? nil : thread.projectID,
                 worktreePath: meta?.workspaceRoot,
                 projectWorkspaceRoot: projRoot,
-                updatedAtMs: Int64((thread.updatedAt?.timeIntervalSince1970 ?? 0) * 1000),
+                updatedAtMs: Int64(saturating: (thread.updatedAt?.timeIntervalSince1970 ?? 0) * 1000),
                 isSideChat: meta?.sideChatOfThreadID != nil
             )
         }

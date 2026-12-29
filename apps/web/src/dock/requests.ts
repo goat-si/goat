@@ -24,7 +24,9 @@ import type {
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
 } from "../lib/threadRequests.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { webT } from "../i18n/index.ts";
+import { workspaceRefusalOfText } from "../workspace-transfer/workspaceRefusal.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
 import { askText, textEndsInEngine, textWasCut } from "./approvalText.ts";
@@ -363,16 +365,18 @@ interface FixedChoiceRequest {
 const summaryWithContext = ({ summary, context }: FixedChoiceRequest): string =>
   context?.trim() ? summary + "\n\n" + context.trim() : summary;
 
-/** A resend hold's two answers, for the dock and the inbox. The host refuses cancel for it, so it is not dismissible. */
+/** A resend hold's two answers, for the dock and the inbox. The host refuses cancel for it, so it is not dismissible. A message
+ * kept from an AI account for its Google Workspace data says so: no engine failed. */
 export function resendUserInput(request: FixedChoiceRequest): ThreadPendingUserInput {
+  const kept = workspaceRefusalOfText(request.context) !== null;
   return {
     requestId: request.requestId,
     createdAt: request.createdAt,
     questions: [
       question({
         id: RESEND_QUESTION_ID,
-        header: webT("dock.resend.header"),
-        question: summaryWithContext(request),
+        header: webT(kept ? "dock.resend.workspaceHeader" : "dock.resend.header"),
+        question: kept ? localizeHostError(request.context ?? "") : summaryWithContext(request),
         options: [
           { label: webT("dock.resend.resend"), value: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
           { label: webT("dock.resend.drop"), value: DROP_LABEL, description: webT("dock.resend.dropDescription") },

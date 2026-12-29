@@ -4,6 +4,7 @@ use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use goat2_contracts::{BotChatTabAction, BotId, BotRole, LogEvent, NotifyKind, UserNotified};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 
 pub(super) async fn desk() -> (tempfile::TempDir, Host) {
@@ -151,6 +152,90 @@ async fn complete_history_stages_inert_and_activates_once() {
         .stops
         .iter()
         .any(|s| s.bot_id == id && s.work_key == "held")));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Work an older sender left queued is not released while its transfer is unfinished: a crash
+/// before the receipt leaves the bot registered, and the resumed activation must still match.
+#[tokio::test]
+async fn an_interrupted_activation_resumes_before_queued_work_is_released() {
+    use crate::bot::watchdog;
+    use crate::bot::work_ledger::{WorkOrigin, WorkRequest, WorkState};
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let request = WorkRequest {
+        bot_id: BotId::new("goat"),
+        work_key: "compare".into(),
+        target_machine: None,
+        task: "do compare".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+        remote: false,
+    };
+    work_ledger::change(&a, |l| {
+        l.request(request, 100);
+        l.entries[0].state = WorkState::Queued;
+    })
+    .unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    let map = stage(&b, "move", &bytes).await.unwrap();
+    activate(&b, "move").await.unwrap();
+    let id = BotId::new(&map["A/goat"]);
+    assert!(b.bot(&id).is_some());
+    let state = || work_ledger::with(&b, |l| l.entries[0].state);
+
+    let receipt = operation_dir(&b, "move", false).unwrap().join("active");
+    std::fs::remove_file(&receipt).unwrap();
+    watchdog::reconcile(&b, 200);
+    watchdog::tick(&b, 200);
+    assert_eq!(state(), WorkState::Queued);
+    activate(&b, "move").await.unwrap();
+    assert!(receipt.exists());
+    watchdog::tick(&b, 300);
+    assert_eq!(state(), WorkState::Running);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A local start without a worker cannot move to another Hub. One that never gets its worker stops
+/// blocking the move once the watchdog gives it up.
+#[tokio::test]
+async fn work_that_never_started_does_not_block_a_move_for_good() {
+    use crate::bot::watchdog;
+    use crate::bot::work_ledger::{DEFAULT_STALL_MS, WorkOrigin, WorkRequest};
+    let (_src, a) = desk().await;
+    let request = WorkRequest {
+        bot_id: BotId::new("goat"),
+        work_key: "compare".into(),
+        target_machine: None,
+        task: "do compare".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+        remote: false,
+    };
+    work_ledger::admit(&a, request, 100).unwrap();
+    assert!(export(&a, &roster()).await.is_err());
+    watchdog::tick(&a, 100 + DEFAULT_STALL_MS);
+    let bytes = export(&a, &roster()).await.unwrap();
+    // Its undelivered notice moves with the task, and a repeated activation still matches.
+    let (_dst, b) = desk().await;
+    stage(&b, "move", &bytes).await.unwrap();
+    activate(&b, "move").await.unwrap();
+    let receipt = operation_dir(&b, "move", false).unwrap().join("active");
+    std::fs::remove_file(receipt).unwrap();
+    activate(&b, "move").await.unwrap();
+    let told: Vec<_> = work_ledger::with(&b, |l| {
+        (l.outbox.iter())
+            .filter_map(|o| watchdog::bot_text(&o.notice))
+            .collect()
+    });
+    assert!(
+        matches!(&told[..], [t] if t.ends_with("Task: do compare")),
+        "{told:?}"
+    );
     a.shutdown().await;
     b.shutdown().await;
 }

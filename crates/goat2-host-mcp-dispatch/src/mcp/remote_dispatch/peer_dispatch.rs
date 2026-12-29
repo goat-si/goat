@@ -396,49 +396,14 @@ pub async fn handle_peer_rpc_body(
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiThreadPanel { .. }
         | PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
         | PeerRpcBody::UiPatchProviderAccounts { .. }
         | PeerRpcBody::UiProjects { .. }
         | PeerRpcBody::UiProviderFlow { .. }
+        | PeerRpcBody::OpenProviderSecret { .. }
+        | PeerRpcBody::AnswerProviderSecret { .. }
         | PeerRpcBody::PhoneCall { .. }) => {
             return route_peer_rpc_body(host, peer, req_id, routed, access).await;
-        }
-        PeerRpcBody::UiPatchProviderInstance {
-            client_request_id,
-            instance_id,
-            enabled,
-            code_mode,
-        } => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
-                return PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::PermissionDenied,
-                    "not_allowed",
-                    "Peer is not permitted to manage settings on this machine",
-                    false,
-                );
-            }
-            let reply = Box::pin(async {
-                host.ws_remote()?
-                    .execute_peer_patch_provider_instance(
-                        host,
-                        client_request_id,
-                        instance_id,
-                        enabled,
-                        code_mode,
-                    )
-                    .await
-            })
-            .await;
-            return match serde_json::to_value(reply) {
-                Ok(value) => PeerRpcResponse::ok(req_id, value),
-                Err(_) => PeerRpcResponse::err(
-                    req_id,
-                    ErrorCode::UnknownOutcome,
-                    "unknown_outcome",
-                    "The provider patch result could not be encoded",
-                    true,
-                ),
-            };
         }
         PeerRpcBody::LaunchThread {
             caller_thread_id,

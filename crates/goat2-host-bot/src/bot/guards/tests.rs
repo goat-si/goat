@@ -2,7 +2,7 @@ use super::*;
 use goat2_contracts::ChildResultStatus;
 use std::time::Duration;
 
-fn test_host() -> (tempfile::TempDir, Host) {
+pub(in crate::bot) fn test_host() -> (tempfile::TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let mut opts =

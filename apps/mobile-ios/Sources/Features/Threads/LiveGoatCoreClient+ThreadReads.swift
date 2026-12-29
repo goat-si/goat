@@ -154,7 +154,7 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
     /// A thread with newer activity than the person saw stays unread.
     func noteAcceptedRead(_ target: ThreadReadTarget, visitedAt: Date?) {
         guard newestSequence(ofScopedID: target.scopedID) <= target.sequence else { return }
-        let visitedMs = visitedAt.map { Int64($0.timeIntervalSince1970 * 1000.0) } ?? target.hostTimeMs
+        let visitedMs = visitedAt.map { Int64(saturating: $0.timeIntervalSince1970 * 1000.0) } ?? target.hostTimeMs
             ?? Int64(Date().timeIntervalSince1970 * 1000.0)
         frames.markCardLocallyRead(scopedID: target.scopedID, visitedAtMs: visitedMs)
     }

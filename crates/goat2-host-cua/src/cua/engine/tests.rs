@@ -71,3 +71,4 @@ include!("tests/stage_placement_tests.rs");
 include!("tests/final_frame_tests.rs");
 include!("tests/hung_window_tests.rs");
 include!("tests/driver_087_tests.rs");
+include!("tests/self_ui_lease_tests.rs");

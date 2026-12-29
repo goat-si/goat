@@ -18,15 +18,22 @@
 //!   immediately, fails in-flight calls closed with [`StdioPoolError::ProcessCrashed`], and reaps
 //!   the child; the next call (new `acquire` or surviving lease) converges onto one fresh pooled
 //!   subprocess.
+//! - **Bounded teardown**: one task owns each subprocess. However it ends, stdin is closed and its
+//!   process group gets SIGTERM twice, with `shutdown_grace` (at most 5 s) to react each time; then
+//!   the group (the job on Windows) is killed and the subprocess reaped. Cancelling
+//!   [`SharedMcpStdioPool::shutdown`] does not stop this, and overlapping calls all wait for it.
 
+mod secret_env;
 mod spec;
+mod teardown;
 mod transport;
 
+pub use secret_env::StdioSecretSpawnContext;
 pub use spec::{
     DEFAULT_IDLE_TTL, DEFAULT_MAX_IN_FLIGHT_PER_SERVER, DEFAULT_MAX_LINE_BYTES,
-    DEFAULT_MAX_POOLED_SERVERS, DEFAULT_REQUEST_TIMEOUT, DEFAULT_SHUTDOWN_GRACE, PoolStatsSnapshot,
-    PooledServerSnapshot, StdioPoolConfig, StdioPoolError, StdioPoolKey, StdioServerSpec,
-    TrustPartition,
+    DEFAULT_MAX_POOLED_SERVERS, DEFAULT_REQUEST_TIMEOUT, DEFAULT_SHUTDOWN_GRACE,
+    MAX_SHUTDOWN_GRACE, PoolStatsSnapshot, PooledServerSnapshot, StdioPoolConfig, StdioPoolError,
+    StdioPoolKey, StdioServerSpec, TrustPartition,
 };
 
 use std::collections::HashMap;
@@ -37,12 +44,12 @@ use std::time::Duration;
 
 use rand::RngCore;
 use serde_json::{Value, json};
-use tokio::process::Child;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, mpsc, oneshot, watch};
 
 use crate::mcp::process_supervisor::probe_local_python_executable;
 use spec::{canonicalize_existing_dir, compute_env_digest, validate_spec};
-use transport::{reap_child, spawn_reader_task, spawn_stdio_child, spawn_writer_task};
+use teardown::{StopHandle, StopRequests, stop_channel};
+use transport::{spawn_owner_task, spawn_reader_task, spawn_stdio_child, spawn_writer_task};
 
 const WIRE_ID_PREFIX: &str = "goat-pool:";
 
@@ -66,6 +73,8 @@ struct PoolInner {
     next_generation: u64,
     slots: HashMap<StdioPoolKey, Arc<PooledServerSlot>>,
     meta: HashMap<u64, SlotMeta>,
+    /// Every subprocess that is starting, running or being stopped, by slot id.
+    processes: HashMap<u64, StopHandle>,
     total_spawns: u64,
     total_reuses: u64,
     total_evictions: u64,
@@ -86,7 +95,6 @@ impl PoolInner {
 
 struct RunningTransport {
     writer_tx: mpsc::Sender<Vec<u8>>,
-    child: Arc<AsyncMutex<Option<Child>>>,
 }
 
 enum SlotRuntime {
@@ -136,7 +144,7 @@ impl PooledServerSlot {
             slot_id,
             generation,
             server_name: spec.server_name.clone(),
-            env_key_count: spec.env.len(),
+            env_key_count: spec.env.len() + spec.env_secret_refs.len(),
             key,
             spec,
             pid: AtomicU32::new(0),
@@ -205,33 +213,17 @@ impl PooledServerSlot {
         }
     }
 
-    pub(super) async fn mark_dead(&self, reason: &str) -> Option<Arc<AsyncMutex<Option<Child>>>> {
-        let child_opt = {
-            let mut rt = self.runtime.lock().await;
-            let prev = std::mem::replace(&mut *rt, SlotRuntime::Dead(reason.to_owned()));
-            match prev {
-                SlotRuntime::Running(transport) => {
-                    drop(transport.writer_tx);
-                    Some(transport.child)
-                }
-                SlotRuntime::NotStarted | SlotRuntime::Dead(_) => None,
-            }
-        };
+    pub(super) async fn mark_dead(&self, reason: &str) {
+        *self.runtime.lock().await = SlotRuntime::Dead(reason.to_owned());
         self.pid.store(0, Ordering::Release);
         self.fail_all_pending(reason);
-        child_opt
-    }
-
-    async fn shutdown_process(&self, grace: Duration) {
-        if let Some(child_mutex) = self.mark_dead("idle shutdown").await {
-            reap_child(&child_mutex, grace).await;
-        }
     }
 }
 
 struct SharedPoolState {
     config: StdioPoolConfig,
     hmac_key: [u8; 32],
+    secret_resolver: Option<Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>>,
     inner: Mutex<PoolInner>,
     change_tx: watch::Sender<u64>,
 }
@@ -251,6 +243,21 @@ impl Default for SharedMcpStdioPool {
 impl SharedMcpStdioPool {
     /// Construct a new pool with validated `config` and a fresh per-pool random HMAC key.
     pub fn new(config: StdioPoolConfig) -> Result<Self, StdioPoolError> {
+        Self::new_inner(config, None)
+    }
+
+    /// Construct a new pool equipped with a spawn-time `McpEnvSecretResolver` for `env_secret_refs`.
+    pub fn with_secret_resolver(
+        config: StdioPoolConfig,
+        resolver: Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>,
+    ) -> Result<Self, StdioPoolError> {
+        Self::new_inner(config, Some(resolver))
+    }
+
+    fn new_inner(
+        config: StdioPoolConfig,
+        secret_resolver: Option<Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>>,
+    ) -> Result<Self, StdioPoolError> {
         config.validate()?;
         let mut hmac_key = [0u8; 32];
         rand::rng().fill_bytes(&mut hmac_key);
@@ -259,12 +266,14 @@ impl SharedMcpStdioPool {
             state: Arc::new(SharedPoolState {
                 config,
                 hmac_key,
+                secret_resolver,
                 inner: Mutex::new(PoolInner {
                     closed: false,
                     next_slot_id: 1,
                     next_generation: 1,
                     slots: HashMap::new(),
                     meta: HashMap::new(),
+                    processes: HashMap::new(),
                     total_spawns: 0,
                     total_reuses: 0,
                     total_evictions: 0,
@@ -285,12 +294,14 @@ impl SharedMcpStdioPool {
                     state: Arc::new(SharedPoolState {
                         config: StdioPoolConfig::default(),
                         hmac_key: [0u8; 32],
+                        secret_resolver: None,
                         inner: Mutex::new(PoolInner {
                             closed: true,
                             next_slot_id: 1,
                             next_generation: 1,
                             slots: HashMap::new(),
                             meta: HashMap::new(),
+                            processes: HashMap::new(),
                             total_spawns: 0,
                             total_reuses: 0,
                             total_evictions: 0,
@@ -311,7 +322,12 @@ impl SharedMcpStdioPool {
     pub fn canonical_key(&self, spec: &StdioServerSpec) -> Result<StdioPoolKey, StdioPoolError> {
         validate_spec(spec)?;
         let canon_cwd = canonicalize_existing_dir(&spec.cwd)?;
-        let env_digest = compute_env_digest(&self.state.hmac_key, &spec.env);
+        let env_digest = compute_env_digest(
+            &self.state.hmac_key,
+            &spec.env,
+            &spec.env_secret_refs,
+            spec.secret_spawn_context.as_ref(),
+        );
         Ok(StdioPoolKey {
             command: spec.command.clone(),
             args: spec.args.clone(),
@@ -338,6 +354,19 @@ impl SharedMcpStdioPool {
             spec,
             slot: Mutex::new(Arc::clone(&slot)),
         };
+        if !created_new && !lease.spec.env_secret_refs.is_empty() {
+            let now_ms =
+                i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+                    .unwrap_or(i64::MAX);
+            if let Err(err) = secret_env::verify_secret_env_active(
+                &lease.spec,
+                self.state.secret_resolver.as_deref(),
+                now_ms,
+            ) {
+                self.evict_slot(&slot, "secretRef revoked or drifted", false);
+                return Err(err);
+            }
+        }
         if let Err(err) = self.ensure_slot_started(&slot, &handle).await {
             if created_new {
                 self.evict_slot(&slot, "initial spawn failed", false);
@@ -381,24 +410,29 @@ impl SharedMcpStdioPool {
         }
     }
 
-    /// Close the pool and cleanly stop all active subprocesses.
+    /// Close the pool and stop every subprocess at the same time. Returns once all of them have ended, also when
+    /// another call or an idle teardown was already stopping them. Dropping the future does not stop the teardown.
     pub async fn shutdown(&self) {
-        let drained: Vec<Arc<PooledServerSlot>> = {
-            let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let processes: Vec<StopHandle> = {
+            let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let inner = &mut *guard;
             inner.closed = true;
             for meta in inner.meta.values_mut() {
                 meta.state = SlotLifecycle::Closing;
             }
-            inner.slots.drain().map(|(_, slot)| slot).collect()
+            for (_, slot) in std::mem::take(&mut inner.slots) {
+                slot.idle_notify.notify_one();
+                inner.prune_meta_if_done(slot.slot_id);
+            }
+            for process in inner.processes.values() {
+                process.request("pool shutdown");
+            }
+            inner.processes.values().cloned().collect()
         };
-        for slot in &drained {
-            slot.idle_notify.notify_one();
-            slot.shutdown_process(self.state.config.shutdown_grace)
-                .await;
-            let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.prune_meta_if_done(slot.slot_id);
-        }
         self.bump_change();
+        for process in &processes {
+            process.ended().await;
+        }
     }
 
     fn bump_change(&self) {
@@ -481,22 +515,30 @@ impl SharedMcpStdioPool {
             }
             SlotRuntime::NotStarted => {}
         }
-        if !self.slot_is_active(slot.slot_id) {
+        let Some((stop, stop_requests)) = self.register_process(slot.slot_id) else {
             *rt = SlotRuntime::Dead("pool closed before spawn".to_owned());
             return Err(StdioPoolError::PoolClosed);
-        }
+        };
 
-        let (child, stdin, stdout) = match spawn_stdio_child(&slot.spec, &slot.key.cwd) {
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
+        let (process, stdin, stdout) = match spawn_stdio_child(
+            &slot.spec,
+            &slot.key.cwd,
+            self.state.secret_resolver.as_deref(),
+            now_ms,
+        ) {
             Ok(parts) => parts,
             Err(err) => {
                 *rt = SlotRuntime::Dead(err.to_string());
                 drop(rt);
+                self.forget_process(slot.slot_id);
                 self.evict_slot(slot, "spawn failed", false);
                 return Err(err);
             }
         };
 
-        let pid = child.id().unwrap_or(0);
+        let pid = process.child.id().unwrap_or(0);
         slot.pid.store(pid, Ordering::Release);
         {
             let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -510,27 +552,50 @@ impl SharedMcpStdioPool {
             .saturating_mul(2)
             .max(4);
         let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>(cap);
-        let child_arc = Arc::new(AsyncMutex::new(Some(child)));
-        *rt = SlotRuntime::Running(RunningTransport {
-            writer_tx,
-            child: Arc::clone(&child_arc),
-        });
+        *rt = SlotRuntime::Running(RunningTransport { writer_tx });
         drop(rt);
 
-        spawn_writer_task(self.clone(), Arc::clone(slot), stdin, writer_rx, handle);
-        spawn_reader_task(
+        let writer = spawn_writer_task(stop.clone(), stdin, writer_rx, handle);
+        let reader = spawn_reader_task(
+            Arc::clone(slot),
+            stop,
+            stdout,
+            self.state.config.max_line_bytes,
+            handle,
+        );
+        spawn_owner_task(
             self.clone(),
             Arc::clone(slot),
-            stdout,
-            child_arc,
-            self.state.config.max_line_bytes,
+            process,
+            stop_requests,
+            writer,
+            reader,
             handle,
         );
         self.bump_change();
         Ok(())
     }
 
-    pub(super) fn slot_is_active(&self, slot_id: u64) -> bool {
+    /// Registers a subprocess before it is spawned, in one step with the check that its slot may still start, so a
+    /// shutdown can never miss it.
+    fn register_process(&self, slot_id: u64) -> Option<(StopHandle, StopRequests)> {
+        let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.meta.get(&slot_id)?.state != SlotLifecycle::Active {
+            return None;
+        }
+        let (stop, requests) = stop_channel();
+        inner.processes.insert(slot_id, stop.clone());
+        Some((stop, requests))
+    }
+
+    pub(super) fn forget_process(&self, slot_id: u64) {
+        let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.processes.remove(&slot_id);
+        drop(inner);
+        self.bump_change();
+    }
+
+    fn slot_is_active(&self, slot_id: u64) -> bool {
         let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner
             .meta
@@ -538,12 +603,20 @@ impl SharedMcpStdioPool {
             .is_some_and(|m| m.state == SlotLifecycle::Active)
     }
 
-    pub(super) fn evict_slot(
-        &self,
-        slot: &Arc<PooledServerSlot>,
-        reason: &str,
-        count_eviction: bool,
-    ) {
+    fn evict_slot(&self, slot: &Arc<PooledServerSlot>, reason: &str, count_eviction: bool) {
+        self.retire_slot(slot, count_eviction);
+        let process = {
+            let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.processes.get(&slot.slot_id).cloned()
+        };
+        if let Some(process) = process {
+            process.request(reason);
+        }
+        slot.fail_all_pending(reason);
+    }
+
+    /// Takes the slot out of use, so that the next call starts a new subprocess. False: it already was.
+    pub(super) fn retire_slot(&self, slot: &Arc<PooledServerSlot>, count_eviction: bool) -> bool {
         let transitioned = {
             let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
             let mut changed = false;
@@ -568,11 +641,11 @@ impl SharedMcpStdioPool {
             changed
         };
         slot.pid.store(0, Ordering::Release);
-        slot.fail_all_pending(reason);
         slot.idle_notify.notify_one();
         if transitioned {
             self.bump_change();
         }
+        transitioned
     }
 
     fn release_lease_on_slot(&self, slot: &Arc<PooledServerSlot>) {
@@ -834,7 +907,6 @@ fn spawn_idle_reaper(
     handle: &tokio::runtime::Handle,
 ) {
     let idle_ttl = pool.state.config.idle_ttl;
-    let shutdown_grace = pool.state.config.shutdown_grace;
     handle.spawn(async move {
         loop {
             // Register the Notify waiter BEFORE inspecting pool state under the mutex so a
@@ -874,7 +946,8 @@ fn spawn_idle_reaper(
                         continue;
                     }
                     let claimed = {
-                        let mut inner = pool.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = pool.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        let inner = &mut *guard;
                         if let Some(meta) = inner.meta.get_mut(&slot.slot_id)
                             && meta.state == SlotLifecycle::Active
                             && meta.active_leases == 0
@@ -891,16 +964,16 @@ fn spawn_idle_reaper(
                             }
                             inner.total_idle_teardowns =
                                 inner.total_idle_teardowns.saturating_add(1);
+                            inner.prune_meta_if_done(slot.slot_id);
+                            if let Some(process) = inner.processes.get(&slot.slot_id) {
+                                process.request("idle shutdown");
+                            }
                             true
                         } else {
                             false
                         }
                     };
                     if claimed {
-                        slot.shutdown_process(shutdown_grace).await;
-                        let mut inner = pool.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        inner.prune_meta_if_done(slot.slot_id);
-                        drop(inner);
                         pool.bump_change();
                         break;
                     }
@@ -913,3 +986,7 @@ fn spawn_idle_reaper(
 #[cfg(test)]
 #[path = "stdio_pool_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "stdio_pool/teardown_tests.rs"]
+mod teardown_tests;

@@ -782,6 +782,7 @@ impl Providers {
         });
         host.track(&task);
         if signed_out(&result) {
+            sign_in_check::forget_last_sign_in(&mut self.locked(), instance_id);
             self.promote_next_open_default_after_logout(&instance.driver, instance_id);
         }
         result
@@ -1065,6 +1066,13 @@ pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthSt
         }
         invalidate_probes(s, instance_id);
         account_select::kind_may_change(s, instance_id);
+    }
+    let was_open = s
+        .auth
+        .get(instance_id)
+        .is_some_and(|flow| auth_running(&flow.phase));
+    if was_open || state.phase == ProviderAuthPhase::Succeeded || auth_running(&state.phase) {
+        sign_in_check::sign_in_moved(s, instance_id);
     }
     s.auth.insert(instance_id.to_owned(), state);
 }

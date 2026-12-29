@@ -30,6 +30,7 @@ use crate::process::Launch;
 
 mod build;
 pub(crate) mod parse;
+mod prompt_cache;
 mod task_list;
 mod thinking;
 mod tool_env;
@@ -88,6 +89,22 @@ impl PermissionMode {
             RuntimeMode::Auto => Self::Auto,
             RuntimeMode::FullAccess => Self::BypassPermissions,
         }
+    }
+
+    /// This mode, narrowed to the one the launch arguments pin. A pinned mode that allows more is
+    /// not taken: the thread's own mode is the most a session gets.
+    pub fn narrowed_to(self, pinned: Option<Self>) -> Self {
+        let reach = |mode: Self| match mode {
+            Self::Plan => 0,
+            Self::DontAsk => 1,
+            Self::Default => 2,
+            Self::AcceptEdits => 3,
+            Self::Auto => 4,
+            Self::BypassPermissions => 5,
+        };
+        pinned
+            .filter(|pinned| reach(*pinned) < reach(self))
+            .unwrap_or(self)
     }
 
     /// Resolve the effective permission mode from `runtime_mode` and `interaction_mode`.

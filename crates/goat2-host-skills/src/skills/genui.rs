@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::skills::builtin::{BUILTIN_SKILLS_DIR_NAME, install_file_if_changed};
+use crate::skills::builtin::BUILTIN_SKILLS_DIR_NAME;
+use crate::skills::skill_tree::{Installer, SkillFiles};
 
 /// Canonical kebab-case slug for the built-in GenUI authoring skill.
 pub const GENUI_SKILL_SLUG: &str = "genui";
@@ -279,7 +280,10 @@ pub fn materialize_genui_skill(data_dir: &Path) -> Option<PathBuf> {
     let dir = data_dir
         .join(BUILTIN_SKILLS_DIR_NAME)
         .join(GENUI_SKILL_SLUG);
-    install_file_if_changed(&dir, "SKILL.md", GENUI_SKILL_MD)
+    Installer::new().install(
+        &dir,
+        &SkillFiles::from([("SKILL.md", GENUI_SKILL_MD.into())]),
+    )
 }
 
 #[cfg(test)]

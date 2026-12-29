@@ -156,6 +156,8 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_patch_provider_instance",
     "ui_patch_provider_accounts",
     "ui_provider_flow",
+    "open_provider_secret",
+    "answer_provider_secret",
     "opencodex_child_sync",
     "opencodex_child_link",
     "fleet_update_report",
@@ -377,6 +379,10 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         PeerRpcBody::UiProviderFlow { frame } => {
             goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(frame)
         }
+        PeerRpcBody::OpenProviderSecret { .. } => false,
+        // Once admitted, a bound secret answer burns its offer and commits atomically: never
+        // abort mid-commit if the peer stream closes.
+        PeerRpcBody::AnswerProviderSecret { .. } => true,
         // Input to a phone here (a swipe, a key, taking control) runs to its end even when the
         // asking stream closes, so no touch or key is left half sent; reads, waits, and multi-step
         // batches are cut on disconnect so subsequent batch steps never run after guest abort.
@@ -653,6 +659,14 @@ pub(super) async fn rpc_connection(
                                 | crate::mcp::remote_dispatch::PeerRpcBody::BoardPushWake { .. }) {
                                 let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
                                     "not_allowed", "Peer may not use this machine's boards", false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::OpenProviderSecret { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::AnswerProviderSecret { .. }) {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", "Only a full peer may deliver sealed secrets to this machine", false);
                                 let Ok(encoded) = serde_json::to_string(&denied) else { break };
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;

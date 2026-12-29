@@ -677,4 +677,35 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(staleWeek.days[staleWeek.days.length - 1]).toBe("2026-12-01");
     expect(staleWeek.daily[staleWeek.daily.length - 1]?.totalTokens).toBe(600_000);
   });
+
+  it("normalizes and labels aside, acpRegistry, fx, claudeCloud, and devinCloud usage ledger rows", () => {
+    expect(ledgerProviderToDriver("aside")).toBe("aside");
+    expect(ledgerProviderToDriver("acp")).toBe("acpRegistry");
+    expect(ledgerProviderToDriver("acpRegistry")).toBe("acpRegistry");
+    expect(ledgerProviderToDriver("acp-registry")).toBe("acpRegistry");
+    expect(ledgerProviderToDriver("claudeCloud")).toBe("claudeCloud");
+    expect(ledgerProviderToDriver("devinCloud")).toBe("devinCloud");
+    expect(ledgerProviderToDriver("devin")).toBe("devinCloud");
+    expect(ledgerProviderToDriver("fx")).toBe("fx");
+
+    const bucket: UsageLedgerBucket = {
+      window: "week7d",
+      totals: makeAgg({ inputTokens: 300, outputTokens: 100 }),
+      byProvider: [
+        { provider: "aside", aggregate: makeAgg({ inputTokens: 100, outputTokens: 50 }) },
+        { provider: "acp", aggregate: makeAgg({ inputTokens: 200, outputTokens: 50 }) },
+      ],
+      byModel: [
+        { provider: "aside", model: "aside-default", aggregate: makeAgg({ inputTokens: 100, outputTokens: 50 }) },
+        { provider: "acp", model: "kimi-k2", aggregate: makeAgg({ inputTokens: 200, outputTokens: 50 }) },
+      ],
+      byDay: [],
+      bySession: [],
+    };
+    const breakdown = aggregateLedgerBucket({ bucket });
+    expect(breakdown.providers.map((p) => [p.driver, p.label])).toEqual([
+      ["acpRegistry", "ACP Registry"],
+      ["aside", "Aside"],
+    ]);
+  });
 });

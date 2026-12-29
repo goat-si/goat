@@ -26,7 +26,7 @@ extension GoatImageCache {
         }
         let rawWidth = CGFloat(widthNumber.doubleValue)
         let rawHeight = CGFloat(heightNumber.doubleValue)
-        guard rawWidth > 0, rawHeight > 0 else { return nil }
+        guard rawWidth > 0, rawHeight > 0, rawWidth.isFinite, rawHeight.isFinite else { return nil }
         let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
         // EXIF orientations 5..8 rotate 90°/270°, swapping width and height.
         if (5...8).contains(orientation) {
@@ -108,7 +108,7 @@ extension GoatImageCache {
         ) else {
             return nil
         }
-        let naturalMax = imagePixelSize(from: source).map { Int(ceil(max($0.width, $0.height))) }
+        let naturalMax = imagePixelSize(from: source).map { Int(saturating: ceil(max($0.width, $0.height))) }
         let targetMax: Int?
         if let requested = maxPixelDimension, requested > 0 {
             targetMax = (naturalMax.map { $0 > 0 ? min(requested, $0) : requested }) ?? requested

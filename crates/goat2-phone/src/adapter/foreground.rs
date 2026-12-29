@@ -163,7 +163,21 @@ impl Goat2PhoneAdapter {
         .await
     }
 
+    /// [Self::verify_sidecar_mutation_foreground] with every option of the check. A lock remembered
+    /// from an earlier read also has to be over (see [super::lock_gate]).
     pub(super) async fn verify_sidecar_mutation_foreground_inner(
+        &self,
+        target: &CommandTarget,
+        method: &str,
+        open_app_bundle: Option<&str>,
+        check: ForegroundCheck,
+    ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
+        let screened = self.screen_mutation_foreground(target, method, open_app_bundle, check);
+        self.behind_lock_gate(&target.device_id, method, screened, |fg| fg.expected_peer)
+            .await
+    }
+
+    async fn screen_mutation_foreground(
         &self,
         target: &CommandTarget,
         method: &str,
@@ -211,6 +225,9 @@ impl Goat2PhoneAdapter {
             {
                 return Err(refused(&code, &reason));
             }
+            if self.probe_shows_lock(device_id).await {
+                return Err(super::lock_gate::locked_refusal(method));
+            }
             return Ok(VerifiedSidecarForeground {
                 bundle: Some(bundle.to_owned()),
                 expected_peer: None,
@@ -248,14 +265,11 @@ impl Goat2PhoneAdapter {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(device_id)
                 .cloned();
-            if let Some(obs) = cached {
+            // Only a live read may say more about a phone remembered as locked.
+            if let Some(obs) = cached
+                && obs.locked != Some(true)
+            {
                 if has_full_atomic_guards {
-                    if obs.locked == Some(true) {
-                        return Err(refused(
-                            "device_locked",
-                            "device locked before mutating action",
-                        ));
-                    }
                     if obs.secure_screen_detected {
                         if !allow_unlocked_home_escape {
                             return Err(refused(
@@ -342,6 +356,7 @@ impl Goat2PhoneAdapter {
                     }
                     self.remember_denied_foreground(device_id, method, &probe_raw)
                         .await;
+                    self.note_lock_evidence(device_id, &probe_raw);
                     // Fail closed immediately on malformed surface metadata (including conflicting
                     // `surfaceAttested` aliases) and explicit leaks (overlays, Recents, split
                     // screen, notification shade), while allowing plain `surfaceAttested: false`
@@ -351,6 +366,9 @@ impl Goat2PhoneAdapter {
                         &self.sensitive_denylist,
                         &probe_raw,
                     ) {
+                        // The sheet or app may be named only among all apps on screen.
+                        let named = LiveEvidence::from_payload(&probe_raw).bundles;
+                        self.remember_denied_bundle(device_id, method, &named).await;
                         return Err(leaked(&leak, &probe_raw));
                     }
                     if crate::ios_diagnostics::reports_ddi_not_mounted(&probe_raw) {
@@ -528,6 +546,10 @@ impl Goat2PhoneAdapter {
                 {
                     return Err(refused(&code, &reason));
                 }
+                Err(err) if super::lock_gate::error_names_lock(&err) => {
+                    self.note_error_lock(device_id, &err);
+                    return Err(super::lock_gate::locked_refusal(method));
+                }
                 Err(err) => {
                     let unread =
                         ForegroundUnread::classify(None, Some(&err), probe_started.elapsed());
@@ -591,6 +613,7 @@ impl Goat2PhoneAdapter {
                     crate::refusal::normalize_policy_denied_receipt(&mut r);
                     self.remember_denied_foreground(device_id, method, &r.detail)
                         .await;
+                    self.note_receipt_lock(device_id, &r);
                     let code = r.error_code.as_deref();
                     if r.effect == ActionEffect::NotSent
                         && code.is_some_and(crate::refusal::is_transient_transition_observe_code)
@@ -654,6 +677,10 @@ impl Goat2PhoneAdapter {
                 {
                     return Err(refused(&code, &reason));
                 }
+                Err(err) if super::lock_gate::error_names_lock(&err) => {
+                    self.note_error_lock(device_id, &err);
+                    return Err(super::lock_gate::locked_refusal(method));
+                }
                 Err(err) => {
                     let unread =
                         ForegroundUnread::classify(None, Some(&err), observe_started.elapsed());
@@ -687,6 +714,7 @@ impl Goat2PhoneAdapter {
         }
         self.remember_denied_foreground(device_id, method, &fresh_obs.detail)
             .await;
+        self.note_lock_evidence(device_id, &fresh_obs.detail);
         if let Some(leak) =
             detect_sensitive_surface_leak(&self.sensitive_denylist, &fresh_obs.detail)
         {

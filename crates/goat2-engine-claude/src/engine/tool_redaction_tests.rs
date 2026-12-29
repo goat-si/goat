@@ -275,6 +275,7 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
         auto_compact_window: None,
         held_for_interrupt: None,
         saw_text: false,
+        last_text: None,
         auth_failure: false,
         billing_failure: false,
         usage_limit: false,
@@ -288,6 +289,8 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
         started_reported: true,
         call_guard: Default::default(),
         empty: Default::default(),
+        thinking: Default::default(),
+        refused: false,
     };
 
     {
@@ -788,6 +791,7 @@ fn rate_limit_and_api_retry_emit_usage_limited_and_redact_secrets() {
         auto_compact_window: None,
         held_for_interrupt: None,
         saw_text: false,
+        last_text: None,
         auth_failure: false,
         billing_failure: false,
         usage_limit: false,
@@ -801,6 +805,8 @@ fn rate_limit_and_api_retry_emit_usage_limited_and_redact_secrets() {
         started_reported: true,
         call_guard: Default::default(),
         empty: Default::default(),
+        thinking: Default::default(),
+        refused: false,
     };
     {
         let mut state = inner.state.lock().unwrap();

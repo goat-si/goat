@@ -113,7 +113,7 @@ extension MermaidGraphLayoutEngine {
                 let layer = mutableLayers[layerIdx]
                 guard layer.count >= 2 else { continue }
                 let refLayer = mutableLayers[forward ? (layerIdx - 1) : (layerIdx + 1)]
-                let refPos = Dictionary(uniqueKeysWithValues: refLayer.enumerated().map { ($0.element.id, $0.offset) })
+                let refPos = Dictionary(refLayer.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, latest in latest })
 
                 let keyed = layer.enumerated().map { originalIndex, node -> (MermaidNode, CGFloat, Int) in
                     var sum: CGFloat = 0

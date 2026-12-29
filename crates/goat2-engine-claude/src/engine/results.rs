@@ -6,6 +6,22 @@ const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check y
 
 const SCHEMA_ENFORCEMENT_FAILED: &str = "schema_enforcement_failed";
 
+/// Whether a stop reason, if there is one, says that the content policy ended the answer.
+pub(super) fn names_policy_refusal(stop_reason: Option<&Value>) -> bool {
+    stop_reason
+        .and_then(Value::as_str)
+        .is_some_and(goat2_engine_api::is_policy_refusal)
+}
+
+impl Turn {
+    /// The stop reason of the newest model message; a frame without one says nothing.
+    pub(super) fn note_stop_reason(&mut self, stop_reason: Option<&Value>) {
+        if stop_reason.is_some_and(Value::is_string) {
+            self.refused = names_policy_refusal(stop_reason);
+        }
+    }
+}
+
 fn is_credit_balance_error(text: &str) -> bool {
     text.starts_with("Your credit balance is too low to access the Anthropic API.")
         || matches!(
@@ -29,6 +45,126 @@ pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool)
         }
         _ => false,
     }
+}
+
+/// What Claude Code says is used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuotaNotice {
+    Usage,
+    Credits,
+}
+
+/// Longer than any notice.
+const MAX_QUOTA_NOTICE_BYTES: usize = 256;
+
+/// The quota notice `text` is, when it is nothing else: "You've hit your session limit · resets
+/// 5:20pm (Europe/Berlin)", "You're out of extra usage", "Credit balance is too low".
+fn quota_notice(text: &str) -> Option<QuotaNotice> {
+    let text = text.trim();
+    if text.len() > MAX_QUOTA_NOTICE_BYTES || text.contains('\n') {
+        return None;
+    }
+    if is_credit_balance_error(text) {
+        return Some(QuotaNotice::Credits);
+    }
+    let text = text.replace('\u{2019}', "'");
+    let rest = [
+        "Usage limit reached",
+        "Claude AI usage limit reached",
+        "You're out of extra usage",
+    ]
+    .iter()
+    .find_map(|notice| text.strip_prefix(notice))
+    .or_else(|| {
+        // Up to three words name the limit ("session", "weekly", "Opus weekly").
+        let (name, rest) = text.strip_prefix("You've hit your ")?.split_once("limit")?;
+        let words: Vec<_> = name.split_terminator(' ').collect();
+        let named = (name.is_empty() || name.ends_with(' '))
+            && words.len() <= 3
+            && words.iter().all(|word| {
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
+        named.then_some(rest)
+    })?;
+    let ends = matches!(rest, "" | ".") || rest.starts_with(" \u{b7} resets ");
+    ends.then_some(QuotaNotice::Usage)
+}
+
+/// The latest text of a turn, all blocks of its message together, and who wrote it. A tool call
+/// ends it: what follows the call is about something else.
+#[derive(Debug)]
+pub(super) struct LastText {
+    message_id: Option<String>,
+    /// Claude Code wrote it itself (model "<synthetic>").
+    synthetic: bool,
+    text: String,
+}
+
+impl LastText {
+    /// Reads one root assistant message. The CLI may send the blocks of a message one by one.
+    pub(super) fn observe(last: &mut Option<Self>, body: &Value) {
+        let field = |key: &str| body.get(key).and_then(Value::as_str);
+        let message_id = field("id").map(str::to_owned);
+        let synthetic = field("model") == Some("<synthetic>");
+        let blocks = body.get("content").and_then(Value::as_array);
+        for block in blocks.into_iter().flatten() {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    match last {
+                        Some(last) if message_id.is_some() && last.message_id == message_id => {
+                            last.text.push_str(text);
+                        }
+                        _ => {
+                            *last = Some(Self {
+                                message_id: message_id.clone(),
+                                synthetic,
+                                text: text.to_owned(),
+                            });
+                        }
+                    }
+                }
+                Some("tool_use" | "server_tool_use" | "mcp_tool_use") => *last = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The model wrote `text`, or something that has it in it, however it was split into blocks.
+    fn is_models_own(&self, text: &str) -> bool {
+        let joined = |text: &str| text.split_whitespace().collect::<String>();
+        !self.synthetic && joined(&self.text).contains(&joined(text))
+    }
+}
+
+/// The quota stop Claude Code wrote as an ordinary answer, with the failed result it stands for.
+/// Only text the model did not write counts, so a reply that quotes or repeats a notice stays an
+/// answer. A result without text stands for Claude Code's own last message.
+pub(super) fn quota_stop(turn: &Turn, message: &Value) -> Option<(QuotaNotice, Value)> {
+    if !matches!(
+        result_outcome(message, turn.interrupted, false, false),
+        TurnOutcome::Done
+    ) {
+        return None;
+    }
+    let last = turn.last_text.as_ref();
+    let result = message.get("result").and_then(Value::as_str);
+    let text = match result.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) if last.is_some_and(|last| last.is_models_own(text)) => return None,
+        Some(text) => text,
+        None => last.filter(|last| last.synthetic)?.text.trim(),
+    };
+    let notice = quota_notice(text)?;
+    let mut failed = message.clone();
+    failed["is_error"] = json!(true);
+    failed["result"] = json!(text);
+    if notice == QuotaNotice::Usage {
+        failed["api_error_status"] = json!(429);
+    }
+    Some((notice, failed))
 }
 
 /// What a failed result says about the account. Read only from Claude's own API failures: the text of

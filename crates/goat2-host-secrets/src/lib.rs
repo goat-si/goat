@@ -30,6 +30,7 @@ mod keyring_macos;
 #[cfg(windows)]
 mod keyring_windows;
 mod keyring_wrapped;
+pub mod mcp_env_ref;
 pub mod mcp_oauth_sealed;
 pub mod mcp_oauth_store;
 /// Plaintext to sealed records, and one master key to the next.
@@ -45,6 +46,8 @@ mod outbound_upload_path;
 mod outbound_upload_tar;
 mod outbound_upload_zip_meta;
 pub mod passkeys;
+#[cfg(unix)]
+mod peer_check;
 /// Core dumps, debuggers and swap.
 pub mod process_hardening;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).

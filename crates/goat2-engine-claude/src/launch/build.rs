@@ -22,7 +22,11 @@ pub(super) fn parse_launch_args(args: &[String]) -> Vec<(String, Option<String>,
             continue;
         }
         let takes_value = index < args.len() && !args[index].starts_with("--");
-        if takes_value && flag != "dangerously-skip-permissions" {
+        let is_switch = matches!(
+            flag,
+            "dangerously-skip-permissions" | "allow-dangerously-skip-permissions"
+        );
+        if takes_value && !is_switch {
             let value = args[index].clone();
             index += 1;
             out.push((
@@ -84,6 +88,8 @@ pub fn build_launch(
                         .or(Some(PermissionMode::BypassPermissions));
                 }
             }
+            // Added below for a session that may use it.
+            "allow-dangerously-skip-permissions" => {}
             "append-system-prompt" => match value {
                 Some(text) => launch_append = Some(text),
                 None => {
@@ -147,13 +153,9 @@ pub fn build_launch(
     }
     folds.append_system_prompt.retain(|text| !text.is_empty());
 
-    // Plan mode is always fail-closed: configured launchArgs (such as --dangerously-skip-permissions)
-    // must never widen a read-only Plan session or cause permission_mode mismatch relaunch loops.
-    let permission_mode = if request.permission_mode == PermissionMode::Plan {
-        PermissionMode::Plan
-    } else {
-        folds.permission_mode.unwrap_or(request.permission_mode)
-    };
+    // Configured launchArgs (such as --dangerously-skip-permissions) never widen the thread's mode
+    // or cause permission_mode mismatch relaunch loops.
+    let permission_mode = request.permission_mode.narrowed_to(folds.permission_mode);
     // When `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is valid in the instance launch environment, fold
     // `{ autoCompactWindow: N, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "N" } }` into `--settings`
     // (preserving existing user `--settings` JSON keys), matching GOAT v1
@@ -199,7 +201,9 @@ pub fn build_launch(
     // v1 resolveToolSearchOverride (ClaudeAdapterV2.ts:2352-2362, 560-574): Claude Code's `auto`
     // tool search sends every MCP schema in full while they fit under a share of the context
     // window, which GOAT's tools do on 1M models, so an `auto` setting becomes `true`.
-    if tool_search_override(resolve_tool_search(&settings, request.cwd, options).as_deref()) {
+    let configured = ConfiguredEnv::read(&settings, request.cwd, options);
+    let one_hour_cache = prompt_cache::wants_one_hour(model.effort.as_deref(), &configured);
+    if tool_search_override(configured.get("ENABLE_TOOL_SEARCH").as_deref()) {
         let mut env_obj = match settings.remove("env") {
             Some(Value::Object(map)) => map,
             _ => Map::new(),
@@ -325,6 +329,9 @@ pub fn build_launch(
         })
     {
         env.push(("MCP_CONNECTION_NONBLOCKING".into(), "true".into()));
+    }
+    if one_hour_cache {
+        env.push((prompt_cache::ENABLE_1H.into(), "1".into()));
     }
     env.extend(options.cli_overrides());
     if let SubagentPolicy::Cap(limit) = request.subagents {

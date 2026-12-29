@@ -61,6 +61,8 @@ pub struct TransferConsentStore {
     path: PathBuf,
     state: Mutex<Records>,
     changes: AtomicU64,
+    /// The arrivals written to a chat's log since the host started: chat, source and connector.
+    noted: Mutex<BTreeSet<(String, String, String)>>,
 }
 
 impl TransferConsentStore {
@@ -72,6 +74,7 @@ impl TransferConsentStore {
             path,
             state,
             changes,
+            noted: Mutex::default(),
         })
     }
 
@@ -83,6 +86,29 @@ impl TransferConsentStore {
 
     pub fn note_change(&self) {
         self.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether the log of `chat` says already that data of this connector came in, from each of these
+    /// chats or, without any, by its own tool.
+    pub fn has_noted(&self, chat: &str, connector: &str, from: &[&str]) -> bool {
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let has = |source: &str| {
+            noted.contains(&(chat.to_owned(), source.to_owned(), connector.to_owned()))
+        };
+        has("") || (!from.is_empty() && from.iter().all(|source| has(source)))
+    }
+
+    /// Remembers a line that was written. What `chat` passed on before is not the same any more, so the
+    /// next time it is written again.
+    pub fn set_noted(&self, chat: &str, connectors: &BTreeSet<String>, from: &[&str]) {
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.retain(|(_, source, _)| source != chat);
+        for source in if from.is_empty() { &[""] } else { from } {
+            let written = connectors
+                .iter()
+                .map(|connector| (chat.to_owned(), (*source).to_owned(), connector.clone()));
+            noted.extend(written);
+        }
     }
 
     pub fn has_consent(&self, connector_id: &str, fingerprint: &str) -> bool {

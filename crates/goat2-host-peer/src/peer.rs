@@ -130,6 +130,12 @@ pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1
 /// [MESH_CAP_UI_THREAD_CONTROL], with the phone they came from in [crate::rpc::EnvelopeDevice]. The
 /// sending host passes the envelope on and cannot read it.
 pub const MESH_CAP_UI_SECRET_ENVELOPES: &str = "ui_thread_control.secret_envelopes/1";
+/// Peer accepts destination-bound version 2 sealed secret envelopes (`secret_envelopes/2`).
+pub const MESH_CAP_UI_SECRET_ENVELOPES_V2: &str = goat2_contracts::SECRET_ENVELOPES_V2;
+/// Peer accepts `PeerRpcBody::{OpenProviderSecret, AnswerProviderSecret}` for v2 bound remote
+/// provider credentials and MCP environment secrets under Pen Lock.
+pub const MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE: &str =
+    "ui_remote_panels.provider_secret_envelope/1";
 /// Peer serves `PeerRpcBody::VaultPeer` and takes `remote_vault` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_REMOTE_VAULT: &str = "remote_vault/1";
@@ -509,6 +515,8 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SECRET_ENVELOPES,
+    MESH_CAP_UI_SECRET_ENVELOPES_V2,
+    MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE,
     MESH_CAP_REMOTE_VAULT,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,

@@ -111,7 +111,7 @@ final class LiveBoardEventBroker: @unchecked Sendable {
         let effectiveMembers: [String: ThreadBoardMember] = lock.withLock {
             let effectiveEnv = environmentIDByBoardID[boardIDHint] ?? environmentID
             let snap = snapshotByEnvBoardKey[Self.envBoardKey(environmentID: effectiveEnv, boardID: boardIDHint)]
-            return Dictionary(uniqueKeysWithValues: (snap?.members ?? []).map { ($0.id, $0) })
+            return Dictionary((snap?.members ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         }
         let encodedJSON = rawJSON ?? LiveGoatCoreClientProjections.encodeJSON(root)
         guard let projected = MobileWireBoardProjector.projectBoardUpdate(

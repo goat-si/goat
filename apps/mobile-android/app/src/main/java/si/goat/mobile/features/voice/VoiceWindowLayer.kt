@@ -173,13 +173,15 @@ internal fun VoicePillWindow(
             setContent { currentContent() }
         }
         view.addView(compose)
-        val manager = checkNotNull(owner.context.findActivity()) { "Voice controls need an activity" }.windowManager
-        manager.addView(view, pillWindowParams(placement, title))
-        holder[0] = view
+        // Android refuses a window while the activity is closing. The controls come back with the next window.
+        val manager = owner.context.findActivity()?.takeUnless { it.isFinishing || it.isDestroyed }?.windowManager
+        val isShown = manager != null && runCatching { manager.addView(view, pillWindowParams(placement, title)) }.isSuccess
+        if (isShown) holder[0] = view
         onDispose {
             holder[0] = null
             compose.disposeComposition()
-            manager.removeViewImmediate(view)
+            // Android takes the window away with the activity, and then no longer knows it.
+            if (isShown) runCatching { manager?.removeViewImmediate(view) }
         }
     }
     SideEffect {
@@ -188,7 +190,7 @@ internal fun VoicePillWindow(
         if (params.gravity != placement.gravity || params.y != placement.y) {
             params.gravity = placement.gravity
             params.y = placement.y
-            checkNotNull(owner.context.findActivity()).windowManager.updateViewLayout(view, params)
+            runCatching { owner.context.findActivity()?.windowManager?.updateViewLayout(view, params) }
         }
     }
 }

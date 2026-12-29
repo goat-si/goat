@@ -58,11 +58,12 @@ enum ThreadsListDisplayItems {
     /// The jobs among the threads, by urgency and then the newest first. The threads keep their own order.
     private static func placing(_ jobs: [ExternalJobItem], among entries: [ThreadsListDisplayItem]) -> [ThreadsListDisplayItem] {
         guard !jobs.isEmpty else { return entries }
+        // The times stand on the other side, which puts the newest first. The smallest time has no negative.
         let ordered = jobs.enumerated().map { (rank: $1.priorityRank, at: $1.updatedAtMs, offset: $0, item: $1) }
-            .sorted { ($0.rank, -$0.at, $0.offset) < ($1.rank, -$1.at, $1.offset) }
+            .sorted { ($0.rank, $1.at, $0.offset) < ($1.rank, $0.at, $1.offset) }
         var placed: [ThreadsListDisplayItem] = [], rest = entries[...]
         for job in ordered {
-            while case .row(let row)? = rest.first, (row.priorityRank, -row.promptedAtMs) <= (job.rank, -job.at) {
+            while case .row(let row)? = rest.first, (row.priorityRank, job.at) <= (job.rank, row.promptedAtMs) {
                 placed.append(rest.removeFirst())
                 // The line of its group stays under the row.
                 while case .launchGroup? = rest.first { placed.append(rest.removeFirst()) }
@@ -188,7 +189,7 @@ private extension ThreadListRowModel {
     }
 
     /// What orders the threads of one rank.
-    var promptedAtMs: Int64 { Int64(((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
+    var promptedAtMs: Int64 { Int64(saturating: ((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
 }
 
 private extension ExternalJobItem {

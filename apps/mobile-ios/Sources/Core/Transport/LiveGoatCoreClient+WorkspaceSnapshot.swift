@@ -344,7 +344,7 @@ extension LiveGoatCoreClient {
         envOrder: [String], rawBotsByEnv: [String: String], remotePoolBots: [(hubNodeID: String, rawJSON: String)], inbox: [InboxDecisionItem]
     ) -> [BotRosterItem] {
         let nodeIDByEnv: [String: String] = lock.withLock {
-            Dictionary(uniqueKeysWithValues: envOrder.compactMap { env in pairedMachines[env].map { (env, $0.nodeID) } })
+            Dictionary(envOrder.compactMap { env in pairedMachines[env].map { (env, $0.nodeID) } }, uniquingKeysWith: { _, latest in latest })
         }
         var parsedByEnv: [(envID: String, profiles: [ParsedBotProfile])] = []
         var neededRawIDsByEnv: [String: Set<String>] = [:], covered = Set<String>()

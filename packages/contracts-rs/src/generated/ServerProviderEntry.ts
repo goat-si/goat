@@ -57,6 +57,11 @@ codeModeNote?: string,
  */
 autoCompactWindow?: number,
 /**
+ * Aside only: the person lets Aside's one goat2 MCP server act as the GOAT thread whose turn is running. Absent
+ * when it is off, for other drivers and on an older host.
+ */
+shareActiveThreadMcp?: boolean,
+/**
  * Whether this account can take work and, if not, why and until when. Absent while the account is open
  * with nothing to say, on an older host, and before the first check.
  */

@@ -5,6 +5,7 @@
 //! `crates/goat2-client-ffi/src/domains_parity_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
+pub mod agent_approvals;
 pub mod artifacts;
 mod bot_roster;
 pub mod bot_session;

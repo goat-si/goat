@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">代理审批</string>
+    <string name="agent_approvals_description">等待你答复的请求，以及你始终允许的已连接应用操作。</string>
+    <string name="agent_approvals_waiting">等待你答复的请求：%1$d</string>
+    <string name="agent_approvals_open_inbox">打开收件箱</string>
+    <string name="agent_approvals_leases_title">限时批准</string>
+    <string name="agent_approvals_standing_title">始终允许</string>
+    <string name="agent_approvals_standing_description">已连接应用的这些操作会直接运行，不再询问你。在你撤销之前一直允许。</string>
+    <string name="agent_approvals_remote_note">这些操作会在那台电脑上直接运行，不再询问。要撤销，请在那台电脑上打开设置。</string>
+    <string name="agent_approvals_receipts_title">最近的决定</string>
+    <string name="agent_approvals_loading">正在读取审批…</string>
+    <string name="agent_approvals_load_failed">无法读取审批。</string>
+    <string name="agent_approvals_retry">Retry</string>
+    <string name="agent_approvals_empty_title">没有有效的审批</string>
+    <string name="agent_approvals_empty_detail">当你始终允许某个已连接应用的请求时，它会显示在这里。单个工具的规则在“连接器”中。</string>
+    <string name="agent_approvals_revoke">撤销</string>
+    <string name="agent_approvals_revoking">正在撤销…</string>
+    <string name="agent_approvals_revoke_failed">未能撤销，批准可能仍然有效。请重试。</string>
+    <string name="agent_approvals_revoke_for">撤销批准：%1$s</string>
+    <string name="agent_approvals_undo">撤销操作</string>
+    <string name="agent_approvals_undoing">正在撤销操作…</string>
+    <string name="agent_approvals_undo_for">在 %1$s 上撤销操作</string>
+    <string name="agent_approvals_undo_failed">未能撤销操作。请先检查 %1$s，再重试。</string>
+    <string name="agent_approvals_details">详情</string>
+    <string name="agent_approvals_lease_id">审批 ID</string>
+    <string name="agent_approvals_plan_hash">计划哈希</string>
+    <string name="agent_approvals_unverified">由代理撰写，未经验证</string>
+    <string name="agent_approvals_risk_r1">低风险</string>
+    <string name="agent_approvals_risk_r2">中风险</string>
+    <string name="agent_approvals_risk_r3">高风险</string>
+    <string name="agent_approvals_risk_r4">严重风险</string>
+    <string name="agent_approvals_time_left">剩余 %1$s</string>
+    <string name="agent_approvals_only_bot">仅限 %1$s</string>
+    <string name="agent_approvals_since">自 %1$s 起允许</string>
+    <string name="agent_approvals_status_accepted">已接受</string>
+    <string name="agent_approvals_status_rejected">已拒绝</string>
+    <string name="agent_approvals_status_unknown">结果未知</string>
+    <string name="agent_approvals_status_undone">已撤销操作</string>
+    <string name="agent_approvals_unknown_hint">%1$s 未确认结果。请先在那里检查，再重试。</string>
+    <string name="agent_approvals_show_all">显示全部 %1$d 项</string>
+    <string name="agent_approvals_target_label">Target</string>
+    <string name="agent_approvals_scope_label">Scope</string>
+    <string name="agent_approvals_origin_label">Origin</string>
+    <string name="agent_approvals_lease_duration_label">Lease duration</string>
+</resources>

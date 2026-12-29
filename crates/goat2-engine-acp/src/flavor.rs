@@ -1139,6 +1139,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> Option<(String, Option<String>)> {
         None
     }
+    /// Whether [Self::is_prompt_auth_error] and [Self::prompt_usage_limit] know this agent's errors, so
+    /// that None from both is an answer: a full model or a passing 401 of Antigravity has the words of a
+    /// used-up quota or an ended sign-in. For the others the shared reading of ACP's sign-in code, HTTP
+    /// 429 and quota words follows. A flavor that overrides those two overrides this as well.
+    fn reads_account_failures(&self) -> bool {
+        matches!(
+            self.engine_driver(),
+            EngineDriver::Grok | EngineDriver::Antigravity
+        )
+    }
     /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
     /// ended normally is only the provider's notice of a used-up limit. The message comes as the agent
     /// sent it, with the line breaks around it.

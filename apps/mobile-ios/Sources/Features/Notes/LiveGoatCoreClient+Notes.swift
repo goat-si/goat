@@ -411,10 +411,10 @@ extension LiveGoatCoreClient {
         for peer in frames.catalog.liveFleetPeers(connectedTransports: connected) where !peer.isHidden && peer.isEnabled && peer.nodeID != envID {
             hosts.append(GoatNoteWorkHost(id: peer.nodeID, label: peer.label, isHub: false))
         }
-        let projectsByHost = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, catalogWorkProjects(for: $0.id)) })
-        let modelsByHost = Dictionary(uniqueKeysWithValues: hosts.map { host in
+        let projectsByHost = Dictionary(hosts.map { ($0.id, catalogWorkProjects(for: $0.id)) }, uniquingKeysWith: { _, latest in latest })
+        let modelsByHost = Dictionary(hosts.map { host in
             (host.id, (allModels[host.id]?.models ?? []).map(GoatNoteWorkModelOption.init))
-        })
+        }, uniquingKeysWith: { _, latest in latest })
         return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
     }
 

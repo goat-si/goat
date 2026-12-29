@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.threads.agents.SubagentStatus
 import si.goat.mobile.features.threads.agents.SubagentEntry
 import si.goat.mobile.features.threads.ThreadFeedSubagentStatus
@@ -12,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,12 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -183,7 +182,7 @@ internal fun ThreadSubagentTranscriptSheet(
 @Composable
 internal fun SubagentTranscriptBody(transcript: SubagentTranscript, note: String?, onRetry: (() -> Unit)?) {
     val colors = GoatTheme.colors
-    SelectionContainer {
+    GoatSelectionContainer {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().testTag("subagent_transcript").heightIn(max = 640.dp).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -228,8 +227,8 @@ private fun TranscriptHeading(title: Int) = Text(
 
 @Composable
 private fun Prose(text: String, muted: Boolean = false) {
-    val clipboard = LocalClipboardManager.current
-    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = muted)
+    val clipboard = rememberBoundedClipboard()
+    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.copy(it) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = muted)
 }
 
 /** One tool step. A long output opens with a tap, as in the feed. */

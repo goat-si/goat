@@ -296,12 +296,9 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .cloned();
-        if cached.as_ref().is_some_and(|obs| obs.locked == Some(true)) {
-            return Err(refused(
-                "device_locked",
-                "device locked before mutating action",
-            ));
-        }
+        // A remembered lock is asked about before this read (see [super::lock_gate]), so here it is
+        // one that no answer ended.
+        let still_locked = cached.as_ref().is_some_and(|obs| obs.locked == Some(true));
         if let Some((code, reason)) = denied {
             return Err(refused(&code, &reason));
         }
@@ -319,17 +316,14 @@ impl Goat2PhoneAdapter {
                 return Err(refused(&code, &reason));
             }
         }
-        let answer = tokio::time::timeout(
-            HOME_ESCAPE_LOCK_TIMEOUT,
-            self.sidecar.device_lock_state_bound(
-                device_id,
-                expected_peer,
-                HOME_ESCAPE_LOCK_TIMEOUT,
-            ),
-        )
-        .await;
-        match answer {
-            Ok(Ok((Some(false), peer))) => {
+        if still_locked {
+            return Err(refused(
+                "device_locked",
+                "device locked before mutating action",
+            ));
+        }
+        match self.live_lock_answer(device_id, expected_peer).await {
+            Some((Some(false), peer)) => {
                 if expected_peer.is_some_and(|expected| expected != peer) {
                     *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     return Err(refused(
@@ -349,7 +343,7 @@ impl Goat2PhoneAdapter {
                     expected_peer: Some(peer),
                 })
             }
-            Ok(Ok((Some(true), _))) => Err(refused(
+            Some((Some(true), _)) => Err(refused(
                 "device_locked",
                 "device locked before mutating action",
             )),

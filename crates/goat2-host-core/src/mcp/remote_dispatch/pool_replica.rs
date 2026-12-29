@@ -4,12 +4,12 @@
 use super::*;
 use crate::bot::pool_sync::PushError;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 /// Whether the bot's conversation may hold Google Workspace data.
 fn holds_workspace_data(host: &Host, replica: &PoolReplica) -> bool {
     WsHost::bots(host).iter().any(|bot| {
-        bot.bot_id.as_str() == replica.bot_id
-            && host.may_hold_workspace_data(&bot.session_thread_id)
+        bot.bot_id.as_str() == replica.bot_id && host.keeps_workspace_data(&bot.session_thread_id)
     })
 }
 

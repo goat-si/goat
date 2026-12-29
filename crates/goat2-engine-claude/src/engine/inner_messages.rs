@@ -8,6 +8,7 @@ impl Inner {
             return;
         };
         let body = message.get("message").cloned().unwrap_or(Value::Null);
+        results::LastText::observe(&mut turn.last_text, &body);
         // Claude's own error frames ("<synthetic>" model with an `error`) are not model output.
         if let Some(error) = message.get("error").and_then(Value::as_str) {
             if error == "authentication_failed" {
@@ -22,6 +23,7 @@ impl Inner {
             }
         }
         turn.empty.observe(&body, turn.prompt_started);
+        turn.note_stop_reason(body.get("stop_reason"));
         self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
@@ -770,6 +772,9 @@ impl Inner {
         };
         let turn_id = turn.id.clone();
         let interrupted = turn.interrupted;
+        let quota_stop = results::quota_stop(turn, message);
+        let message = quota_stop.as_ref().map_or(message, |(_, failed)| failed);
+        let quota_stop = quota_stop.as_ref().map(|(notice, _)| *notice);
         let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
         let result = message.get("result").and_then(Value::as_str);
         let auth_failure = turn.auth_failure
@@ -789,7 +794,26 @@ impl Inner {
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
+        let stopped = turn.thinking.stopped.clone();
+        let refused = turn.refused || names_policy_refusal(message.get("stop_reason"));
         let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
+        // A failure of the account explains the turn better than the stop reason that came with it. A
+        // limit that a retry got over is not one.
+        let failed = matches!(outcome, TurnOutcome::Failed { .. });
+        let refused = refused
+            && stopped.is_none()
+            && !(auth_failure || api_key_refused || account_switch_refusal)
+            && !(failed && (billing_failure || usage_limit))
+            && !matches!(outcome, TurnOutcome::Interrupted);
+        if refused {
+            outcome = TurnOutcome::Failed {
+                reason: goat2_engine_api::policy_refusal_message("Claude"),
+            };
+        } else if let Some(reason) = stopped
+            && !matches!(outcome, TurnOutcome::Interrupted)
+        {
+            outcome = TurnOutcome::Failed { reason };
+        }
         if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
             // The login Claude has now belongs to another account than this session's. Asking for
             // sign-in lets the host open a sign-in request and re-probe the provider, so signing
@@ -803,13 +827,19 @@ impl Inner {
             });
             outcome = TurnOutcome::Failed { reason: text };
         }
-        if !account_switch_refusal && matches!(outcome, TurnOutcome::Failed { .. }) {
+        if !account_switch_refusal && !refused && matches!(outcome, TurnOutcome::Failed { .. }) {
             let mut signal = results::account_signal(
                 message,
                 auth_failure || api_key_refused,
                 billing_failure,
                 util::now_ms(),
             );
+            // The notice names a limit of the account, which a bare 429 does not.
+            if quota_stop == Some(results::QuotaNotice::Usage)
+                && let Some(signal) = signal.as_mut()
+            {
+                signal.code = Some(goat2_engine_api::AccountErrorCode::UsageLimit);
+            }
             // A limit already reported came with its own bucket and reset: a bare 429 adds nothing.
             let limit = signal.as_ref().is_some_and(|s| {
                 use goat2_engine_api::AccountErrorCode as C;
@@ -894,6 +924,10 @@ impl Inner {
             }
         } else {
             self.flush_text(state, AssistantMessagePhase::Commentary);
+        }
+        if refused && let TurnOutcome::Failed { reason } = &outcome {
+            let failure = goat2_engine_api::policy_refusal_failure(reason.clone());
+            self.note_failure(state, &turn_id, "policy-refusal", failure);
         }
         // A background agent still waits for the answer to its own request.
         let ended: Vec<String> = state

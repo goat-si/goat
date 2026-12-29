@@ -1,4 +1,4 @@
-//! Official `aside` CLI fallback transport (`exec`, `session resume/stop/delete`, `usage`).
+//! Official `aside` CLI fallback transport (`exec`, `session resume/steer/queue/stop/delete`, `usage`).
 //!
 //! Zero-polling streaming over non-JSON stdout/stderr pipes with explicit `--permission`,
 //! `NO_COLOR=1`, `NO_UPDATE_NOTIFIER=1`, and `goat2_engine_api::spawn_guard`.
@@ -18,9 +18,15 @@ use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
     SessionSelection,
 };
+pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
+use crate::cli_discovery::{
+    parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
+};
 pub use crate::cli_stderr::StderrLineParser;
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
+use crate::prompt::CliPrompt;
+use crate::steer::{CANCELLED, END_TURN, SteerIntake, raised};
 use crate::usage::AsideUsageSummary;
 
 /// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
@@ -30,8 +36,14 @@ const USAGE_TIMEOUT_SECS: u64 = 19;
 /// Longest wait for `aside skills list`.
 const SKILLS_TIMEOUT_SECS: u64 = 5;
 
+/// Longest wait for read-only discovery commands (`account list`, `host list`, `host profiles`).
+const DISCOVERY_TIMEOUT_SECS: u64 = 6;
+
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
+
+/// Longest wait for the last output of a CLI that exited.
+const LAST_OUTPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -57,11 +69,14 @@ pub struct CliTurnResult {
     pub aside_session_id: Option<String>,
     pub assistant_text: String,
     pub stop_reason: String,
-    /// True when a cancelled turn successfully confirmed stop on the daemon (or had no session ID).
+    /// True when nothing of the turn can still run in Aside: a cancelled turn was stopped (or had no
+    /// session ID), and no steer was on its way when the CLI exited.
     pub stop_confirmed: bool,
 }
 
 fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Command, AsideError> {
+    goat2_engine_api::vault_fence::refuse_unasked()
+        .map_err(|e| AsideError::internal(e.to_string()))?;
     let mut cmd = Command::new(&cfg.aside_bin);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
@@ -187,6 +202,52 @@ pub async fn stop_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<(), 
     run_short_command(cfg, &args, 10).await.map(|_| ())
 }
 
+/// Interrupts the running turn of a session with a message via `aside session steer`. On an idle session
+/// Aside starts a run nobody follows, so the caller makes sure that a turn runs.
+pub async fn steer_session(
+    cfg: &AsideAcpConfig,
+    session_id: &str,
+    prompt: &str,
+) -> Result<(), AsideError> {
+    let reply = message_session(cfg, "steer", session_id, prompt).await?;
+    let reply: Value = serde_json::from_str(reply.trim()).unwrap_or_default();
+    match reply.get("outcome").and_then(Value::as_str) {
+        Some(outcome) if outcome != "steered" => Err(AsideError::internal(format!(
+            "Aside did not take the message into the running turn: {outcome}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Queues a message behind the running turn of a session via `aside session queue`.
+pub async fn queue_session(
+    cfg: &AsideAcpConfig,
+    session_id: &str,
+    prompt: &str,
+) -> Result<(), AsideError> {
+    message_session(cfg, "queue", session_id, prompt)
+        .await
+        .map(|_| ())
+}
+
+async fn message_session(
+    cfg: &AsideAcpConfig,
+    verb: &str,
+    session_id: &str,
+    prompt: &str,
+) -> Result<String, AsideError> {
+    let mut args = vec!["session".to_owned(), verb.to_owned()];
+    push_common_scope_flags(cfg, &mut args);
+    args.push("--json".to_owned());
+    args.push(session_id.to_owned());
+    args.push("--".to_owned());
+    args.push(prompt.to_owned());
+    let mut cmd = build_aside_command(cfg, None)?;
+    // A caller that stops waiting also stops the message.
+    cmd.args(args).kill_on_drop(true);
+    finish_short_command(cfg, cmd, 10).await
+}
+
 /// Delete a local Aside session via `aside session delete <id> --yes`.
 pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<(), AsideError> {
     let mut args = vec!["session".to_owned(), "delete".to_owned()];
@@ -195,6 +256,27 @@ pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<()
     args.push("--json".to_owned());
     args.push(session_id.to_owned());
     run_short_command(cfg, &args, 10).await.map(|_| ())
+}
+
+fn push_checked_account_flag(
+    cfg: &AsideAcpConfig,
+    args: &mut Vec<String>,
+) -> Result<(), AsideError> {
+    if let Some(account) = cfg.account_selector() {
+        let safe = validate_cli_selector("account", account)?;
+        args.push("--account".to_owned());
+        args.push(safe.to_owned());
+    }
+    Ok(())
+}
+
+fn push_checked_host_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Result<(), AsideError> {
+    if let Some(host) = cfg.host.as_deref() {
+        let safe = validate_cli_selector("host", host)?;
+        args.push("--host".to_owned());
+        args.push(safe.to_owned());
+    }
+    Ok(())
 }
 
 /// `aside skills list --json`, the skills Aside itself reports.
@@ -207,6 +289,49 @@ pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideErro
     let output = finish_short_command(cfg, cmd, SKILLS_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
+}
+
+async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
+    let mut cmd = build_aside_command(cfg, None)?;
+    // Scrub ambient Aside credentials/routing so discovery strictly reflects `cfg` alone.
+    for key in [
+        "ASIDE_API_TOKEN",
+        "ASIDE_API_URL",
+        "ASIDE_ACCOUNT",
+        "ASIDE_PROFILE",
+        "ASIDE_HOST",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(token) = cfg.active_token() {
+        cmd.env("ASIDE_API_TOKEN", token);
+    }
+    cmd.env("ASIDE_API_URL", &cfg.api_url);
+    cmd.args(args).kill_on_drop(true);
+    let output = finish_short_command(cfg, cmd, DISCOVERY_TIMEOUT_SECS).await?;
+    serde_json::from_str(output.trim())
+        .map_err(|_| AsideError::internal("aside CLI discovery did not answer with JSON"))
+}
+
+/// Bounded read-only `aside account list --json`, returning strictly non-secret selectors/labels.
+pub async fn list_accounts(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredAccount>, AsideError> {
+    let args = ["account", "list", "--json"].map(str::to_owned);
+    Ok(parse_accounts_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// Bounded read-only `aside host list --json`, returning strictly non-secret host IDs/labels.
+pub async fn list_hosts(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredHost>, AsideError> {
+    let mut args = ["host", "list", "--json"].map(str::to_owned).to_vec();
+    push_checked_account_flag(cfg, &mut args)?;
+    Ok(parse_hosts_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// Bounded read-only `aside host profiles --json`, returning strictly non-secret profile IDs/labels.
+pub async fn list_profiles(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredProfile>, AsideError> {
+    let mut args = ["host", "profiles", "--json"].map(str::to_owned).to_vec();
+    push_checked_account_flag(cfg, &mut args)?;
+    push_checked_host_flag(cfg, &mut args)?;
+    Ok(parse_profiles_json(&run_discovery_json(cfg, &args).await?))
 }
 
 async fn run_short_command(
@@ -257,6 +382,7 @@ pub struct CliTurnRequest<'a> {
     pub prompt: &'a str,
     pub cancel_rx: watch::Receiver<bool>,
     pub events_tx: mpsc::UnboundedSender<CliStreamEvent>,
+    pub(crate) steers: SteerIntake,
 }
 
 /// Execute one streaming turn via the official `aside` CLI.
@@ -271,12 +397,13 @@ pub async fn run_streaming_turn(
         prompt,
         mut cancel_rx,
         events_tx,
+        mut steers,
     } = req;
     if *cancel_rx.borrow() {
         return Ok(CliTurnResult {
             aside_session_id: resume_session_id.map(str::to_owned),
             assistant_text: String::new(),
-            stop_reason: "cancelled".to_owned(),
+            stop_reason: CANCELLED.to_owned(),
             stop_confirmed: true,
         });
     }
@@ -302,6 +429,8 @@ pub async fn run_streaming_turn(
     let stderr_errors = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let stderr_errors_task = Arc::clone(&stderr_errors);
     let tx_stderr = events_tx.clone();
+    let printed = Arc::new(watch::channel(()).0);
+    let printed_stderr = Arc::clone(&printed);
 
     let stderr_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
@@ -316,6 +445,9 @@ pub async fn run_streaming_turn(
                 .read_until(b'\n', &mut line)
                 .await
                 .is_ok_and(|n| n > 0);
+            if open {
+                printed_stderr.send_replace(());
+            }
             let starts_line = std::mem::replace(&mut line_ended, line.ends_with(b"\n"));
             let events = if !open {
                 parser.finish()
@@ -340,6 +472,7 @@ pub async fn run_streaming_turn(
     });
 
     let tx_stdout = events_tx.clone();
+    let printed_stdout = Arc::clone(&printed);
     let stdout_task = tokio::spawn(async move {
         let mut full_text = String::new();
         let mut buf = [0u8; 4096];
@@ -348,6 +481,7 @@ pub async fn run_streaming_turn(
             if n == 0 {
                 break;
             }
+            printed_stdout.send_replace(());
             pending.extend_from_slice(&buf[..n]);
             let valid_len = utf8_valid_prefix_len(&pending);
             if valid_len > 0 {
@@ -366,18 +500,38 @@ pub async fn run_streaming_turn(
         full_text
     });
 
-    let mut cancelled = false;
-    let status = tokio::select! {
-        res = child.wait() => {
+    let (over_tx, mut over) = watch::channel(false);
+    let cancelled = cancel_rx.clone();
+    let running = async {
+        let exited = tokio::select! {
+            res = child.wait() => Some(res),
+            () = raised(&mut cancel_rx) => None,
+        };
+        let _ = over_tx.send(true);
+        exited
+    };
+    // No steer command outlives this: what it started is stopped below or before the next turn.
+    let steering = steer_while_running(
+        cfg,
+        &observed_session_id,
+        &mut steers,
+        printed.subscribe(),
+        &mut over,
+        cancelled,
+    );
+    // The readers hold the others, so the end of the output shows.
+    drop(printed);
+    let (exited, steering) = tokio::join!(running, steering);
+    let cancelled = exited.is_none();
+    let status = match exited {
+        Some(res) => {
             res.map_err(|e| AsideError::internal(format!("failed waiting on aside CLI: {e}")))?
         }
-        _ = wait_for_cancel(&mut cancel_rx) => {
-            cancelled = true;
+        None => {
             terminate_child(&mut child).await;
-            child
-                .wait()
-                .await
-                .map_err(|e| AsideError::internal(format!("failed reaping cancelled aside CLI: {e}")))?
+            child.wait().await.map_err(|e| {
+                AsideError::internal(format!("failed reaping cancelled aside CLI: {e}"))
+            })?
         }
     };
 
@@ -400,10 +554,16 @@ pub async fn run_streaming_turn(
         return Ok(CliTurnResult {
             aside_session_id: session_id,
             assistant_text,
-            stop_reason: "cancelled".to_owned(),
+            stop_reason: CANCELLED.to_owned(),
             stop_confirmed: true,
         });
     }
+
+    // Aside takes a steer on an idle session too, and works on it with nobody following.
+    let left_nothing = match &session_id {
+        Some(id) if steering.reached => stop_session(cfg, id).await.is_ok(),
+        _ => true,
+    };
 
     if !status.success() {
         let errs = stderr_errors.lock().await;
@@ -418,21 +578,96 @@ pub async fn run_streaming_turn(
     Ok(CliTurnResult {
         aside_session_id: session_id,
         assistant_text,
-        stop_reason: "end_turn".to_owned(),
-        stop_confirmed: true,
+        stop_reason: END_TURN.to_owned(),
+        stop_confirmed: left_nothing,
     })
 }
 
-async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
-    if *rx.borrow() {
-        return;
-    }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow() {
-            return;
+struct Steering {
+    /// The files lent to the steers stay until the turn is over.
+    _lent: Vec<CliPrompt>,
+    /// Aside may have taken a steer.
+    reached: bool,
+}
+
+/// Sends the steers of a running turn with `aside session steer`. The CLI that runs the turn stays
+/// attached and prints what comes of them.
+async fn steer_while_running(
+    cfg: &AsideAcpConfig,
+    session_id: &tokio::sync::Mutex<Option<String>>,
+    steers: &mut SteerIntake,
+    mut printed: watch::Receiver<()>,
+    over: &mut watch::Receiver<bool>,
+    cancel: watch::Receiver<bool>,
+) -> Steering {
+    let mut lent = Vec::new();
+    let (mut reached, mut unconfirmed) = (false, false);
+    loop {
+        let steer = tokio::select! {
+            biased;
+            () = raised(over) => break,
+            steer = steers.ready.recv() => steer,
+        };
+        let Some(steer) = steer else { break };
+        let prompt = match steer.for_cli(cfg.on_this_machine()) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                steers.prompts.refused(&error);
+                continue;
+            }
+        };
+        let Some(id) = session_id.lock().await.clone() else {
+            steers.prompts.refused(&AsideError::offline(
+                "Aside has not opened the session of the running turn yet.",
+            ));
+            continue;
+        };
+        let sent = tokio::select! {
+            biased;
+            sent = steer_session(cfg, &id, &prompt.text) => Some(sent),
+            () = raised(over) => None,
+        };
+        lent.push(prompt);
+        match sent {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                steers.prompts.refused(&error);
+                continue;
+            }
+            None => {
+                (reached, unconfirmed) = (true, true);
+                break;
+            }
         }
+        // Aside confirms a steer on an idle session too, and runs it unattached. What the attached CLI
+        // prints from here shows that the turn went on.
+        printed.mark_unchanged();
+        steers.prompts.confirmed();
+        reached = true;
+        let went_on = tokio::select! {
+            biased;
+            changed = printed.changed() => changed.is_ok(),
+            // The CLI may have exited before its last output was read.
+            () = raised(over) => {
+                !*cancel.borrow()
+                    && tokio::time::timeout(LAST_OUTPUT_WAIT, printed.changed())
+                        .await
+                        .is_ok_and(|changed| changed.is_ok())
+            }
+        };
+        if !went_on {
+            unconfirmed = true;
+            break;
+        }
+        steers.prompts.proven(Some(steer.summary()));
     }
-    std::future::pending::<()>().await;
+    if unconfirmed {
+        steers.prompts.leave_unconfirmed();
+    }
+    Steering {
+        _lent: lent,
+        reached,
+    }
 }
 
 async fn terminate_child(child: &mut tokio::process::Child) {
@@ -614,6 +849,22 @@ mod tests {
 
     fn tool(id: &str, name: &str, args: &str, output: &str) -> (String, String, String, String) {
         (id.into(), name.into(), args.into(), output.into())
+    }
+
+    #[test]
+    fn a_call_and_an_output_over_several_lines_belong_together_without_an_id() {
+        let text = concat!(
+            "repl(code: const a = f(1)\n\n  console.log(\"(\", a)\n)\n",
+            " > first\n >\n > third\nopen(url)\n > ok\n"
+        );
+        let code = "code: const a = f(1)\n\n  console.log(\"(\", a)";
+        assert_eq!(
+            tools(text),
+            [
+                tool("cli-tool-1", "repl", code, "first\n\nthird"),
+                tool("cli-tool-2", "open", "url", "ok"),
+            ]
+        );
     }
 
     #[test]

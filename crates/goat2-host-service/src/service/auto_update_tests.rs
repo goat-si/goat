@@ -1603,7 +1603,8 @@ fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
 }
 
 /// Task Scheduler's Job Object refuses breakaway (os error 5), and a child left in it keeps the service
-/// task running: a host that runs as a scheduled task starts the updater as a one-shot task of its own.
+/// task running: a host that runs as a scheduled task, or in another job it cannot leave (#5892), starts the
+/// updater as a one-shot task of its own.
 #[test]
 fn a_windows_service_task_starts_the_updater_as_a_task_of_its_own() {
     use super::{UpdaterPlacement, updater_placement};

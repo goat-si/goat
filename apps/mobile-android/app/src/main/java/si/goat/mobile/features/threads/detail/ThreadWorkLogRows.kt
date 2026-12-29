@@ -158,7 +158,9 @@ internal fun ThreadWorkActivityRow(
     }
     val innerCalls = facts?.innerCalls
     val planSteps = facts?.planSteps.orEmpty()
-    val canExpand = (activity.canExpand || innerCalls != null) && openLiveView == null
+    val autoReview = facts?.autoReview
+    val autoReviewLabel = autoReview?.let { copy.phrase(it.sourceLabel) }
+    val canExpand = (activity.canExpand || innerCalls != null || planSteps.isNotEmpty()) && openLiveView == null
     val haptics = rememberGoatHaptics()
     val runningState = stringResource(R.string.b22_tools_step_running)
     Column(Modifier.fillMaxWidth()) {
@@ -172,7 +174,8 @@ internal fun ThreadWorkActivityRow(
                     tapLabel = if (openLiveView == null) null else stringResource(R.string.b22_tools_open_live_view),
                 )
                 .semantics {
-                    contentDescription = if (failed) "$label, ${copy("tool call failed")}" else label
+                    val base = if (failed) "$label, ${copy("tool call failed")}" else label
+                    contentDescription = if (autoReviewLabel != null) "$base, $autoReviewLabel" else base
                     if (openLiveView != null) stateDescription = runningState else if (canExpand) stateDescription = copy(if (expanded) "Expanded" else "Collapsed")
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -189,6 +192,13 @@ internal fun ThreadWorkActivityRow(
                 )
             }
             if (copied) ThreadCopiedNote()
+            if (autoReview != null && !copied) {
+                ThreadAutoReviewBadge(
+                    decision = autoReview,
+                    colors = colors,
+                    modifier = Modifier.padding(start = 6.dp, end = 4.dp),
+                )
+            }
             if (openLiveView != null && !copied) {
                 Text(
                     text = stringResource(R.string.b22_tools_view_live),

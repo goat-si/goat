@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Turn item kinds the feed groups and folds (RN `OrchestrationV2TurnItem["type"]`, `apps/mobile/src/lib/threadActivity.ts`).
 public enum ThreadFeedItemKind: String, Sendable, Equatable, Hashable, Codable {
@@ -115,6 +118,8 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
     public let detail: String?
     public let startedAt: Date?
     public let completedAt: Date?
+    /// Set when this agent is a workflow run.
+    var workflow: FfiWorkflowRunView?
 
     public init(
         id: String,
@@ -203,6 +208,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
     public let turnThreadCards: [ThreadFeedTurnThreadCard]
     /// The steps of a `todo_list` item, for `ThreadTasksProgressBannerView`.
     public let taskList: ThreadFeedTaskList?
+    /// Provider-reported auto-review outcome (`nativeItemRef.autoReview`); nil when absent (silent default).
+    public var autoReview: ThreadAutoReviewDecision?
     /// What single kinds of rows need on top.
     public var extras: ThreadFeedActivityExtras?
 
@@ -243,7 +250,8 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         targetMachineNodeID: String? = nil,
         targetMachineName: String? = nil,
         turnThreadCards: [ThreadFeedTurnThreadCard] = [],
-        taskList: ThreadFeedTaskList? = nil
+        taskList: ThreadFeedTaskList? = nil,
+        autoReview: ThreadAutoReviewDecision? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -283,6 +291,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         self.targetMachineName = targetMachineName
         self.turnThreadCards = turnThreadCards
         self.taskList = taskList
+        self.autoReview = autoReview
     }
 
     /// A failed provider error (RN `item.type === "error" && item.status === "failed"`).
@@ -320,7 +329,7 @@ public struct ThreadFeedActivity: Identifiable, Sendable, Equatable, Hashable {
         if isSevereProviderError || notifiedChildThreadID != nil { return false }
         if kind == .fileChange && lifecycle != .failed && patchOmitted { return true }
         if outputOmitted || inputSummarized { return true }
-        if !searchResults.isEmpty || extras?.codeCalls != nil { return true }
+        if !searchResults.isEmpty || extras?.codeCalls != nil || taskList != nil { return true }
         if let screenCell, screenCell.canExpand { return true }
         return hasText(callText) || hasText(detail) || hasText(inlineDiff) || questionAnswer != nil || (exitCode ?? 0) != 0
     }

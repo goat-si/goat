@@ -46,8 +46,11 @@ pub use goat2_host_ports::bot::watchdog::*;
 
 mod catch_up;
 pub(super) mod dismiss;
+mod release;
 mod reports;
 mod rows;
+#[cfg(test)]
+mod unstarted_tests;
 mod waiting;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -57,6 +60,7 @@ use catch_up::catch_up;
 pub use catch_up::{RunEnd, fill_starts};
 pub(crate) use dismiss::terminal_preparation;
 pub use dismiss::{removed, work_dismissed};
+use release::releasable_bots;
 pub(crate) use reports::is_child_report_of;
 pub use reports::is_final_report;
 use reports::{is_waiting_report, rfc3339_ms, run_of};
@@ -248,9 +252,9 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         return false;
     };
     // Archived, or its preparation failed for good: the work leaves the ledger (#5893).
-    if let Some(queued) = dismiss::settle(host, card, now_ms) {
+    if dismiss::dismiss_card(host, card, now_ms) {
         persist(host, true);
-        return queued;
+        return false;
     }
     let thread = &card.id;
     // A tracked worker's state and whether its entry saw a run: a worker the ledger admitted
@@ -348,12 +352,8 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         if card.latest_run_outcome == Some(LatestRunOutcome::StoppedByPerson) {
             work_ledger::with(host, |l| {
                 let key = l.entry_for_thread(thread).map(|e| e.work_key.clone());
-                let promoted = key
-                    .map(|k| l.stop_by_person(&bot, &k, Some(thread), now_ms))
-                    .unwrap_or_default();
-                for p in promoted {
-                    enqueue_promotion(l, p, now_ms);
-                    queued = true;
+                if let Some(key) = key {
+                    l.stop_by_person(&bot, &key, Some(thread), now_ms);
                 }
             });
         } else {
@@ -365,10 +365,7 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
             let seen = report_seen(host, &parent, card, run.as_ref(), checked);
             work_ledger::with(host, |l| {
                 l.set_report_checked(thread, seen.scanned);
-                if let Some(p) = l.ended(thread, seen.reported, now_ms) {
-                    enqueue_promotion(l, p, now_ms);
-                    queued = true;
-                }
+                l.ended(thread, seen.reported, now_ms);
             });
             if !seen.reported {
                 // Judged at the run end, as it happens: did it end to wait (waiting.rs)?
@@ -447,7 +444,10 @@ pub fn seen(host: &Host, card_seq: u64, now_ms: i64) {
 /// is not progress) and every worker card that changed since the supervisor's last look is
 /// caught up ([catch_up]). The cursor moves only when every catch-up could read its log. On
 /// the very first start there is no last look: the cursor is set and history is left alone.
+/// Work an earlier version left queued is released here, so it starts right after an update.
 pub fn reconcile(host: &Host, now_ms: i64) {
+    let bots = releasable_bots(host);
+    work_ledger::with(host, |l| release_queued(l, now_ms, |b| bots.contains(b)));
     let head = host.store().card_head();
     let cards = host.store().cards();
     let (cursor, cursor_at) = work_ledger::with(host, |l| (l.card_cursor, l.card_cursor_at_ms));
@@ -533,7 +533,11 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         }
     }
     release_unstarted(host, now_ms);
-    let alerts = work_ledger::with(host, |l| {
+    let unstarted = work_ledger::expire_unstarted(host, now_ms);
+    let bots = releasable_bots(host);
+    let (mut alerts, released) = work_ledger::with(host, |l| {
+        // Queued work can still come in from a Hub transfer written by an earlier version.
+        let released = release_queued(l, now_ms, |b| bots.contains(b));
         let alerts = scan(l, now_ms);
         for alert in &alerts {
             enqueue(
@@ -545,15 +549,16 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
             );
         }
         l.prune(now_ms);
-        alerts
+        (alerts, released)
     });
+    alerts.extend(unstarted);
     let dirty = host
         .bot_services()
         .work
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .dirty;
-    persist(host, dirty || !alerts.is_empty());
+    persist(host, dirty || released || !alerts.is_empty());
     publish_rows(host);
     alerts
 }
@@ -677,6 +682,9 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
                 Err(err) => return Err(format!("escalation of {item_id} failed: {err}")),
             }
         }
+        return Ok(());
+    }
+    if work_ledger::with(host, |l| start_is_moot(l, &o.notice)) {
         return Ok(());
     }
     let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice))

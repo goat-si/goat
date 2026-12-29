@@ -527,22 +527,18 @@ pub fn open(
     let expires_at = load(host, &request_id)
         .map(|pending| crate::thread_actions::format_ms(pending.expires_ms))
         .map_err(|_| "pending approval is unavailable")?;
-    Ok(SurfaceResult::NeedsHuman {
-        handoff: Handoff {
+    Ok(SurfaceResult::needs_human(
+        Handoff {
             handoff_id: request_id.to_string(),
-            approval: Some(Box::new(HandoffApproval {
-                request_id: request_id.to_string(),
-                approval_digest,
-            })),
+            approval: HandoffApproval::message(request_id.as_str(), approval_digest),
             kind: "approval".into(),
             title: "A person must approve this message before delivery.".into(),
             state: "pending".into(),
             expires_at: Some(expires_at),
             target_path: "thread.send".into(),
         },
-        next: None,
-        cell_abort: None,
-    })
+        None,
+    ))
 }
 
 /// Close expired approvals and remove their durable bodies, including after a host restart.

@@ -163,7 +163,7 @@ public final class SettingsProjectOverviewModel {
     /// RN `canOrganize` (SettingsProjectOverviewRouteScreen.tsx:187-196).
     public var canOrganize: Bool {
         guard let group = selectedGroup else { return false }
-        let connectedByID = Dictionary(uniqueKeysWithValues: connectedEnvironments.map { ($0.id, $0) })
+        let connectedByID = Dictionary(connectedEnvironments.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let allOperate = group.members.allSatisfy { member in
             guard let target = connectedByID[member.environmentID] else { return true }
             return target.canOperate

@@ -42,6 +42,7 @@ mod prompt;
 mod pump;
 mod state_lock;
 mod teardown;
+mod thinking_stop;
 mod turn_control;
 
 #[cfg(test)]

@@ -134,7 +134,8 @@ public func buildChartColumns(
     buckets: [UsageBucket],
     metric: UsageChartMetric
 ) -> [UsageChartColumn] {
-    let byKey = Dictionary(uniqueKeysWithValues: buckets.map { ($0.key, $0) })
+    // Two spellings of one hour have the same key here, and both count.
+    let byKey = Dictionary(buckets.map { ($0.key, $0) }, uniquingKeysWith: { $0.adding($1) })
     return keys.map { key in
         let bucket = byKey[key]
         let segments = UsageProviderKind.displayOrder.compactMap { provider -> UsageChartSegment? in

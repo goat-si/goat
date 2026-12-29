@@ -3,8 +3,8 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class LiveTF2UnwiredSweepTests: XCTestCase {
-    private static let envID = "env-mac-studio"
-    private static let threadID = "thr-sweep-1"
+    static let envID = "env-mac-studio"
+    static let threadID = "thr-sweep-1"
     private static let socketID = "sock-sweep-1"
 
     private var envID: String { Self.envID }
@@ -13,7 +13,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
 
     // MARK: - Test Harness (Real `goat2-contracts` Wire Fixtures)
 
-    private static func makeBootstrappedLiveStack() async throws -> (
+    static func makeBootstrappedLiveStack() async throws -> (
         bootstrap: GoatAppBootstrap,
         gated: CutoverGatedGoatCoreClient,
         deferred: DeferredLiveGoatCoreClient,
@@ -1250,6 +1250,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
             .settingsGoatBot,
             .settingsChannels,
             .settingsConnectors,
+            .settingsAgentApprovals,
             .settingsDecisionInbox,
             .decisions,
             .mediaStudio,

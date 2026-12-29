@@ -199,6 +199,8 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
     public var canReadComputerUseHistory: Bool
     /// RN `useMobileThreadFollowMenu` `available`.
     public var followAvailable: Bool
+    /// Host reports auto-review active on this thread; silent (`false`) by default (`PHIL-02`).
+    public var autoReviewActive: Bool = false
 
     public init(
         threadID: String,
@@ -226,7 +228,8 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         sideChat: ThreadSideChatRole = .mainThread(canOpen: false),
         canReadComputerUseHistory: Bool = false,
         followAvailable: Bool = false,
-        parentThread: ThreadParentLink? = nil
+        parentThread: ThreadParentLink? = nil,
+        autoReviewActive: Bool = false
     ) {
         self.threadID = threadID
         self.projectId = projectId
@@ -254,6 +257,7 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         self.canReadComputerUseHistory = canReadComputerUseHistory
         self.followAvailable = followAvailable
         self.parentThread = parentThread
+        self.autoReviewActive = autoReviewActive
     }
 
     /// The header before the host answers: RN's state while its queries are still loading

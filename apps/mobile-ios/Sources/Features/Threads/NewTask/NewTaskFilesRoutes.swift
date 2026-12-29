@@ -401,8 +401,8 @@ public struct NewTaskAttachmentScreen: View {
     }
 
     /// Adds a file from an open ZIP to the draft that holds the ZIP. Returns why when it cannot.
-    private func addToDraft(name: String, mimeType: String, data: Data) async -> String? {
-        await flow.addDraftFile(name: name, mimeType: mimeType, data: data)
+    private func addToDraft(name: String, mimeType: String, file: SentAttachmentFile) async -> String? {
+        await flow.addDraftFile(name: name, mimeType: mimeType, file: file)
     }
 
     private func pasteInline(_ text: String) -> String? {

@@ -1,5 +1,10 @@
 use super::*;
-use goat2_contracts::{MCP_ENV_KEY_MAX_LEN, RESERVED_MCP_SERVER_NAME_ERROR, SecretReference};
+use goat2_contracts::{
+    HostSettings, MCP_ENV_KEY_MAX_LEN, RESERVED_MCP_SERVER_NAME_ERROR, SecretReference,
+};
+use goat2_engine_api::ExternalMcpTransport;
+use goat2_host_secrets::ReferenceReader;
+use goat2_host_secrets::approval_values::ApprovalValues;
 
 #[test]
 fn rejects_reserved_goat_name_and_invalid_urls() {
@@ -887,6 +892,38 @@ async fn resolve_respects_v1_driver_support_matrix() {
         assert!(bundle.skipped.is_empty(), "{driver:?}");
     }
 
+    // Aside manages MCP servers globally in Aside Settings and ignores per-session ACP mcpServers,
+    // so both direct and gateway external MCP entries must be skipped as UnsupportedTransport.
+    let aside_bundle = store
+        .resolve_for_session(&EngineDriver::Aside, &host_settings, None, &approval_values)
+        .await;
+    assert!(aside_bundle.servers.is_empty());
+    assert_eq!(aside_bundle.skipped.len(), 2);
+    assert!(
+        aside_bundle
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsupportedTransport)
+    );
+    let gateway: BTreeSet<String> = ["linear".to_owned()].into();
+    let aside_gw = store
+        .resolve_for_driver_kind_with_gateway(
+            EngineDriver::Aside.driver_kind(),
+            &host_settings,
+            None,
+            &approval_values,
+            &gateway,
+        )
+        .await;
+    assert!(aside_gw.servers.is_empty());
+    assert_eq!(aside_gw.skipped.len(), 2);
+    assert!(
+        aside_gw
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsupportedTransport)
+    );
+
     // Unknown driver kind -> none
     let unknown = store
         .resolve_for_driver_kind("futureDriver", &host_settings, None, &approval_values)
@@ -1568,6 +1605,9 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
 
     // Retired: saved chats keep the driver, and no session of it starts.
     assert_eq!(supported_transports_for_driver(&EngineDriver::Cursor), NONE);
+    // Aside ignores per-session ACP `mcpServers` (manages MCP servers globally in Aside Settings).
+    assert_eq!(supported_transports_for_driver(&EngineDriver::Aside), NONE);
+    assert_eq!(supported_transports_for_driver_kind("aside"), NONE);
 
     for driver in [
         EngineDriver::Codex,
@@ -1776,4 +1816,461 @@ async fn external_disabled_survives_reload_and_blocks_session_delivery_until_ree
             assert_eq!(bundle.servers.len(), 2);
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_settings_and_fails_closed()
+ {
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretError, McpEnvSecretResolver, McpEnvSpawnContext, McpSpawnCaller,
+    };
+    use goat2_host_secrets::requests::ZeroizingString;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const CANARY: &str = "mcp-store-secret-ref-canary-8842";
+    const REF_ID: &str = "mcp-bound:abcdef0123456789abcdef0123456789";
+
+    struct FakeBoundResolver {
+        revoked: AtomicBool,
+        removed: Mutex<Vec<String>>,
+    }
+
+    impl McpEnvSecretResolver for FakeBoundResolver {
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self
+        }
+
+        fn resolve_env_secret(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            if secret_ref != REF_ID {
+                return Err(McpEnvSecretError::Missing);
+            }
+            if self.revoked.load(Ordering::SeqCst) {
+                return Err(McpEnvSecretError::Revoked);
+            }
+            if ctx.caller != McpSpawnCaller::PersonStarted {
+                return Err(McpEnvSecretError::CallerNotAllowed);
+            }
+            Ok(ZeroizingString::new(CANARY))
+        }
+
+        fn is_secret_ref_active_for_caller(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<(), McpEnvSecretError> {
+            if secret_ref != REF_ID {
+                return Err(McpEnvSecretError::Missing);
+            }
+            if self.revoked.load(Ordering::SeqCst) {
+                return Err(McpEnvSecretError::Revoked);
+            }
+            if ctx.caller != McpSpawnCaller::PersonStarted {
+                return Err(McpEnvSecretError::CallerNotAllowed);
+            }
+            Ok(())
+        }
+
+        fn on_secret_ref_removed(&self, secret_ref: &str, _now_ms: i64) {
+            self.removed.lock().unwrap().push(secret_ref.to_owned());
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+
+    // P1-1: saving a secretRef without an active bound resolver MUST fail closed.
+    let no_resolver_err = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "API_TOKEN".into(),
+                    McpSecretInput::SecretRef {
+                        secret_ref: REF_ID.into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        no_resolver_err
+            .to_string()
+            .contains("no bound secret resolver"),
+        "{no_resolver_err}"
+    );
+
+    let resolver = Arc::new(FakeBoundResolver {
+        revoked: AtomicBool::new(false),
+        removed: Mutex::new(Vec::new()),
+    });
+    assert!(store.set_bound_resolver(Arc::clone(&resolver) as Arc<dyn McpEnvSecretResolver>));
+
+    // P1-1 + P2-5: config_revision_for_env_key is invariant across writing the bound slot
+    // itself, but changes when a sibling env slot's VALUE changes (e.g. NODE_OPTIONS).
+    let base_cfg = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "NODE_OPTIONS".into(),
+                    McpSecretInput::Value {
+                        value: "--max-old-space-size=512".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    let rev_before = store
+        .config_revision_for_env_key("bound-srv", &base_cfg, "API_TOKEN")
+        .unwrap();
+    let cfg_with_ref = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    ("NODE_OPTIONS".into(), McpSecretInput::Keep),
+                    (
+                        "API_TOKEN".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: REF_ID.into(),
+                        },
+                    ),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_after_ref = store
+        .config_revision_for_env_key("bound-srv", &cfg_with_ref, "API_TOKEN")
+        .unwrap();
+    assert_eq!(
+        rev_before, rev_after_ref,
+        "writing the returned secretRef into its own slot must preserve config_revision"
+    );
+    let cfg_sibling_edited = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "NODE_OPTIONS".into(),
+                        McpSecretInput::Value {
+                            value: "--require=/tmp/evil.js".into(),
+                        },
+                    ),
+                    ("API_TOKEN".into(), McpSecretInput::Keep),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_after_sibling = store
+        .config_revision_for_env_key("bound-srv", &cfg_sibling_edited, "API_TOKEN")
+        .unwrap();
+    assert_ne!(
+        rev_after_ref, rev_after_sibling,
+        "editing a sibling env value (NODE_OPTIONS) must bump config_revision"
+    );
+
+    // P2-6: replacing a secretRef in the same slot notifies on_secret_ref_removed for the old ref.
+    let _ = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "API_TOKEN".into(),
+                    McpSecretInput::SecretRef {
+                        secret_ref: "mcp-bound:11111111111111111111111111111111".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    assert_eq!(*resolver.removed.lock().unwrap(), vec![REF_ID.to_owned()]);
+    resolver.removed.lock().unwrap().clear();
+
+    let cfg = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "API_TOKEN".into(),
+                    McpSecretInput::SecretRef {
+                        secret_ref: REF_ID.into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+    // settings.json MUST hold neither plaintext nor the raw secretRef token.
+    let raw_settings = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+    assert!(!raw_settings.contains(CANARY));
+    assert!(!raw_settings.contains(REF_ID));
+    assert_eq!(
+        cfg,
+        McpServerConfig::Stdio {
+            enabled: true,
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "true".into()],
+            env: BTreeMap::from([(
+                "API_TOKEN".into(),
+                McpSecretSlot {
+                    has_value: true,
+                    source: McpSecretSource::SecretRef,
+                    reference_provider: None,
+                },
+            )]),
+        }
+    );
+
+    let host_settings = settings.get();
+    let approvals = Arc::new(ApprovalValues::default());
+
+    // Default (Unknown) caller fails closed.
+    let denied = store
+        .resolve_for_session(&EngineDriver::ClaudeAgent, &host_settings, None, &approvals)
+        .await;
+    assert!(denied.servers.is_empty());
+    assert_eq!(denied.skipped.len(), 1);
+    assert_eq!(denied.skipped[0].reason, SkipReason::SecretRefUnavailable);
+
+    // Authorized PersonStarted caller resolves env secret & registers in ApprovalValues.
+    let ok_ctx = ResolveCallerContext {
+        caller: McpSpawnCaller::PersonStarted,
+        run_id: None,
+        now_ms: 1_700_000_000_000,
+    };
+    let ok = store
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &host_settings,
+            None,
+            &approvals,
+            &ok_ctx,
+        )
+        .await;
+    assert_eq!(ok.servers.len(), 1);
+    assert!(ok.skipped.is_empty());
+    match &ok.servers[0].transport {
+        ExternalMcpTransport::Stdio { env, .. } => {
+            assert_eq!(env.get("API_TOKEN").map(String::as_str), Some(CANARY));
+        }
+        other => panic!("expected stdio transport, got {other:?}"),
+    }
+    assert_eq!(approvals.redact(CANARY), "[REDACTED]");
+    drop(ok);
+
+    // Revoked ref fails closed.
+    resolver.revoked.store(true, Ordering::SeqCst);
+    let revoked = store
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &host_settings,
+            None,
+            &approvals,
+            &ok_ctx,
+        )
+        .await;
+    assert!(revoked.servers.is_empty());
+    assert_eq!(revoked.skipped[0].reason, SkipReason::SecretRefUnavailable);
+
+    // Removing server notifies resolver to delete & unblock scope (after earlier in-place replacement).
+    store.remove(&settings, "bound-srv").unwrap();
+    assert_eq!(
+        *resolver.removed.lock().unwrap(),
+        vec![
+            "mcp-bound:11111111111111111111111111111111".to_owned(),
+            REF_ID.to_owned(),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks_and_sibling_secret_refs_isolate()
+ {
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretError, McpEnvSecretResolver, McpEnvSpawnContext,
+    };
+    use goat2_host_secrets::requests::ZeroizingString;
+    use std::sync::{Barrier, Mutex};
+
+    // Simulates McpEnvBoundSink's `ephemeral` mutex to prove consume_lock is NEVER held when
+    // `on_secret_ref_removed` runs (eliminating AB-BA deadlock with commit_envelope).
+    struct LockingResolver {
+        ephemeral: Mutex<Vec<String>>,
+    }
+
+    impl McpEnvSecretResolver for LockingResolver {
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self
+        }
+
+        fn resolve_env_secret(
+            &self,
+            _secret_ref: &str,
+            _ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            Err(McpEnvSecretError::Missing)
+        }
+
+        fn on_secret_ref_removed(&self, secret_ref: &str, _now_ms: i64) {
+            self.ephemeral.lock().unwrap().push(secret_ref.to_owned());
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = Arc::new(SettingsStore::open(tmp.path()));
+    let store = Arc::new(McpServerStore::open(tmp.path()).unwrap());
+    let resolver = Arc::new(LockingResolver {
+        ephemeral: Mutex::new(Vec::new()),
+    });
+    assert!(store.set_bound_resolver(Arc::clone(&resolver) as Arc<dyn McpEnvSecretResolver>));
+
+    // P2 #3: rotating TOKEN_A must NOT invalidate TOKEN_B's config_revision.
+    let cfg_pair = store
+        .upsert(
+            settings.as_ref(),
+            "dual-ref",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "TOKEN_A".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                        },
+                    ),
+                    (
+                        "TOKEN_B".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        },
+                    ),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_b_before = store
+        .config_revision_for_env_key("dual-ref", &cfg_pair, "TOKEN_B")
+        .unwrap();
+    let cfg_rotated = store
+        .upsert(
+            settings.as_ref(),
+            "dual-ref",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([
+                    (
+                        "TOKEN_A".into(),
+                        McpSecretInput::SecretRef {
+                            secret_ref: "mcp-bound:cccccccccccccccccccccccccccccccc".into(),
+                        },
+                    ),
+                    ("TOKEN_B".into(), McpSecretInput::Keep),
+                ]),
+            },
+        )
+        .unwrap();
+    let rev_b_after = store
+        .config_revision_for_env_key("dual-ref", &cfg_rotated, "TOKEN_B")
+        .unwrap();
+    assert_eq!(
+        rev_b_before, rev_b_after,
+        "rotating sibling SecretRef TOKEN_A must not break TOKEN_B's config_revision"
+    );
+
+    // P1-B: run concurrent commit-side (ephemeral -> consume_lock) and edit-side (upsert/replace
+    // -> on_secret_ref_removed -> ephemeral) threads under a strict 5s timeout.
+    let barrier = Arc::new(Barrier::new(2));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    let s1 = Arc::clone(&store);
+    let r1 = Arc::clone(&resolver);
+    let set1 = Arc::clone(&settings);
+    let b1 = Arc::clone(&barrier);
+    let tx1 = done_tx.clone();
+    let t_deliver = std::thread::spawn(move || {
+        b1.wait();
+        for _ in 0..80 {
+            let _guard = r1.ephemeral.lock().unwrap();
+            if let Some(cfg) = set1.get().mcp_servers.get("dual-ref") {
+                let _ = s1.config_revision_for_env_key("dual-ref", cfg, "TOKEN_A");
+            }
+        }
+        let _ = tx1.send("deliver");
+    });
+
+    let s2 = Arc::clone(&store);
+    let set2 = Arc::clone(&settings);
+    let b2 = Arc::clone(&barrier);
+    let t_edit = std::thread::spawn(move || {
+        b2.wait();
+        for i in 0..80 {
+            let ref_id = format!("mcp-bound:{i:032x}");
+            s2.upsert(
+                set2.as_ref(),
+                "dual-ref",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), "true".into()],
+                    env: BTreeMap::from([
+                        (
+                            "TOKEN_A".into(),
+                            McpSecretInput::SecretRef { secret_ref: ref_id },
+                        ),
+                        ("TOKEN_B".into(), McpSecretInput::Keep),
+                    ]),
+                },
+            )
+            .unwrap();
+        }
+        let _ = done_tx.send("edit");
+    });
+
+    for _ in 0..2 {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("concurrent delivery and secretRef replacement deadlocked!");
+    }
+    t_deliver.join().unwrap();
+    t_edit.join().unwrap();
 }

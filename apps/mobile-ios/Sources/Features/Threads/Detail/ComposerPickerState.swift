@@ -86,6 +86,8 @@ public struct ComposerPickerState: Sendable, Equatable {
     public internal(set) var chosenTab: ComposerProviderTab?
     /// The account last opened or chosen of each provider (`ComposerProviderAccount.groupID`).
     var openedAccountIDs: [String: String] = [:]
+    /// The upstream `providerSources` id last chosen for a multi-source provider (`providerKey`).
+    var chosenProviderSourceIDs: [String: String] = [:]
 
     public init(
         models: [ComposerModelOption],
@@ -181,9 +183,9 @@ public struct ComposerPickerState: Sendable, Equatable {
         return model.isHidden
     }
 
-    /// RN `PickerModelRow` (`ThreadSettingsModelStage.tsx:151`): unavailable or hidden models cannot be picked.
+    /// RN `PickerModelRow` (`ThreadSettingsModelStage.tsx:151`): unavailable, hidden, or source-unavailable models cannot be picked.
     public func isInert(_ model: ComposerModelOption) -> Bool {
-        model.isUnavailable || isHidden(model)
+        model.isUnavailable || isHidden(model) || isSourceUnavailable(model)
     }
 
     /// Rows of the open tab: one provider's models, or favorites (every model while searching),
@@ -200,7 +202,8 @@ public struct ComposerPickerState: Sendable, Equatable {
                 ($0.element.providerSortIndex ?? Int.max, $0.offset) < ($1.element.providerSortIndex ?? Int.max, $1.offset)
             }.map(\.element)
         case .provider(let provider):
-            scoped = models.filter { $0.providerKey == provider }
+            let providerScoped = models.filter { $0.providerKey == provider }
+            scoped = searching ? providerScoped : visibleModelsForActiveProviderSource(providerScoped, providerKey: provider)
         }
         let includeLegacy = manageHidden || showLegacy || (activeTab == .favorites && !searching) || searching
         let filtered = scoped.filter { model in
@@ -305,6 +308,7 @@ public struct ComposerPickerState: Sendable, Equatable {
         config.modelLabel = model.displayName
         config.providerInstanceID = model.providerInstanceID
         rememberSelectedAccount()
+        rememberProviderSource(for: model)
         config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
         let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
         if !hasDescriptor {

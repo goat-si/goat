@@ -283,7 +283,11 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
                 host.clone(),
                 data_dir.clone(),
             ))
-            .merge(crate::chrome_bridge_http::peer_router(host, data_dir))
+            .merge(crate::chrome_bridge_http::peer_router(
+                host.clone(),
+                data_dir.clone(),
+            ))
+            .merge(crate::aside_http::peer_router(host, data_dir))
             .layer(middleware::from_fn_with_state(
                 (access, PeerCapability::ManageSettings, audit_dir),
                 require_peer_capability,

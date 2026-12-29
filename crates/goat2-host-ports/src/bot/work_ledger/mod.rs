@@ -5,14 +5,16 @@
 //! decision takes the time as an argument (`now_ms`), so a test drives it with a fake clock and
 //! gets the same answer every run.
 //!
-//! - **maxLanes**: a bot runs at most `max_lanes` pieces of work at once (default 4, per bot
-//!   configurable). Past it a request waits in a first-in first-out queue; when a running piece
-//!   ends, is stopped or is abandoned, exactly one queued piece is promoted.
+//! - **Lanes**: every admitted piece of work starts at once and holds a lane (its entry) until it
+//!   ends, is stopped or is abandoned. The ledger does not limit how many a bot holds. Work that
+//!   an earlier version left waiting for a lane starts with the first watchdog round
+//!   ([super::watchdog::release_queued]). Work here that gets no worker within the stall window
+//!   leaves the ledger ([super::watchdog::expire_unstarted]).
 //! - **STOPPED_AGAIN**: when the person stops a piece of work, its key is blocked for 24 hours.
 //!   A bot's retry or a routine asking for the same key gets `StoppedAgain { until_ms }`. Only
 //!   the person's explicit resume (`origin: Person, resume: true`, or [WorkLedger::resume])
 //!   lifts it early.
-//! - **JOINED_NOTE**: a request for a key that is already queued or running starts nothing; it
+//! - **JOINED_NOTE**: a request for a key that is already starting or running starts nothing; it
 //!   returns `JoinedNote { existing_thread_id }` so the caller adds its text to that work.
 //! - **Runaway fan-out**: more than `fanout_limit` new pieces of work inside `fanout_window_ms`
 //!   pauses the bot's automatic delegation for `fanout_pause_ms` (the person's own requests
@@ -21,7 +23,7 @@
 //! GOAT 1 has no work ledger: its channel tasks (`apps/server/src/channels/ChannelChildWork.ts`
 //! @ 916b5ccc1b2) start every child at once and its only cap is the per-parent lane budget
 //! (`goatclaw/PermissionProfiles.ts:237-240`, GOAT 2 `core::DEFAULT_MAX_CHILDREN_PER_PARENT`),
-//! which refuses instead of queueing. The ledger is stored in `<dataDir>/bot-work-ledger.json`.
+//! which refuses a start past it. The ledger is stored in `<dataDir>/bot-work-ledger.json`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -36,7 +38,6 @@ mod observe;
 mod remote;
 
 pub const FILE: &str = "bot-work-ledger.json";
-pub const DEFAULT_MAX_LANES: u32 = 4;
 const MINUTE_MS: i64 = 60_000;
 pub const STOP_COOLDOWN_MS: i64 = 24 * 60 * MINUTE_MS;
 /// GOAT 1 `STALLED_AFTER_MS` (`apps/server/src/channels/channelWorkerStall.ts:10` @ 916b5ccc1b2).
@@ -68,7 +69,6 @@ pub const NOTES_MAX: usize = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkConfig {
-    pub max_lanes: u32,
     pub stop_cooldown_ms: i64,
     pub stall_ms: i64,
     pub ask_orphan_ms: i64,
@@ -83,7 +83,6 @@ pub struct WorkConfig {
 impl Default for WorkConfig {
     fn default() -> Self {
         Self {
-            max_lanes: DEFAULT_MAX_LANES,
             stop_cooldown_ms: STOP_COOLDOWN_MS,
             stall_ms: DEFAULT_STALL_MS,
             ask_orphan_ms: DEFAULT_ASK_ORPHAN_MS,
@@ -112,7 +111,8 @@ pub enum WorkOrigin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkState {
-    /// Waiting for a free lane.
+    /// Not started: written only by versions that limited a bot's lanes, read from their stored
+    /// ledger or a Hub transfer. [super::watchdog::release_queued] starts it.
     Queued,
     /// Holds a lane: started (or about to be, while `thread_id` is None).
     Running,
@@ -141,7 +141,7 @@ pub struct WorkEntry {
     pub thread_id: Option<ThreadId>,
     pub target_machine: Option<String>,
     pub origin: WorkOrigin,
-    /// The task text a queued piece starts with (at most [TASK_MAX_CHARS]).
+    /// The task text a released piece starts with (at most [TASK_MAX_CHARS]).
     pub task: String,
     /// Joined notes waiting for a thread (at most [NOTES_MAX]).
     #[serde(default)]
@@ -189,8 +189,8 @@ pub struct WorkEntry {
     #[serde(default)]
     pub report_checked_seq: u64,
     /// The request (its durable key) that holds this entry: the call whose start reserved the
-    /// lane, or that queued it. None on a promoted piece no call has claimed yet and on work the
-    /// ledger only observed. A retry of the same call finds its entry ([WorkLedger::request]).
+    /// lane. None on a released piece no call has claimed yet and on work the ledger only
+    /// observed. A retry of the same call finds its entry ([WorkLedger::request]).
     #[serde(default)]
     pub request_id: Option<String>,
     /// Work sent to another machine (`task.create` with `host`): its worker has no card here, so
@@ -319,9 +319,7 @@ pub enum Admission {
     /// A lane is reserved: start the worker now, then [WorkLedger::bind] its thread (or
     /// [WorkLedger::abandon] when it could not start).
     Start { work_key: String },
-    /// Waiting in the bot's queue (1 = next).
-    Queued { position: usize },
-    /// The same work is already queued or running: nothing new starts. With a thread, send the
+    /// The same work is already starting or running: nothing new starts. With a thread, send the
     /// request's text to it; without one the note is kept and delivered with the work.
     JoinedNote {
         existing_thread_id: Option<ThreadId>,
@@ -332,7 +330,8 @@ pub enum Admission {
     FanoutPaused { until_ms: i64 },
 }
 
-/// A queued piece of work that just got a lane: start it now.
+/// A piece of work an earlier version left queued, released to start now
+/// ([super::watchdog::release_queued]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Promotion {
@@ -349,7 +348,7 @@ pub struct Promotion {
 pub enum Observed {
     /// Already tracked under this thread.
     Known,
-    /// Took the lane a [Admission::Start] or a queued entry reserved for this key.
+    /// Took the entry a [Admission::Start] or an earlier version's queue holds for this key.
     Bound,
     /// New work the ledger did not admit (started outside [WorkLedger::request]).
     New {
@@ -368,8 +367,8 @@ pub enum Observed {
 pub enum RemoteSettled {
     /// Not a result: the work runs on and its silence clock restarts.
     Alive,
-    /// The result: the work left the ledger and its lane went to this queued piece, if any.
-    Done(Option<Promotion>),
+    /// The result: the work left the ledger.
+    Done,
 }
 
 /// The ledger. Pure state: no clock, no disk, no host.
@@ -378,9 +377,6 @@ pub enum RemoteSettled {
 pub struct WorkLedger {
     #[serde(default)]
     pub config: WorkConfig,
-    /// Per-bot lane limits that differ from `config.max_lanes`.
-    #[serde(default)]
-    pub max_lanes: BTreeMap<BotId, u32>,
     #[serde(default)]
     pub(crate) next_seq: u64,
     #[serde(default)]

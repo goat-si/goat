@@ -281,7 +281,7 @@ public final class NotesRouteViewModel {
         client: any GoatCoreClientProtocol,
         outbox: GoatNotesOutboxStore? = nil
     ) {
-        var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
+        var byPath: [String: NotesListRow] = Dictionary(base.map { ($0.path, $0) }, uniquingKeysWith: { _, latest in latest })
         let store = outbox ?? GoatNotesOutboxStore.forClient(client)
         for draft in store.entries(environmentID: hubID) {
             let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending

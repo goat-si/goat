@@ -4,15 +4,20 @@
 //! - `GET /remote/hosts`
 //! - `GET /billing/v2/subscription`
 //! - `POST /remote/hosts/:hostId/trpc/<allowlistedProcedure>`
-//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId?token=...` (in `remote_stream.rs`)
+//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId` (in `remote_stream.rs`)
+//!
+//! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use url::Url;
 
 use crate::catalog::{
@@ -22,6 +27,7 @@ use crate::catalog::{
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::media::Image;
+use crate::steer::SteerIntake;
 use crate::usage::AsideUsageSummary;
 
 /// Longest wait of the catalog probe for Remote Control and for its billing reply, which can take 15 s. The
@@ -43,7 +49,7 @@ const ALLOWED_PROCEDURES: &[&str] = &[
     "settings.revokeFolderGrant",
 ];
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHostInfo {
     pub id: String,
@@ -53,6 +59,92 @@ pub struct RemoteHostInfo {
     pub online: bool,
     #[serde(default)]
     pub remote_control_enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderGrant {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_at: Option<String>,
+}
+
+const MAX_PATH_SEGMENT_LEN: usize = 128;
+const MAX_FOLDER_GRANT_PATH_BYTES: usize = 4096;
+const MAX_FOLDER_GRANT_ID_LEN: usize = 256;
+const MAX_FOLDER_GRANTS: usize = 256;
+
+/// Strictly validate a single URL path segment (`host_id`, `session_id`) before URL assembly.
+pub fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, AsideError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() != raw.len()
+        || trimmed.len() > MAX_PATH_SEGMENT_LEN
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(AsideError::invalid_selection(format!(
+            "Invalid {label}: must be a single safe path segment."
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Strictly validate a folder grant path before sending it to `settings.revokeFolderGrant`.
+/// Preserves the exact path string (including a meaningful trailing space in a directory name).
+pub fn validate_folder_grant_path(raw: &str) -> Result<String, AsideError> {
+    if raw.is_empty() || raw.trim().is_empty() || raw.len() > MAX_FOLDER_GRANT_PATH_BYTES {
+        return Err(AsideError::invalid_selection(
+            "Invalid folder grant path: must be non-empty and within 4096 bytes.",
+        ));
+    }
+    if raw.contains('\0') || raw.chars().any(char::is_control) {
+        return Err(AsideError::invalid_selection(
+            "Invalid folder grant path: must not contain control characters.",
+        ));
+    }
+    let is_windows_abs = raw.len() >= 3
+        && raw.as_bytes()[0].is_ascii_alphabetic()
+        && raw.as_bytes()[1] == b':'
+        && matches!(raw.as_bytes()[2], b'\\' | b'/');
+    let is_home_rel = raw == "~" || raw.starts_with("~/");
+    let is_unix_abs = raw.starts_with('/');
+    if !is_unix_abs && !is_home_rel && !is_windows_abs {
+        return Err(AsideError::invalid_selection(
+            "Invalid folder grant path: must be an absolute path or start with ~/.",
+        ));
+    }
+    if raw.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(AsideError::invalid_selection(
+            "Invalid folder grant path: must not contain parent-directory traversal.",
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
+/// Strictly validate an optional folder grant identifier before forwarding to Remote Control.
+pub fn validate_folder_grant_id(raw: &str) -> Result<String, AsideError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_FOLDER_GRANT_ID_LEN
+        || trimmed.contains("..")
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        return Err(AsideError::invalid_selection("Invalid folder grant id."));
+    }
+    Ok(trimmed.to_owned())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,9 +180,12 @@ pub struct RemoteTurnRequest<'a> {
     pub aside_session_id: &'a str,
     pub prompt: &'a str,
     pub(crate) images: &'a [Image],
+    /// The context window of the model in tokens, when Aside named it.
+    pub context_window: Option<u64>,
     pub cancel_rx: watch::Receiver<bool>,
     pub updates_tx: mpsc::UnboundedSender<Value>,
     pub suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,
+    pub(crate) steers: SteerIntake,
 }
 
 #[derive(Clone)]
@@ -116,12 +211,38 @@ impl RemoteControlClient {
         })
     }
 
+    fn scrub_token(&self, text: &str) -> String {
+        if self.token.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(self.token.as_str(), "[REDACTED]")
+        }
+    }
+
+    fn build_api_url(&self, segments: &[&str]) -> Result<Url, AsideError> {
+        let mut parsed = Url::parse(&self.api_url).map_err(|e| {
+            AsideError::internal(self.scrub_token(&format!("invalid ASIDE_API_URL: {e}")))
+        })?;
+        {
+            let mut path = parsed
+                .path_segments_mut()
+                .map_err(|_| AsideError::internal("ASIDE_API_URL cannot be a base URL"))?;
+            path.pop_if_empty();
+            for segment in segments {
+                path.push(segment);
+            }
+        }
+        Ok(parsed)
+    }
+
     /// Fetch official Aside plan and weekly credit remaining percent.
     pub async fn fetch_usage(&self) -> Option<AsideUsageSummary> {
-        let url = format!("{}/billing/v2/subscription", self.api_url);
+        let url = self
+            .build_api_url(&["billing", "v2", "subscription"])
+            .ok()?;
         let resp = self
             .http
-            .get(&url)
+            .get(url)
             .bearer_auth(self.token.as_str())
             .send()
             .await
@@ -133,16 +254,18 @@ impl RemoteControlClient {
         Some(AsideUsageSummary::from_subscription(&body))
     }
 
-    /// Discover the target online Remote Control host ID.
-    pub async fn discover_host_id(&self) -> Result<String, AsideError> {
-        let url = format!("{}/remote/hosts", self.api_url);
+    /// List official Remote Control hosts for the authenticated token.
+    pub async fn list_hosts(&self) -> Result<Vec<RemoteHostInfo>, AsideError> {
+        let url = self.build_api_url(&["remote", "hosts"])?;
         let resp = self
             .http
-            .get(&url)
+            .get(url)
             .bearer_auth(self.token.as_str())
             .send()
             .await
-            .map_err(|e| AsideError::remote_unavailable("NETWORK", e.to_string()))?;
+            .map_err(|e| {
+                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+            })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
@@ -156,16 +279,21 @@ impl RemoteControlClient {
                     });
             let msg = body
                 .get("error")
+                .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Failed to list Aside remote hosts");
-            return Err(AsideError::remote_unavailable(code, msg));
+            return Err(AsideError::remote_unavailable(code, self.scrub_token(msg)));
         }
         let hosts: Vec<RemoteHostInfo> = body
             .get("hosts")
             .cloned()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        Ok(hosts)
+    }
 
+    /// Select the target online Remote Control host ID from a previously fetched host list.
+    pub fn resolve_host_id_from(&self, hosts: &[RemoteHostInfo]) -> Result<String, AsideError> {
         if let Some(pref) = self.preferred_host.as_deref()
             && pref != "local"
             && pref != "remote"
@@ -188,6 +316,7 @@ impl RemoteControlClient {
                         "The configured Aside host is currently offline.",
                     ));
                 }
+                validate_path_segment("host_id", &found.id)?;
                 return Ok(found.id.clone());
             }
             return Err(AsideError::remote_unavailable(
@@ -201,12 +330,19 @@ impl RemoteControlClient {
             .filter(|h| h.online && h.remote_control_enabled)
             .collect();
         if let Some(first) = online.first() {
+            validate_path_segment("host_id", &first.id)?;
             return Ok(first.id.clone());
         }
         Err(AsideError::remote_unavailable(
             "NO_ONLINE_HOST",
             "No online Aside host with Remote Control enabled was found.",
         ))
+    }
+
+    /// Discover the target online Remote Control host ID.
+    pub async fn discover_host_id(&self) -> Result<String, AsideError> {
+        let hosts = self.list_hosts().await?;
+        self.resolve_host_id_from(&hosts)
     }
 
     /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
@@ -222,15 +358,18 @@ impl RemoteControlClient {
                 "This Remote Control procedure is not allowed.",
             ));
         }
-        let url = format!("{}/remote/hosts/{host_id}/trpc/{procedure}", self.api_url);
+        let host_id = validate_path_segment("host_id", host_id)?;
+        let url = self.build_api_url(&["remote", "hosts", host_id, "trpc", procedure])?;
         let resp = self
             .http
-            .post(&url)
+            .post(url)
             .bearer_auth(self.token.as_str())
             .json(&input)
             .send()
             .await
-            .map_err(|e| AsideError::remote_unavailable("NETWORK", e.to_string()))?;
+            .map_err(|e| {
+                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+            })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
@@ -243,6 +382,7 @@ impl RemoteControlClient {
                 .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Remote Control RPC error");
+            let scrubbed = self.scrub_token(msg);
             if matches!(
                 code,
                 "PAYMENT_REQUIRED"
@@ -251,11 +391,43 @@ impl RemoteControlClient {
                     | "HOST_FORBIDDEN"
                     | "UNAUTHORIZED"
             ) {
-                return Err(AsideError::remote_unavailable(code, msg));
+                return Err(AsideError::remote_unavailable(code, scrubbed));
             }
-            return Err(AsideError::classify(msg));
+            return Err(AsideError::classify(&scrubbed));
         }
         Ok(body.get("result").cloned().unwrap_or(body))
+    }
+
+    /// Read-only list of Aside folder grants via allowlisted `settings.listFolderGrants`.
+    /// Returns `(grants, omitted_count)` and fails closed on unreadable/unexpected payload shapes.
+    pub async fn list_folder_grants(
+        &self,
+        host_id: &str,
+    ) -> Result<(Vec<FolderGrant>, usize), AsideError> {
+        let raw = self
+            .trpc_call(host_id, "settings.listFolderGrants", json!({}))
+            .await?;
+        parse_folder_grants(&raw)
+    }
+
+    /// Explicitly revoke one Aside folder grant via allowlisted `settings.revokeFolderGrant`.
+    pub async fn revoke_folder_grant(
+        &self,
+        host_id: &str,
+        path: &str,
+        grant_id: Option<&str>,
+    ) -> Result<(), AsideError> {
+        let checked_path = validate_folder_grant_path(path)?;
+        let mut body = Map::new();
+        body.insert("path".to_owned(), json!(checked_path));
+        if let Some(id) = grant_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let checked_id = validate_folder_grant_id(id)?;
+            body.insert("id".to_owned(), json!(checked_id));
+        }
+        let reply = self
+            .trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
+            .await?;
+        check_revoke_reply(&reply, &|text| self.scrub_token(text))
     }
 
     /// Probe live dynamic models and billing usage over official Remote Control.
@@ -488,13 +660,18 @@ impl RemoteControlClient {
             .map(|_| ())
     }
 
-    pub(crate) fn bayside_ws_url(
+    /// The upgrade request of a session's stream. The token stays out of its address, which proxies and
+    /// errors can repeat.
+    pub(crate) fn bayside_ws_request(
         &self,
         host_id: &str,
         session_id: &str,
-    ) -> Result<String, AsideError> {
-        let mut parsed = Url::parse(&self.api_url)
-            .map_err(|e| AsideError::internal(format!("invalid ASIDE_API_URL: {e}")))?;
+    ) -> Result<Request, AsideError> {
+        let host_id = validate_path_segment("host_id", host_id)?;
+        let session_id = validate_path_segment("session_id", session_id)?;
+        let mut parsed = self.build_api_url(&[
+            "remote", "hosts", host_id, "bayside", "sessions", session_id,
+        ])?;
         let ws_scheme = match parsed.scheme() {
             "https" => "wss",
             "http" => "ws",
@@ -504,14 +681,126 @@ impl RemoteControlClient {
         parsed
             .set_scheme(&ws_scheme)
             .map_err(|_| AsideError::internal("failed converting ASIDE_API_URL scheme to ws"))?;
-        parsed.set_path(&format!(
-            "/remote/hosts/{host_id}/bayside/sessions/{session_id}"
-        ));
-        parsed
-            .query_pairs_mut()
-            .append_pair("token", self.token.as_str());
-        Ok(parsed.to_string())
+        let mut request = parsed
+            .as_str()
+            .into_client_request()
+            .map_err(|e| AsideError::internal(format!("invalid Aside stream address: {e}")))?;
+        let mut bearer = HeaderValue::try_from(format!("Bearer {}", self.token))
+            .ok()
+            .filter(|bearer| bearer.to_str().is_ok())
+            .ok_or_else(|| {
+                AsideError::auth("The Aside API token has characters no header can carry.")
+            })?;
+        bearer.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        Ok(request)
     }
+}
+
+fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(), AsideError> {
+    if reply.is_null() {
+        return Err(AsideError::remote_unavailable(
+            "INVALID_REVOKE_RESPONSE",
+            "Aside Remote Control returned an unreadable folder grant revocation response.",
+        ));
+    }
+    if reply.as_bool() == Some(false) {
+        return Err(AsideError::remote_unavailable(
+            "REVOKE_REFUSED",
+            "Aside Remote Control did not revoke the folder grant.",
+        ));
+    }
+    if let Some(obj) = reply.as_object() {
+        if let Some(err_val) = obj.get("error").filter(|v| !v.is_null()) {
+            let msg = err_val
+                .as_str()
+                .or_else(|| err_val.get("message").and_then(Value::as_str))
+                .unwrap_or("Aside Remote Control refused folder grant revocation.");
+            return Err(AsideError::classify(&scrub(msg)));
+        }
+        for flag in ["revoked", "ok", "success"] {
+            if obj.get(flag).and_then(Value::as_bool) == Some(false) {
+                return Err(AsideError::remote_unavailable(
+                    "REVOKE_REFUSED",
+                    "Aside Remote Control did not revoke the folder grant.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_folder_grants(raw: &Value) -> Result<(Vec<FolderGrant>, usize), AsideError> {
+    let items = raw
+        .as_array()
+        .or_else(|| raw.get("grants").and_then(Value::as_array))
+        .or_else(|| raw.get("folders").and_then(Value::as_array))
+        .or_else(|| raw.get("items").and_then(Value::as_array));
+    let Some(items) = items else {
+        return Err(AsideError::remote_unavailable(
+            "INVALID_FOLDER_GRANTS",
+            "Aside Remote Control returned an unexpected folder grants payload.",
+        ));
+    };
+    let mut out = Vec::new();
+    let mut omitted = items.len().saturating_sub(MAX_FOLDER_GRANTS);
+    for entry in items.iter().take(MAX_FOLDER_GRANTS) {
+        if let Some(path_str) = entry.as_str() {
+            if let Ok(path) = validate_folder_grant_path(path_str) {
+                out.push(FolderGrant {
+                    path,
+                    grant_id: None,
+                    label: None,
+                    scope: None,
+                    granted_at: None,
+                });
+            } else {
+                omitted += 1;
+            }
+            continue;
+        }
+        let Some(obj) = entry.as_object() else {
+            omitted += 1;
+            continue;
+        };
+        let raw_path = obj
+            .get("path")
+            .or_else(|| obj.get("folderPath"))
+            .or_else(|| obj.get("directory"))
+            .and_then(Value::as_str);
+        let Some(Ok(path)) = raw_path.map(validate_folder_grant_path) else {
+            omitted += 1;
+            continue;
+        };
+        let grant_id = obj
+            .get("id")
+            .or_else(|| obj.get("grantId"))
+            .and_then(Value::as_str)
+            .and_then(|s| validate_folder_grant_id(s).ok());
+        let label = clean_opt_str(obj.get("label").or_else(|| obj.get("name")), 128);
+        let scope = clean_opt_str(
+            obj.get("scope")
+                .or_else(|| obj.get("access"))
+                .or_else(|| obj.get("mode")),
+            64,
+        );
+        let granted_at = clean_opt_str(obj.get("grantedAt").or_else(|| obj.get("createdAt")), 64);
+        out.push(FolderGrant {
+            path,
+            grant_id,
+            label,
+            scope,
+            granted_at,
+        });
+    }
+    Ok((out, omitted))
 }
 
 pub fn build_remote_model_selection(selection: &SessionSelection) -> Option<Value> {

@@ -22,6 +22,8 @@ export interface InPlaceUpdateDeps {
   readonly execFile: (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => Promise<ExecFileResult>;
   /** Starts the detached swap helper; resolves with its pid once the child process exists. */
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
+  /** Windows: starts the update helper outside every job GOAT runs in, for a job that would end it with GOAT. */
+  readonly spawnOutsideJob?: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started (Windows ready marker). */
   readonly killProcess?: (pid: number) => void;
   /** Whether a helper this app started still runs. */

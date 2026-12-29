@@ -285,7 +285,7 @@ public final class SettingsMemoryImportViewModel {
             if case .preview(let src, let session, let items) = previewRes {
                 previewSourceID = src
                 previewSessionID = session
-                let byKey = Dictionary(uniqueKeysWithValues: baselineItems.map { ($0.sourceItemKey, $0) })
+                let byKey = Dictionary(baselineItems.map { ($0.sourceItemKey, $0) }, uniquingKeysWith: { _, latest in latest })
                 var entries: [SettingsMemoryImportPreviewEntry] = []
                 for item in items {
                     if item.priorOutcome == "suppressed" { continue }

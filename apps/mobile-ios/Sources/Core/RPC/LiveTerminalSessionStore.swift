@@ -2,7 +2,8 @@ import Foundation
 
 /// Live peer machine record projected from `HostFrame::Fleet` / `fleet_summary` / `fleet_delta`
 /// for Hub Nodes and Terminal Launcher.
-struct LiveHubFleetNodeRecord: Sendable, Equatable {
+struct LiveHubFleetNodeRecord: Sendable, Equatable, Identifiable {
+    var id: String { nodeID }
     let nodeID: String
     let name: String
     let isOnline: Bool

@@ -52,6 +52,7 @@
   "dock.resend.header": "消息未确认送达",
   "dock.resend.resend": "重新发送",
   "dock.resend.resendDescription": "重新发送这条消息",
+  "dock.resend.workspaceHeader": "消息未发送",
   "dock.secret.header": "密钥",
   "dock.secret.placeholder": "请先在上方输入或拒绝提供密钥，再继续",
   "dock.signin.acceptDescription": "确认登录并继续",

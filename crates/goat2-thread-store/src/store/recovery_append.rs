@@ -15,7 +15,10 @@ impl Store {
             // Tool output is read through the redaction rules before the thread's lock is taken.
             blob::seal_tool_outputs(&mut events);
             let mut slot = lock(&entry);
-            self.ensure_ready(&mut slot)?;
+            if let Err(e) = self.ensure_ready(&mut slot) {
+                self.keep_cancels(&mut slot, write::only_cancels(&events), &e);
+                return Err(e);
+            }
             for event in &events {
                 if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
                     return Err(StoreError::InvalidEvent(format!(

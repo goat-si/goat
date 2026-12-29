@@ -3,6 +3,7 @@
 
 use goat2_contracts::{ClientFrame, CloudAgentControl, CloudAgentRequest, CommandError};
 use goat2_host_core::projects::repository_identity::repository_key_from_remote;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::mcp::cloud::{CloudStep, is_write, step};
 use goat2_host_ports::mcp::failure_classes;
 
@@ -97,7 +98,7 @@ fn workspace_refusal(
                 ..
             }
     );
-    (sends_text && host.may_hold_workspace_data(&caller.thread_id)).then(|| {
+    (sends_text && host.keeps_workspace_data(&caller.thread_id)).then(|| {
         SurfaceResult::err(
             ErrorCode::PermissionDenied,
             goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,

@@ -1040,6 +1040,31 @@ async fn a_linked_machine_cannot_change_the_vault_fence() {
     host.shutdown().await;
 }
 
+/// Whether full access checks Google Workspace data is decided in the window of this machine only. Another
+/// machine's frame changes neither that nor anything else it brings along.
+#[tokio::test]
+async fn a_linked_machine_cannot_change_the_workspace_transfer_check() {
+    let (host, _codex, _dir) = open_test_host().await;
+    let is_on = || (host.settings_store().get()).enforce_workspace_transfer_in_full_access;
+    for before in [false, true] {
+        (host.settings_store())
+            .update(|s| s.enforce_workspace_transfer_in_full_access = before)
+            .unwrap();
+        for on in [true, false] {
+            let frame = json!({
+                "type": "update_settings", "reqId": "w1", "clientRequestId": format!("w-{before}-{on}"),
+                "enforceWorkspaceTransferInFullAccess": on, "promptSuggestions": false
+            });
+            let frame = Box::new(serde_json::from_value::<ClientFrame>(frame).unwrap());
+            let refused = execute_peer_settings_frame(&host, frame, "node-a").await;
+            assert_eq!(refused.unwrap_err().reason, "not_allowed");
+            assert_eq!(is_on(), before);
+        }
+    }
+    assert!(host.settings_store().get().prompt_suggestions);
+    host.shutdown().await;
+}
+
 /// A peer's settings frame runs on a 1.25 MiB thread stack (the whole peer RPC does too:
 /// goat2-host's tests/peer_rpc_owner.rs). A debug build keeps every temporary of
 /// an async fn in its stack frame, and this chain once took over 1.9 MB of a 2 MB test thread

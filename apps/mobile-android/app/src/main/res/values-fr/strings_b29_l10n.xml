@@ -1111,5 +1111,10 @@
         <item>Aucun dépôt Git distant pris en charge pour ce projet.</item>
         <item>Cet ordinateur a retiré l’accès de cet appareil. Associez-le de nouveau.</item>
         <item>Aucun ordinateur associé n’est connecté.</item>
+        <item>Toujours autoriser</item>
+        <item>Revue automatique</item>
+        <item>Approbation automatique</item>
+        <item>Refus automatique</item>
+        <item>Envoyé pour examen</item>
     </string-array>
 </resources>

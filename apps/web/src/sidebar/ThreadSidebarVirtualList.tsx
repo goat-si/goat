@@ -62,6 +62,8 @@ export interface Goat2SidebarProvider {
   readonly displayName?: string | undefined;
   readonly enabled: boolean;
   readonly acpAgentId?: string | undefined;
+  /** The row says in words that it runs in a cloud, so its mark needs no badge. */
+  readonly plainMark?: boolean;
 }
 
 const NO_PROVIDERS: ReadonlyMap<string, SidebarProviderEntry> = new Map();
@@ -83,6 +85,7 @@ export function providerEntriesOf(
         enabled: p.enabled,
         displayName: p.displayName ?? p.instanceId,
         ...(p.acpAgentId ? { acpRegistryAgentId: p.acpAgentId } : {}),
+        ...(p.plainMark ? { plainMark: true } : {}),
         models: [],
       },
     ]),

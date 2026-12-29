@@ -211,6 +211,124 @@ async fn without_the_cli_list_the_built_in_folder_of_the_account_is_read() {
 }
 
 #[tokio::test]
+async fn cli_skills_merge_with_visible_disk_builtins_and_never_resurrect_disabled_or_escape_links()
+{
+    let mut fixture = Fixture::new();
+    fixture.listed(&json!({ "skills": [
+        { "name": "deep-research", "description": "CLI research description", "source": "builtin" },
+        { "name": "slides", "description": "Disabled in Aside", "disabled": true },
+        { "name": "custom-user", "description": "User skill", "source": "user" }
+    ]}));
+    fixture.builtin_skill(
+        "deep-research",
+        "---\nname: deep-research\ndescription: Disk description should lose to CLI\n---\n",
+    );
+    fixture.builtin_skill(
+        "slides",
+        "---\nname: slides\ndescription: Enabled on disk but disabled in CLI\n---\n",
+    );
+    fixture.builtin_skill(
+        "spreadsheet",
+        "---\nname: spreadsheet\ndescription: Build and analyze spreadsheets\n---\n",
+    );
+    fixture.builtin_skill("hidden-top", "---\nname: hidden-top\nhidden: true\n---\n");
+    fixture.builtin_skill(
+        "hidden-meta",
+        "---\nname: hidden-meta\nmetadata:\n  hidden: true\n---\n",
+    );
+    fixture.builtin_skill(
+        "internal-meta",
+        "---\nname: internal-meta\nmetadata:\n  internal: true\n---\n",
+    );
+    fixture.builtin_skill(
+        "site-only",
+        "---\nname: site-only\nsiteSpecific: true\n---\n",
+    );
+    fixture.builtin_skill(
+        "disabled-disk",
+        "---\nname: disabled-disk\ndisabled: true\n---\n",
+    );
+    fixture.builtin_skill(
+        "inline-comment-hidden",
+        "---\nname: inline-comment-hidden\nmetadata: { hidden: true } # trailing comment\n---\n",
+    );
+    fixture.builtin_skill(
+        "quoted-disabled",
+        "---\nname: quoted-disabled\n\"disabled\": true\n---\n",
+    );
+    // Symlink escapes inside builtin/ must be ignored.
+    let outside = fixture.dir.path().join("outside-merge");
+    write(&outside.join("SKILL.md"), "---\nname: escaped\n---\n");
+    symlink(&outside, fixture.builtin().join("linked-dir")).expect("link");
+    std::fs::create_dir_all(fixture.builtin().join("linked-md")).expect("mkdir");
+    symlink(
+        outside.join("SKILL.md"),
+        fixture.builtin().join("linked-md/SKILL.md"),
+    )
+    .expect("link");
+
+    let mut client = TestClient::start(fixture.config.clone());
+    new_session(&mut client).await;
+    let listed = commands(&mut client).await;
+    assert_eq!(
+        names(&listed),
+        [
+            "proactive",
+            "$deep-research",
+            "$custom-user",
+            "$spreadsheet"
+        ]
+    );
+    assert_eq!(listed[1]["description"], "CLI research description");
+    assert_eq!(listed[2]["_meta"]["scope"], "user");
+    assert_eq!(listed[3]["description"], "Build and analyze spreadsheets");
+    assert_eq!(listed[3]["_meta"]["scope"], "builtin");
+    client.shutdown().await;
+
+    // Remote host must not merge local machine builtins into the CLI response.
+    fixture.config.host = Some("other-machine".to_owned());
+    let mut client = TestClient::start(fixture.config.clone());
+    new_session(&mut client).await;
+    let remote = commands(&mut client).await;
+    assert_eq!(
+        names(&remote),
+        ["proactive", "$deep-research", "$custom-user"]
+    );
+    client.shutdown().await;
+
+    // Remote Control API token mode must not merge local machine builtins either.
+    fixture.config.host = None;
+    fixture.config.api_token = Some("aside_test_token_12345".to_owned());
+    let mut client = TestClient::start(fixture.config.clone());
+    new_session(&mut client).await;
+    let token_mode = commands(&mut client).await;
+    assert_eq!(
+        names(&token_mode),
+        ["proactive", "$deep-research", "$custom-user"]
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn symlinked_builtin_directory_is_rejected() {
+    let fixture = Fixture::new();
+    let outside_builtins = fixture.dir.path().join("outside-builtins");
+    write(
+        &outside_builtins.join("leaked/SKILL.md"),
+        "---\nname: leaked\ndescription: should not escape\n---\n",
+    );
+    let skills_dir = fixture.builtin().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&skills_dir).expect("mkdir");
+    symlink(&outside_builtins, fixture.builtin()).expect("symlink builtin dir");
+
+    let mut client = TestClient::start(fixture.config.clone());
+    new_session(&mut client).await;
+    let listed = commands(&mut client).await;
+    assert_eq!(names(&listed), ["proactive"]);
+    client.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_aside_on_another_machine_or_without_skills_lists_proactive_alone() {
     let mut fixture = Fixture::new();
     let mut client = TestClient::start(fixture.config.clone());

@@ -6,6 +6,7 @@ use goat2_contracts::{
     BlobRef, ChatAttachment, Fold, FollowUpMode, InputId, LogEvent, LogLine, ModelSelection,
     RequestId, RequestKind, RuntimeMode, ThreadChanged, ThreadCreated, ThreadKind, TurnItemBody,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_thread_store::{Store, StoreOptions};
 
 pub(super) fn channel(id: &ThreadId) -> bool {

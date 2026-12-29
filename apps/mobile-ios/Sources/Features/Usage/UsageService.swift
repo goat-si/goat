@@ -301,7 +301,7 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
         }
 
         // Build peer summaries from reporting scope entries when full per-peer ledgers haven't been queried yet.
-        let scopeByID = Dictionary(uniqueKeysWithValues: fleetLedgerMachines.map { ($0.id, $0) })
+        let scopeByID = Dictionary(fleetLedgerMachines.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         for peer in peers {
             if let row = scopeByID[peer.id], row.status == .reporting, let totals = row.totals {
                 peerLedgers[peer.id] = UsageEnvironmentRecord(

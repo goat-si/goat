@@ -238,7 +238,7 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         // cap); dynamic admission is tests/admission.rs and the default 32-child cap is
         // tests/subagent_ux_contract.rs.
         max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
-        max_children: goat2_contracts::limits::MAX_CHILDREN_PER_BOT,
+        max_children: 4,
         pressure_sampler: Some(Arc::new(QuietMachine)),
         // Provider probes list skills from this home; the real $HOME made probe timing depend on
         // the machine's own skill folders (as providers/host_tests.rs does).
@@ -1481,10 +1481,8 @@ async fn interrupt_goes_first_and_collect_merges() {
 
 #[tokio::test]
 async fn child_cap_depth_and_child_wake_order() {
-    // The host's per-parent child budget under a bot parent: with the bot work ledger on (the
-    // default) the bot's own maxLanes queues its 5th piece first
-    // (parallel_bot_starts_queue_in_the_work_ledger_before_the_cap), so this checks the budget
-    // with the ledger off.
+    // The host's per-parent child budget under a bot parent, with the bot work ledger off
+    // (parallel_bot_starts_all_run_at_once covers it on).
     let t = setup_with(manual(), |o| o.bot_watchdog = false).await;
     let bot = main_bot(&t);
     send(&t, &bot, "bot-1", "do things", InputMode::Followup).await;
@@ -2369,13 +2367,15 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
     assert_eq!((ok, budget), (4, 4));
 }
 
-/// GOAT2_BOT_WATCHDOG on (the default): the same parallel starts of a bot go through its work
-/// ledger first. Exactly its 4 lanes start and the rest wait in its queue: none is refused and
-/// none passes the cap.
+/// GOAT2_BOT_WATCHDOG on (the default): parallel starts of a bot go through its work ledger and
+/// all of them run at once. The ledger once stopped at 4 and left the rest waiting in a queue.
 #[tokio::test]
-async fn parallel_bot_starts_queue_in_the_work_ledger_before_the_cap() {
+async fn parallel_bot_starts_all_run_at_once() {
     let t = setup_with(manual(), |o| {
-        o.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY)
+        o.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
+        // The host as shipped: no fixed run cap, the default child budget.
+        o.max_runs = None;
+        o.max_children = goat2_host::core::DEFAULT_MAX_CHILDREN_PER_PARENT;
     })
     .await;
     assert!(t.host.options().bot_watchdog, "on by default");
@@ -2400,23 +2400,27 @@ async fn parallel_bot_starts_queue_in_the_work_ledger_before_the_cap() {
             })
         })
         .collect();
-    let (mut started, mut queued) = (0, 0);
     for call in calls {
         match call.await.unwrap() {
-            SurfaceResult::Ok { value, .. } if value["admission"] == "QUEUED" => queued += 1,
-            SurfaceResult::Ok { .. } => started += 1,
+            SurfaceResult::Ok { value, .. } => {
+                assert!(value.get("admission").is_none(), "not started: {value}")
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
-    assert_eq!((started, queued), (4, 4));
-    let workers = t
-        .host
-        .store()
-        .cards()
-        .into_iter()
-        .filter(|c| c.kind == ThreadKind::Worker)
-        .count();
-    assert_eq!(workers, 4, "a queued piece makes no thread");
+    let workers = || {
+        t.host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|c| c.kind == ThreadKind::Worker)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(workers().len(), 8);
+    eventually("all eight run at the same time", || {
+        workers().iter().filter(|c| running(&t, &c.id)).count() == 8
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -12,6 +12,8 @@ pub(super) enum Category {
     ModelNotFound,
     /// The answer could not satisfy its output schema.
     SchemaEnforcement,
+    /// The provider's content policy ended the answer.
+    PolicyRefusal,
 }
 
 const AUTH: &[&str] = &[
@@ -106,11 +108,37 @@ fn alone(text: &str, phrase: &str) -> bool {
     false
 }
 
+/// Whether `text` (lowercase) is what Pi writes for an answer the content policy stopped: the provider's
+/// stop reason behind one of its fixed openings, or its sentence for a refusal without an explanation.
+fn names_policy_refusal(text: &str) -> bool {
+    let reason = ["provider finish_reason: ", "provider stopped with: "]
+        .into_iter()
+        .find_map(|opening| text.strip_prefix(opening))
+        .or_else(|| text.split_once(" prompt blocked: ").map(|(_, rest)| rest));
+    text == "the model refused to complete the request"
+        || reason
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(goat2_engine_api::is_policy_refusal)
+}
+
+/// Whether the content policy ended this assistant message. Pi hands on the provider's own stop
+/// reason; its error text, which may be the provider's explanation, is the second source.
+pub(super) fn is_policy_refusal(message: &serde_json::Value) -> bool {
+    let field = |key: &str| message.get(key).and_then(serde_json::Value::as_str);
+    let stop = field("stopReason");
+    stop != Some("aborted")
+        && (field("rawStopReason").is_some_and(goat2_engine_api::is_policy_refusal)
+            || (stop == Some("error")
+                && field("errorMessage").and_then(category) == Some(Category::PolicyRefusal)))
+}
+
 /// The failure category Pi's text clearly states, if any.
 pub(super) fn category(text: &str) -> Option<Category> {
     let text: String = text.chars().take(2000).collect::<String>().to_lowercase();
     let any = |phrases: &[&str]| phrases.iter().any(|phrase| alone(&text, phrase));
-    if any(AUTH) {
+    if names_policy_refusal(&text) {
+        Some(Category::PolicyRefusal)
+    } else if any(AUTH) {
         Some(Category::Auth)
     } else if any(BILLING) {
         Some(Category::Billing)
@@ -152,6 +180,7 @@ pub(super) fn safe_answer(
         Some(Category::UsageLimit) => USAGE_TEXT,
         Some(Category::Billing) => BILLING_TEXT,
         Some(Category::ModelNotFound) => MODEL_TEXT,
+        Some(Category::PolicyRefusal) => return goat2_engine_api::policy_refusal_message(name),
         Some(Category::SchemaEnforcement) => {
             return goat2_engine_api::schema_failure_message(name, progress);
         }
@@ -163,13 +192,24 @@ pub(super) fn safe_answer(
     format!("{name} {words}")
 }
 
-/// The typed code of a fixed sentence.
-pub(super) fn code_of(message: &str) -> Option<&'static str> {
-    NAMES
-        .into_iter()
-        .flat_map(|name| [(name, true), (name, false)])
-        .any(|(name, partial)| message == goat2_engine_api::schema_failure_message(name, partial))
-        .then_some(goat2_engine_api::SCHEMA_ENFORCEMENT_FAILED)
+/// The typed code of a fixed sentence, and whether trying again can help.
+pub(super) fn code_of(message: &str) -> Option<(&'static str, bool)> {
+    use goat2_engine_api as api;
+    NAMES.into_iter().find_map(|name| {
+        if [true, false]
+            .map(|partial| api::schema_failure_message(name, partial))
+            .iter()
+            .any(|m| m == message)
+        {
+            Some((api::SCHEMA_ENFORCEMENT_FAILED, true))
+        } else if message == api::policy_refusal_message(name) {
+            Some((api::POLICY_REFUSAL, false))
+        } else if message == api::empty_thinking_failure(name).message {
+            Some((api::EMPTY_THINKING_LOOP, true))
+        } else {
+            None
+        }
+    })
 }
 
 /// The failure class of a fixed sentence, and whether it asks the person to sign in.
@@ -180,7 +220,11 @@ pub(super) fn class_of(message: &str) -> (ProviderFailureClass, bool) {
     match words {
         Some(USAGE_TEXT) => (ProviderFailureClass::UsageLimit, false),
         Some(AUTH_TEXT) => (ProviderFailureClass::ProviderError, true),
-        _ if code_of(message).is_some() => (ProviderFailureClass::ValidationError, false),
+        _ if code_of(message)
+            .is_some_and(|(code, _)| code == goat2_engine_api::SCHEMA_ENFORCEMENT_FAILED) =>
+        {
+            (ProviderFailureClass::ValidationError, false)
+        }
         _ => (ProviderFailureClass::ProviderError, false),
     }
 }

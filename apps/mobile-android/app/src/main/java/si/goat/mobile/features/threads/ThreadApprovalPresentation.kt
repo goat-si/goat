@@ -74,6 +74,18 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
             ApprovalPresentation(title, "Approval needed", options)
         }
     }
-    val offered = approval.options?.takeIf { it.isNotEmpty() } ?: presentation.options
-    return presentation.copy(options = if (approval.isTextCut) offered.filterNot { it.decision.approves }.ifEmpty { listOf(decline) } else offered)
+    val rawOffered = approval.options?.takeIf { it.isNotEmpty() } ?: presentation.options
+    val capabilityFiltered = if (approval.isSingleCall && !approval.options.isNullOrEmpty()) {
+        val allowed = rawOffered.filter {
+            it.decision == ProviderApprovalDecision.ACCEPT ||
+                it.decision == ProviderApprovalDecision.DECLINE ||
+                it.decision == ProviderApprovalDecision.CANCEL
+        }
+        allowed.ifEmpty { listOf(option(ProviderApprovalDecision.CANCEL, "Dismiss")) }
+    } else {
+        rawOffered
+    }
+    return presentation.copy(
+        options = if (approval.isTextCut) capabilityFiltered.filterNot { it.decision.approves }.ifEmpty { listOf(decline) } else capabilityFiltered,
+    )
 }

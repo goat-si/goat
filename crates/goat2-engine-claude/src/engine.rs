@@ -90,6 +90,7 @@ mod results;
 mod scheduled_tasks;
 mod session_controls;
 mod subagent_trace;
+mod thinking_stop;
 mod ui_request;
 #[cfg(test)]
 mod ui_request_tests;
@@ -229,6 +230,8 @@ struct Turn {
     /// answer decides whether the result is a completion or the interrupt.
     held_for_interrupt: Option<Value>,
     saw_text: bool,
+    /// The latest text and who wrote it: a quota notice of Claude Code's own ends the turn.
+    last_text: Option<results::LastText>,
     auth_failure: bool,
     billing_failure: bool,
     usage_limit: bool,
@@ -249,6 +252,9 @@ struct Turn {
     /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
     call_guard: goat2_engine_api::IdenticalCallTracker,
     empty: empty_reply::EmptyReply,
+    thinking: thinking_stop::ThinkingWatch,
+    /// The content policy ended the newest model message.
+    refused: bool,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -294,6 +300,7 @@ impl Turn {
             auto_compact_window,
             held_for_interrupt: None,
             saw_text: false,
+            last_text: None,
             auth_failure: false,
             billing_failure: false,
             usage_limit: false,
@@ -307,6 +314,8 @@ impl Turn {
             started_reported: false,
             call_guard: goat2_engine_api::IdenticalCallTracker::default(),
             empty: Default::default(),
+            thinking: Default::default(),
+            refused: false,
         }
     }
 }
@@ -316,7 +325,8 @@ struct State {
     session_id: String,
     model: CompiledModel,
     permission_mode: PermissionMode,
-    /// The launch args pin the permission mode (v1 folds `--permission-mode`).
+    /// The mode the launch args name (v1 folds `--permission-mode`). It narrows the thread's mode and
+    /// never widens it ([PermissionMode::narrowed_to]).
     pinned_mode: Option<PermissionMode>,
     turn: Option<Turn>,
     pending: HashMap<String, Pending>,
@@ -591,6 +601,21 @@ async fn start_session_parts(
     .await
 }
 
+/// The folders of the built-in skills the host hands this session.
+fn built_in_skill_dirs(skills: &goat2_engine_api::SessionSkills) -> Vec<&std::path::Path> {
+    [
+        &skills.screen_code_skill_path,
+        &skills.browser_skill_path,
+        &skills.computer_use_skill_path,
+        &skills.phone_use_skill_path,
+        &skills.code_mode_skill_path,
+        &skills.artifacts_skill_path,
+    ]
+    .into_iter()
+    .filter_map(|path| path.as_deref()?.parent())
+    .collect()
+}
+
 async fn start_session_parts_with_mode(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
@@ -644,18 +669,8 @@ async fn start_session_parts_with_mode(
                 }
             }
         }
-        for path in [
-            spec.skills.screen_code_skill_path.as_deref(),
-            spec.skills.browser_skill_path.as_deref(),
-            spec.skills.computer_use_skill_path.as_deref(),
-            spec.skills.phone_use_skill_path.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(dir) = path.parent()
-                && !launch.read_only_dirs.iter().any(|d| d == dir)
-            {
+        for dir in built_in_skill_dirs(&spec.skills) {
+            if !launch.read_only_dirs.iter().any(|d| d == dir) {
                 launch.read_only_dirs.push(dir.to_path_buf());
             }
         }

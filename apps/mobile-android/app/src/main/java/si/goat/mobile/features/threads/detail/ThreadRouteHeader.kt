@@ -35,6 +35,7 @@ import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.board.boardMenuSubtitle as localizedBoardMenuSubtitle
+import si.goat.mobile.features.threads.openSideChat
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 import si.goat.mobile.navigation.GoatNavigator
@@ -394,7 +395,7 @@ internal fun navigateBackToMainThread(
 }
 
 /**
- * Calls `create_side_chat` on [client] and navigates to the created side chat thread on success.
+ * Goes to the side chat the thread has. Without one, or with a [prompt], `create_side_chat` on [client] starts one first.
  */
 internal suspend fun openSideChatAndNavigate(
     client: ThreadExtendedActionsClient,
@@ -404,7 +405,7 @@ internal suspend fun openSideChatAndNavigate(
     onFeedback: ((String) -> Unit)? = null,
 ): CoreActionResult {
     return try {
-        val (result, createdId) = client.createSideChat(threadKey, prompt)
+        val (result, createdId) = client.openSideChat(threadKey, prompt)
         if (result == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
             onOpenThread?.invoke(createdId)
         } else if (result == CoreActionResult.Accepted) {
@@ -730,5 +731,6 @@ internal fun ThreadRouteHeader(
         // [workspace] only holds this thread and its computer, and the parent can be on another one.
         menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+        autoReviewActive = summary?.autoReviewActive == true,
     )
 }

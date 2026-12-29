@@ -1,4 +1,4 @@
-//! Sealed secret envelope, version 1.
+//! Sealed secret envelope, version 1. [v2] also binds what the person approved.
 //!
 //! A person's secret travels from their device to the one host that asked for it. The host makes an X25519 key for the
 //! request and signs an [Offer]. The device checks the offer against what it shows ([verify_offer]), encrypts the value
@@ -30,6 +30,9 @@ pub const MAX_PLAIN_BYTES: usize = PAD_BUCKETS[PAD_BUCKETS.len() - 1] - PAD_LEN_
 pub const MAX_TTL_MS: i64 = 10 * 60 * 1000;
 /// How far the device's clock may be behind the host's before a fresh offer looks too long.
 pub const CLOCK_ALLOWANCE_MS: i64 = 2 * 60 * 1000;
+
+/// A SHA-256 value.
+pub type Digest32 = [u8; 32];
 
 const PAD_LEN_BYTES: usize = 4;
 const TAG_BYTES: usize = 16;
@@ -269,13 +272,62 @@ fn device_bytes(envelope: &Envelope) -> Result<Vec<u8>, SealError> {
 }
 
 fn message_key(shared: &[u8; 32], envelope: &Envelope) -> Result<Zeroizing<[u8; 32]>, SealError> {
+    Ok(derive_key(
+        shared,
+        &envelope.ephemeral_pub,
+        &envelope.meta.intake_pub,
+        &bound_bytes(PURPOSE_KEY, envelope)?,
+    ))
+}
+
+fn derive_key(
+    shared: &[u8; 32],
+    ephemeral_pub: &[u8; 32],
+    intake_pub: &[u8; 32],
+    info: &[u8],
+) -> Zeroizing<[u8; 32]> {
     let mut salt = [0u8; 64];
-    salt[..32].copy_from_slice(&envelope.ephemeral_pub);
-    salt[32..].copy_from_slice(&envelope.meta.intake_pub);
-    let okm = hkdf_sha256(shared, &salt, &bound_bytes(PURPOSE_KEY, envelope)?, 32);
+    salt[..32].copy_from_slice(ephemeral_pub);
+    salt[32..].copy_from_slice(intake_pub);
+    let okm = Zeroizing::new(hkdf_sha256(shared, &salt, info, 32));
     let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&okm);
-    Ok(key)
+    key
+}
+
+/// Pads and encrypts. The buffer never holds the value without being wiped.
+fn encrypt(
+    key: &[u8; 32],
+    nonce: [u8; 12],
+    data: &[u8],
+    plain: &[u8],
+) -> Result<Vec<u8>, SealError> {
+    let mut buffer = pad(plain)?;
+    ChaCha20Poly1305::new(key.into())
+        .encrypt_in_place(&Nonce::from(nonce), data, &mut *buffer)
+        .map_err(|_| SealError::TooLong)?;
+    Ok(std::mem::take(&mut *buffer))
+}
+
+fn decrypt(
+    key: &[u8; 32],
+    nonce: [u8; 12],
+    data: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, SealError> {
+    let mut buffer = Zeroizing::new(ciphertext.to_vec());
+    ChaCha20Poly1305::new(key.into())
+        .decrypt_in_place(&Nonce::from(nonce), data, &mut *buffer)
+        .map_err(|_| SealError::Decrypt)?;
+    unpad(&buffer)
+}
+
+/// When an offer made now ends.
+fn expires_at(now_ms: i64, ttl_ms: i64) -> Result<i64, SealError> {
+    if !(1..=MAX_TTL_MS).contains(&ttl_ms) {
+        return Err(SealError::LifetimeTooLong);
+    }
+    now_ms.checked_add(ttl_ms).ok_or(SealError::LifetimeTooLong)
 }
 
 fn pad(plain: &[u8]) -> Result<Zeroizing<Vec<u8>>, SealError> {
@@ -323,9 +375,6 @@ fn issue_offer_with(
     request: &OfferRequest<'_>,
     secret: &[u8; 32],
 ) -> Result<(IntakeKey, Offer), SealError> {
-    if !(1..=MAX_TTL_MS).contains(&request.ttl_ms) {
-        return Err(SealError::LifetimeTooLong);
-    }
     let meta = Meta {
         version: VERSION,
         suite: SUITE_V1.to_owned(),
@@ -335,10 +384,7 @@ fn issue_offer_with(
         kind: request.kind.to_owned(),
         delivery: request.delivery.map(str::to_owned),
         canonical_origin: request.canonical_origin.map(str::to_owned),
-        expires_at: request
-            .now_ms
-            .checked_add(request.ttl_ms)
-            .ok_or(SealError::LifetimeTooLong)?,
+        expires_at: expires_at(request.now_ms, request.ttl_ms)?,
         intake_pub: x25519_public_from_private(secret),
     };
     let host_sig = host.sign_ed25519(&offer_bytes(&meta)?)?;
@@ -478,15 +524,8 @@ fn prepare_with(
     };
     let shared = x25519_dh(secret, &envelope.meta.intake_pub)?;
     let key = message_key(&shared, &envelope)?;
-    let mut buffer = pad(plain)?;
-    ChaCha20Poly1305::new((&*key).into())
-        .encrypt_in_place(
-            &Nonce::from(nonce),
-            &bound_bytes(PURPOSE_AEAD, &envelope)?,
-            &mut *buffer,
-        )
-        .map_err(|_| SealError::TooLong)?;
-    envelope.ciphertext = std::mem::take(&mut *buffer);
+    let data = bound_bytes(PURPOSE_AEAD, &envelope)?;
+    envelope.ciphertext = encrypt(&key, nonce, &data, plain)?;
     let signed = device_bytes(&envelope)?;
     Ok(PreparedEnvelope {
         envelope,
@@ -529,16 +568,11 @@ pub fn open(key: IntakeKey, envelope: &VerifiedEnvelope) -> Result<Zeroizing<Vec
     }
     let shared = x25519_dh(&key.secret, &envelope.ephemeral_pub)?;
     let message_key = message_key(&shared, envelope)?;
-    let mut buffer = Zeroizing::new(envelope.ciphertext.clone());
-    ChaCha20Poly1305::new((&*message_key).into())
-        .decrypt_in_place(
-            &Nonce::from(envelope.nonce),
-            &bound_bytes(PURPOSE_AEAD, envelope)?,
-            &mut *buffer,
-        )
-        .map_err(|_| SealError::Decrypt)?;
-    unpad(&buffer)
+    let data = bound_bytes(PURPOSE_AEAD, envelope)?;
+    decrypt(&message_key, envelope.nonce, &data, &envelope.ciphertext)
 }
+
+pub mod v2;
 
 #[cfg(test)]
 mod tests;

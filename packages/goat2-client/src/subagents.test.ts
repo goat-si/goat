@@ -462,4 +462,24 @@ describe("child draft fold, timing reconciliation, and native merge", () => {
       }
     }
   });
+
+  it("classifies aside, acpRegistry, claudeCloud, and devinCloud instance ids without misclassifying claude-cloud", () => {
+    expect(driverNamedByInstance("aside")).toBe("aside");
+    expect(driverNamedByInstance("aside-work")).toBe("aside");
+    expect(driverNamedByInstance("aside:2")).toBe("aside");
+    expect(driverNamedByInstance("acpRegistry")).toBe("acpRegistry");
+    expect(driverNamedByInstance("acpRegistry_kimi_code")).toBe("acpRegistry");
+    expect(driverNamedByInstance("acp-registry-1")).toBe("acpRegistry");
+    expect(driverNamedByInstance("claudeCloud")).toBe("claudeCloud");
+    expect(driverNamedByInstance("claude-cloud")).toBe("claudeCloud");
+    expect(driverNamedByInstance("claude-cloud-1")).toBe("claudeCloud");
+    expect(driverNamedByInstance("claude_cloud_team")).toBe("claudeCloud");
+    expect(driverNamedByInstance("devinCloud")).toBe("devinCloud");
+    expect(driverNamedByInstance("devin-cloud-1")).toBe("devinCloud");
+    expect(driverNamedByInstance("devin")).toBe("devinCloud");
+    expect(driverNamedByInstance("devin-work")).toBe("devinCloud");
+    // Existing Claude local instances still resolve to claudeAgent.
+    expect(driverNamedByInstance("claude")).toBe("claudeAgent");
+    expect(driverNamedByInstance("claude-work")).toBe("claudeAgent");
+  });
 });

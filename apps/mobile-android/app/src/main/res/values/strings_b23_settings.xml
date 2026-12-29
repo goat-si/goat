@@ -1171,4 +1171,5 @@
     <string name="b23_pair_server_unreachable">Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again.</string>
     <string name="b23_pair_connection_dropped">Connection dropped before the machine answered. If your network switched, try scanning or pasting again.</string>
     <string name="b23_state_open">Open</string>
+    <string name="b23_prov_aside_uses_cli_or_token">Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.</string>
 </resources>

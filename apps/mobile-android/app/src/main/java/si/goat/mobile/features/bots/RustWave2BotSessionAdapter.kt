@@ -205,15 +205,20 @@ interface RustWave2BotSessionAdapter : AutoCloseable {
         }
 
         internal fun projectOpenTabs(profile: LiveBotProfile?): List<GoatBotChatTab> {
-            val seen = LinkedHashSet<String>()
+            val seen = HashSet<String>()
+            val tabIds = HashSet<String>()
             val out = ArrayList<GoatBotChatTab>()
             profile?.session?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId)?.let { s ->
-                if (seen.add(s)) out.add(GoatBotChatTab(s, "Chat 1", s, null))
+                seen.add(s)
+                tabIds.add(s)
+                out.add(GoatBotChatTab(s, "Chat 1", s, null))
             }
             profile?.chatTabs.orEmpty().forEachIndexed { idx, tab ->
                 val tid = LiveGoatBotFullSupport.stripRawThreadId(tab.threadId)
                 if (tab.closedAt.isNullOrBlank() && tid.isNotBlank() && seen.add(tid)) {
-                    out.add(GoatBotChatTab(tab.tabId.ifBlank { tid }, tab.title.ifBlank { "Chat ${idx + 2}" }, tid, null))
+                    // A tab whose id another one has keeps its place under an id of its own.
+                    val tabId = sequenceOf(tab.tabId, tid, "$tid#$idx").first { it.isNotBlank() && tabIds.add(it) }
+                    out.add(GoatBotChatTab(tabId, tab.title.ifBlank { "Chat ${idx + 2}" }, tid, null))
                 }
             }
             return out

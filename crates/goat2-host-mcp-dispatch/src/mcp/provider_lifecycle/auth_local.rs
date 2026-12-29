@@ -5,25 +5,55 @@
 //! URLs entering model context.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use goat2_contracts::{
     ClientFrame, ProviderAuthBrowserAction, ProviderAuthPhase, ProviderAuthResponse,
-    ProviderInstanceId, SignInCallbackUrl,
+    ProviderAuthState, ProviderInstanceId, SignInCallbackUrl,
 };
 use goat2_host_ports::mcp::provider_lifecycle::{
     ProviderAuthRespondArgs, ProviderLoginArgs, ProviderLogoutArgs,
 };
 use goat2_host_secrets::requests::{SecretRef, UseError};
 use serde_json::json;
+use tokio::time::Instant;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult, WsHost};
 use crate::core::Host;
 
 use super::audit_lifecycle;
 use super::auth_shared::{
-    extract_validated_auth_url, launch_aside_human_handoff, open_local_browser, project_auth_state,
+    PageWait, await_page, extract_validated_auth_url, launch_aside_human_handoff,
+    note_page_timed_out, open_local_browser, project_auth_state, refused_without_aside,
+    same_sign_in,
 };
 use super::check_wait;
+
+/// Follows a sign-in on this machine in the list of providers until it shows its page, no page can follow, or wait is over.
+pub(super) async fn until_page_here(
+    host: &Host,
+    mut state: ProviderAuthState,
+    wait: Duration,
+) -> PageWait {
+    let mut list = WsHost::watch_providers(host);
+    let until = Instant::now() + wait;
+    loop {
+        let now = list
+            .borrow_and_update()
+            .as_deref()
+            .and_then(|entries| same_sign_in(entries, &state));
+        if let Some(now) = now {
+            state = now;
+            if let Some(decided) = PageWait::decided(&state) {
+                return decided;
+            }
+        }
+        match tokio::time::timeout_at(until, list.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => return PageWait::TimedOut(state),
+        }
+    }
+}
 
 #[allow(
     clippy::result_large_err,
@@ -111,7 +141,8 @@ pub(super) async fn handle_login(
         }));
     }
 
-    let gate_target = if action == "start" && handoff == "aside" {
+    let for_aside = action == "start" && handoff == "aside";
+    let gate_target = if for_aside {
         Some(format!("aside:local:{}", args.instance_id))
     } else {
         None
@@ -131,13 +162,16 @@ pub(super) async fn handle_login(
         Ok(d) => d,
         Err(res) => return res,
     };
-    if action == "start" && handoff == "aside" && driver == "acpRegistry" {
+    if for_aside && driver == "acpRegistry" {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "aside_unsupported_for_registry",
             "Aside handoff is only supported for allowlisted first-party providers.",
             false,
         );
+    }
+    if for_aside && let Some(refused) = refused_without_aside() {
+        return refused;
     }
 
     let key = crate::control::command_key(caller, PATH, &args.client_request_id);
@@ -181,7 +215,7 @@ pub(super) async fn handle_login(
             return crate::control::command_error_to_surface(host, err);
         }
     };
-    let Some(state) = value.auth_state else {
+    let Some(mut state) = value.auth_state.map(|state| *state) else {
         return SurfaceResult::err(
             ErrorCode::Internal,
             "missing_auth_state",
@@ -189,6 +223,22 @@ pub(super) async fn handle_login(
             false,
         );
     };
+
+    let mut fenced = Some(fenced);
+    let mut page_timed_out = false;
+    if for_aside && PageWait::decided(&state).is_none() {
+        // The provider shows its page later. Other calls of the run go on meanwhile.
+        drop(fenced.take());
+        let target = gate_target.as_deref();
+        match await_page(host, caller, target, None, state).await {
+            Ok(awaited) => {
+                state = awaited.state;
+                fenced = awaited.fenced;
+                page_timed_out = awaited.timed_out;
+            }
+            Err(refused) => return refused,
+        }
+    }
 
     let validated = match extract_validated_auth_url(&driver, &state, false) {
         Ok(v) => v,
@@ -213,6 +263,7 @@ pub(super) async fn handle_login(
 
     let mut browser_opened = false;
     if action == "start"
+        && fenced.is_some()
         && matches!(
             state.phase,
             ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
@@ -220,6 +271,7 @@ pub(super) async fn handle_login(
         && let Some(ref valid_url) = validated
     {
         if handoff == "aside" {
+            // No callback listener here: the provider's own program has it (see handoff_receiver).
             if let Err(res) = launch_aside_human_handoff(valid_url).await {
                 return res;
             }
@@ -240,12 +292,13 @@ pub(super) async fn handle_login(
             "loginAction": action,
             "handoff": handoff,
             "browserOpened": browser_opened,
+            "pageTimedOut": page_timed_out,
             "phase": state.phase,
         }),
     );
     // The check of the account runs in the background, so the run's lock is not needed for the wait.
     drop(fenced);
-    let state = check_wait::on_this_machine(host, *state).await;
+    let state = check_wait::on_this_machine(host, state).await;
     if let Some(refused) = check_wait::duplicate_account(host, &state, None) {
         audit_lifecycle(
             host,
@@ -258,7 +311,7 @@ pub(super) async fn handle_login(
         );
         return refused;
     }
-    SurfaceResult::ok(project_auth_state(
+    let mut answer = project_auth_state(
         host,
         &state,
         &driver,
@@ -267,7 +320,11 @@ pub(super) async fn handle_login(
         validated.as_ref().map(|v| v.origin.as_str()),
         browser_opened,
         handoff,
-    ))
+    );
+    if page_timed_out {
+        note_page_timed_out(&mut answer);
+    }
+    SurfaceResult::ok(answer)
 }
 
 fn map_secret_use_error(err: UseError<&'static str>) -> SurfaceResult {

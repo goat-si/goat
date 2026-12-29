@@ -1,7 +1,5 @@
 package si.goat.mobile.features.prs.files
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.prs.review.ReviewChange
 import si.goat.mobile.features.prs.review.ReviewFile
 import si.goat.mobile.features.prs.review.ReviewLine
@@ -318,6 +317,5 @@ private fun computeWordDiffRanges(reviewFile: ReviewFile?, line: ReviewLine): Li
 }
 
 internal fun copyDiffLine(context: Context, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText("Diff line", text))
+    context.copyText("Diff line", text)
 }

@@ -18,6 +18,8 @@ export type BooleanDescriptor = Extract<Descriptor, { type: "boolean" }>;
 
 /** The step id that stands for Claude's Ultracode boolean at the top of the reasoning track. */
 export const ULTRACODE_STEP = "__ultracode__";
+/** A step or a model that leaves the choice to the provider, as a cloud account offers one. */
+export const PROVIDERS_CHOICE = "provider-default";
 const ULTRACODE = "ultracode";
 const THINKING = "thinking";
 const PERSISTENCE = "persistenceMode";

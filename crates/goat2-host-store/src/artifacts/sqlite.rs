@@ -314,8 +314,9 @@ pub(super) fn maintain_commit(conn: &Connection, db_path: &Path) -> MaintenanceR
     finish_checkpoint(conn, db_path)
 }
 
-/// Copies the database before a real migration. Failure is logged and the migration still runs.
-/// A brand-new database (version 0) and an up-to-date one are not copied.
+/// Copies the database before a real migration, over the copy of the migration before it. Failure is logged and the
+/// migration still runs. A brand-new database (version 0) and an up-to-date one are not copied. The copy takes its name
+/// only once it is whole and has mode 0600, and a link or folder in its place is left alone.
 pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
     let Ok(version) = user_version(conn) else {
         return;
@@ -328,21 +329,8 @@ pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
         return;
     };
     let dest = parent.join("artifacts.sqlite.pre-migration.bak");
-    let tmp = parent.join("artifacts.sqlite.pre-migration.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let _ = std::fs::remove_file(&dest);
-    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp, || true).is_err() {
-        tracing::warn!("artifact migration backup failed; migration continues");
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    if std::fs::rename(&tmp, &dest).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(error) = goat2_host_kit::durable_fs::clone_file_backup(db_path, &dest) {
+        tracing::warn!(%error, "artifact migration backup failed; migration continues");
     }
 }
 
@@ -425,5 +413,24 @@ mod backup_tests {
             .join("artifacts")
             .join("artifacts.sqlite.pre-migration.bak");
         assert!(!bak.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_backup_path_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(DB_FILE);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let mine = dir.path().join("mine");
+        std::fs::write(&mine, b"mine").unwrap();
+        let bak = dir.path().join("artifacts.sqlite.pre-migration.bak");
+        std::os::unix::fs::symlink(&mine, &bak).unwrap();
+
+        backup_if_migrating(&conn, &db);
+
+        assert_eq!(std::fs::read_link(&bak).unwrap(), mine);
+        assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
     }
 }

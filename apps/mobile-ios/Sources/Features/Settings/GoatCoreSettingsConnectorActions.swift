@@ -32,9 +32,11 @@ public struct SettingsConnectorGrant: Identifiable, Equatable, Sendable {
     public let connectorID: String
     public let action: String
     public let recipientOrTarget: String
-    public init(id: String, accountID: String, connectorID: String, action: String, recipientOrTarget: String) {
+    public let createdAtMs: Int64?
+    public init(id: String, accountID: String, connectorID: String, action: String, recipientOrTarget: String, createdAtMs: Int64? = nil) {
         self.id = id; self.accountID = accountID; self.connectorID = connectorID
         self.action = action; self.recipientOrTarget = recipientOrTarget
+        self.createdAtMs = createdAtMs
     }
 }
 

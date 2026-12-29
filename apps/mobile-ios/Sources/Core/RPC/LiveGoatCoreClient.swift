@@ -94,6 +94,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var revokedEnvIDs: Set<String> = [], networkMonitorCancel: (@Sendable () -> Void)?
     var activePairingGeneration: UInt64 = 0, activePairingHandleID: String?, activePairingHandleGeneration: UInt64 = 0
     var lastConnectorsEnvironmentID: String?
+    let lastSideChats = LastSideChats()
 
     struct ReadRPCFlightKey: Hashable, Sendable {
         let environmentID: String, socketID: String, method: String, paramsJSON: String

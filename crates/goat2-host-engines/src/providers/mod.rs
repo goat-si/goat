@@ -169,6 +169,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod account_edit;
 pub mod account_health;
+pub mod account_identity;
 pub mod account_moves;
 mod account_name;
 mod account_select;
@@ -188,6 +189,7 @@ pub mod fence_choices;
 mod fence_install;
 #[cfg(all(test, unix))]
 mod fence_support_tests;
+mod grant_facts;
 mod host_skills;
 pub mod install_recipes;
 mod installer_output;
@@ -968,6 +970,7 @@ impl Providers {
 
 mod retired;
 
+pub mod aside_config;
 pub mod policy;
 pub use policy::{
     ERR_MODEL_PROVIDER_NOT_ALLOWED, ModelProviderPolicy, ModelProviderPolicyViolation,

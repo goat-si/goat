@@ -152,6 +152,7 @@ class Beta21InboxDecisionsSearchUndoTest {
         val deleted = mutableListOf<String>()
         var refreshes = 0
         var sideChatResult: Pair<CoreActionResult, String?> = CoreActionResult.Accepted to "env_1::side_1"
+        var openSideChat: CoreValueResult<String?> = CoreValueResult.Success(null)
         var decisionResult: CoreActionResult = CoreActionResult.Accepted
         var secretResult: CoreActionResult = CoreActionResult.Accepted
         var handoffResult: CoreActionResult = CoreActionResult.Accepted
@@ -162,6 +163,7 @@ class Beta21InboxDecisionsSearchUndoTest {
         override suspend fun refreshWorkspace(): CoreActionResult = CoreActionResult.Accepted.also { refreshes++ }
         override suspend fun sendMessage(threadId: String, text: String): CoreActionResult = CoreActionResult.Accepted.also { messages += threadId to text }
         override suspend fun createSideChat(threadId: String, prompt: String?) = sideChatResult.also { sideChats += threadId to prompt }
+        override suspend fun resumableSideChat(threadId: String) = openSideChat
         override suspend fun deleteThread(threadId: String): CoreActionResult = CoreActionResult.Accepted.also { deleted += threadId }
         override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult = CoreActionResult.Accepted
         override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
@@ -263,19 +265,29 @@ class Beta21InboxDecisionsSearchUndoTest {
     }
 
     @Test
-    fun plainSideReopensTheThreadsNewestSideChat() {
-        fun side(id: String, created: Long) = ThreadListItemMetadata("env_1::$id", "env_1", isSideChat = true, sideChatOfThreadId = "thr_1", createdAtEpochMs = created)
-        val client = Client(
-            items = listOf(question("a")),
-            threads = listOf(thread("thr_1", "env_1", "Fix the build"), thread("old", "env_1", "Side 1"), thread("new", "env_1", "Side 2")),
-            metadata = listOf(side("old", 1L), side("new", 2L)),
-        )
+    fun plainSideReopensTheSideChatTheThreadHas() {
+        val client = Client(items = listOf(question("a")))
+        client.openSideChat = CoreValueResult.Success("env_1::open")
         val navigator = navigatorFor(client)
         decisions(client, navigator).use { screen ->
             screen.type("/side")
             screen.tap("Submit answers")
             assertTrue(client.sideChats.isEmpty() && client.answers.isEmpty())
-            assertEquals(existing("env_1", "new"), navigator.topRoute)
+            assertEquals(existing("env_1", "open"), navigator.topRoute)
+        }
+    }
+
+    @Test
+    fun withoutKnowingTheSideChatsOfTheThreadNoneIsStarted() {
+        val client = Client(items = listOf(question("a")))
+        client.openSideChat = CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        val navigator = navigatorFor(client)
+        decisions(client, navigator).use { screen ->
+            screen.type("/side")
+            screen.tap("Submit answers")
+            screen.awaitText("Host is not connected.")
+            assertTrue(client.sideChats.isEmpty() && client.answers.isEmpty())
+            assertEquals(GoatRouteName.Decisions, navigator.topRoute?.name)
         }
     }
 

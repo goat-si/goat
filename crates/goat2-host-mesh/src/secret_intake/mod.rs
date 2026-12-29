@@ -3,11 +3,15 @@
 //! [SecretIntake::open] makes a key for one request and one device. [SecretIntake::receive] checks the sender and the
 //! envelope, records the request as used on disk, and only then decrypts. The keys live in memory, so a restart ends
 //! every open offer.
+//!
+//! [bound] is version 2: the same intake for an answer that may go to one approved destination only.
 
+pub mod bound;
 mod burn;
 pub mod command;
 mod gate;
 mod keys;
+pub mod mcp_env_sink;
 pub mod plain;
 mod retry;
 pub(crate) mod wire;
@@ -65,6 +69,19 @@ pub enum IntakeError {
     Expired,
     #[error("too many devices are answering this secret request")]
     TooManyOffers,
+    #[error("this secret may only travel directly or with Pen Lock on")]
+    RouteRefused,
+    #[error("the destination of this secret is not valid")]
+    InvalidBinding,
+    /// The value may have been stored. Never retry by itself.
+    #[error("it is not known whether this secret was stored")]
+    OutcomeUnknown,
+    #[error(
+        "the other machine no longer takes answers bound to a destination, so nothing was sent"
+    )]
+    PeerDowngraded,
+    #[error("the other machine cannot take sealed answers yet")]
+    PeerOutdated,
     #[error(transparent)]
     Envelope(#[from] SealError),
 }
@@ -144,6 +161,10 @@ pub struct SecretIntake {
     removals: Arc<tokio::sync::Notify>,
     /// Held through a whole open, receive or revoke, so that a revoke never falls between a check and its use.
     offers: Mutex<OpenOffers>,
+    /// The open offers of [bound], with the same rule.
+    bound: Mutex<bound::OpenOffers>,
+    /// Random for each start, so an envelope names the run of this host it was made for.
+    boot_id: [u8; 16],
 }
 
 impl SecretIntake {
@@ -159,6 +180,8 @@ impl SecretIntake {
             remove_answer: OnceLock::new(),
             removals: Arc::default(),
             offers: Mutex::default(),
+            bound: Mutex::default(),
+            boot_id: uuid::Uuid::new_v4().into_bytes(),
         }
     }
 
@@ -188,15 +211,7 @@ impl SecretIntake {
         if burn.is_burned(request_id, thread_id, &host_id)? {
             return Err(IntakeError::AlreadyUsed);
         }
-        let left = request
-            .expires_at
-            .map_or(MAX_TTL_MS, |at| at.saturating_sub(now_ms));
-        let ttl_ms = left.min(MAX_TTL_MS);
-        let ttl = u64::try_from(ttl_ms)
-            .ok()
-            .filter(|ms| *ms > 0)
-            .map(Duration::from_millis)
-            .ok_or(IntakeError::Expired)?;
+        let (ttl_ms, ttl) = lifetime(request.expires_at, now_ms)?;
 
         drop_expired(&mut offers, now_ms);
         let slots = offers
@@ -207,10 +222,7 @@ impl SecretIntake {
         {
             return Ok(wire::offer(&open.offer, request));
         }
-        let from_node = slots.keys().filter(|open| open.node == slot.node).count();
-        let full = slots.len() >= MAX_OFFERS_PER_REQUEST
-            || (slot.node.is_some() && from_node >= MAX_OFFERS_PER_NODE);
-        if full && !slots.contains_key(&slot) {
+        if is_full(slots, &slot) {
             return Err(IntakeError::TooManyOffers);
         }
         let (key, offer) = secret_seal::issue_offer(
@@ -297,23 +309,20 @@ impl SecretIntake {
     /// Ends the open offers of a revoked phone or machine and blocks the values it sent. The caller then removes the
     /// values that [BurnLedger::awaiting_removal] lists. On an error the offers are gone and the values are not blocked.
     pub fn revoke(&self, source: RevokedSource<'_>, now_ms: i64) -> Result<usize, IntakeError> {
-        let mut offers = self.lock();
-        for slots in offers.values_mut() {
-            slots.retain(|slot, _| match source {
-                RevokedSource::Device(id) => slot.node.is_some() || slot.device != id,
-                RevokedSource::Node(id) => slot.node.as_deref() != Some(id),
-            });
-        }
-        offers.retain(|_, slots| !slots.is_empty());
+        let keep = |slot: &DeviceSlot| match source {
+            RevokedSource::Device(id) => slot.node.is_some() || slot.device != id,
+            RevokedSource::Node(id) => slot.node.as_deref() != Some(id),
+        };
+        let (mut offers, mut bound) = (self.lock(), self.lock_bound());
+        keep_slots(&mut offers, keep);
+        keep_slots(&mut bound, keep);
         self.ledger()?.revoke(source, now_ms)
     }
 
     fn drop_offers(&self, keep: impl Fn(&DeviceSlot) -> bool) {
-        let mut offers = self.lock();
-        for slots in offers.values_mut() {
-            slots.retain(|slot, _| keep(slot));
-        }
-        offers.retain(|_, slots| !slots.is_empty());
+        let (mut offers, mut bound) = (self.lock(), self.lock_bound());
+        keep_slots(&mut offers, &keep);
+        keep_slots(&mut bound, &keep);
     }
 
     fn sender(&self, ingress: &Ingress<'_>) -> Result<(DeviceSlot, [u8; 32]), IntakeError> {
@@ -360,6 +369,35 @@ impl OpenOffer {
     fn is_expired(&self, now_ms: i64) -> bool {
         self.offer.meta.expires_at <= now_ms || self.closes <= Instant::now()
     }
+}
+
+/// How long an offer made now is open: until the request ends, and never longer than the sealing module allows.
+fn lifetime(expires_at: Option<i64>, now_ms: i64) -> Result<(i64, Duration), IntakeError> {
+    let left = expires_at.map_or(MAX_TTL_MS, |at| at.saturating_sub(now_ms));
+    let ttl_ms = left.min(MAX_TTL_MS);
+    u64::try_from(ttl_ms)
+        .ok()
+        .filter(|ms| *ms > 0)
+        .map(|ms| (ttl_ms, Duration::from_millis(ms)))
+        .ok_or(IntakeError::Expired)
+}
+
+/// Whether one more device than these would be too many.
+fn is_full<T>(slots: &HashMap<DeviceSlot, T>, slot: &DeviceSlot) -> bool {
+    let from_node = slots.keys().filter(|open| open.node == slot.node).count();
+    let full = slots.len() >= MAX_OFFERS_PER_REQUEST
+        || (slot.node.is_some() && from_node >= MAX_OFFERS_PER_NODE);
+    full && !slots.contains_key(slot)
+}
+
+fn keep_slots<K: Eq + std::hash::Hash, T>(
+    offers: &mut HashMap<K, HashMap<DeviceSlot, T>>,
+    keep: impl Fn(&DeviceSlot) -> bool,
+) {
+    for slots in offers.values_mut() {
+        slots.retain(|slot, _| keep(slot));
+    }
+    offers.retain(|_, slots| !slots.is_empty());
 }
 
 fn drop_expired(offers: &mut OpenOffers, now_ms: i64) {

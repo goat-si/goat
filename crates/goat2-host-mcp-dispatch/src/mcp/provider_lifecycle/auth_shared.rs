@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use goat2_contracts::{MachineRef, ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthState};
+use goat2_contracts::{
+    MachineRef, ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthState, ServerProviderEntry,
+};
 use goat2_host_ports::mcp::provider_lifecycle::{
     ValidatedAuthUrl, build_aside_repl_stdin, validate_auth_url,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::OwnedMutexGuard;
 
-use crate::api::{ErrorCode, SurfaceResult};
+use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
 const ASIDE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -50,6 +53,17 @@ pub(super) fn safe_phase_message(phase: &ProviderAuthPhase, is_remote: bool) -> 
     }
 }
 
+/// The address of the sign-in page as the provider gave it, not checked.
+fn raw_auth_url(state: &ProviderAuthState) -> Option<&str> {
+    state.authorization_url.as_deref().or_else(|| {
+        match state.interaction.as_ref().and_then(Option::as_ref)? {
+            ProviderAuthInteraction::Browser { url, .. } => Some(url.as_str()),
+            ProviderAuthInteraction::DeviceCode { url, .. } => Some(url.as_str()),
+            _ => None,
+        }
+    })
+}
+
 /// Extract the validated sign-in URL from a `ProviderAuthState`, if any, enforcing per-driver
 /// trusted OAuth hosts.
 pub(super) fn extract_validated_auth_url(
@@ -57,17 +71,197 @@ pub(super) fn extract_validated_auth_url(
     state: &ProviderAuthState,
     is_remote: bool,
 ) -> Result<Option<ValidatedAuthUrl>, &'static str> {
-    let raw = state.authorization_url.as_deref().or_else(|| {
-        match state.interaction.as_ref().and_then(Option::as_ref)? {
-            ProviderAuthInteraction::Browser { url, .. } => Some(url.as_str()),
-            ProviderAuthInteraction::DeviceCode { url, .. } => Some(url.as_str()),
-            _ => None,
-        }
-    });
-    match raw {
+    match raw_auth_url(state) {
         Some(url) => validate_auth_url(driver, url, is_remote).map(Some),
         None => Ok(None),
     }
+}
+
+/// How long a start waits for the sign-in page when the provider shows it after its first answer.
+const PAGE_WAIT: Duration = Duration::from_secs(20);
+/// How long reading the sign-in once more may take before its page is opened. The run's fence is held meanwhile.
+const RECHECK_WAIT: Duration = Duration::from_secs(5);
+
+/// How the wait for the page of a sign-in went. Each carries the newest state that was read of that sign-in.
+#[derive(Debug)]
+pub(super) enum PageWait {
+    /// It shows its page. The address is not checked yet.
+    Ready(ProviderAuthState),
+    /// No page follows: it is over or being verified, or it waits for a typed key.
+    Ended(ProviderAuthState),
+    /// There was still no page when the time was over.
+    TimedOut(ProviderAuthState),
+}
+
+impl PageWait {
+    /// What state decides, None while its page can still come.
+    pub(super) fn decided(state: &ProviderAuthState) -> Option<Self> {
+        let waits_for_key = matches!(
+            state.interaction,
+            Some(Some(ProviderAuthInteraction::Credentials { .. }))
+        );
+        match state.phase {
+            ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting => {
+                if raw_auth_url(state).is_some() {
+                    Some(Self::Ready(state.clone()))
+                } else {
+                    waits_for_key.then(|| Self::Ended(state.clone()))
+                }
+            }
+            ProviderAuthPhase::Idle
+            | ProviderAuthPhase::Verifying
+            | ProviderAuthPhase::Succeeded
+            | ProviderAuthPhase::Failed
+            | ProviderAuthPhase::Cancelled => Some(Self::Ended(state.clone())),
+        }
+    }
+}
+
+/// The state that a list of providers shows of the very sign-in that state is from. Another one of the account is not it.
+pub(super) fn same_sign_in(
+    entries: &[ServerProviderEntry],
+    state: &ProviderAuthState,
+) -> Option<ProviderAuthState> {
+    let flow_id = state.flow_id.as_deref()?;
+    let entry = entries
+        .iter()
+        .find(|entry| entry.instance_id == state.instance_id)?;
+    let shown = entry.auth_flow.as_ref()?;
+    (shown.flow_id.as_deref() == Some(flow_id)).then(|| shown.clone())
+}
+
+/// A sign-in after the wait for its page.
+pub(super) struct AwaitedPage {
+    pub(super) state: ProviderAuthState,
+    /// The run's fence, taken again. Only with it may the page be opened.
+    pub(super) fenced: Option<OwnedMutexGuard<()>>,
+    pub(super) timed_out: bool,
+}
+
+/// Waits for the page of a sign-in that began without one, here or on machine. The caller let go of the run's fence. When
+/// the page is there, the run is authorized again under the fence, and the sign-in is read once more, because it can have
+/// ended while the fence was taken.
+pub(super) async fn await_page(
+    host: &Host,
+    caller: &Caller,
+    gate_target: Option<&str>,
+    machine: Option<&MachineRef>,
+    state: ProviderAuthState,
+) -> Result<AwaitedPage, SurfaceResult> {
+    const PATH: &str = "provider.login";
+    let state = match until_page(host, machine, state, PAGE_WAIT).await {
+        PageWait::Ready(state) => state,
+        over => return Ok(AwaitedPage::without_page(over)),
+    };
+    let fenced = crate::control::gate::fence_and_authorize_write(host, caller, PATH, gate_target);
+    let refused = match fenced.await {
+        Ok(fenced) => match super::refused_by_fence() {
+            None => {
+                return Ok(match until_page(host, machine, state, RECHECK_WAIT).await {
+                    PageWait::Ready(state) => AwaitedPage {
+                        state,
+                        fenced: Some(fenced),
+                        timed_out: false,
+                    },
+                    over => AwaitedPage::without_page(over),
+                });
+            }
+            Some(refused) => refused,
+        },
+        Err(refused) => refused,
+    };
+    super::audit_lifecycle(
+        host,
+        caller,
+        PATH,
+        machine,
+        state.instance_id.as_str(),
+        "page_not_opened",
+        json!({ "loginAction": "start", "handoff": "aside" }),
+    );
+    Err(page_not_opened(refused, &state))
+}
+
+impl AwaitedPage {
+    fn without_page(over: PageWait) -> Self {
+        let (state, timed_out) = match over {
+            PageWait::Ready(state) | PageWait::Ended(state) => (state, false),
+            PageWait::TimedOut(state) => (state, true),
+        };
+        Self {
+            state,
+            fenced: None,
+            timed_out,
+        }
+    }
+}
+
+async fn until_page(
+    host: &Host,
+    machine: Option<&MachineRef>,
+    state: ProviderAuthState,
+    wait: Duration,
+) -> PageWait {
+    match machine {
+        None => super::auth_local::until_page_here(host, state, wait).await,
+        Some(machine) => super::auth_remote::until_page_on(host, machine, state, wait).await,
+    }
+}
+
+/// A refusal after the sign-in began. The gate's own words say that nothing ran, and its answers would keep the call's
+/// clientRequestId from ever working, so both are replaced where they do not hold any more.
+fn page_not_opened(refused: SurfaceResult, state: &ProviderAuthState) -> SurfaceResult {
+    const BEGUN: &str = "The sign-in was started, but its page was not opened";
+    const AGAIN: &str = "Call provider.login again with a new clientRequestId to open it";
+    let mut answer = match refused {
+        SurfaceResult::Error { error }
+            if !matches!(
+                error.code,
+                ErrorCode::Unavailable
+                    | ErrorCode::Timeout
+                    | ErrorCode::ResourceExhausted
+                    | ErrorCode::Internal
+            ) =>
+        {
+            let message = if error.reason == "no_active_run" {
+                format!("{BEGUN}: the calling run has ended.")
+            } else {
+                format!("{BEGUN}: {}", error.message)
+            };
+            SurfaceResult::err(error.code, error.reason, message, false)
+        }
+        SurfaceResult::Error { error } if error.reason != "runtime_mode_changed" => {
+            SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "sign_in_page_not_opened",
+                format!("{BEGUN}: the run could not be checked again. {AGAIN}."),
+                false,
+            )
+        }
+        _ => SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "runtime_mode_changed",
+            format!(
+                "{BEGUN}: the thread's runtime mode changed, so a person has to approve it. {AGAIN} once they did."
+            ),
+            false,
+        ),
+    };
+    if let SurfaceResult::Error { error } = &mut answer {
+        error.details = Some(json!({
+            "instanceId": state.instance_id.as_str(),
+            "flowId": state.flow_id,
+        }));
+    }
+    answer
+}
+
+/// Says in the answer of a start that its page did not come in time.
+pub(super) fn note_page_timed_out(answer: &mut Value) {
+    answer["pageTimedOut"] = json!(true);
+    answer["message"] = json!(
+        "The sign-in page could not be opened in time. Look at the sign-in with action 'status', or call provider.login again with a new clientRequestId, which goes on with a sign-in that still runs."
+    );
 }
 
 /// Strictly redacted model-visible projection of a `ProviderAuthState`.
@@ -177,6 +371,10 @@ pub(super) fn open_local_browser(_validated: &ValidatedAuthUrl) -> Result<(), &'
 
 /// Discover the `aside` CLI executable safely (`~/.local/bin/aside` or `PATH` via `split_paths`).
 pub(super) fn find_aside_binary() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(aside) = ASIDE.with_borrow(Clone::clone) {
+        return aside;
+    }
     let mut candidates = Vec::new();
     if let Some(home) = goat2_engine_api::home::home_dir() {
         candidates.push(home.join(".local").join("bin").join("aside"));
@@ -204,18 +402,50 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What [find_aside_binary] finds in a test. The outer None means that it looks as always.
+    static ASIDE: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives back what the thread had before when it is dropped.
+#[cfg(test)]
+pub(super) struct AsideForTest(Option<Option<PathBuf>>);
+
+#[cfg(test)]
+impl Drop for AsideForTest {
+    fn drop(&mut self) {
+        ASIDE.replace(self.0.take());
+    }
+}
+
+/// Let this thread find program as Aside, or none, so no test opens the person's own.
+#[cfg(test)]
+pub(super) fn aside_for_this_thread(program: Option<PathBuf>) -> AsideForTest {
+    AsideForTest(ASIDE.replace(Some(program)))
+}
+
+fn aside_not_available() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::FailedPrecondition,
+        "aside_not_available",
+        "Aside CLI is not installed on this machine. Use handoff:'auto' or 'browser' instead.",
+        false,
+    )
+}
+
+/// The refusal of a start whose page could not be opened anyway, so nobody waits for it.
+pub(super) fn refused_without_aside() -> Option<SurfaceResult> {
+    find_aside_binary().is_none().then(aside_not_available)
+}
+
 /// Launch `aside repl --file -` with the validated URL piped over private stdin (zero URL in argv,
 /// zero temp files on disk, zero LLM reading untrusted pages, bounded 15s launch timeout).
 pub(super) async fn launch_aside_human_handoff(
     validated: &ValidatedAuthUrl,
 ) -> Result<(), SurfaceResult> {
     let Some(aside_bin) = find_aside_binary() else {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "aside_not_available",
-            "Aside CLI is not installed on this machine. Use handoff:'auto' or 'browser' instead.",
-            false,
-        ));
+        return Err(aside_not_available());
     };
     let stdin_script = build_aside_repl_stdin(&validated.full_url).map_err(|msg| {
         SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_auth_url", msg, false)
