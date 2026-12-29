@@ -630,6 +630,34 @@ macro_rules! host_frame_status_core {
                 #[ts(optional, as = "Option<Vec<crate::AccountJoinApprovalRequest>>")]
                 #[schemars(length(max = 32))]
                 account_join_approvals: Vec<crate::AccountJoinApprovalRequest>,
+                /// True when this host pushes pending phone account-admit requests over `host_status`
+                /// (local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                phone_account_admits_push: bool,
+                /// Pending phone account-admit requests (local desktop UI only; omitted when empty).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::account_join::phone_account_admits"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::PhoneAccountAdmitRequest>>")]
+                #[schemars(length(max = 16))]
+                phone_account_admits: Vec<crate::PhoneAccountAdmitRequest>,
+                /// True when this host pushes pending phone sign-key bind confirmations over `host_status`
+                /// (local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                phone_sign_key_binds_push: bool,
+                /// Pending phone approval signing-key confirmations (local desktop UI only; omitted when empty).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Vec::is_empty",
+                    deserialize_with = "crate::account_join::phone_sign_key_binds"
+                )]
+                #[ts(optional, as = "Option<Vec<crate::PendingPhoneSignKeyBind>>")]
+                #[schemars(length(max = 16))]
+                phone_sign_key_binds: Vec<crate::PendingPhoneSignKeyBind>,
                 /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
                 /// work when they narrow). The bot Tools editor shows only then: an older host drops the
                 /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,

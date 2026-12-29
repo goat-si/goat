@@ -123,9 +123,13 @@ class ComputerUseTargetsStore {
         }
       });
     }
-    if (this.unsubConnection || typeof this.client.subscribe !== "function") return;
+    const subscribeConn =
+      typeof (this.client as { subscribeConnection?: (cb: () => void) => () => void }).subscribeConnection === "function"
+        ? (this.client as { subscribeConnection: (cb: () => void) => () => void }).subscribeConnection
+        : this.client.subscribe;
+    if (this.unsubConnection || typeof subscribeConn !== "function") return;
     this.lastConnection = readConnection(this.client);
-    this.unsubConnection = this.client.subscribe(() => {
+    this.unsubConnection = subscribeConn(() => {
       const next = readConnection(this.client);
       const prev = this.lastConnection;
       this.lastConnection = next;

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
-import { createMainQuit, findMatchingCrashpadPids, type MainQuitContext } from "./mainQuit.ts";
+import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
 
 interface FakeQuitEvent {
   defaultPrevented: boolean;
@@ -424,6 +424,36 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       ` 1000 /Applications/GOAT Dev.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --database=${crashDir}`,
     ].join("\n");
     assert.deepEqual(findMatchingCrashpadPids(psOutput, [crashDir], 1000), [100, 101]);
+  });
+
+  it("sweeps only stale chrome_crashpad_handler processes whose _version differs from app.getVersion()", () => {
+    const dataDir = "/Users/test user/Library/Application Support/GOAT";
+    const crashDir = `${dataDir}/crashes`;
+    const current = "0.1.2-nightly.20261229.2";
+    const psOutput = [
+      // Stale previous version bound to this dataDir -> MUST sweep
+      `  201 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --no-rate-limit --database=${crashDir} --annotation=_productName=GOAT --annotation=_version=0.1.2-nightly.20261228.1 --handshake-fd=15`,
+      // Current version bound to this dataDir -> MUST keep
+      `  202 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --no-rate-limit --database=${crashDir} --annotation=_productName=GOAT --annotation=_version=${current} --handshake-fd=18`,
+      // Missing _version annotation -> fail closed, MUST keep
+      `  203 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --database=${crashDir} --metrics-dir=${crashDir}`,
+      // Sibling directory (crashes2) with old version -> MUST keep
+      `  204 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --database=${crashDir}2 --annotation=_version=0.1.0`,
+      // Different app's database with old version -> MUST keep
+      `  205 /Applications/Other.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --database=/Users/test user/Other/crashes --annotation=_version=0.1.0`,
+      // Wrapper shell command mentioning crashpad -> MUST keep
+      `  206 /bin/sh -c rg chrome_crashpad_handler --database=${crashDir} --annotation=_version=0.1.0`,
+      // Own PID -> MUST keep
+      ` 1000 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --database=${crashDir} --annotation=_version=0.1.0`,
+      // Another stale version with trailing args -> MUST sweep
+      `  207 /Applications/GOAT.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler --annotation=_version=0.1.1 --database=${crashDir}`,
+    ].join("\n");
+
+    assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], current, 1000), [201, 207]);
+    // Blank version fails closed (sweeps nothing).
+    assert.deepEqual(findStaleCrashpadPids(psOutput, [crashDir], "   ", 1000), []);
+    // Non-darwin platforms no-op cleanly without spawning /bin/ps.
+    assert.equal(sweepStaleMacCrashpadHandlers(dataDir, current, () => {}, "linux"), 0);
   });
 
   it("runs cleanupCrashpad after installOnQuit and before app.exit(0)", async () => {

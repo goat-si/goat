@@ -135,6 +135,16 @@ interface FleetClientStore {
 
 const fleetStoreCache = new WeakMap<HostClient, FleetClientStore>();
 
+function sameRailLocalMachine(a: FleetMachine | null, b: FleetMachine | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.status.machine.nodeId === b.status.machine.nodeId &&
+    a.status.machine.name === b.status.machine.name &&
+    a.status.state === b.status.state
+  );
+}
+
 function getFleetClientStore(client: HostClient): FleetClientStore {
   const existing = fleetStoreCache.get(client);
   if (existing !== undefined) return existing;
@@ -145,10 +155,11 @@ function getFleetClientStore(client: HostClient): FleetClientStore {
     subscribe: (onStoreChange: () => void) => {
       store.listeners.add(onStoreChange);
       if (store.stopWatch === null) {
-        store.stopWatch = client.watchFleet((feed) => {
+        const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+        store.stopWatch = watch((feed) => {
           if (feed.snapshot === null) return;
           const next = findLocalFleetMachine(feed.snapshot);
-          if (store.localMachine !== next) {
+          if (!sameRailLocalMachine(store.localMachine, next)) {
             store.localMachine = next;
             for (const listener of [...store.listeners]) listener();
           }
@@ -300,7 +311,7 @@ export function RailAccountMenu({
   const [menuOpen, setMenuOpen] = useState(false);
   const client = useOptionalHostClient();
   const hostStatus = useSyncExternalStore(
-    client ? client.subscribe : noopSubscribe,
+    client ? (client.subscribeConnection ?? client.subscribe) : noopSubscribe,
     client ? () => readAccountHostStatus(client) : getNullHostStatus,
     client ? () => readAccountHostStatus(client) : getNullHostStatus,
   );

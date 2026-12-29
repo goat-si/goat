@@ -114,7 +114,7 @@ import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./windo
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
-import { createMainQuit } from "./mainQuit.ts";
+import { createMainQuit, sweepStaleMacCrashpadHandlers } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
 import { registerDesktopSettingsIpc } from "./mainSettingsBridge.ts";
@@ -846,6 +846,7 @@ const boot = () => {
   if (crashDumps.dir !== null) {
     const dir = crashDumps.dir;
     afterFirstPaint.run("crash-dumps prune", () => void import("./app/localCrashDumpsPrune.ts").then((m) => m.pruneLocalCrashDumps(dir, { log })).catch((e: unknown) => log("crash reports: prune failed: " + String(e))));
+    afterFirstPaint.run("stale-crashpad sweep", () => { sweepStaleMacCrashpadHandlers(DATA_DIR, app.getVersion(), log, PLATFORM); });
   }
   // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
   const secondInstancesBeforeBoot: string[][] = [];

@@ -81,7 +81,8 @@ export function slackStatusStore(client: HostClient, load: (client: HostClient) 
         wasOpen = snapshot.connection === "open";
         if (wasOpen) queueMicrotask(() => read());
         else state = snapshot.everConnected === true ? OFFLINE : CHECKING;
-        stopConnection = client.subscribe(() => {
+        const subscribeConn = client.subscribeConnection ?? client.subscribe;
+        stopConnection = subscribeConn(() => {
           const open = client.getSnapshot().connection === "open";
           if (open && !wasOpen) read();
           else if (!open && wasOpen) { generation++; set(OFFLINE); }
@@ -211,7 +212,8 @@ export function channelsStatusStore(
         wasOpen = snapshot.connection === "open";
         if (wasOpen) queueMicrotask(() => read());
         else state = snapshot.everConnected === true ? CHANNELS_OFFLINE : CHANNELS_CHECKING;
-        stopConnection = client.subscribe(() => {
+        const subscribeConn = client.subscribeConnection ?? client.subscribe;
+        stopConnection = subscribeConn(() => {
           const open = client.getSnapshot().connection === "open";
           if (open && !wasOpen) read();
           else if (!open && wasOpen) { generation++; set(CHANNELS_OFFLINE); }

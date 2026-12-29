@@ -90,6 +90,7 @@ export abstract class HostClientSnapshot extends HostClientState {
       this.scheduleToolOutput();
       return;
     }
+    if (this.listeners.size === 0 && !this.threadListeners.has(frame.threadId)) return;
     if (!this.platform.hasAnimationFrames()) {
       this.flushStreamDrafts();
       this.notify();
@@ -97,7 +98,11 @@ export abstract class HostClientSnapshot extends HostClientState {
     }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    this.platform.requestAnimationFrame(() => this.notifyNow());
+    if (this.platform.documentHidden()) {
+      this.platform.queueMicrotask(() => this.notifyNow());
+    } else {
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }
   }
   private syncThreadChunks(
     before: Readonly<Record<string, ThreadView>>,
@@ -219,19 +224,78 @@ export abstract class HostClientSnapshot extends HostClientState {
       this.clock,
     );
 
+  private hasInterestedListeners(before: HostSnapshot, after: HostSnapshot): boolean {
+    if (this.listeners.size > 0) return true;
+    if (this.threadListeners.size === 0 && this.toolOutputListeners.size === 0 && this.cardsListeners.size === 0) {
+      return false;
+    }
+    const globalChanged =
+      before.connection !== after.connection ||
+      before.everConnected !== after.everConnected ||
+      before.disconnectCount !== after.disconnectCount ||
+      before.intentionallyClosed !== after.intentionallyClosed ||
+      before.fromCache !== after.fromCache ||
+      before.accessRefused !== after.accessRefused;
+    if (globalChanged) return true;
+    if (this.threadListeners.size > 0 && before.state.threads !== after.state.threads) return true;
+    if (this.toolOutputListeners.size > 0 && before.state.toolOutput !== after.state.toolOutput) return true;
+    if (
+      this.cardsListeners.size > 0 &&
+      (before.computerUseState !== after.computerUseState ||
+        this.lastNotifiedCardsPublishVersion !== this.cardsPublishVersion ||
+        before.state.cards !== after.state.cards ||
+        before.state.bots !== after.state.bots ||
+        before.state.cardsCaughtUp !== after.state.cardsCaughtUp ||
+        before.state.cardsSubId !== after.state.cardsSubId ||
+        before.state.cardsResets !== after.state.cardsResets ||
+        before.state.machinesReplaying !== after.state.machinesReplaying ||
+        before.state.botWork !== after.state.botWork ||
+        before.state.proactiveStatus !== after.state.proactiveStatus)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private advanceNotifiedBaseline(before: HostSnapshot, after: HostSnapshot): void {
+    this.lastNotifiedSnapshot = after;
+    this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
+    this.syncThreadChunks(before.state.threads, after.state.threads);
+    this.lastNotifiedThreadChunks = this.threadChunks;
+  }
+
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
+    let changed = false;
+    for (const key of Object.keys(patch) as Array<keyof HostSnapshot>) {
+      if (!Object.is(before[key], patch[key])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     this.snapshot = { ...this.snapshot, ...patch };
     if (this.cardWatchers.size > 0 && shouldWakeAllCardWatchers(before, this.snapshot, this.cardChangeIds !== undefined)) {
       markCardWatchers(this.cardClock, null, this.clock);
     }
+    const baseline = this.lastNotifiedSnapshot ?? before;
+    if (!this.hasInterestedListeners(baseline, this.snapshot)) {
+      // Keep diff baselines current so future subscribers never see stale pre-subscription diffs,
+      // while avoiding any rAF / CVDisplayLink wakeup when nobody cares about this change.
+      if (!this.notifyScheduled) this.advanceNotifiedBaseline(baseline, this.snapshot);
+      return;
+    }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
     // getSnapshot always returns the latest state; only the listeners wait. Without animation frames (tests), listeners
-    // run at once.
+    // run at once. When hidden, coalesce via microtask so we never poke rAF / CVDisplayLink in a hidden window.
     if (!this.platform.hasAnimationFrames()) { this.notify(); return; }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    this.platform.requestAnimationFrame(() => this.notifyNow());
+    if (this.platform.documentHidden()) {
+      this.platform.queueMicrotask(() => this.notifyNow());
+    } else {
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }
   }
   /** Run a scheduled notify now (an animation frame that just published cards); the scheduled one then does nothing. */
   private notifyNow() {
@@ -333,6 +397,10 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (this.notifyScheduled || this.toolOutputTimer !== null) return;
     this.toolOutputTimer = this.platform.timers.setTimeout(() => {
       this.toolOutputTimer = null;
+      if (this.listeners.size === 0 && this.toolOutputListeners.size === 0) {
+        this.notify();
+        return;
+      }
       if (!this.platform.hasAnimationFrames() || this.platform.documentHidden()) { this.notify(); return; }
       // The batch joins the next frame, so output and text that arrive around it wake the listeners once in that frame.
       // A window that hides before the frame runs has no frames: then the same timer, armed once more, tells them.

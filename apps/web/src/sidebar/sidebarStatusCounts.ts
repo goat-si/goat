@@ -30,7 +30,10 @@ function sameCounted(a: ReadonlyMap<string, MachineThreadCounts>, b: ReadonlyMap
   return true;
 }
 
-type FleetWatcher = { readonly watchFleet: (cb: (feed: FleetFeed) => void) => () => void };
+type FleetWatcher = {
+  readonly watchFleetSummary?: (cb: (feed: FleetFeed) => void) => () => void;
+  readonly watchFleet: (cb: (feed: FleetFeed) => void) => () => void;
+};
 
 interface CountedStore {
   readonly subscribe: (notify: () => void) => () => void;
@@ -48,7 +51,8 @@ function countedStoreOf(client: FleetWatcher): CountedStore {
   const store: CountedStore = {
     subscribe: (notify) => {
       let seen = counted;
-      return client.watchFleet((feed) => {
+      const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+      return watch((feed) => {
         const next = hostCountedMachinesOf(feed.snapshot);
         if (!sameCounted(counted, next)) counted = next;
         if (seen !== counted) {

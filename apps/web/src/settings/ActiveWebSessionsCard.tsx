@@ -10,7 +10,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import {
   formatSignPubFingerprint,
-  phoneSignKeyBindsStore,
+  phoneSignKeyBindsStoreFor,
 } from "../onboarding/phoneSignKeyBindsStore.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { RefreshCwIcon, ShieldCheckIcon, TriangleAlertIcon } from "../solarEntry.ts";
@@ -81,10 +81,11 @@ export function ActiveWebSessionsCard() {
   const locale = useWebLocale();
   const client = useOptionalHostClient();
   const snap = useWebSessionsStore(client);
+  const signKeyBinds = phoneSignKeyBindsStoreFor(client);
   const pendingBinds = useSyncExternalStore(
-    phoneSignKeyBindsStore.subscribe,
-    phoneSignKeyBindsStore.getSnapshot,
-    phoneSignKeyBindsStore.getSnapshot,
+    signKeyBinds.subscribe,
+    signKeyBinds.getSnapshot,
+    signKeyBinds.getSnapshot,
   );
   const [busyBindIds, setBusyBindIds] = useState<Readonly<Record<string, "approve" | "deny">>>({});
   const [bindError, setBindError] = useState<string | null>(null);
@@ -92,7 +93,7 @@ export function ActiveWebSessionsCard() {
   const handleBindDecision = async (bindId: string, accept: boolean) => {
     setBindError(null);
     setBusyBindIds((prev) => ({ ...prev, [bindId]: accept ? "approve" : "deny" }));
-    const result = await phoneSignKeyBindsStore.answer(bindId, accept);
+    const result = await signKeyBinds.answer(bindId, accept);
     setBusyBindIds((prev) => {
       const next = { ...prev };
       delete next[bindId];

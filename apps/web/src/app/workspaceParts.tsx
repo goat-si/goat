@@ -11,7 +11,7 @@ import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges,
 import { useWebT } from "../i18n/index.ts";
 import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
-import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
+import { hasVisibleRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
@@ -37,8 +37,11 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
   // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim; P14-6: and for the page's own
-  // (lib/idleMemoryReclaim.ts), which keeps highlighters while a turn streams, in every browser.
-  const streaming = useCardsSelector((s) => hasRunningThread(s.state.cards), Object.is);
+  // (lib/idleMemoryReclaim.ts), which keeps highlighters while a turn streams, in every browser. Scoped to the
+  // currently visible thread(s) so background turns on other machines in a multi-machine fleet never starve reclaim.
+  const activeBotRow = ui.mode === "bots" ? rows.find((row) => row.botId === ui.botId) : undefined;
+  const activeBotThreadId = activeBotRow ? botThreadKey(activeBotRow) : null;
+  const streaming = useCardsSelector((s) => hasVisibleRunningThread(s.state.cards, ui, activeBotThreadId), Object.is);
   useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
 }

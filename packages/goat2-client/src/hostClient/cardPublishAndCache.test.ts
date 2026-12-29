@@ -107,4 +107,37 @@ describe("P0-1 / P0-2 card publish throttling, pure getSnapshot, and background 
     expect(m2["t2"]?.status).toBe("running");
     expect(changedCardKeys(m1, m2)).toEqual(["t2"]);
   });
+
+  it("avoids scheduling requestAnimationFrame when hidden or when no subscribed listener is affected", () => {
+    // Hidden window: text_append and snapshot updates coalesce via microtask without poking rAF / CVDisplayLink.
+    const hiddenWorld = setup({ raf: true, hidden: true });
+    const hiddenWakes = vi.fn();
+    hiddenWorld.client.subscribeThread("t1", hiddenWakes);
+    hiddenWorld.client.watchThread("t1");
+    for (const [fn] of hiddenWorld.platform.queueMicrotask.mock.calls) fn();
+    hiddenWakes.mockClear();
+    hiddenWorld.platform.requestAnimationFrame.mockClear();
+    hiddenWorld.platform.queueMicrotask.mockClear();
+    const hSub = hiddenWorld.sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+    hiddenWorld.deliver({ type: "text_append", subId: hSub.subId, threadId: "t1", itemId: "m1", offset: 0, text: "hi", streamKind: "assistant_text" });
+    expect(hiddenWorld.platform.requestAnimationFrame).not.toHaveBeenCalled();
+    expect(hiddenWorld.platform.queueMicrotask).toHaveBeenCalledTimes(1);
+    const queued = hiddenWorld.platform.queueMicrotask.mock.calls[0]?.[0];
+    queued?.();
+    expect(hiddenWakes).toHaveBeenCalledTimes(1);
+
+    // Visible window with only a cards listener: unrelated thread text_append schedules 0 rAF callbacks.
+    const visibleWorld = setup({ raf: true, hidden: false });
+    visibleWorld.flushRaf();
+    const cardWakes = vi.fn();
+    visibleWorld.client.subscribeCards(cardWakes);
+    visibleWorld.client.watchThread("t1");
+    const vSub = visibleWorld.sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+    visibleWorld.flushRaf();
+    visibleWorld.platform.requestAnimationFrame.mockClear();
+    visibleWorld.deliver({ type: "text_append", subId: vSub.subId, threadId: "t1", itemId: "m1", offset: 0, text: "chunk", streamKind: "assistant_text" });
+    expect(visibleWorld.platform.requestAnimationFrame).not.toHaveBeenCalled();
+    // Streaming state is still readable lazily via getSnapshot().
+    expect(visibleWorld.client.getSnapshot().state.threads["t1"]?.streaming["m1"]).toBe("chunk");
+  });
 });

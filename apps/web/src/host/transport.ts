@@ -74,6 +74,35 @@ const WAKE_PROBE_CLOSE_CODE = 4008;
 /** Without client-ping/1: after a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
 const WAKE_PROBE_MS = PING_INTERVAL_SECS * 1000 + 3_000;
 
+/**
+ * True when `url` targets a loopback address (`127.0.0.0/8`, `localhost`, `*.localhost`, or `::1`).
+ * Loopback sockets have effectively infinite bandwidth, so skipping `client_ws.zstd/1` avoids host CPU
+ * compression and synchronous main-thread pure-TS decompression while preserving compression on remote links.
+ */
+export function isLoopbackWsUrl(url: string | null): boolean {
+  if (!url) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    hostname === "::1" ||
+    hostname === "[0:0:0:0:0:0:0:1]"
+  ) {
+    return true;
+  }
+  const parts = hostname.split(".");
+  if (parts.length === 4 && parts[0] === "127") {
+    return parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+  }
+  return false;
+}
+
 function deriveWsTicketUrl(wsUrl: string): string | null {
   try {
     const u = new URL(wsUrl);
@@ -318,7 +347,7 @@ export class WebSocketTransport implements Transport {
     this.transportOfferedForWs = null;
     this.zstdOfferedForWs = null;
     this.terminalBinaryOfferedForWs = null;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) {
+    if (!this.zstdDisabled && !this.zstdLoadSettled && !isLoopbackWsUrl(this.url)) {
       void this.warmZstdCodec(ws);
     }
     ws.onopen = () => {
@@ -439,12 +468,13 @@ export class WebSocketTransport implements Transport {
   private maybeOfferTransportCapabilities(ws: WebSocket) {
     if (this.transportOfferedForWs === ws) return;
     if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) return;
+    const loopback = isLoopbackWsUrl(this.url);
+    if (!loopback && !this.zstdDisabled && !this.zstdLoadSettled) return;
 
     const offer: string[] = [];
     let offeredZstd = false;
     let offeredTerminalBinary = false;
-    if (!this.zstdDisabled && this.zstdCodec !== null) {
+    if (!loopback && !this.zstdDisabled && this.zstdCodec !== null) {
       const zstdOffer = JSON.parse(this.zstdCodec.offerFrame()) as { offer?: unknown };
       if (Array.isArray(zstdOffer.offer)) {
         for (const token of zstdOffer.offer) {

@@ -74,7 +74,8 @@ export function useArtifactMachineOffline(machine: MachineRef | null): boolean {
   // oxlint-disable-next-line goat/react-effect-budget -- Follows the host's fleet feed for one machine's online state.
   useEffect(() => {
     if (!client || nodeId === null) { setOffline(false); return; }
-    return client.watchFleet((feed) => {
+    const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+    return watch((feed) => {
       const listed = feed.snapshot?.machines.find((m) => m.status.machine.nodeId === nodeId);
       setOffline(listed !== undefined && !fleetMachineOnline(listed.status));
     });

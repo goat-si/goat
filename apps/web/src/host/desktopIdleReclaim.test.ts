@@ -4,10 +4,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryReclaim.ts";
 import {
-  hasRunningThread,
+  hasVisibleRunningThread,
   idleReclaimSignals,
   idleReclaimViewOf,
   useDesktopIdleReclaimSignals,
+  visibleReclaimThreadIds,
   type IdleReclaimView,
 } from "./desktopIdleReclaim.ts";
 
@@ -52,10 +53,33 @@ describe("desktop idle reclaim signals", () => {
     expect(idleReclaimSignals(base, idleReclaimViewOf({ ...ui, botId: "other" }, false))).toEqual([]);
   });
 
-  it("is busy while any thread runs", () => {
-    expect(hasRunningThread({})).toBe(false);
-    expect(hasRunningThread({ a: { status: "idle" }, b: { status: "running" } } as never)).toBe(true);
-    expect(hasRunningThread({ a: { status: "idle" } } as never)).toBe(false);
+  it("scopes visible busy state to currently open thread(s) so background/remote fleet runs never starve reclaim", () => {
+    expect(hasVisibleRunningThread({}, ui)).toBe(false);
+    const cards = {
+      t1: { status: "idle" },
+      "remote-node-2::t-bg-1": { status: "running" },
+      "remote-node-3::t-bg-2": { status: "running" },
+      split1: { status: "running" },
+      panel1: { status: "running" },
+      botThread1: { status: "running" },
+    } as never;
+
+    // Viewing idle local thread t1 while 2 remote machines are running -> NOT busy.
+    expect(visibleReclaimThreadIds(ui)).toEqual(["t1"]);
+    expect(hasVisibleRunningThread(cards, ui)).toBe(false);
+
+    // Viewing settings or fleet while remote threads run -> NOT busy.
+    expect(hasVisibleRunningThread(cards, { ...ui, mode: "fleet" as never, panelOpen: false })).toBe(false);
+
+    // Viewing a split pane or panel thread that IS running -> busy.
+    expect(hasVisibleRunningThread(cards, { ...ui, splitThreadId: "split1" })).toBe(true);
+    expect(hasVisibleRunningThread(cards, { ...ui, panelOpen: true, panelThreadId: "panel1" })).toBe(true);
+    // Closed panel with running panelThreadId -> NOT busy.
+    expect(hasVisibleRunningThread(cards, { ...ui, panelOpen: false, panelThreadId: "panel1" })).toBe(false);
+
+    // Bots mode checks only the active bot's thread (not unrelated background threads).
+    expect(hasVisibleRunningThread(cards, { ...ui, mode: "bots", panelOpen: false }, "botThread1")).toBe(true);
+    expect(hasVisibleRunningThread(cards, { ...ui, mode: "bots", panelOpen: false }, "t1")).toBe(false);
   });
 
   it("sends committed changes through the desktop bridge and nothing without it", async () => {

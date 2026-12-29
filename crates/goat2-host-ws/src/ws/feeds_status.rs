@@ -372,7 +372,7 @@ pub(super) async fn projects(
 }
 
 /// What one connection's host status reports about the connection itself.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StatusScope {
     /// The router answers set_push and subscribe_cards.options (WsOptions::push).
     pub push: bool,
@@ -382,6 +382,8 @@ pub(super) struct StatusScope {
     pub thread_groups: bool,
     /// The host keeps external jobs, which the router serves.
     pub external_jobs: bool,
+    /// Shared Pen `phone.account.watch` stream for LocalUiOnly `host_status` push (None on phones).
+    pub phone_admits: Option<Arc<super::phone_admits_watch::PhoneAdmitsWatch>>,
 }
 
 /// The whole host status at subscribe and after every change (lane C's host_status; never
@@ -399,11 +401,24 @@ pub(super) async fn host_status(
         local,
         thread_groups,
         external_jobs,
+        phone_admits,
     } = scope;
     let mut providers = host.watch_providers();
     let mut settings = Some(host.watch_settings());
     let mut lan = host.watch_lan_connections();
     let mut bots = host.remote_cards().map(|cards| cards.watch_bots());
+    let mut phone_admits_rx = if local {
+        phone_admits.as_ref().map(|watch| watch.subscribe())
+    } else {
+        None
+    };
+    let mut sign_key_binds_rx = if local {
+        host.phones().map(|phones| phones.watch_sign_key_binds())
+    } else {
+        None
+    };
+    let phone_account_admits_push = local && phone_admits_rx.is_some();
+    let phone_sign_key_binds_push = local && sign_key_binds_rx.is_some();
     let mut revision = 0u32;
     let mut providers_open = true;
     type HostStatusSnapshot = (
@@ -411,6 +426,8 @@ pub(super) async fn host_status(
         Option<goat2_contracts::DevImportStatus>,
         Option<goat2_contracts::LanConnectionsStatus>,
         Vec<goat2_contracts::AccountJoinApprovalRequest>,
+        Vec<goat2_contracts::PhoneAccountAdmitRequest>,
+        Vec<goat2_contracts::PendingPhoneSignKeyBind>,
     );
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
@@ -420,11 +437,33 @@ pub(super) async fn host_status(
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
             let lan_connections = host.lan_connections_status();
-            // Pending account-join requests belong to local desktop UI windows only (never phones).
+            // Pending account-join, phone-admit, and sign-key-bind requests belong to local desktop UI windows only (never phones).
             let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
-            let current = (value, dev_import, lan_connections, account_join_approvals);
+            let phone_account_admits = phone_admits_rx
+                .as_mut()
+                .map(|r| r.borrow_and_update().clone())
+                .unwrap_or_default();
+            if let Some(r) = sign_key_binds_rx.as_mut() {
+                let _ = r.borrow_and_update();
+            }
+            let phone_sign_key_binds = visible_phone_sign_key_binds(local, host.as_ref());
+            let current = (
+                value,
+                dev_import,
+                lan_connections,
+                account_join_approvals,
+                phone_account_admits,
+                phone_sign_key_binds,
+            );
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections, account_join_approvals) = &current;
+                let (
+                    value,
+                    dev_import,
+                    lan_connections,
+                    account_join_approvals,
+                    phone_account_admits,
+                    phone_sign_key_binds,
+                ) = &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -628,6 +667,10 @@ pub(super) async fn host_status(
                         machine_invite: host.serves_machine_invite(),
                         code_joins: host.code_joins(),
                         account_join_approvals: account_join_approvals.clone(),
+                        phone_account_admits_push,
+                        phone_account_admits: phone_account_admits.clone(),
+                        phone_sign_key_binds_push,
+                        phone_sign_key_binds: phone_sign_key_binds.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         bot_skills_denylist: host.serves_bot_tools(),
@@ -732,6 +775,8 @@ pub(super) async fn host_status(
                 }
             }
             change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
+            change = async { match &mut phone_admits_rx { Some(r) => r.changed().await, None => std::future::pending().await } } => if change.is_err() { phone_admits_rx = None; },
+            change = async { match &mut sign_key_binds_rx { Some(r) => r.changed().await, None => std::future::pending().await } } => if change.is_err() { sign_key_binds_rx = None; },
         }
     }
 }
@@ -862,6 +907,34 @@ fn visible_account_join_approvals(
     }
 }
 
+fn visible_phone_sign_key_binds(
+    local: bool,
+    host: &dyn WsHost,
+) -> Vec<goat2_contracts::PendingPhoneSignKeyBind> {
+    if !local {
+        return Vec::new();
+    }
+    host.phones()
+        .map(|phones| {
+            phones
+                .pending_sign_key_binds()
+                .into_iter()
+                .take(goat2_contracts::MAX_PHONE_SIGN_KEY_BINDS)
+                .map(|b| goat2_contracts::PendingPhoneSignKeyBind {
+                    bind_id: b.bind_id,
+                    phone_id: b.phone_id,
+                    phone_name: b.phone_name,
+                    noise_pub: b.noise_pub,
+                    sign_pub: b.sign_pub,
+                    pairing_gen: b.pairing_gen,
+                    created_at_ms: b.created_at_ms,
+                    expires_at_ms: b.expires_at_ms,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod account_join_feed_tests {
     use super::*;
@@ -977,6 +1050,7 @@ mod account_join_feed_tests {
         };
         assert_eq!(visible_account_join_approvals(true, &host), vec![req]);
         assert!(visible_account_join_approvals(false, &host).is_empty());
+        assert!(visible_phone_sign_key_binds(false, &host).is_empty());
     }
 }
 

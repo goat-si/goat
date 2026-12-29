@@ -933,7 +933,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
       })
     : () => {};
 
-  const stopConn = client.subscribe(() => {
+  const subscribeConn = client.subscribeConnection ?? client.subscribe;
+  const stopConn = subscribeConn(() => {
     if (disposed || activePort !== port) return;
     const nextConnection = client.getSnapshot().connection;
     if (nextConnection === lastConnection) return;

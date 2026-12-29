@@ -26,6 +26,7 @@ import { type InboxPartial } from "../inboxSnapshot.ts";
 import { PhonesFeedController } from "../phonesFeed.ts";
 import { PullRequestRefreshesFeedController } from "../pullRequestRefreshes.ts";
 import { MemoryStatusFeedController } from "../memoryFeed.ts";
+import { FleetSummaryFeedController } from "../fleetSummaryFeed.ts";
 import { FleetUsageFeedController } from "../fleetUsageFeed.ts";
 import { AttentionFeedController } from "../attentionFeed.ts";
 import { RemoteProjectsFeedController } from "../remoteProjectsFeed.ts";
@@ -164,6 +165,8 @@ export abstract class HostClientState {
   });
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => this.nextSubId("memory"), this.timers);
+  /** Compact fleet summary feed (subscribe_fleet_summary -> fleet_summary / fleet_delta) for shell consumers. */
+  protected readonly fleetSummaryFeed = new FleetSummaryFeedController(this.sendFrame, this.nextSubId, this.fleetCounters);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
   protected readonly fleetUsageFeed = new FleetUsageFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */

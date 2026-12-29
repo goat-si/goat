@@ -61,6 +61,10 @@ export function findLocalFleetMachine(snapshot: FleetSnapshot | null): FleetMach
     if (machine.cached === true) return false;
     if (machine.status.path != null) return false;
     if (machine.status.directRoute != null) return false;
+    // Bound remote peers always carry `enabled: boolean` (including offline/switched-off/unprobed peers whose
+    // `path` and `lastSeenAt` are absent and which sort lexicographically before `this_device` in `fleet_summary`);
+    // `goat2_fleet::this_device` leaves `enabled` unset.
+    if (machine.status.enabled != null) return false;
     return true;
   });
   if (localCandidates.length === 0) return null;

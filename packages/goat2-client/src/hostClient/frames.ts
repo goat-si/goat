@@ -48,6 +48,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       else this.sendWaitingCards();
       return;
     }
+    if (this.fleetSummaryFeed.onFrame(frame)) return;
     if (frame.type === "cards_changed") {
       for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
       return;

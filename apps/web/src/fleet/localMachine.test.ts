@@ -70,6 +70,33 @@ describe("findLocalFleetMachine", () => {
     expect(found?.status.machine.nodeId).toBe("node-self");
   });
 
+  it("never misidentifies offline, switched-off, or unprobed remote peers (enabled != null) sorting before this_device in fleet_summary", () => {
+    const unprobedRemote = makeMachine("aaa-remote-unprobed", "Offline Peer", {
+      path: null,
+      directRoute: null,
+      lastSeenAt: null,
+      extraStatus: { state: "offline", enabled: true },
+    });
+    const switchedOffRemote = makeMachine("aab-remote-off", "Switched Off Peer", {
+      path: null,
+      directRoute: null,
+      lastSeenAt: null,
+      extraStatus: { state: "offline", enabled: false },
+    });
+    const thisDevice = makeMachine("zzz-local-studio", "Mac Studio", {
+      path: null,
+      directRoute: null,
+      lastSeenAt: null,
+    });
+
+    const found = findLocalFleetMachine({ machines: [unprobedRemote, switchedOffRemote, thisDevice] });
+    expect(found?.status.machine.nodeId).toBe("zzz-local-studio");
+    expect(found?.status.machine.name).toBe("Mac Studio");
+
+    // Remote-only snapshot with unprobed peers returns null rather than claiming a remote peer is local.
+    expect(findLocalFleetMachine({ machines: [unprobedRemote, switchedOffRemote] })).toBeNull();
+  });
+
   it("honors snapshot-level explicit localMachineId, localNodeId, and currentMachineId", () => {
     const first = makeMachine("node-1", "First");
     const second = makeMachine("node-2", "Second", { path: "relay" });

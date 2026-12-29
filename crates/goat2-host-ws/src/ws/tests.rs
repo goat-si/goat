@@ -522,6 +522,7 @@ async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
             local,
             thread_groups: false,
             external_jobs: false,
+            phone_admits: None,
         };
         let feed =
             feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
