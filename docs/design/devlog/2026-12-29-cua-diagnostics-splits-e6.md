@@ -58,3 +58,9 @@ On macOS (Apple silicon), on the final code:
 - No `.dSYM` bundle in `target/debug/deps`. No change under `crates/goat2-host-core`.
 - NOT RUN: builds or tests on Linux and Windows (no such target is installed on this machine).
 - NOT RUN: a live capture through the packaged app.
+
+## Review
+
+Plan audit and two rounds of independent C4 review (`gemini-4-hydrogen`, high). Round 1 found one P1: imports in
+`storage/unit_tests.rs` that only Unix tests used would have failed a Windows build with warnings as errors. Fixed in
+`e7f4c18788`. Round 2 passed with no open finding.
