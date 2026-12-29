@@ -291,18 +291,178 @@ pub fn auth_method_id(has_key: bool) -> &'static str {
     }
 }
 
+fn strip_grok_error_wrappers(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("• error:")
+            .or_else(|| trimmed.strip_prefix("• error "))
+            .or_else(|| trimmed.strip_prefix("error:"))
+            .or_else(|| trimmed.strip_prefix("internal error:"))
+            .or_else(|| trimmed.strip_prefix("prompt failed:"))
+            .or_else(|| trimmed.strip_prefix("request failed:"))
+            .or_else(|| trimmed.strip_prefix("turn failed:"));
+        if let Some(rest) = rest {
+            line = rest;
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// Step 1: Grok's own leading statement wins over any tool/MCP mention in trailing lines or
+/// `error.data` (e.g. `"Authentication required\nMCP server github failed to start"` or
+/// `"Unauthorized: tool call denied by provider"`).
+fn states_own_refused_sign_in(message: &str) -> bool {
+    let prefix_end = message.floor_char_boundary(16 * 1024);
+    let first_line = message[..prefix_end]
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let stripped = strip_grok_error_wrappers(&first_line);
+    let leading_clause = stripped
+        .split(['.', ',', ':', '\n'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    crate::usage_limit::states_refused_sign_in(leading_clause)
+}
+
+fn has_tool_quote_word(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mcp" | "tool" | "connector" | "plugin"))
+        || crate::usage_limit::is_explicit_mcp_or_tool_prefix(lower)
+}
+
+/// Step 2 helper: when a Grok error already carries a 429 code or a flavor usage limit, only
+/// suppress the account signal when `error.message` itself frames a tool/MCP quote rather than
+/// Grok's own limit statement (keeping `"Too Many Requests"` with tool metadata and
+/// `"Usage limit reached\nTool call aborted"` intact).
+fn limit_message_is_tool_quote(message: &str) -> bool {
+    let prefix_end = message.floor_char_boundary(16 * 1024);
+    let lines: Vec<String> = message[..prefix_end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let Some(first) = lines.first() else {
+        return false;
+    };
+    let first_stripped = strip_grok_error_wrappers(first);
+    if !has_tool_quote_word(first_stripped)
+        && crate::usage_limit::is_rate_limit_or_quota(0, first_stripped)
+    {
+        return false;
+    }
+    lines.iter().any(|line| {
+        let stripped = strip_grok_error_wrappers(line);
+        if crate::usage_limit::is_explicit_mcp_or_tool_prefix(stripped)
+            || (stripped.starts_with("tool ") && stripped.contains(" returned "))
+        {
+            return true;
+        }
+        if let Some((head, _)) = stripped.split_once(':')
+            && has_tool_quote_word(head)
+        {
+            return true;
+        }
+        has_tool_quote_word(stripped) && !crate::usage_limit::is_rate_limit_or_quota(0, stripped)
+    })
+}
+
+fn data_has_explicit_tool_attribution_key(
+    value: &serde_json::Value,
+    depth: usize,
+    budget: &mut usize,
+) -> bool {
+    const MAX_JSON_DEPTH: usize = 8;
+    if depth > MAX_JSON_DEPTH || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    match value {
+        serde_json::Value::Object(map) => map.iter().any(|(key, val)| {
+            let has_non_empty_value = match val {
+                serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+                serde_json::Value::String(s) => !s.trim().is_empty(),
+                serde_json::Value::Array(items) => !items.is_empty(),
+                serde_json::Value::Object(obj) => !obj.is_empty(),
+                _ => true,
+            };
+            (has_non_empty_value
+                && matches!(
+                    key.as_str(),
+                    "tool"
+                        | "toolName"
+                        | "tool_name"
+                        | "toolOutput"
+                        | "tool_output"
+                        | "mcpServer"
+                        | "mcp_server"
+                        | "mcpTool"
+                        | "mcp_tool"
+                ))
+                || data_has_explicit_tool_attribution_key(val, depth + 1, budget)
+        }),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|item| data_has_explicit_tool_attribution_key(item, depth + 1, budget)),
+        _ => false,
+    }
+}
+
+/// True when a Grok `session/prompt` error quotes a tool, MCP server, connector, or plugin
+/// failure rather than Grok's own refusal. Note: bare tool names without a tool/MCP/connector/
+/// plugin word (e.g. `"browser_navigate: HTTP 401 Unauthorized"`) cannot be distinguished by
+/// wording alone and are a known limitation.
+pub(crate) fn is_quoted_tool_error(error: &crate::flavor::PromptError) -> bool {
+    // 1. Grok's own leading refusal statement wins over any tool/MCP mention in trailing lines or data.
+    if states_own_refused_sign_in(&error.message) {
+        return false;
+    }
+    // 3. Whole-word tool/MCP/connector/plugin match in message/data strings, or non-empty attribution key.
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = 64usize;
+        if data_has_explicit_tool_attribution_key(data, 0, &mut budget) {
+            return true;
+        }
+    }
+    crate::usage_limit::collect_prompt_error_texts(error)
+        .iter()
+        .any(|part| has_tool_quote_word(&part.to_ascii_lowercase()))
+}
+
+/// Whether `prompt_account_signal("grok", ...)` should suppress an account signal because the
+/// error is a quoted tool/MCP failure rather than a genuine Grok sign-in or usage-limit error.
+pub(crate) fn should_suppress_account_signal(
+    error: &crate::flavor::PromptError,
+    has_usage_limit: bool,
+) -> bool {
+    // 1. Grok's own leading refusal statement wins.
+    if states_own_refused_sign_in(&error.message) {
+        return false;
+    }
+    // 2. Keep genuine 429 / flavor usage-limit signals unless the message itself quotes a tool.
+    if has_usage_limit || error.code == 429 {
+        return limit_message_is_tool_quote(&error.message);
+    }
+    // 3. Otherwise suppress whole-word tool/MCP/connector/plugin quotes and attribution keys.
+    is_quoted_tool_error(error)
+}
+
 /// True when a `session/prompt` JSON-RPC error indicates Grok authentication or credential
 /// failure requiring sign-in / API key configuration.
 pub fn is_prompt_auth_error(error: &crate::flavor::PromptError) -> bool {
+    if is_quoted_tool_error(error) {
+        return false;
+    }
     if error.code == -32000 || error.code == 401 {
         return true;
     }
-    let mut parts = vec![error.message.clone()];
-    if let Some(data) = error.data.as_ref() {
-        let mut budget = 64usize;
-        crate::usage_limit::collect_json_strings(data, 0, &mut budget, &mut parts);
-    }
-    let lower = parts.join(" ").to_ascii_lowercase();
     const AUTH_MARKERS: &[&str] = &[
         "auth_required",
         "authentication required",
@@ -324,23 +484,203 @@ pub fn is_prompt_auth_error(error: &crate::flavor::PromptError) -> bool {
         "expired token",
         "invalid token",
         "session expired",
-        "http 401",
-        "http/1.1 401",
-        "http/2 401",
-        "status 401",
-        "status: 401",
-        "status=401",
-        "code 401",
-        "code: 401",
-        "error 401",
-        "401 unauthorized",
     ];
-    AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
+    crate::usage_limit::collect_prompt_error_texts(error)
+        .into_iter()
+        .any(|part| {
+            let lower = part.to_ascii_lowercase();
+            AUTH_MARKERS.iter().any(|marker| lower.contains(marker))
+                || goat2_engine_api::has_stated_http_status(&lower, 401)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C4 anti-quarantine: quoted MCP, tool, plugin, or connector 401/auth failures (in
+    /// `error.message`, multi-line wrappers, or `error.data`) and non-word-bounded `401*` numbers
+    /// must never classify as Grok account auth errors.
+    #[test]
+    fn quoted_mcp_or_tool_auth_errors_and_partial_401_numbers_never_quarantine_grok() {
+        use crate::flavor::PromptError;
+        use serde_json::json;
+
+        for err in [
+            PromptError {
+                code: -32603,
+                message: "MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: 401,
+                message: "Tool web_fetch failed: 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Error: Internal error: Tool browser failed: invalid api key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Plugin stripe failed: token expired".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Connector linear: authentication failed".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "ToolError: HTTP 401 Unauthorized".into(),
+                data: Some(json!({"detail": "401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"details": "MCP server github failed: HTTP 401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32000,
+                message: "Internal error".into(),
+                data: Some(json!({"details": "MCP server github failed: HTTP 401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32000,
+                message: "Prompt failed\nMCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "Prompt failed: MCP server github failed: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "Failed to call MCP tool github: 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "MCP: HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "tool: 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "Tool web_fetch: 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32000,
+                message: "Tool web_fetch returned 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(
+                    json!({"message": "MCP server github failed", "cause": "HTTP 401 Unauthorized"}),
+                ),
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"tool": "web_fetch", "error": "HTTP 401 Unauthorized"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Error 4012: unexpected token in JSON".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Status 40100: custom app code".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                !is_prompt_auth_error(&err),
+                "quoted tool/MCP error or partial 401 number must not quarantine Grok: {err:?}"
+            );
+        }
+
+        // Genuine Grok auth errors (codes, markers, and word-bounded 401 in message or data)
+        // must continue to classify as auth errors.
+        for err in [
+            PromptError {
+                code: -32000,
+                message: "Authentication required".into(),
+                data: None,
+            },
+            PromptError {
+                code: 401,
+                message: "Invalid API key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "HTTP 401 Unauthorized".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "HTTP/2 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "status_code: 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "http_status: 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "error_code: 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "errorCode: 401".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"error": "status=401"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "Prompt failed: invalid api key".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Unauthorized: tool call denied by provider".into(),
+                data: None,
+            },
+        ] {
+            assert!(
+                is_prompt_auth_error(&err),
+                "genuine Grok auth error must still classify: {err:?}"
+            );
+        }
+    }
 
     /// R-FP-5: the API key file and its folder are this user's alone on every platform (the DACL
     /// on Windows, where a mode secures nothing), also when a key is saved again.

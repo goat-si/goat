@@ -1089,3 +1089,315 @@ fn aside_round3_hardening_closes_loose_auth_grok_failed_prefix_trailing_lines_an
         Some(401)
     );
 }
+
+#[test]
+fn strict_rfc3339_validation_preserves_leap_timezone_and_non_naive_rules() {
+    for valid in [
+        "1970-01-01T00:00:00+09:00",
+        "2024-02-29T00:00:00Z",
+        "2026-12-21t15:30:00z",
+        "2026-12-21T15:30:00.123456Z",
+        "2026-12-21T20:00:00+09:00",
+        "2026-12-21T08:00:00-04:00",
+        "2026-12-31T23:59:60Z",
+    ] {
+        assert_eq!(
+            extract_reset_at("quota reached", Some(&json!({"reset_at": valid})), &[]).as_deref(),
+            Some(valid),
+            "expected valid RFC 3339 timestamp: {valid}"
+        );
+    }
+
+    for invalid in [
+        "2026-12-21T15:30:00",       // naive (no timezone)
+        "2025-02-29T00:00:00Z",      // non-leap year Feb 29
+        "2026-02-30T00:00:00Z",      // impossible Feb day
+        "2026-04-31T00:00:00Z",      // impossible Apr day
+        "2026-12-21T15:30:00+0900",  // missing colon in timezone offset
+        "2026-12-21T15:30:00+24:00", // out-of-range tz hour
+        "2026-12-21T15:30:00+00:60", // out-of-range tz minute
+        "2026-12-21T15:30:00.Z",     // empty fractional part
+        "2026-12-21T15:30Z",         // missing seconds (non-RFC 3339)
+        "2026-12-21T24:00:00Z",      // ISO-8601 24:00 (non-RFC 3339)
+        "2026-12-31T23:59:61Z",      // invalid second > 60
+        "1969-12-31T23:59:59Z",      // pre-1970 year
+        "1969-12-31T23:59:59-09:00", // pre-1970 year with negative offset
+        "2026-12-21T15:30:00Zjunk",  // trailing junk
+    ] {
+        assert_eq!(
+            extract_reset_at("quota reached", Some(&json!({"reset_at": invalid})), &[]),
+            None,
+            "expected invalid RFC 3339 timestamp to be rejected: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn rate_limit_429_matching_enforces_word_boundaries_and_collect_prompt_error_texts_is_bounded() {
+    for valid in [
+        "http 429",
+        "http/2 429",
+        "http_status: 429",
+        "statuscode 429",
+        "status_code 429",
+        "error_code: 429",
+        "errorcode: 429",
+        "status: 429",
+        "code=429",
+        "429 too many requests",
+        "429 too many tokens",
+        "429 rate limited",
+        "429 rate limit",
+        "429 rate limits",
+        "429 rate exceeded",
+        "429 resource_exhausted",
+    ] {
+        assert!(
+            is_rate_limit_or_quota(-32603, valid),
+            "expected 429 rate-limit match: {valid}"
+        );
+    }
+
+    for non_match in [
+        "http 4290",
+        "error 4291",
+        "myhttp 429",
+        "line 429 too many arguments",
+        "open /tmp/build-14291/out",
+    ] {
+        assert!(
+            !is_rate_limit_or_quota(-32603, non_match),
+            "expected word-boundary rejection for: {non_match}"
+        );
+    }
+
+    // Shared collect_prompt_error_texts enforces node budget (64) and skips blank strings.
+    let items: Vec<Value> = (0..100).map(|i| json!(format!("item-{i}"))).collect();
+    let err = PromptError {
+        code: -32603,
+        message: "root".into(),
+        data: Some(Value::Array(items)),
+    };
+    let texts = collect_prompt_error_texts(&err);
+    assert_eq!(texts[0], "root");
+    assert_eq!(
+        texts.len(),
+        64,
+        "root + 63 items (array itself uses 1 of 64 nodes)"
+    );
+}
+
+#[test]
+fn grok_quoted_tool_errors_never_emit_quarantine_account_signal() {
+    use crate::flavor::AcpFlavor;
+    use goat2_engine_api::AccountErrorCode as C;
+
+    let grok = crate::agents::grok::Grok::default();
+    // P1-1 / P1-2 / P1-A: quoted tool, MCP, plugin, and connector failures must never emit
+    // Grok auth requests or quarantine account signals.
+    for err in [
+        PromptError {
+            code: 401,
+            message: "Tool web_fetch failed: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github failed: request refused".into(),
+            data: Some(json!({"status": 401})),
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "MCP server github failed: HTTP 429 Too Many Requests".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Internal error".into(),
+            data: Some(json!({"details": "MCP server github failed: HTTP 401 Unauthorized"})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Prompt failed\nMCP server github failed: HTTP 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to call MCP tool github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Error executing tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to connect to MCP server github: HTTP 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Error executing tool web_fetch: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Failed to connect to MCP server github: invalid_grant".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Error executing tool web_fetch: request refused".into(),
+            data: Some(json!({"status": 401})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Error invoking tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Error running tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to invoke tool web_fetch: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Failed to start MCP server github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "[mcp] github: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32000,
+            message: "Error calling connector linear: 401 Unauthorized".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"tool": "web_fetch", "status": 401})),
+        },
+    ] {
+        let auth = grok.is_prompt_auth_error(&err).is_some();
+        let limit = grok.prompt_usage_limit(&err, &[]);
+        assert!(
+            !auth,
+            "quoted tool/MCP error must not trigger Grok auth: {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("grok", &err, auth, limit.as_ref(), 0),
+            None,
+            "quoted tool/MCP error must never emit Grok account signal: {err:?}"
+        );
+    }
+
+    // P1-B: Genuine Grok sign-in errors must NEVER be hidden by incidental tool metadata,
+    // false/empty attribution keys, or trailing warnings.
+    for err in [
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"toolName": "web_fetch"})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"tool": false})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"toolOutput": {}})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: Some(json!({"warnings": ["MCP server github failed to start"]})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required\nMCP server github failed to start".into(),
+            data: None,
+        },
+        PromptError {
+            code: 401,
+            message: "Invalid API key".into(),
+            data: Some(json!({"request": {"tool": "web_fetch"}})),
+        },
+        PromptError {
+            code: -32000,
+            message: "Authentication required".into(),
+            data: None,
+        },
+    ] {
+        assert!(
+            grok.is_prompt_auth_error(&err).is_some(),
+            "genuine Grok auth error must still trigger sign-in: {err:?}"
+        );
+        assert_eq!(
+            prompt_account_signal("grok", &err, true, None, 0).and_then(|s| s.http_status),
+            Some(401),
+            "genuine Grok auth error must still emit 401 signal: {err:?}"
+        );
+    }
+
+    // P1-B: Genuine Grok 429 / usage-limit signals must still be recorded even alongside tool
+    // metadata or a trailing tool-abort line, and -32003 must continue emitting RateLimit.
+    let limit_with_tool_data = PromptError {
+        code: 429,
+        message: "Too Many Requests".into(),
+        data: Some(json!({"tool": "web_fetch"})),
+    };
+    let limit_sig = prompt_account_signal(
+        "grok",
+        &limit_with_tool_data,
+        false,
+        grok.prompt_usage_limit(&limit_with_tool_data, &[]).as_ref(),
+        0,
+    )
+    .expect("429 Too Many Requests with tool metadata must still emit signal");
+    assert_eq!(limit_sig.http_status, Some(429));
+
+    let usage_with_abort_line = PromptError {
+        code: -32603,
+        message: "Usage limit reached\nTool call aborted".into(),
+        data: None,
+    };
+    let usage_limit = grok.prompt_usage_limit(&usage_with_abort_line, &[]);
+    assert!(usage_limit.is_some());
+    assert_eq!(
+        prompt_account_signal(
+            "grok",
+            &usage_with_abort_line,
+            false,
+            usage_limit.as_ref(),
+            0
+        )
+        .and_then(|s| s.code),
+        Some(C::UsageLimit)
+    );
+
+    let rate_limited = PromptError {
+        code: GROK_RATE_LIMIT_CODE,
+        message: "slow down".into(),
+        data: None,
+    };
+    assert_eq!(
+        prompt_account_signal("grok", &rate_limited, false, None, 0).and_then(|s| s.code),
+        Some(C::RateLimit)
+    );
+}

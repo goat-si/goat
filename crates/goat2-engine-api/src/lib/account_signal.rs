@@ -218,7 +218,13 @@ impl AccountSignal {
         }
         let lower = all.to_ascii_lowercase();
         let status = http_status.or(facts.status).or_else(|| {
-            stated_status(&lower).filter(|status| refusals_in_text || matches!(status, 429 | 529))
+            if refusals_in_text {
+                stated_http_status(&lower)
+            } else {
+                [429u16, 529]
+                    .into_iter()
+                    .find(|&s| has_stated_status_lower(&lower, s))
+            }
         });
         let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
         let mut code = MARKERS
@@ -412,42 +418,86 @@ fn wait_ms(text: &str) -> Option<i64> {
     found.then(|| positive_ms(total)).flatten()
 }
 
-/// An HTTP status the text names as one ("HTTP 403", "status: 429", "401 Unauthorized").
-fn stated_status(lower: &str) -> Option<u16> {
-    const LEADS: &[&str] = &[
-        "http ",
-        "http/1.1 ",
-        "http/2 ",
-        "status ",
-        "status: ",
-        "status=",
-        "status code ",
-        "status code: ",
-        "statuscode: ",
-        "status_code: ",
-        "code ",
-        "code: ",
-        "code=",
-        "error ",
-        "error: ",
-    ];
-    const TAILS: &[(u16, &str)] = &[
-        (401, " unauthorized"),
-        (402, " payment required"),
-        (403, " forbidden"),
-        (403, " permission_denied"),
-        (429, " too many requests"),
-        (429, " resource_exhausted"),
-    ];
-    [401u16, 402, 403, 429, 529].into_iter().find(|status| {
-        let number = status.to_string();
-        LEADS
+const STATUS_LEADS: &[&str] = &[
+    "http ",
+    "http/1.1 ",
+    "http/2 ",
+    "http_status ",
+    "http_status: ",
+    "http_status=",
+    "status ",
+    "status: ",
+    "status=",
+    "status code ",
+    "status code: ",
+    "statuscode ",
+    "statuscode: ",
+    "statuscode=",
+    "status_code ",
+    "status_code: ",
+    "status_code=",
+    "error_code ",
+    "error_code: ",
+    "error_code=",
+    "errorcode ",
+    "errorcode: ",
+    "errorcode=",
+    "code ",
+    "code: ",
+    "code=",
+    "error ",
+    "error: ",
+];
+
+const STATUS_TAILS: &[(u16, &str)] = &[
+    (401, " unauthorized"),
+    (402, " payment required"),
+    (403, " forbidden"),
+    (403, " permission_denied"),
+    (429, " too many requests"),
+    (429, " too many tokens"),
+    (429, " resource_exhausted"),
+    (429, " rate limit"),
+    (429, " rate limits"),
+    (429, " rate limited"),
+    (429, " rate exceeded"),
+];
+
+fn normalize_ascii_lower(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+fn has_stated_status_lower(lower: &str, status: u16) -> bool {
+    let number = status.to_string();
+    STATUS_LEADS
+        .iter()
+        .any(|lead| word(lower, &format!("{lead}{number}")))
+        || STATUS_TAILS
             .iter()
-            .any(|lead| word(lower, &format!("{lead}{number}")))
-            || TAILS
-                .iter()
-                .any(|(of, tail)| of == status && word(lower, &format!("{number}{tail}")))
-    })
+            .any(|(of, tail)| *of == status && word(lower, &format!("{number}{tail}")))
+}
+
+/// Whether `text` explicitly names HTTP `status` (400..600) with word boundaries
+/// (e.g. `"HTTP 429"`, `"status: 401"`, `"401 Unauthorized"`).
+pub fn has_stated_http_status(text: &str, status: u16) -> bool {
+    if !(400..600).contains(&status) {
+        return false;
+    }
+    let lower = normalize_ascii_lower(text);
+    has_stated_status_lower(&lower, status)
+}
+
+/// The highest-priority account-relevant HTTP status (`401`, `402`, `403`, `429`, `529`)
+/// explicitly named in `text` with word boundaries ("HTTP 403", "status: 429", "401 Unauthorized").
+pub fn stated_http_status(text: &str) -> Option<u16> {
+    let lower = normalize_ascii_lower(text);
+    [401u16, 402, 403, 429, 529]
+        .into_iter()
+        .find(|&status| has_stated_status_lower(&lower, status))
 }
 
 /// Whether needle stands in text with no letter, digit or underscore touching either end.
@@ -493,3 +543,53 @@ fn appeal_url(text: &str) -> Option<String> {
 #[cfg(test)]
 #[path = "account_signal_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod stated_http_status_tests {
+    use super::{AccountSignal, has_stated_http_status, stated_http_status};
+
+    #[test]
+    fn stated_http_status_enforces_word_boundaries_and_case_insensitivity() {
+        for (text, want) in [
+            ("HTTP 401 Unauthorized", Some(401)),
+            ("HTTP/2 401", Some(401)),
+            ("status=401", Some(401)),
+            ("status_code: 401", Some(401)),
+            ("http_status: 401", Some(401)),
+            ("error_code: 401", Some(401)),
+            ("errorCode: 401", Some(401)),
+            ("StatusCode 429", Some(429)),
+            ("status_code 429", Some(429)),
+            ("http_status: 429", Some(429)),
+            ("error_code: 429", Some(429)),
+            ("errorcode: 429", Some(429)),
+            ("429 Rate Limited", Some(429)),
+            ("429 rate limit exceeded", Some(429)),
+            ("429 rate limits", Some(429)),
+            ("429 rate exceeded", Some(429)),
+            ("429 too many tokens", Some(429)),
+            ("HTTP/1.1 403 Forbidden", Some(403)),
+            ("error: 529", Some(529)),
+            ("Error 4012: unexpected token", None),
+            ("HTTP 4290 custom error", None),
+            ("myhttp 429", None),
+            ("line 429 too many arguments", None),
+            ("open /tmp/build-14291/out", None),
+        ] {
+            assert_eq!(stated_http_status(text), want, "{text}");
+        }
+
+        // Checking a specific status is never shadowed by a higher-priority status in the same text.
+        let mixed = "Error 401 while retrying after HTTP 429";
+        assert_eq!(stated_http_status(mixed), Some(401));
+        assert!(has_stated_http_status(mixed, 401));
+        assert!(has_stated_http_status(mixed, 429));
+        assert!(!has_stated_http_status(mixed, 403));
+        assert!(!has_stated_http_status("HTTP 200 OK", 200));
+        assert!(!has_stated_http_status("HTTP 600", 600));
+
+        // In `from_error` (refusals_in_text = false), an earlier text-only 401 must not shadow 429.
+        let signal = AccountSignal::from_error(None, &[mixed], None, 0).expect("429 signal");
+        assert_eq!(signal.http_status, Some(429));
+    }
+}
