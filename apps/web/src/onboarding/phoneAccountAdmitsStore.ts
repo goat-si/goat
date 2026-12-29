@@ -2,7 +2,8 @@
 // When hidden, stop entirely unless signed in. A single chained 15 s timer keeps pairing
 // requests ready on return without overlapping requests.
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { createHostHttpSource, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import { getCloudAccountHttpBridge } from "../auth/cloudAccountClient.ts";
 import {
   answerPhoneAccountAdmit,

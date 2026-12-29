@@ -1,4 +1,24 @@
-import { createHostHttpSource, type FleetHostHttpConfig, type HostHttpTarget } from "./fleetControlClient.ts";
+import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+
+export interface HostHttpTarget {
+  readonly config: FleetHostHttpConfig;
+  readonly fetchImpl: typeof fetch;
+}
+
+/** Resolve the endpoint on each request. An explicit null config disables the host. */
+export function createHostHttpSource(target?: () => HostHttpTarget | null) {
+  let config: FleetHostHttpConfig | null | undefined;
+  let fetchImpl: typeof fetch | undefined;
+  return {
+    activeConfig: () => target?.()?.config ?? (config === undefined ? resolveHostHttpConfig() : config),
+    activeFetch: () => target?.()?.fetchImpl ?? fetchImpl ?? globalThis.fetch,
+    hasConfigOverride: () => config !== undefined,
+    resetHttpForTests(options?: { readonly config?: FleetHostHttpConfig | null; readonly fetchImpl?: typeof fetch }) {
+      config = options?.config;
+      fetchImpl = options?.fetchImpl;
+    },
+  };
+}
 
 export interface FleetStatusSnapshot<Data> {
   readonly phase: "idle" | "loading" | "ready" | "error";

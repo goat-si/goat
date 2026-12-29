@@ -69,26 +69,6 @@ export function resolveHostHttpConfig(
   return { baseUrl, token };
 }
 
-export interface HostHttpTarget {
-  readonly config: FleetHostHttpConfig;
-  readonly fetchImpl: FetchLike;
-}
-
-/** Resolve the endpoint on each request. An explicit null config disables the host. */
-export function createHostHttpSource(target?: () => HostHttpTarget | null) {
-  let config: FleetHostHttpConfig | null | undefined;
-  let fetchImpl: FetchLike | undefined;
-  return {
-    activeConfig: () => target?.()?.config ?? (config === undefined ? resolveHostHttpConfig() : config),
-    activeFetch: () => target?.()?.fetchImpl ?? fetchImpl ?? globalThis.fetch,
-    hasConfigOverride: () => config !== undefined,
-    resetHttpForTests(options?: { readonly config?: FleetHostHttpConfig | null; readonly fetchImpl?: FetchLike }) {
-      config = options?.config;
-      fetchImpl = options?.fetchImpl;
-    },
-  };
-}
-
 /** Fetches authoritative per-node drain states from `GET /api/fleet/drain-state`. Returns null on network/auth failure. */
 export async function fetchFleetDrainStates(
   config: FleetHostHttpConfig,

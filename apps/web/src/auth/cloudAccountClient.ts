@@ -3,7 +3,8 @@
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
-import { createHostHttpSource, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
 import { tokenMayBeOutdated } from "../host/hostRefusal.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";

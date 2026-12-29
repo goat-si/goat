@@ -1,7 +1,8 @@
 // LocalUiOnly confirmations prevent trusting a phone signing key on first use.
 // Poll only while visible and without phoneSignKeyBindsPush (older hosts or standalone subscriptions).
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { createHostHttpSource, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import {
   answerPendingPhoneSignKeyBind,
   fetchPendingPhoneSignKeyBinds,
