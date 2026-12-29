@@ -110,6 +110,11 @@ pub const DIRECT_FIRST_MESSAGE: usize = 4096;
 pub const DIRECT_PING_INTERVAL: Duration = secs(1);
 /// How long non-stalled time an unanswered probe may wait before dead-link RST teardown.
 pub const DIRECT_PONG_TIMEOUT: Duration = secs(3);
+/// How long a phone with adaptive pings may be silent while nothing runs on its session before it gets a ping. With
+/// [DIRECT_IDLE_PONG_TIMEOUT] a dead idle session ends within 20 s.
+pub const DIRECT_IDLE_PING_INTERVAL: Duration = secs(15);
+/// [DIRECT_PONG_TIMEOUT] of such a ping: a phone at rest may have to wake its radio first.
+pub const DIRECT_IDLE_PONG_TIMEOUT: Duration = ms(4_500);
 /// Tick period for the direct-link liveness clock.
 pub const DIRECT_LIVENESS_TICK: Duration = ms(500);
 /// Monotonic or forward wall jump at or above this is exempted as a local stall.

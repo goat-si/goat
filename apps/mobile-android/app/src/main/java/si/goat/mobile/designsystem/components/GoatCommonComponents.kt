@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -424,7 +423,7 @@ fun GoatStateCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (isLoading) {
-                CircularProgressIndicator(
+                GoatSpinner(
                     color = colors.primary,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(24.dp),

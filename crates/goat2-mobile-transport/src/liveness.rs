@@ -10,6 +10,7 @@
 //!   Any message moves that deadline, only a `pong` ends the check. When an older ping was still waiting, the first
 //!   `pong` may be its answer, read late after a suspend: the link then sends one more ping and waits for the next one.
 //!   (Pongs are not counted, because the other end may answer two pings at once.)
+//! - A direct link that was at rest is checked when something begins on it ([LinkWork]).
 //! - A link that wrote [`UPLINK_BUSY_BYTES`] since its last answered ping is busy: its `pong` waits behind them, so it
 //!   gets 30 s, and 60 s of silence.
 
@@ -22,6 +23,11 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use crate::pen::wire::{INBOUND_SILENCE_WATCHDOG, PING_INTERVAL};
 use crate::svc::{ClockReading, SvcClock, SystemSvcClock, lock};
+
+mod work;
+
+pub use work::{LinkWork, REQUEST_WORK_MAX, WORK_HOLD};
+pub(crate) use work::{WorkChange, WorkWatch};
 
 pub const FOREGROUND_PING_INTERVAL: Duration = Duration::from_secs(10);
 pub const FOREGROUND_INBOUND_SILENCE: Duration = Duration::from_secs(20);
@@ -214,6 +220,7 @@ pub struct LinkStats {
     recheck: Notify,
     /// The writer sends one more ping.
     ask: Notify,
+    work: LinkWork,
 }
 
 /// A check that runs.
@@ -264,7 +271,7 @@ fn millis(d: Duration) -> u64 {
 }
 
 impl LinkStats {
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(StatsState {
                 smoothed_x8: None,
@@ -279,6 +286,7 @@ impl LinkStats {
             }),
             recheck: Notify::new(),
             ask: Notify::new(),
+            work: LinkWork::default(),
         })
     }
 
@@ -346,6 +354,22 @@ impl LinkStats {
         if liveness.mode() == LivenessMode::Foreground {
             st.begin_check(PROBE_ANSWER_MIN, liveness.doublings());
         }
+    }
+
+    fn silent_for(&self) -> Duration {
+        Instant::now().saturating_duration_since(lock(&self.state).last_inbound)
+    }
+
+    /// Something begins on a link that was at rest or is silent: it is checked at once, and not when its next ping is due.
+    /// Also in the background, where the person can answer a notification.
+    pub(crate) fn check_after_rest(&self, liveness: &Liveness) {
+        lock(&self.state).begin_check(PROBE_ANSWER_MIN, liveness.doublings());
+        self.ask.notify_one();
+    }
+
+    /// What runs on this link, for the socket above it to report.
+    pub fn work(&self) -> &LinkWork {
+        &self.work
     }
 }
 

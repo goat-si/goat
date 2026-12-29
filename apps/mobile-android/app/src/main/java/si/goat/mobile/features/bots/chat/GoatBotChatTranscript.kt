@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.quotes.quoteHighlight
@@ -377,7 +377,7 @@ internal fun GoatBotTranscript(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(
+                        GoatSpinner(
                             modifier = Modifier.size(16.dp),
                             color = colors.foregroundMuted,
                             strokeWidth = 2.dp,

@@ -11,7 +11,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +23,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.pairing.pairing.PenPairingView
@@ -371,7 +371,7 @@ private fun PairingProgressContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (showsSpinner) CircularProgressIndicator(
+            if (showsSpinner) GoatSpinner(
                 strokeWidth = 2.dp,
                 color = colors.foregroundMuted,
                 modifier = Modifier.size(20.dp),

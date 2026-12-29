@@ -33,6 +33,7 @@ import si.goat.mobile.features.media.viewer.LightboxImageSource
 import si.goat.mobile.designsystem.components.GoatFilterPill
 import si.goat.mobile.designsystem.components.GoatLibraryRow
 import si.goat.mobile.designsystem.components.GoatLibrarySectionHeader
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/goat-bot/MobileBotLibrary.tsx:41-213. */
@@ -138,7 +139,7 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
         val image = decoded
         if (image == null) {
             Dialog(onDismissRequest = { preview = null }) {
-                CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
+                GoatSpinner(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
             }
         } else {
             val item = remember(image, file.relativePath, content.mimeType) {

@@ -529,3 +529,38 @@ fn cgate_r1_p1_2_and_p2_4_offline_bg_surface_pauses_failback_catalog_sync_and_sa
     );
     assert!(!sup.hub_failover_state().failed_over);
 }
+
+#[test]
+fn a_hub_that_was_closed_in_the_background_keeps_its_role_when_the_app_opens() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    seed_host(&mut sup, "pro", MachineConnectionKind::Pen, true);
+    seed_host(&mut sup, "studio", MachineConnectionKind::Pen, false);
+    sup.set_hub_failover_candidates(
+        Some("pro".into()),
+        vec![desktop("pro"), desktop("studio")],
+        1_000,
+    )
+    .expect("candidates");
+    let sockets = sup.request_connect("pro", vec![], 1_000).expect("dial");
+    sup.on_socket_connected("pro", &sockets[0], Some(14), 1_100);
+    sup.report_hub_health("pro", HubHealth::Healthy, 1_100);
+
+    sup.set_lifecycle_phase(AppLifecyclePhase::Background, 2_000);
+    sup.on_socket_closed("pro", &sockets[0], None, "background".into(), 32_000);
+    sup.report_hub_health("pro", HubHealth::Down, 32_000);
+
+    let back = 32_000 + 10 * 60_000;
+    sup.set_lifecycle_phase(AppLifecyclePhase::Active, back);
+    sup.tick(back + HUB_FAILOVER_GRACE_MS - 1);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("pro"),
+        "it gets the whole grace to connect again"
+    );
+    sup.tick(back + 2 * HUB_FAILOVER_GRACE_MS);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("studio"),
+        "a hub that is really away still hands over"
+    );
+}

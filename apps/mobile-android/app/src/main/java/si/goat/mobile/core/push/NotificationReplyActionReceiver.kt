@@ -25,6 +25,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.unwrapLiveCoreClient
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.core.auth.NotificationPrivacyMode
@@ -177,15 +178,18 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         val work: suspend () -> Unit = {
             val result = withTimeoutOrNull(DISPATCH_TIMEOUT_MS) {
                 runCatching {
-                    dispatchAction(
-                        client = client,
-                        action = action,
-                        envId = envId,
-                        rawThreadId = rawThreadId,
-                        scopedThreadId = scopedThreadId,
-                        requestId = requestId,
-                        replyText = replyText,
-                    )
+                    val answer = suspend {
+                        dispatchAction(
+                            client = client,
+                            action = action,
+                            envId = envId,
+                            rawThreadId = rawThreadId,
+                            scopedThreadId = scopedThreadId,
+                            requestId = requestId,
+                            replyText = replyText,
+                        )
+                    }
+                    client.unwrapLiveCoreClient()?.withConnectionForAnswer(envId, CONNECT_TIMEOUT_MS, answer) ?: answer()
                 }.getOrElse { CoreActionResult.Unavailable("Could not send response.") }
             }
             if (result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline) {
@@ -368,6 +372,8 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
 
         private const val MAX_DIRECT_REPLY_CHARS: Int = 16_384
         private const val DISPATCH_TIMEOUT_MS: Long = 10_000L
+        /** The part of it for a connection that is not open: the app closes it in the background (BackgroundSocketClose). */
+        private const val CONNECT_TIMEOUT_MS: Long = 7_000L
 
         private val SUPPORTED_ACTIONS: Set<String> = setOf(
             ACTION_DIRECT_REPLY,

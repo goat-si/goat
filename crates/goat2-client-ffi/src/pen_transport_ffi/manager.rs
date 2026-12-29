@@ -647,6 +647,7 @@ impl PenTransportManager {
                 .outbound_write_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            slot.inbound.observe_request(&text);
             slot.outbound
                 .try_push(OutboundWsFrame::Text(text))
                 .map_err(|e| PenTransportError::QueueFull {
@@ -747,6 +748,7 @@ impl PenTransportManager {
             let slot = self.lookup_active_slot(&socket_id)?;
             let encoded = {
                 let neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                slot.inbound.observe_request(&text);
                 neg.encode_schema_binary_control(text).map_err(|e| {
                     PenTransportError::NotNegotiated {
                         reason: e.to_string(),
