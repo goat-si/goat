@@ -359,6 +359,8 @@ class SliceReuseTests(unittest.TestCase):
                 (shas["p1"], p): head2_entries[p][1]
                 for p in (
                     ".github/workflows/ci.yml",
+                    "scripts/ci-select-rust-crates.py",
+                    "scripts/ci-select-web-tests.py",
                     "scripts/ci-slice-fingerprint.py",
                     "scripts/ci-slice-reuse.py",
                     "scripts/ci-runner-env.sh",
@@ -383,15 +385,69 @@ class SliceReuseTests(unittest.TestCase):
             self.assertTrue(res_trunc["pr_rust_test"])
             self.assertEqual(res_trunc["decisions"][0]["action"], "RUN")
 
+        # Regression (P0-1): tamper-then-revert of scripts/ci-select-web-tests.py or ci-select-rust-crates.py MUST be rejected.
+        for selector_path in ("scripts/ci-select-web-tests.py", "scripts/ci-select-rust-crates.py"):
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                shas = make_pr_merge_repo(
+                    root,
+                    p1_files={
+                        "crates/goat2-mesh/src/lib.rs": "pub fn m() { let _ = 1; }\n",
+                        selector_path: "# forged selector\n",
+                    },
+                    p2_files={selector_path: "# reverted selector\n"},
+                )
+                core_fp = self._forward_fp(
+                    root, "pr-rust-test:core", rust_commands=["cargo test --locked --no-fail-fast -p goat2-mesh"]
+                )
+                p1_sel_sha = fp_mod.GitTreeIndex(root, shas["p1"]).entries[selector_path][1]
+                api_sel = FakeGitHubApi(
+                    runs=[mk_run(500, shas["p1"])],
+                    jobs_by_run={
+                        500: ([mk_job("PR Rust tests (opt-in) (core)", "success", proof_step=reuse_mod.proof_step_name("pr-rust-test:core", core_fp))], True),
+                    },
+                    compare_by_head={shas["p1"]: {"files": [{"filename": selector_path}]}},
+                    contents_by_ref_path={(shas["p1"], selector_path): p1_sel_sha},
+                )
+                res_sel = self._resolve(root, shas["p2"], api_sel, pr_rust_shards=["core"])
+                self.assertTrue(res_sel["pr_rust_test"], selector_path)
+                self.assertEqual(res_sel["decisions"][0]["action"], "RUN", selector_path)
+
+    def test_truncated_jobs_pagination_stops_scanning_older_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            shas = make_pr_merge_repo(root)
+            core_fp = self._forward_fp(
+                root, "pr-rust-test:core", rust_commands=["cargo test --locked --no-fail-fast -p goat2-mesh"]
+            )
+            # Newer run 502 has truncated job pages (complete=False); must NOT skip past it to reuse run 500!
+            api = FakeGitHubApi(
+                runs=[mk_run(502, shas["p1"]), mk_run(500, shas["p1"])],
+                jobs_by_run={
+                    502: ([], False),
+                    500: ([mk_job("PR Rust tests (opt-in) (core)", "success", proof_step=reuse_mod.proof_step_name("pr-rust-test:core", core_fp))], True),
+                },
+            )
+            res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
+            self.assertTrue(res["pr_rust_test"])
+            self.assertEqual(res["decisions"][0]["action"], "RUN")
+            self.assertEqual(res["decisions"][0]["reason"], "no_prior_pass")
+
     def test_retroactive_reuse_works_for_preexisting_run_like_pr_7771(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            # Base B0 predates incremental reuse; base advances to B_now adding reuse + proof steps + scripts.
+            # Base B0 predates incremental reuse AND Stage 1 PR #7776 fast-CI edits; base advances to B_now adding
+            # Stage 1 detect edits, Stage 1 --target-scope below the check-parts marker in ci-select-rust-crates.py,
+            # plus our reuse + proof steps + scripts.
+            ci_with_stage1_and_proof = fp_test_mod.SAMPLE_CI_YML_WITH_PROOF.replace(
+                "run: echo detect", "run: echo detect-stage1-fast"
+            )
             shas = make_pr_merge_repo(
                 root,
                 base_ci_yml=fp_test_mod.SAMPLE_CI_YML_BASE,
                 base_advance_files={
-                    ".github/workflows/ci.yml": fp_test_mod.SAMPLE_CI_YML_WITH_PROOF,
+                    ".github/workflows/ci.yml": ci_with_stage1_and_proof,
+                    "scripts/ci-select-rust-crates.py": "# pr selector\n# Fast Rust check and Fast Windows Rust check\n# fast parts v2 --target-scope\n",
                     "scripts/ci-slice-fingerprint.py": "# new fp\n",
                     "scripts/ci-slice-reuse.py": "# new reuse\n",
                     "docs/design/devlog/new.md": "devlog\n",

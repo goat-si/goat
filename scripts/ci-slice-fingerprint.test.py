@@ -113,7 +113,7 @@ def make_fixture_repo(root: pathlib.Path, ci_yml: str = SAMPLE_CI_YML_WITH_PROOF
             ".github/actions/prepare-runner-env/action.yml": "name: prep\n",
             "scripts/ci-runner-env.sh": "#!/bin/sh\n",
             "scripts/ci-lidge-target-cache.sh": "#!/bin/sh\n",
-            "scripts/ci-select-rust-crates.py": "# selector\n",
+            "scripts/ci-select-rust-crates.py": "# pr selector\n# Fast Rust check and Fast Windows Rust check\n# fast parts v1\n",
             "scripts/ci-rust-tests.sh": "#!/bin/sh\n",
             "scripts/ci-select-web-tests.py": "# web selector\n",
             "scripts/ci-slice-fingerprint.py": "# fp\n",
@@ -409,6 +409,46 @@ class SliceFingerprintLiveRepoTests(unittest.TestCase):
             )
             self.assertEqual(len(res["fingerprint"]), 40, slice_key)
             self.assertGreater(res["input_count"], 5, slice_key)
+
+    def test_live_every_crate_scan_prefix_and_extra_input_matches_real_files(self) -> None:
+        tree = fp_mod.GitTreeIndex(REPO_ROOT, "HEAD")
+        for crate, prefixes in fp_mod.CRATE_TEST_SCAN_PREFIXES.items():
+            for pref in prefixes:
+                matched = tree.matching_paths([pref])
+                self.assertGreater(len(matched), 0, f"CRATE_TEST_SCAN_PREFIXES[{crate!r}] entry {pref!r} matched 0 files")
+        # Regression (P1-1): goat2-host-ws must include crates/goat2-host/src/lib.rs.
+        ws_res = fp_mod.compute_slice_fingerprint(
+            tree,
+            "pr-rust-test:host-crates",
+            repo="goat-si/goat",
+            pr_number=7771,
+            base_branch="goat2",
+            runner_class="self-hosted-linux",
+            rust_commands=["cargo test --locked --no-fail-fast -p goat2-host-ws"],
+        )
+        self.assertIn("crates/goat2-host/src/lib.rs", ws_res["inputs"])
+
+        # Regression (P2-1, P2-2): pen/ in build-desktop, and cross-boundary web test files in web inputs.
+        bd_res = fp_mod.compute_slice_fingerprint(
+            tree,
+            "pr-web:build-desktop",
+            repo="goat-si/goat",
+            pr_number=7771,
+            base_branch="goat2",
+            runner_class="self-hosted-linux",
+            base_tree=tree,
+        )
+        self.assertTrue(any(p.startswith("pen/") for p in bd_res["inputs"]))
+        web_res = fp_mod.compute_slice_fingerprint(
+            tree,
+            "pr-web:unit-1-of-3",
+            repo="goat-si/goat",
+            pr_number=7771,
+            base_branch="goat2",
+            runner_class="self-hosted-linux",
+        )
+        for req in ("scripts/paper-parts.py", "crates/goat2-host-ports/src/core/engine_start.rs", ".github/workflows/web-app-deploy.yml"):
+            self.assertIn(req, web_res["inputs"])
 
 
 if __name__ == "__main__":

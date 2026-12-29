@@ -38,6 +38,8 @@ RUNNER_HELPER_PATHS: tuple[str, ...] = (
 )
 
 TRUST_SCRIPT_PATHS: tuple[str, ...] = (
+    "scripts/ci-select-rust-crates.py",
+    "scripts/ci-select-web-tests.py",
     "scripts/ci-slice-fingerprint.py",
     "scripts/ci-slice-reuse.py",
 )
@@ -47,12 +49,17 @@ TRUST_SCRIPT_PATHS: tuple[str, ...] = (
 # ci-slice-reuse.py's tamper-then-revert check.
 GUARDED_TRUST_PREFIXES: tuple[str, ...] = (
     ".github/workflows/ci.yml",
+    "scripts/ci-select-rust-crates.py",
+    "scripts/ci-select-web-tests.py",
     "scripts/ci-slice-fingerprint.py",
     "scripts/ci-slice-reuse.py",
     ".github/actions/prepare-runner-env/",
     "scripts/ci-runner-env.sh",
     "scripts/ci-lidge-target-cache.sh",
 )
+
+RUST_SELECTOR_PATH = "scripts/ci-select-rust-crates.py"
+RUST_SELECTOR_CHECK_PARTS_MARKER = "# Fast Rust check and Fast Windows Rust check"
 
 RUST_GLOBAL_PATHS: tuple[str, ...] = (
     "Cargo.toml",
@@ -61,7 +68,6 @@ RUST_GLOBAL_PATHS: tuple[str, ...] = (
     "rust-toolchain.toml",
     "clippy.toml",
     ".clippy.toml",
-    "scripts/ci-select-rust-crates.py",
     "scripts/ci-rust-tests.sh",
 )
 RUST_GLOBAL_PREFIXES: tuple[str, ...] = (".cargo/",)
@@ -96,7 +102,7 @@ CRATE_TEST_SCAN_PREFIXES: dict[str, tuple[str, ...]] = {
     "goat2-engine-acp": ("crates/",),
     "goat2-host-core": ("crates/",),
     "goat2-host-testkit": ("crates/",),
-    "goat2-host-ws": ("crates/goat2-host",),
+    "goat2-host-ws": ("crates/",),
     "goat2-host-assets": ("apps/web/src/", "packages/goat2-client/src/shared/themePalettes.ts"),
     "goat2-phone": ("apps/mobile-ios/Configs/", "apps/mobile-android/app/build.gradle.kts"),
     "goat2-host-skills": (
@@ -267,6 +273,7 @@ MACOS_EXTRA_PREFIXES: tuple[str, ...] = (
 # External non-web files read by apps/web Vitest & Vite configs or unit/browser tests.
 WEB_EXTRA_PREFIXES: tuple[str, ...] = (
     "scripts/ci-select-web-tests.py",
+    "scripts/paper-parts.py",
     "scripts/release/office-packs.ts",
     "scripts/lib/third-party-licenses.ts",
     "scripts/lib/third-party-licenses-config.ts",
@@ -281,6 +288,8 @@ WEB_EXTRA_PREFIXES: tuple[str, ...] = (
     "crates/goat2-host-core/src/bot/registry.rs",
     "crates/goat2-host-kit/tests/fixtures/",
     "crates/goat2-host-mcp-catalog/src/registry.json",
+    "crates/goat2-host-ports/src/core/engine_start.rs",
+    ".github/workflows/web-app-deploy.yml",
     "apps/desktop/src/",
     "assets/goat2/",
     "scripts/lib/",
@@ -302,6 +311,7 @@ BUILD_DESKTOP_RATCHET_PREFIXES: tuple[str, ...] = (
     "packages/",
     "crates/",
     "native/",
+    "pen/",
     "scripts/",
     "tools/",
     "assets/goat2/",
@@ -518,6 +528,26 @@ def canonical_slice_job_text(yml: str, job_id: str, *, strip_proof_step: bool) -
     return strip_yaml_comments_and_blanks(header + "\n".join(kept_steps))
 
 
+def canonical_rust_selector_pr_section(text: str) -> str:
+    """Return the PR-shard planning portion of `scripts/ci-select-rust-crates.py`.
+
+    Changes exclusively to Stage 1 `fast-rust` `--check-parts` / `--target-scope`
+    below `RUST_SELECTOR_CHECK_PARTS_MARKER` do not alter `pr-rust-test` shard
+    execution, allowing retroactive recognition across Stage 1 fast-CI updates.
+    """
+    head, _sep, _tail = text.partition(RUST_SELECTOR_CHECK_PARTS_MARKER)
+    return head.strip()
+
+
+def _path_glob_match(rel_dir: str, pattern: str) -> bool:
+    """Segment-exact Cargo workspace glob match (`*` does not cross `/`, matching `Path.glob`)."""
+    dir_parts = rel_dir.strip("/").split("/")
+    pat_parts = pattern.strip("/").split("/")
+    if len(dir_parts) != len(pat_parts):
+        return False
+    return all(fnmatch.fnmatchcase(d, p) for d, p in zip(dir_parts, pat_parts))
+
+
 def canonical_changes_job_text(yml: str, *, retro: bool) -> str:
     jobs = parse_workflow_jobs(yml)
     block = jobs.get("changes")
@@ -525,23 +555,11 @@ def canonical_changes_job_text(yml: str, *, retro: bool) -> str:
         raise ValueError(f"job 'changes' not found in {CI_WORKFLOW_PATH}")
     if not retro:
         return strip_yaml_comments_and_blanks(block)
-    # In retroactive mode (prior runs predating incremental reuse), bind the
-    # routing/planning steps that produced the slice schedule in both runs.
-    wanted = {
-        "Classify changed paths and PR opt-in labels",
-        "Plan PR Rust test shards",
-        "Plan PR Web test slices",
-    }
-    matched: list[str] = []
-    for step in parse_job_steps(block):
-        first = step.splitlines()[0] if step else ""
-        for name in wanted:
-            if first.strip() == f"- name: {name}":
-                matched.append(strip_yaml_comments_and_blanks(step))
-                break
-    if len(matched) != len(wanted):
-        raise ValueError("changes job missing expected routing/planning steps for retroactive comparison")
-    return "\n---\n".join(matched)
+    # In retroactive mode, the prior run actually executed the target slice job
+    # itself (verified via `canonical_slice_job_text` + non-tamper PR diff checks),
+    # so Stage 1 fast-CI edits inside `changes` do not invalidate already-passed
+    # opt-in slices.
+    return "retro-direct-execution"
 
 
 def load_rust_workspace_from_tree(tree: GitTreeIndex) -> dict[str, Any]:
@@ -560,9 +578,9 @@ def load_rust_workspace_from_tree(tree: GitTreeIndex) -> dict[str, Any]:
         if not path.endswith("/Cargo.toml"):
             continue
         crate_dir = path[: -len("/Cargo.toml")]
-        if any(fnmatch.fnmatchcase(crate_dir, ex) or crate_dir == ex for ex in exclude_patterns):
+        if any(_path_glob_match(crate_dir, ex) or crate_dir == ex for ex in exclude_patterns):
             continue
-        if any(fnmatch.fnmatchcase(crate_dir, pat.strip("/")) for pat in member_patterns):
+        if any(_path_glob_match(crate_dir, pat) for pat in member_patterns):
             manifest_paths.append(path)
 
     blobs = tree.read_blobs(manifest_paths)
@@ -901,6 +919,12 @@ def collect_slice_inputs(
 
         meta_records.append(f"shard={shard}")
         meta_records.append(f"rust_full={'true' if rust_full else 'false'}")
+        if mode == "retro":
+            sel_text = tree.read_text(RUST_SELECTOR_PATH)
+            if sel_text is None:
+                raise ValueError(f"{RUST_SELECTOR_PATH} missing from tree {tree.commit_sha}")
+            sel_hash = hashlib.sha256(canonical_rust_selector_pr_section(sel_text).encode("utf-8")).hexdigest()
+            meta_records.append(f"rust_selector_pr_sha256={sel_hash}")
         for cmd in rust_commands:
             meta_records.append(f"cmd={cmd}")
 

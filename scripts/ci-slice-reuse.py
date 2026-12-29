@@ -312,7 +312,6 @@ def verify_tamper_free_forward(
     base_sha: str,
     current_head_sha: str,
     head2_tree: Any,
-    head_tree: Any,
     candidate_head_sha: str,
     cache: dict[str, bool],
 ) -> bool:
@@ -393,12 +392,11 @@ def base_range_ci_yml_compatible(
     head_ci_yml: str,
     job_id: str,
 ) -> bool:
-    """Ensure every commit in `m_prev..base_sha` touching `ci.yml` preserved slice execution + routing."""
+    """Ensure every commit in `m_prev..base_sha` touching `ci.yml` preserved slice execution."""
     log = _git(repo_root, "log", "--format=%H", f"{m_prev}..{base_sha}", "--", fp_mod.CI_WORKFLOW_PATH)
     if log.returncode != 0:
         return False
     want_job = fp_mod.canonical_slice_job_text(head_ci_yml, job_id, strip_proof_step=True)
-    want_changes = fp_mod.canonical_changes_job_text(head_ci_yml, retro=True)
     want_preamble = fp_mod.canonical_workflow_preamble(head_ci_yml)
     for sha in [line.strip() for line in log.stdout.splitlines() if line.strip()]:
         show = _git(repo_root, "show", f"{sha}:{fp_mod.CI_WORKFLOW_PATH}")
@@ -410,9 +408,31 @@ def base_range_ci_yml_compatible(
                 return False
             if fp_mod.canonical_slice_job_text(text, job_id, strip_proof_step=True) != want_job:
                 return False
-            if fp_mod.canonical_changes_job_text(text, retro=True) != want_changes:
-                return False
         except Exception:
+            return False
+    return True
+
+
+def base_range_rust_selector_compatible(
+    repo_root: pathlib.Path,
+    fp_mod: Any,
+    m_prev: str,
+    base_sha: str,
+    head_tree: Any,
+) -> bool:
+    """Ensure commits in `m_prev..base_sha` touching `ci-select-rust-crates.py` preserved PR shard selection."""
+    head_sel = head_tree.read_text(fp_mod.RUST_SELECTOR_PATH)
+    if head_sel is None:
+        return False
+    want_pr_section = fp_mod.canonical_rust_selector_pr_section(head_sel)
+    log = _git(repo_root, "log", "--format=%H", f"{m_prev}..{base_sha}", "--", fp_mod.RUST_SELECTOR_PATH)
+    if log.returncode != 0:
+        return False
+    for sha in [line.strip() for line in log.stdout.splitlines() if line.strip()]:
+        show = _git(repo_root, "show", f"{sha}:{fp_mod.RUST_SELECTOR_PATH}")
+        if show.returncode != 0:
+            return False
+        if fp_mod.canonical_rust_selector_pr_section(show.stdout) != want_pr_section:
             return False
     return True
 
@@ -500,6 +520,10 @@ def verify_retroactive_slice(
     prev_tree = cached_ctx["prev_tree"]
     m_prev_tree = cached_ctx["m_prev_tree"]
 
+    # Security: never retroactively reuse a run whose own PR diff modified guarded workflow/selector/runner files.
+    if any(matches_guarded_prefix(p, fp_mod.GUARDED_TRUST_PREFIXES) for p in prev_pr_diff):
+        return False, None
+
     # P1-1: For pr-web-browser in `full` mode, only allow retroactive match when `prev_pr_diff` itself
     # triggered pure-tree escalation (`TRAIN_CORE_RE` or `WEB_INFRA_RE`).
     if slice_key == "pr-web-browser" and web_browser_mode == "full":
@@ -578,13 +602,23 @@ def verify_retroactive_slice(
     if slice_key == "pr-web:build-desktop":
         protected.update(fp_mod.RATCHET_BASE_REF_FILES)
 
-    non_workflow_overlap = (base_touched - {fp_mod.CI_WORKFLOW_PATH}) & protected
-    if non_workflow_overlap:
+    special_checked = {fp_mod.CI_WORKFLOW_PATH}
+    if slice_key.startswith("pr-rust-test:"):
+        special_checked.add(fp_mod.RUST_SELECTOR_PATH)
+
+    non_special_overlap = (base_touched - special_checked) & protected
+    if non_special_overlap:
         return False, None
 
     if fp_mod.CI_WORKFLOW_PATH in base_touched:
         if not base_range_ci_yml_compatible(
             repo_root, fp_mod, m_prev, base_tree.commit_sha, head_ci_yml, now_retro["job_id"]
+        ):
+            return False, None
+
+    if slice_key.startswith("pr-rust-test:") and fp_mod.RUST_SELECTOR_PATH in base_touched:
+        if not base_range_rust_selector_compatible(
+            repo_root, fp_mod, m_prev, base_tree.commit_sha, head_tree
         ):
             return False, None
 
@@ -761,7 +795,8 @@ def resolve_reuse(
             r_head_sha = str(run.get("head_sha") or "")
             jobs, complete = client.list_run_jobs(rid)
             if not complete:
-                continue
+                # Never skip past a newer truncated run to accept an older pass (may hide a failure on unreturned page).
+                break
             jobs_by_name = {j["name"]: j for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str)}
 
             still_unresolved: list[str] = []
@@ -809,7 +844,6 @@ def resolve_reuse(
                             base_tree.commit_sha,
                             head_sha,
                             head2_tree,
-                            head_tree,
                             r_head_sha,
                             tamper_cache,
                         ):

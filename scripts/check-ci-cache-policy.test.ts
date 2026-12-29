@@ -359,7 +359,10 @@ NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate
   // A dispatched run has no "changes" job, so it starts every part.
   const matrixParts = "\n        part: $"+"{{ fromJSON(needs.changes.outputs.rust_parts || '" + allParts + "') }}\n";
   NodeAssert.ok((jobs.get("changes") ?? "").includes("\n      rust_parts: $"+"{{ steps.rust_parts.outputs.parts }}\n"));
-  // cargo fmt and the script tests run once, in parts that every Rust change starts.
+  // cargo fmt runs in fast-rust when fast-rust-more is skipped (Stage 1 lib-bins), and in host-2 when fast-rust-more runs.
+  const fastRust = jobs.get("fast-rust") ?? "";
+  NodeAssert.ok(fastRust.includes("\n          components: rustfmt\n"), "fast-rust installs rustfmt for Stage 1 single-runner format checks");
+  NodeAssert.ok(fastRust.includes("\n          CHECK_FORMAT: $"+"{{ github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust_more != 'true' }}\n"));
   const more = jobs.get("fast-rust-more") ?? "";
   NodeAssert.ok(more.includes("\n          CHECK_FORMAT: $"+"{{ matrix.part == 'host-2' }}\n") && more.includes("\n          components: rustfmt\n"));
   NodeAssert.match(more, /\n      - name: Check Rust test shard coverage and crate selection\n        if: \$\{\{ matrix\.part == 'host-1' \}\}\n/);
@@ -367,10 +370,14 @@ NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate
   for (const part of ["host-1", "host-2"]) NodeAssert.ok(JSON.parse(leaf.stdout).includes(part), leaf.stderr);
   const gate = jobs.get("ci-pr-gate") ?? "";
   const needs = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(", ") ?? [];
-  for (const [single, matrix, platform] of [["fast-rust", "fast-rust-more", "linux"], ["fast-windows", "fast-windows-more", "windows"]] as const) {
+  for (const [single, matrix, platform, singleFlag, moreFlag] of [
+    ["fast-rust", "fast-rust-more", "linux", "rust", "rust_more"],
+    ["fast-windows", "fast-windows-more", "windows", "windows_rust", "windows_rust_more"],
+  ] as const) {
     const crates = jobs.get(single) ?? "";
     const host = jobs.get(matrix) ?? "";
     NodeAssert.ok(crates.includes("run: scripts/ci-fast-check.sh select crates | tee"), single);
+    NodeAssert.ok(crates.includes("\n          TARGET_SCOPE: $"+"{{ github.event_name == 'workflow_dispatch' && 'all-targets' || needs.changes.outputs.rust_target_scope || 'all-targets' }}\n"), single + " passes TARGET_SCOPE");
     NodeAssert.ok(host.includes("run: scripts/ci-fast-check.sh select $"+"{{ matrix.part }} | tee"), matrix);
     NodeAssert.ok(host.includes(matrixParts), matrix + " runs the planned parts");
     for (const block of [crates, host]) {
@@ -379,7 +386,13 @@ NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate
       const select = parseStepBlocks(block).find((step) => step.includes("ci-fast-check.sh select")) ?? "";
       NodeAssert.match(select, /\n        shell: bash\n/, "shell: bash sets pipefail");
     }
-    NodeAssert.equal(/\n    if: (.+)\n/.exec(host)?.[1], /\n    if: (.+)\n/.exec(crates)?.[1], matrix + " runs whenever " + single + " does");
+    const singleIf = /\n    if: (.+)\n/.exec(crates)?.[1] ?? "";
+    const hostIf = /\n    if: (.+)\n/.exec(host)?.[1] ?? "";
+    NodeAssert.ok(singleIf.includes(`needs.changes.outputs.${singleFlag} == 'true'`), single + " gates on " + singleFlag);
+    NodeAssert.ok(
+      hostIf.includes(`needs.changes.outputs.${singleFlag} == 'true' && needs.changes.outputs.${moreFlag} == 'true'`),
+      matrix + " gates on " + singleFlag + " && " + moreFlag,
+    );
   }
   for (const [id, variable] of [
     ["fast-rust", "FAST_RUST"], ["fast-rust-more", "FAST_RUST_MORE"], ["fast-rust-golden", "FAST_RUST_GOLDEN"],
