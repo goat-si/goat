@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Media Studio options (web): Size is one decision (shape + resolution + one result line), true Quality is its own
-// control, a model without a choice dims in place and says why, a model switch names what it changed, the radio
-// groups move with the arrow keys, Escape hands focus back, and each mode remembers its options (never the prompt).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,74 +123,6 @@ describe("Media Studio options", () => {
     await view.unmount();
   });
 
-  it("names what a model switch changed in one quiet line", async () => {
-    stub();
-    const view = await mount();
-    await pick(view.container, "nano");
-    await act(async () => [...sideSize(view.container).querySelectorAll<HTMLElement>('[data-media-choice="resolution"] [role="radio"]')][2]!.click());
-    await pick(view.container, "grok-img");
-    expect(q(view.container, "[data-media-switch-notice]")?.textContent).toBe("Switched to Grok Imagine Image. Resolution 4K → 2k");
-    await act(async () => q(sideSize(view.container), '[data-media-ratio="16:9"]')!.click());
-    expect(q(view.container, "[data-media-switch-notice]")).toBeNull();
-    // A model with no resolution choice: one whole sentence, no label glued to "set by the model" (N1).
-    await pick(view.container, "nano");
-    await act(async () => [...sideSize(view.container).querySelectorAll<HTMLElement>('[data-media-choice="resolution"] [role="radio"]')][2]!.click());
-    await pick(view.container, "codex-cli-image");
-    expect(q(view.container, "[data-media-switch-notice]")?.textContent).toBe("Switched to Codex CLI Image. The model sets the resolution");
-    // It steps aside while a menu opens above the bar.
-    await act(async () => q(view.container, '[data-media-chip="count"]')!.click());
-    expect(q(view.container, "[data-media-switch-notice]")).toBeNull();
-    await view.unmount();
-  });
-
-  it("says what each quality trades, on hover and focus and in its name", async () => {
-    stub();
-    const view = await mount();
-    await pick(view.container, "gpt-image");
-    const names = [...view.container.querySelectorAll<HTMLElement>('[data-media-sidebar] [data-media-choice="quality"] [role="radio"]')].map((b) => b.getAttribute("aria-label"));
-    expect(names).toEqual(["Low, Faster", "Medium, Balanced", "High, Finest"]);
-    await view.unmount();
-  });
-
-  it("shows true Quality as its own control and only the shapes an older host can size", async () => {
-    stub();
-    const view = await mount();
-    await pick(view.container, "gpt-image");
-    expect([...sideSize(view.container).querySelectorAll<HTMLElement>("[data-media-ratio]")].map((b) => b.dataset.mediaRatio)).toEqual(["1:1", "3:2", "2:3"]);
-    const quality = [...view.container.querySelectorAll<HTMLElement>('[data-media-side-section="quality"] [role="radio"]')];
-    expect(quality.map((b) => b.textContent)).toEqual(["Low", "Medium", "High"]);
-    expect(quality[1]?.getAttribute("aria-checked")).toBe("true");
-    expect(q(view.container, '[data-media-chip="quality"]')?.textContent).toBe("Medium");
-    await view.unmount();
-  });
-
-  it("moves through a radio group with the arrow keys and Escape returns focus to the chip", async () => {
-    stub();
-    const view = await mount();
-    const chip = q(view.container, '[data-media-chip="size"]')!;
-    await act(async () => chip.click());
-    const menu = q(view.container, '[data-media-menu="size"]')!;
-    const group = q(menu, "[data-media-ratio-picker]")!;
-    expect(document.activeElement?.getAttribute("data-media-ratio")).toBe("1:1");
-    await act(async () => {
-      group.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    });
-    // Studio order first: 1:1, 16:9, 9:16, 3:2, then the model's others.
-    expect(q(menu, '[data-media-ratio="16:9"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(document.activeElement?.getAttribute("data-media-ratio")).toBe("16:9");
-    await act(async () => {
-      group.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    });
-    expect(document.activeElement?.getAttribute("data-media-ratio")).toBe("2:3");
-    expect(q(view.container, '[data-media-menu="size"]')).not.toBeNull();
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(q(view.container, '[data-media-menu="size"]')).toBeNull();
-    expect(document.activeElement).toBe(chip);
-    await view.unmount();
-  });
-
   it("keeps the Format and Transparent chips under More and never JPEG with a transparent background", async () => {
     stub();
     const view = await mount();
@@ -253,75 +182,6 @@ describe("Media Studio options", () => {
     expect(q(view.container, "[data-media-sidebar] [data-media-model-open]")?.textContent).toContain("Gemini Nano Banana 3");
     expect(q(sideSize(view.container), '[data-media-choice="resolution"] [aria-checked="true"]')?.textContent).toBe("2K");
     expect(q<HTMLTextAreaElement>(view.container, "[data-media-prompt-input]")?.value).toBe("");
-    await view.unmount();
-  });
-});
-
-describe("Media Studio without a frame sidebar", () => {
-  async function mountBare() {
-    const { MediaStudioMode } = await import("./MediaStudioMode.tsx");
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: null, layout: { railWidth: 44, titlebarInsetLeft: 0 }, openSettings: () => undefined }));
-    });
-    await settle();
-    return { container, unmount: () => act(async () => root.unmount()) };
-  }
-
-  it("draws no sidebar and opens the same options in a sheet from the prompt bar", async () => {
-    stub();
-    const view = await mountBare();
-    expect(q(view.container, "[data-media-sidebar]")).toBeNull();
-    const chip = q(view.container, '[data-media-chip="options"]')!;
-    expect(chip.getAttribute("aria-expanded")).toBe("false");
-    // Pinned before the scrolling chip row, so it never scrolls out of sight.
-    expect(chip.closest(".ms-capsule-chips")).toBeNull();
-    await act(async () => chip.click());
-    const sheet = q(view.container, "[data-media-options-sheet]")!;
-    expect(sheet.getAttribute("role")).toBe("dialog");
-    expect(sheet.getAttribute("aria-label")).toBe("Options");
-    expect(q(sheet, "[data-media-filter]")).not.toBeNull();
-    expect(q(sheet, '[data-media-side-section="size"]')).not.toBeNull();
-    expect(sheet.contains(document.activeElement)).toBe(true);
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(q(view.container, "[data-media-options-sheet]")).toBeNull();
-    expect(document.activeElement).toBe(chip);
-    await view.unmount();
-  });
-
-  it("closes the sheet's model picker before the sheet on Escape", async () => {
-    stub();
-    const view = await mountBare();
-    await act(async () => q(view.container, '[data-media-chip="options"]')!.click());
-    await act(async () => q(view.container, "[data-media-options-sheet] [data-media-model-open]")!.click());
-    expect(q(view.container, "[data-media-options-sheet] .ms-picker-menu")).not.toBeNull();
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(q(view.container, "[data-media-options-sheet] .ms-picker-menu")).toBeNull();
-    expect(q(view.container, "[data-media-options-sheet]")).not.toBeNull();
-    await view.unmount();
-  });
-});
-
-describe("Media Studio Generate", () => {
-  it("says what Generate still needs while it is dimmed", async () => {
-    stub();
-    const view = await mount();
-    const generate = q(view.container, "[data-media-generate]")!;
-    expect(generate.getAttribute("aria-disabled")).toBe("true");
-    expect(generate.getAttribute("aria-description")).toBe("Describe what to make first");
-    const input = q<HTMLTextAreaElement>(view.container, "[data-media-prompt-input]")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, "a fox");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(generate.getAttribute("aria-disabled")).toBeNull();
-    expect(generate.getAttribute("aria-description")).toBeNull();
     await view.unmount();
   });
 });

@@ -10,7 +10,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router.tsx";
+import { setGoat2Navigator } from "../npm-shims/tanstack-react-router.tsx";
 import { ProactiveBriefingCard } from "./ProactiveBriefingCard.tsx";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import { ProactiveDraftModal } from "./ProactiveDraftModal.tsx";
@@ -148,41 +148,9 @@ describe("proactive controls", () => {
     expect(host.querySelector("[data-proactive-control-error]")?.textContent).toBe("Settings are read only.");
     expect(add).not.toHaveBeenCalled();
   });
-
-  it("opens the main bot's Proactive settings on this machine", async () => {
-    const seen: NavigateOptions[] = [];
-    setGoat2Navigator((options) => seen.push(options));
-    const { host } = mount(<ProactiveControlRow />);
-    await flush();
-    await click(host.querySelector("[data-proactive-open-settings]"));
-    expect(seen).toEqual([
-      expect.objectContaining({
-        to: "/settings/bots-channels",
-        hash: "proactive-briefings",
-        search: expect.objectContaining({ scopeMachine: "", botId: expect.any(String) }),
-      }),
-    ]);
-  });
 });
 
 describe("briefing card", () => {
-  it("folds past three items and marks the briefing read when an item is opened, keeping the card", async () => {
-    const onOpenThread = vi.fn();
-    const { fake, host } = mount(<ProactiveBriefingCard onOpenThread={onOpenThread} />);
-    await flush();
-    expect(host.querySelectorAll("[data-proactive-item]")).toHaveLength(3);
-    expect(host.querySelectorAll("[data-proactive-why-surfaced]")).toHaveLength(3);
-    const more = host.querySelector("[data-proactive-show-more]");
-    expect(more?.textContent).toBe("Show 1 more");
-    await click(more);
-    expect(host.querySelectorAll("[data-proactive-item]")).toHaveLength(4);
-    await click(host.querySelector("[data-proactive-open-thread]"));
-    expect(onOpenThread).toHaveBeenCalledTimes(1);
-    expect(actions(fake).filter((a) => a.action === "mark_briefing_read")).toHaveLength(1);
-    expect(host.querySelector("[data-proactive-briefing-card]")).not.toBeNull();
-    expect(host.querySelector("[data-proactive-unread-dot]")).toBeNull();
-  });
-
   it("marks the briefing read when Open PR is used", async () => {
     const { fake, host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
     await flush();

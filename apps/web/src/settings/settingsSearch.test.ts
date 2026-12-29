@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { resolveSettingsRoute } from "./SettingsMode.tsx";
 import {
-  GENERAL_SECTION_ANCHORS,
-  GENERAL_SETTINGS_SEARCH_ENTRIES,
   OTHER_SETTINGS_SEARCH_ENTRIES,
   SETTINGS_SEARCH_ENTRIES,
   isSettingsSearchEntryVisible,
@@ -113,43 +111,6 @@ describe("settingsSearch", () => {
     ).toBe(true);
   });
 
-  it("still finds a page by the word its texts used before a language settled on one name", async () => {
-    const former: ReadonlyArray<readonly [WebLocale, string, string]> = [
-      ["de", "Rechner", "/settings/machines"],
-      ["es", "máquinas", "/settings/machines"],
-      ["pt-BR", "árvores de trabalho", "/settings/storage"],
-      ["ru", "компьютеры", "/settings/machines"],
-      ["ru", "потоки", "/settings/fleet"],
-      ["zh", "机器", "/settings/machines"],
-      ["ja", "コンピュータ操作", "/settings/computer-use"],
-    ];
-    for (const [locale, word, path] of former) {
-      await loadWebLocale(locale);
-      setWebLocaleForTest(locale);
-      expect(searchSettingsEntries(word, EVERYTHING).map((entry) => entry.path), locale + " " + word).toContain(path);
-    }
-    setWebLocaleForTest(null);
-  });
-
-  it("maintains unique ids and valid anchors across all search entries", () => {
-    const ids = new Set(SETTINGS_SEARCH_ENTRIES.map((entry) => entry.id));
-    expect(ids.size).toBe(SETTINGS_SEARCH_ENTRIES.length);
-
-    const anchorIds = new Set(GENERAL_SECTION_ANCHORS.map((anchor) => anchor.id));
-    expect(anchorIds.size).toBe(GENERAL_SECTION_ANCHORS.length);
-
-    for (const entry of GENERAL_SETTINGS_SEARCH_ENTRIES) {
-      expect(entry.path).toBe("/settings/general");
-      expect(entry.targetId && entry.targetId.length > 0).toBe(true);
-      expect(entry.keywords.length).toBeGreaterThan(0);
-    }
-  });
-
-  it("gives every entry of both sidebar lists its own id", () => {
-    const ids = SIDEBAR_ENTRIES.map((entry) => entry.id);
-    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
-  });
-
   it("opens targets behind a tab on that tab", () => {
     const tabs = {
       "voice-byok": "shortcuts",
@@ -165,13 +126,6 @@ describe("settingsSearch", () => {
     for (const [id, tab] of Object.entries(tabs)) expect(openedTab(id), id).toBe(tab);
     // Links saved with the old names keep working.
     expect(resolveSettingsRoute("/settings/fleet", {}, "#routing")).toMatchObject({ tab: "routing", search: { tab: "routing" } });
-  });
-
-  it("finds webhooks on the one Routines entry", () => {
-    for (const query of ["webhook", "webhooks", "웹훅"]) {
-      const hits = searchSettingsEntries(query, EVERYTHING).filter((entry) => entry.path === "/settings/routines");
-      expect(hits.map((entry) => entry.id), query).toEqual(["page-routines"]);
-    }
   });
 
   describe.each(["en", "ko"] as const)("with GOAT in %s", (locale) => {

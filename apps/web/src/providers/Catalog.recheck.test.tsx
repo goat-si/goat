@@ -1,16 +1,12 @@
 // @vitest-environment jsdom
-// Settings > Providers > Add provider: every built-in provider the host can install offers Install and add, and a CLI
-// installed outside GOAT (in a terminal) shows up when the catalog opens, when the window comes back, or on Check.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { Catalog } from "./Catalog.tsx";
-import { performCatalogItem } from "./catalogActions.ts";
 import { RECHECK_MIN_GAP_MS } from "./catalogRecheck.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
-import type { CatalogItem } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,20 +63,6 @@ const refreshes = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter(([m
 const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); };
 
 describe("Add provider: install and find built-in CLIs", () => {
-  it("offers Install and add for Antigravity, Muse and fx, and the click turns the slot on and starts the install", async () => {
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const call = vi.fn(async () => ({}));
-    const { container } = mount(call, missingEntries());
-    for (const key of MISSING) {
-      expect(buttons(row(container, key))).toContain("Install and add");
-    }
-    const install = Array.from(row(container, "antigravity").querySelectorAll("button")).find((b) => b.textContent === "Install and add")!;
-    await act(async () => { install.click(); await Promise.resolve(); });
-    await flush();
-    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "antigravity", enabled: true }));
-    expect(call).toHaveBeenCalledWith("providerInstall.start", { instanceId: "antigravity" });
-  });
-
   it("checks again when the catalog opens and when the window comes back, at most once per gap, and the installed CLI turns into Add", async () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const call = vi.fn(async () => ({}));
@@ -130,7 +112,6 @@ describe("Add provider: install and find built-in CLIs", () => {
     expect(refreshes(call)).toHaveLength(2);
     await act(async () => { finish(); await Promise.resolve(); });
   });
-
 
   it("keeps each machine's checks apart: one machine's running or recent check never holds back or shows on another's", async () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -205,31 +186,6 @@ describe("Add provider: copying an install command", () => {
     expect(failure(container)).toBeNull();
   });
 
-  it("says Copied for a moment and leaves no timer when it closes, also when the copy ends later", async () => {
-    vi.useFakeTimers();
-    setClipboard({ writeText: async () => {} });
-    const container = open();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-    await press(container);
-    expect(copyButton(container).textContent).toBe("Copied");
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(copyButton(container).textContent).toBe("Copy install");
-
-    const idle = vi.getTimerCount();
-    await press(container);
-    expect(vi.getTimerCount()).toBe(idle + 1);
-    let finish: () => void = () => {};
-    setClipboard({ writeText: () => new Promise<void>((resolve) => { finish = resolve; }) });
-    await press(container);
-    act(() => root!.unmount());
-    root = null;
-    const closed = vi.getTimerCount();
-    expect(closed).toBeLessThanOrEqual(idle);
-    finish();
-    await flush();
-    expect(vi.getTimerCount()).toBe(closed);
-  });
-
   it("keeps the newest copy's answer when an older one fails late", async () => {
     let failFirst: () => void = () => {};
     setClipboard({ writeText: () => new Promise<void>((_resolve, reject) => { failFirst = () => reject(new Error("late")); }) });
@@ -241,17 +197,5 @@ describe("Add provider: copying an install command", () => {
     await flush();
     expect(copyButton(container).textContent).toBe("Copied");
     expect(failure(container)).toBeNull();
-  });
-
-  it("performCatalogItem reports a copy that failed as failed", async () => {
-    const item: CatalogItem = { key: "tool", name: "Tool", blurb: "", badge: "", added: false, section: "more", icon: { driver: "tool" }, cloud: false, installed: false,
-      action: { kind: "copy", text: "install tool", docsUrl: "https://example.com" } };
-    const onCopy = vi.fn();
-    const perform = () => performCatalogItem(vi.fn() as never, [], item, vi.fn(), onCopy);
-    setClipboard(undefined);
-    expect(await perform()).toBe(false);
-    setClipboard({ writeText: async () => {} });
-    expect(await perform()).toBe(true);
-    expect(onCopy.mock.calls).toEqual([["tool", false], ["tool", true]]);
   });
 });

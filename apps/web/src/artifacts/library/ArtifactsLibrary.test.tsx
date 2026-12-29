@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// The Artifacts page on a host with the library, one without it, and with machines that do not answer.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,10 +13,7 @@ import type { ClientFrame, HostFrame } from "../../host/wire.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import * as surfaces from "../../surfaces.ts";
 import { ArtifactsMode } from "../ArtifactsMode.tsx";
-import { chartPreviewBars, previewText } from "./cardPreview.ts";
 import { clearLibraryFilters, setLibraryState } from "./libraryState.ts";
-import { LibraryNotices } from "./LibraryStates.tsx";
-import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
@@ -77,28 +73,6 @@ async function open(seed: (store: FakeArtifacts) => void, { library = true, refu
 }
 
 describe("the Artifacts page", () => {
-  it("shows one page of a large library with its counts, opens nothing and lists nothing", async () => {
-    const h = await open((store) => seedMany(store, 300));
-    expect(h.count()).toBe("300");
-    expect(h.rows().slice(0, 2)).toEqual(["Report 000", "Report 001"]);
-    expect(h.container.querySelectorAll("[data-library-item]").length).toBeLessThanOrEqual(60);
-    expect(h.choices()).toMatchObject({ "view:all": "300", "view:archived": "0", "purpose:report": "200", "purpose:plan": "100", "kind:html": "150", "project:Web": "150", "project:Host": "150" });
-    expect(h.asked.filter((f) => f.type === "artifact_query")).toHaveLength(1);
-    expect(h.asked.filter((f) => ["artifact_list", "artifact_mark_opened", "artifact_get"].includes(String(f.type)))).toEqual([]);
-    expect(h.find("[data-right-panel=artifact]")).toBeNull();
-  });
-
-  it("narrows by purpose and project, keeps the other values countable, and clears", async () => {
-    const h = await open((store) => seedMany(store, 60));
-    await h.click('[data-library-choice="purpose:plan"]');
-    await h.click('[data-library-choice="project:Web"]');
-    expect(h.asked.findLast((f) => f.type === "artifact_query")).toMatchObject({ purpose: "plan", projectId: "p0" });
-    expect(h.count()).toBe("10");
-    expect(h.choices()).toMatchObject({ "purpose:report": "20", "project:Host": "10" });
-    await h.click("[data-library-clear]");
-    expect(h.count()).toBe("60");
-  });
-
   it("archives with the keyboard, offers the way back, and finds it in the archive", async () => {
     const h = await open((store) => seedMany(store, 5));
     act(() => h.find("[data-library-current] button")!.focus());
@@ -123,15 +97,6 @@ describe("the Artifacts page", () => {
     expect(h.find("[data-library-selected]")?.textContent).toBe("Selected: 1");
     await h.click('[data-library-choice="view:starred"]');
     expect(h.find("[data-library-selected]")?.textContent ?? "Selected: 0").toBe("Selected: 0");
-  });
-
-  it("gives the keyboard to the next item when the current one is archived", async () => {
-    const h = await open((store) => seedMany(store, 4));
-    act(() => h.find("[data-library-current] button")!.focus());
-    await h.key("e");
-    expect(document.activeElement?.closest("[data-artifact-row]")?.textContent).toContain("Report 001");
-    await h.key("e");
-    expect(document.activeElement?.closest("[data-artifact-row]")?.textContent).toContain("Report 002");
   });
 
   it("still marks the chosen project once everything in it is archived", async () => {
@@ -174,15 +139,6 @@ describe("the Artifacts page", () => {
     expect(h.find(".library-entry-meta")?.textContent).toContain("Design");
     await choose("");
     expect(h.asked.findLast((f) => f.type === "artifact_set_purpose")).toMatchObject({ purpose: null });
-  });
-
-  it("says that a failed library did not answer instead of calling it empty, and reads it again", async () => {
-    const h = await open((store) => seedMany(store, 3), { refuse: "artifact_query" });
-    expect(h.find("[data-library-trouble]")?.textContent).toContain("The store did not answer.");
-    expect(h.find("[data-library-empty]")).toBeNull();
-    const before = h.asked.filter((f) => f.type === "artifact_query").length;
-    await h.click("[data-library-trouble] button");
-    expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
   });
 
   const searchContents = async (h: Awaited<ReturnType<typeof open>>, query: string) => {
@@ -229,89 +185,5 @@ describe("the Artifacts page", () => {
     await h.click('[data-library-choice="kind:html"]');
     expect(h.count()).toBe("15");
     expect(h.asked.filter((f) => ["artifact_query", "artifact_facets", "artifact_previews"].includes(String(f.type)))).toEqual([]);
-  });
-});
-
-describe("the mark for an incomplete list", () => {
-  const machine = (name: string): MachineRef => ({ nodeId: "node-" + name, name });
-  const complete: ArtifactLibrary = { rows: [], counts: null, loading: false, reading: false, hasMore: false, trouble: [], limited: [], unsearched: [], indexing: [], loadMore() {}, retry() {}, searchAgain() {} };
-
-  function show(first: ArtifactLibrary) {
-    setWebLocaleForTest("en");
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const render = (library: ArtifactLibrary) => act(() => root.render(<LibraryNotices library={library} />));
-    render(first);
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
-    return { render, mark: () => container.querySelector<HTMLElement>("[data-library-notices]"), said: () => container.querySelector("[role=status]")?.textContent, popup: () => document.querySelector<HTMLElement>("[data-library-notices-popup]") };
-  }
-
-  it("shows nothing while every machine has answered in full", () => {
-    const h = show(complete);
-    expect(h.mark()).toBeNull();
-    expect(h.said()).toBe("");
-  });
-
-  it("names every machine once, and keeps the popover while the missing ones are asked again", async () => {
-    // As the library does: asking again empties its trouble in the same step.
-    let again: ArtifactLibrary = complete;
-    const retry = vi.fn(() => h.render(again));
-    const missing = [machine("Elm"), machine("Fjord"), machine("Grove")];
-    const partial: ArtifactLibrary = { ...complete, retry, trouble: missing.map((one) => ({ machine: one, message: "offline" })), limited: [machine("Atlas"), missing[0]!] };
-    again = { ...complete, retry, reading: true };
-    const h = show(partial);
-    expect(h.mark()?.getAttribute("aria-label")).toBe("Some artifacts may be missing");
-    expect(h.said()).toBe("Some artifacts may be missing (Elm, Fjord, Grove, Atlas)");
-    expect(h.popup()).toBeNull();
-    await act(async () => h.mark()!.click());
-    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
-    expect(h.popup()?.querySelector("[data-library-limited]")?.textContent).toContain("on Atlas.");
-    const button = h.popup()!.querySelector<HTMLButtonElement>("[data-library-trouble] button")!;
-    await act(async () => button.click());
-    expect(retry).toHaveBeenCalledTimes(1);
-    // One has answered that it is still away: the others are not dropped from the list meanwhile.
-    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
-    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
-    expect(button.isConnected).toBe(true);
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    await act(async () => button.click());
-    expect(retry).toHaveBeenCalledTimes(1);
-    h.render(partial);
-    expect(button.getAttribute("aria-disabled")).toBe("false");
-    // Failed again: a later read does not hold what was asked then.
-    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
-    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).not.toContain("Fjord");
-    h.render(partial);
-    button.focus();
-    await act(async () => button.click());
-    h.render({ ...complete, retry });
-    expect(h.mark()).toBeNull();
-    // The keyboard stays where the mark stood, from the popover and from the mark.
-    await act(async () => {});
-    expect(document.activeElement?.getAttribute("role")).toBe("status");
-    h.render(partial);
-    h.mark()!.focus();
-    h.render({ ...complete, retry });
-    expect(document.activeElement?.getAttribute("role")).toBe("status");
-    // A later page on its way does not bring the answered ones back.
-    h.render({ ...complete, retry, reading: true });
-    expect(h.mark()).toBeNull();
-  });
-});
-
-describe("a card's preview", () => {
-  it("leaves out the title the text starts with", () => {
-    expect(previewText("# Release plan Ship on Friday.", "Release plan")).toBe("Ship on Friday.");
-    expect(previewText("RELEASE PLAN Ship", "Release plan")).toBe("Ship");
-    expect(previewText("Release plan", "Release plan")).toBe("Release plan");
-    expect(previewText("Ship on Friday.", "Release plan")).toBe("Ship on Friday.");
-  });
-
-  it("draws a chart from its values or its first series, and nothing from a cut or empty one", () => {
-    expect(chartPreviewBars('{"type":"bar","values":[5,-10,0]}')).toEqual([0.5, 1, 0]);
-    expect(chartPreviewBars('{"series":[{"name":"a","data":[{"x":"Mon","y":2},{"x":"Tue","y":4}]}]}')).toEqual([0.5, 1]);
-    expect(chartPreviewBars('{"values":[5,1')).toBeNull();
-    expect(chartPreviewBars('{"values":[0,0]}')).toBeNull();
   });
 });

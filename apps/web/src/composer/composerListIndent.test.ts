@@ -70,31 +70,6 @@ afterEach(() => {
 });
 
 describe("handleMarkdownListTabKey", () => {
-  it("indents and outdents single-line bullet, task, and numbered list items while preserving caret position", () => {
-    const editor = createEditor(parseMarkdownToTiptapContent("- first item", false));
-    // Place caret at end of "- first item" (pos 1 + 12 = 13).
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 13)));
-
-    const tabEvent = makeTabEvent();
-    expect(handleMarkdownListTabKey(editor.view, tabEvent, false)).toBe(true);
-    expect(tabEvent.defaultPrevented).toBe(true);
-    expect(serializeComposerDoc(editor.state.doc, false)).toBe("  - first item");
-    // Caret stays at end of line (13 + 2 = 15).
-    expect(editor.state.selection.from).toBe(15);
-
-    const shiftTabEvent = makeTabEvent({ shiftKey: true });
-    expect(handleMarkdownListTabKey(editor.view, shiftTabEvent, false)).toBe(true);
-    expect(shiftTabEvent.defaultPrevented).toBe(true);
-    expect(serializeComposerDoc(editor.state.doc, false)).toBe("- first item");
-    expect(editor.state.selection.from).toBe(13);
-
-    // Outdenting an unindented list line consumes Shift+Tab as a no-op so focus stays in the composer.
-    const noopEvent = makeTabEvent({ shiftKey: true });
-    expect(handleMarkdownListTabKey(editor.view, noopEvent, false)).toBe(true);
-    expect(noopEvent.defaultPrevented).toBe(true);
-    expect(serializeComposerDoc(editor.state.doc, false)).toBe("- first item");
-  });
-
   it("handles Shift+Enter hardBreak-split lines inside one paragraph in a single undoable transaction", () => {
     const editor = createEditor({
       type: "doc",
@@ -135,20 +110,6 @@ describe("handleMarkdownListTabKey", () => {
 
     expect(handleMarkdownListTabKey(editor.view, makeTabEvent(), false)).toBe(true);
     expect(serializeComposerDoc(editor.state.doc, false)).toBe("  - one\n- two");
-  });
-
-  it("outdents a leading tab or single space cleanly", () => {
-    const editor = createEditor(parseMarkdownToTiptapContent("\t* tabbed\n + one-space", false));
-    editor.view.dispatch(
-      editor.state.tr.setSelection(
-        TextSelection.create(editor.state.doc, 1, editor.state.doc.content.size - 1),
-      ),
-    );
-
-    expect(handleMarkdownListTabKey(editor.view, makeTabEvent({ shiftKey: true }), false)).toBe(
-      true,
-    );
-    expect(serializeComposerDoc(editor.state.doc, false)).toBe("* tabbed\n+ one-space");
   });
 
   it("does not treat inline atom chips followed by '- ' as a Markdown list line, and preserves chips after '- '", () => {

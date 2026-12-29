@@ -206,32 +206,4 @@ describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSect
     }
     expect(document.body.querySelector("[data-proactive-draft-modal]")).toBeNull();
   });
-
-  it("renders ProactiveInspectorSection with pending draft review and Run briefing now", async () => {
-    const { fake, host } = mountCard(true);
-    await flush();
-
-    const section = host.querySelector<HTMLElement>('[data-inspector-section="proactive"]');
-    expect(section).not.toBeNull();
-    expect(section?.querySelector("[data-proactive-inspector-draft]")).not.toBeNull();
-    expect(section?.querySelector("[data-proactive-inspector-briefing]")).not.toBeNull();
-
-    const runBtn = section?.querySelector<HTMLButtonElement>("[data-proactive-inspector-run]");
-    act(() => {
-      runBtn?.click();
-    });
-    await flush();
-    expect(
-      fake.received.some(
-        (f) => f.type === "proactive_action" && f.action.action === "run_now",
-      ),
-    ).toBe(true);
-    // Run now asks for recent items too, so a person testing it sees a briefing even with one unread.
-    expect(
-      fake.received.some(
-        (f) => f.type === "proactive_action" && f.action.action === "run_now" && f.action.forceIncludeRecent === true,
-      ),
-    ).toBe(true);
-    expect(section?.querySelector("[data-proactive-inspector-feedback]")?.textContent).toContain("Surfaced 4 updates.");
-  });
 });

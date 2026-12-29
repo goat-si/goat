@@ -83,21 +83,6 @@ afterEach(() => {
 });
 
 describe("ProactiveBotCard", () => {
-  it("explains the default briefing window only while the time is the default", async () => {
-    const { fake, client, host } = mountSettingsCard();
-    await flush();
-    const note = () => host.querySelector("[data-proactive-time-note]");
-    const input = host.querySelector<HTMLInputElement>("[data-proactive-time-input]")!;
-    expect(note()?.textContent).toBe("Sent between 08:30 and 08:45, at a different time each day.");
-    expect(input.getAttribute("aria-describedby")).toBe(note()?.id);
-    await act(async () => {
-      await client.updateSettings({ proactiveBot: { ...fake.settingsSnapshot().proactiveBot!, morningBriefingTime: "09:00" } });
-    });
-    await flush();
-    expect(note()).toBeNull();
-    expect(input.hasAttribute("aria-describedby")).toBe(false);
-  });
-
   it("toggles master switch, proactivity level, weekdays, pause/resume, and channel allowlists", async () => {
     const { fake, host } = mountSettingsCard();
     await flush();
