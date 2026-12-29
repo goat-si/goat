@@ -33,7 +33,7 @@ use goat2_contracts::{
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineGoalControlResult, EngineInput, EngineSession, Instructions,
     ProgramStatus, RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail,
-    TurnSettings, TurnStartResult,
+    TurnSettings, TurnStartResult, WorkspaceTrust,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, watch};
@@ -44,7 +44,6 @@ use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
 use crate::attachments::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
-use crate::workspace_trust::WorkspaceTrust;
 use mode::ModeError;
 use relay::Relay;
 use scrub::Scrubber;

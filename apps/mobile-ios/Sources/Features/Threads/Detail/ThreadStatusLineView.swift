@@ -153,12 +153,35 @@ struct ThreadStatusLineMount: View {
     let thread: GoatThreadRef
     let isDraft: Bool
     let destinations: ThreadChromeDestinations
+    var liveSurfaces: LiveSurfaceClients = .current
+    var externalSideChatsPresented: Binding<Bool>? = nil
     @Environment(\.locale) private var locale
     @State private var showsSheet = false
     @State private var showsSideChats = false
     @State private var computer = ThreadComputerUseStopModel()
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    private var sideChatsPresented: Binding<Bool> {
+        Binding(
+            get: { showsSideChats || (externalSideChatsPresented?.wrappedValue == true) },
+            set: { next in
+                showsSideChats = next
+                externalSideChatsPresented?.wrappedValue = next
+            }
+        )
+    }
+
+    private var canOperateThread: Bool {
+        !viewModel.isMachineOffline
+            && floating.backgroundWork?.canOperateThread != false
+            && !ThreadFloatingControlLogic.isRemoteMachineThread(thread.threadId)
+            && !ThreadFloatingControlLogic.isRemoteMachineThread(HostScopedThreadID.rawThreadID(from: thread.threadId))
+    }
+
+    private var canManageSideChats: Bool {
+        canOperateThread
+    }
 
     var body: some View {
         let probe = ThreadComputerUseProbe(viewModel: viewModel)
@@ -179,8 +202,22 @@ struct ThreadStatusLineMount: View {
                 )
             }
         }
-        .sheet(isPresented: $showsSideChats) {
-            ThreadSideChatsSheet(chats: floating.sideChats, onOpen: openSideChat, onStart: destinations.newSideChat)
+        .sheet(isPresented: sideChatsPresented) {
+            ThreadSideChatsSheet(
+                chats: floating.sideChats,
+                onOpen: openSideChat,
+                onStart: canManageSideChats ? destinations.newSideChat : nil,
+                canManage: canManageSideChats,
+                onArchive: { chat in
+                    _ = try await viewModel.client.setThreadArchived(threadID: chat.id, isArchived: true)
+                },
+                onUnarchive: { chat in
+                    _ = try await viewModel.client.setThreadArchived(threadID: chat.id, isArchived: false)
+                },
+                onDelete: { chat in
+                    try await viewModel.client.deleteThread(threadID: chat.id)
+                }
+            )
         }
         .onChange(of: goal, initial: true) { _, goal in
             ThreadFinishedGoals.shared.note(goal, thread: thread.threadId, lastMessage: Self.lastMessage(of: viewModel))
@@ -189,13 +226,17 @@ struct ThreadStatusLineMount: View {
         .onChange(of: probe.isRunning) { _, running in if !running { computer.forget() } }
         .onChange(of: viewModel.threadID) { _, _ in computer.forget() }
         .sheet(isPresented: $showsSheet) {
+            let scopedBrowser = liveSurfaces.scoped(to: thread.environmentId).browser
             ThreadStatusSheet(
                 viewModel: viewModel, floating: floating, thread: thread, destinations: destinations,
                 live: .init(
                     computerUse: computerUse, isStoppingComputer: computer.isStopping, computerError: computer.errorMessage,
                     browserTabs: facts?.browserTabs ?? 0, devices: facts?.devices ?? 0
                 ),
-                onEmergencyStop: { Task { await probe.stop(computer, locale: effectiveLocale) } }
+                onEmergencyStop: { Task { await probe.stop(computer, locale: effectiveLocale) } },
+                onCloseBrowserTab: canOperateThread ? scopedBrowser.map { browser in
+                    { tabID in try await browser.closeTab(threadId: thread.threadId, tabId: tabID) }
+                } : nil
             )
         }
     }
@@ -205,10 +246,15 @@ struct ThreadStatusLineMount: View {
         showsSheet = true
     }
 
-    /// The only one opens at once. Of several the person picks one.
+    /// Opens the single side chat directly when there are no archived side chats; otherwise opens the sheet
+    /// so archived side chats and swipe/menu management remain reachable (`P1-2`).
     private func openSideChats(_ chats: ThreadSideChats) {
         viewModel.requestKeyboardDismissal()
-        if chats.threads.count == 1, let only = chats.threads.first { openSideChat(only) } else { showsSideChats = true }
+        if chats.threads.count == 1, chats.archivedThreads.isEmpty, let only = chats.threads.first {
+            openSideChat(only)
+        } else {
+            showsSideChats = true
+        }
     }
 
     private func openSideChat(_ chat: ThreadSummary) {

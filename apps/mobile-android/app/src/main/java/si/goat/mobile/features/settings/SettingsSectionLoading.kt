@@ -4,9 +4,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.memory.MemoryUndoController
 import si.goat.mobile.features.settings.memory.MemoryUndoNoticeStore
@@ -26,6 +28,9 @@ internal interface SettingsPartialSource {
 
     /** One value per section that settled during a load. */
     val partials: SharedFlow<SettingsPartialSnapshot>
+
+    /** Underlying live workspace stream for host/pairing/connection changes even behind overlays. */
+    val workspaceChanges: StateFlow<WorkspaceSnapshot>
 }
 
 /** The live service itself, or the one behind the attached client's wrapper. Preview and test services have none. */
@@ -124,7 +129,7 @@ internal fun launchSettingsLoadOp(
                 // A setting changed during the first load is newer than the load's own answer, and an action that finished
                 // meanwhile may have stored a snapshot without the sections of this load. Read everything known once more.
                 val snapshot = when {
-                    source != null && state.value.partial != null -> source.localSnapshot()
+                    source != null && (state.value.partial != null || isLatest()) -> source.localSnapshot()
                     isLatest() -> result.value
                     else -> return@launch
                 }

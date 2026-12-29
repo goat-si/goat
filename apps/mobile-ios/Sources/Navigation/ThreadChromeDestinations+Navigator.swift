@@ -4,6 +4,7 @@ import Foundation
 private enum ThreadSideChatInFlightGate {
     static var startingThreadIDs: Set<String> = []
     static var archivingThreadIDs: Set<String> = []
+    static var deletingThreadIDs: Set<String> = []
     static var backingThreadIDs: Set<String> = []
     static var followingThreadIDs: Set<String> = []
 }
@@ -15,6 +16,7 @@ struct ThreadChromeSideChatActions {
     var newSideChat: (() -> Void)?
     let backToMainThread: (() -> Void)?
     let archiveSideChat: (() -> Void)?
+    let deleteSideChat: (() -> Void)?
 }
 
 extension ThreadChromeDestinations {
@@ -97,6 +99,7 @@ extension ThreadChromeDestinations {
             openSideChat: sideChat?.openSideChat,
             backToMainThread: sideChat?.backToMainThread,
             archiveSideChat: sideChat?.archiveSideChat,
+            deleteSideChat: sideChat?.deleteSideChat,
             openComputerUseHistory: computerUseHistory,
             followThread: followActions?.followThread,
             stopFollowing: followActions?.stopFollowing,
@@ -153,7 +156,7 @@ extension ThreadChromeDestinations {
         onAlert: (@MainActor (ThreadChromeAlert) -> Void)? = nil
     ) -> ThreadChromeSideChatActions {
         guard navigator.canOpen(.thread) else {
-            return ThreadChromeSideChatActions(openSideChat: nil, backToMainThread: nil, archiveSideChat: nil)
+            return ThreadChromeSideChatActions(openSideChat: nil, backToMainThread: nil, archiveSideChat: nil, deleteSideChat: nil)
         }
         let clientThreadID = resolvedClientThreadID(ref: ref, client: client)
 
@@ -260,11 +263,37 @@ extension ThreadChromeDestinations {
             }
         }
 
+        let deleteSideChat: () -> Void = {
+            guard ThreadSideChatInFlightGate.deletingThreadIDs.insert(clientThreadID).inserted else { return }
+            let startedOnStack = isViewingThread(ref, in: navigator)
+            Task { @MainActor in
+                defer { ThreadSideChatInFlightGate.deletingThreadIDs.remove(clientThreadID) }
+                do {
+                    try await client.deleteThread(threadID: clientThreadID)
+                    guard canCompleteNavigation(for: ref, startedOnStack: startedOnStack, in: navigator) else { return }
+                    let preloaded = sideChatParentThreadID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let preloaded, !preloaded.isEmpty {
+                        navigateToParent(preloaded)
+                    } else {
+                        backToMainThread()
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    onAlert?(ThreadChromeAlert(
+                        title: GoatL10n.sourceText("Could not delete side chat", ko: "사이드 채팅을 삭제할 수 없었어요"),
+                        message: error.localizedDescription
+                    ))
+                }
+            }
+        }
+
         return ThreadChromeSideChatActions(
             openSideChat: openSideChat,
             newSideChat: { open { try await client.startSideChat(threadID: clientThreadID, prompt: "") } },
             backToMainThread: backToMainThread,
-            archiveSideChat: archiveSideChat
+            archiveSideChat: archiveSideChat,
+            deleteSideChat: deleteSideChat
         )
     }
 

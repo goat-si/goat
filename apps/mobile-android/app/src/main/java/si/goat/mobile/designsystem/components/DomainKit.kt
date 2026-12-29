@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -309,7 +308,7 @@ fun DomainButton(
         horizontalArrangement = Arrangement.Center,
     ) {
         if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = ink, strokeWidth = 2.dp)
+            GoatSpinner(modifier = Modifier.size(18.dp), color = ink, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
         } else if (icon != null) {
             Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))

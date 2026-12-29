@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,7 +38,7 @@ internal fun RemoteBrowserKeyRow(onKey: (RemoteBrowserKey) -> Unit, modifier: Mo
             val label = stringResource(key.label)
             Surface(
                 onClick = { onKey(key) },
-                shape = CircleShape,
+                shape = RoundedCornerShape(10.dp),
                 color = colors.groupedCard,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 modifier = Modifier.size(GoatTokens.MinTouchTarget).semantics { contentDescription = label },

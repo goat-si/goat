@@ -92,7 +92,6 @@ pub fn read_version_floor(root: &Path) -> Option<String> {
     Some(version.to_owned())
 }
 pub fn write_version_floor(root: &Path, version: &str) -> Result<(), String> {
-    use std::io::Write;
     if version_parts(version).is_none() {
         return Err("invalid helper version".into());
     }
@@ -127,27 +126,9 @@ pub fn write_version_floor(root: &Path, version: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    let temp = root.join(format!(
-        ".version-floor-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let result = (|| -> Result<(), String> {
-        let mut f = options.open(&temp).map_err(|e| e.to_string())?;
-        write!(f, "{}", json!({"minVersion": version})).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &destination).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let bytes = serde_json::to_vec(&json!({"minVersion": version})).map_err(|e| e.to_string())?;
+    let result = goat2_host_kit::durable_fs::write_file_atomic_private(&destination, &bytes)
+        .map_err(|e| e.to_string());
     drop(lock);
     result
 }

@@ -5,13 +5,16 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** The threads that are on screen, each with the screens that show it. A page that slides out leaves after the next one came. */
 internal class ThreadsOnScreen {
-    private val screensById = HashMap<String, Set<Any>>()
+    private val screensById = LinkedHashMap<String, Set<Any>>()
     private val _ids = MutableStateFlow<Set<String>>(emptySet())
     val ids: StateFlow<Set<String>> = _ids
 
     @Synchronized operator fun contains(threadId: String): Boolean = threadId in screensById
 
-    fun enter(threadId: String, screen: Any) = change { screensById[threadId] = screensById[threadId].orEmpty() + screen }
+    /** The one that came last of those that are still there. */
+    @Synchronized fun newest(): String? = screensById.keys.lastOrNull()
+
+    fun enter(threadId: String, screen: Any) = change { screensById[threadId] = screensById.remove(threadId).orEmpty() + screen }
 
     fun leave(threadId: String, screen: Any) = change {
         val left = screensById[threadId].orEmpty() - screen

@@ -24,7 +24,7 @@ use crate::program_fallback::ProgramAttempts;
 use crate::protocol::client::InitializeParams;
 use crate::protocol::{RpcError, methods};
 use crate::transport::{CallError, Connection};
-use crate::usage::RateLimitsRead;
+use goat2_usage::codex::usage::RateLimitsRead;
 
 const CONSUME: &str = "account/rateLimitResetCredit/consume";
 const METHOD_NOT_FOUND: i64 = -32601;

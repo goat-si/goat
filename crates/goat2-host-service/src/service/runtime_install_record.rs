@@ -60,36 +60,12 @@ pub fn parse_record(text: &str) -> Option<RuntimeLocations> {
     (!record.login_path.is_empty()).then_some(record)
 }
 
-/// Writes the record into `data_dir` (0600, replaced atomically) when its content changed.
+/// Writes the record into `data_dir` (owner-only, replaced atomically) when its content changed.
 pub fn write_record(data_dir: &Path, record: &RuntimeLocations) -> std::io::Result<()> {
     let text = render_record(record).map_err(std::io::Error::other)?;
     let path = data_dir.join(RECORD_FILE);
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(());
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let tmp = data_dir.join(format!(".{RECORD_FILE}.{}.{nanos}.tmp", std::process::id()));
-    {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        // O_CREAT|O_EXCL: never an existing file, never through a symlink; the mode applies.
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-    }
-    // A reader holding the record without delete sharing (a scanner, an indexer, a backup tool)
-    // makes Windows refuse the rename for a moment; the lock is waited out, and a rename that still
-    // fails takes its temporary along (docs/design/windows-landmine-audit.md
-    // atomic-rename-loses-to-scanner).
-    crate::lock_retry::retry_io(|| std::fs::rename(&tmp, &path)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    goat2_host_kit::durable_fs::write_file_atomic_private(&path, text.as_bytes())
 }

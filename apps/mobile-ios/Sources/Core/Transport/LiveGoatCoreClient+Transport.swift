@@ -444,6 +444,7 @@ extension LiveGoatCoreClient {
         guard wasActive else { return }
         presenceAndPush.clearSocket(socketID)
         sealedPush.forgetSocket(socketID)
+        frames.waitingReads.hostGone(environmentID)
         frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.threadWork.disconnected(transportID: environmentID)

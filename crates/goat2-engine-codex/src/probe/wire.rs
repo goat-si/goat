@@ -26,7 +26,7 @@ pub(super) struct Snapshot {
     /// `account/rateLimits/read` answer and answer timestamp (ms) for native-OpenAI ChatGPT
     /// accounts; `None` when unread.
     pub(super) rate_limits:
-        Option<Result<(crate::usage::RateLimitsRead, i64), RateLimitsReadError>>,
+        Option<Result<(goat2_usage::codex::usage::RateLimitsRead, i64), RateLimitsReadError>>,
 }
 
 /// A JSON object decoded as `T`. serde lets a JSON array fill a struct by position (and an

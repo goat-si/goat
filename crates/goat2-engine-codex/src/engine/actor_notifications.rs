@@ -650,7 +650,7 @@ impl Actor {
                     _ => None,
                 };
                 if let Some(turn_id) = target_turn
-                    && let Some(snapshot) = crate::usage::parse_token_usage(&usage)
+                    && let Some(snapshot) = goat2_usage::codex::usage::parse_token_usage(&usage)
                 {
                     self.emit(EngineEvent::TokenUsage {
                         turn_id: Some(turn_id),

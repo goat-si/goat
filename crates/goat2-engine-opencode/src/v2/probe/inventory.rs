@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use goat2_contracts::ServerProviderModel;
+use goat2_contracts::{
+    ModelCapabilities, ModelInputModalities, ServerProviderModel, limits::MAX_SAFE_WIRE_INTEGER,
+};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -22,6 +24,10 @@ pub(super) struct CatalogModel {
     pub deprecated: bool,
     /// `input/output` of the base (untiered) cost.
     pub price: Option<String>,
+    pub context_window_tokens: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub supports_reasoning: Option<bool>,
+    pub input_modalities: Option<ModelInputModalities>,
 }
 
 /// Provider id to display name.
@@ -37,6 +43,42 @@ fn finite(value: Option<&Value>) -> Option<f64> {
     value
         .and_then(Value::as_f64)
         .filter(|number| number.is_finite())
+}
+
+fn positive_safe_token_count(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return (number > 0 && number <= MAX_SAFE_WIRE_INTEGER).then_some(number);
+    }
+    let float = value.as_f64()?;
+    (float.is_finite()
+        && float >= 1.0
+        && float <= MAX_SAFE_WIRE_INTEGER as f64
+        && float.fract() == 0.0)
+        .then_some(float as u64)
+}
+
+fn input_modalities(capabilities: Option<&Value>) -> Option<ModelInputModalities> {
+    let input = capabilities?.get("input")?;
+    let mut modalities = ModelInputModalities::default();
+    if let Some(obj) = input.as_object() {
+        let flag = |key: &str| obj.get(key).and_then(Value::as_bool).filter(|&v| v);
+        modalities.image = flag("image");
+        modalities.audio = flag("audio");
+        modalities.video = flag("video");
+        modalities.pdf = flag("pdf");
+    } else if let Some(items) = input.as_array() {
+        for item in items.iter().filter_map(Value::as_str) {
+            match item.to_ascii_lowercase().as_str() {
+                "image" | "images" => modalities.image = Some(true),
+                "audio" => modalities.audio = Some(true),
+                "video" => modalities.video = Some(true),
+                "pdf" | "document" => modalities.pdf = Some(true),
+                _ => {}
+            }
+        }
+    }
+    (!modalities.is_empty()).then_some(modalities)
 }
 
 /// A number as JavaScript's `String(n)` prints the common cases (integers without a fraction).
@@ -93,6 +135,15 @@ fn model(entry: &Value) -> Option<CatalogModel> {
         Some(Value::String(family)) => Some(family.clone()),
         Some(_) => return None,
     };
+    let limit = entry.get("limit").filter(|value| value.is_object());
+    let context_window_tokens =
+        positive_safe_token_count(limit.and_then(|limit| limit.get("context")));
+    let max_output_tokens = positive_safe_token_count(limit.and_then(|limit| limit.get("output")));
+    let raw_caps = entry.get("capabilities").filter(|value| value.is_object());
+    let supports_reasoning = raw_caps
+        .and_then(|caps| caps.get("reasoning"))
+        .and_then(Value::as_bool);
+    let input_modalities = input_modalities(raw_caps);
     Some(CatalogModel {
         provider_id: provider_id.to_owned(),
         id: id.to_owned(),
@@ -102,6 +153,10 @@ fn model(entry: &Value) -> Option<CatalogModel> {
         released,
         deprecated: status == "deprecated",
         price,
+        context_window_tokens,
+        max_output_tokens,
+        supports_reasoning,
+        input_modalities,
     })
 }
 
@@ -187,10 +242,22 @@ fn release_line(id: &str) -> String {
         .collect()
 }
 
+fn model_capabilities(entry: &CatalogModel) -> Option<ModelCapabilities> {
+    let mut caps =
+        crate::v1::variant_capabilities(&entry.provider_id, &entry.variants).unwrap_or_default();
+    caps.context_window_tokens = entry.context_window_tokens;
+    caps.max_output_tokens = entry.max_output_tokens;
+    caps.input_modalities = entry.input_modalities.clone();
+    if let Some(reasoning) = entry.supports_reasoning {
+        caps.supports_reasoning = Some(reasoning);
+    }
+    (caps != ModelCapabilities::default()).then_some(caps)
+}
+
 /// probe.ts:199-211 `projectModels`: `provider/model` slugs sorted by name; a provider label unless
 /// it is OpenCode's own; deprecated or superseded entries are legacy.
 pub(super) fn project_models(catalog: &[CatalogModel], names: &Names) -> Vec<ServerProviderModel> {
-    let mut projected: Vec<(String, Value)> = catalog
+    let mut projected: Vec<(String, ServerProviderModel)> = catalog
         .iter()
         .map(|entry| {
             let label = names
@@ -209,26 +276,24 @@ pub(super) fn project_models(catalog: &[CatalogModel], names: &Names) -> Vec<Ser
                                 || (entry.price.is_some() && other.price == entry.price))
                     })
             });
-            let mut model = json!({
-                "slug": format!("{}/{}", entry.provider_id, entry.id),
-                "name": entry.name,
-                "isCustom": false,
-                "capabilities": crate::v1::variant_capabilities(&entry.provider_id, &entry.variants),
-            });
-            if label.to_lowercase() != "opencode" {
-                model["subProvider"] = json!(label);
-            }
-            if entry.deprecated || superseded {
-                model["isLegacy"] = json!(true);
-            }
+            let model = ServerProviderModel {
+                slug: format!("{}/{}", entry.provider_id, entry.id),
+                name: entry.name.clone(),
+                short_name: None,
+                sub_provider: (label.to_lowercase() != "opencode").then(|| label.to_owned()),
+                aliases: None,
+                badge: None,
+                is_custom: false,
+                is_default: None,
+                is_legacy: (entry.deprecated || superseded).then_some(true),
+                supports_text_generation: None,
+                capabilities: model_capabilities(entry),
+            };
             (entry.name.clone(), model)
         })
         .collect();
     projected.sort_by(|(a, _), (b, _)| locale_compare(a, b));
-    projected
-        .into_iter()
-        .filter_map(|(_, model)| serde_json::from_value(model).ok())
-        .collect()
+    projected.into_iter().map(|(_, model)| model).collect()
 }
 
 #[cfg(test)]

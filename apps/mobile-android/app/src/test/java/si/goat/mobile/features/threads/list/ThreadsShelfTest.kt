@@ -46,13 +46,15 @@ class ThreadsShelfTest {
 
     @Test
     fun whatRunsNeedsYouIsUnreadPinnedOrSnoozedIsNeverOnIt() {
-        val busy = ThreadListStatus.entries.filter { it !in setOf(ThreadListStatus.READY, ThreadListStatus.LIMITED) }.map { status -> row(status.name) { it.meta { copy(status = status) } } }
+        // A failed thread that was read rests like any other, as on web.
+        val busy = ThreadListStatus.entries.filter { it !in setOf(ThreadListStatus.READY, ThreadListStatus.LIMITED, ThreadListStatus.FAILED) }.map { status -> row(status.name) { it.meta { copy(status = status) } } }
         val list = list(
-            *busy.toTypedArray(), row("unread") { it.meta { copy(hasUnseenCompletion = true) } }, row("pinned") { Row(it.thread.copy(isPinned = true), it.metadata) },
+            *busy.toTypedArray(), row("unread") { it.meta { copy(hasUnseenCompletion = true) } },
+            row("failed") { it.meta { copy(status = ThreadListStatus.FAILED, hasUnseenCompletion = true) } }, row("pinned") { Row(it.thread.copy(isPinned = true), it.metadata) },
             row("snoozed") { it.meta { copy(snoozedUntilEpochMs = 500L) } }, row("delegated") { it.meta { copy(isRemoteDelegatedChild = true, status = ThreadListStatus.WORKING) } },
         )
         assertEquals(null, list.shelf)
-        assertEquals(busy.size + 3, list.rows.size)
+        assertEquals(busy.size + 4, list.rows.size)
     }
 
     @Test

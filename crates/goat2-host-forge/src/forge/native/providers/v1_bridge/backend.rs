@@ -442,16 +442,7 @@ impl<P: V1Provider> ScopedForgeBackend for V1Backend<P> {
             return Err(Box::new(ForgeError::BadRequest));
         }
         let input = write_rules::parse_write_input(identity.provider(), method, input)?;
-        if method.starts_with("issue.")
-            || matches!(
-                method,
-                "pr.assignee_candidates"
-                    | "pr.set_assignees"
-                    | "pr.milestone_candidates"
-                    | "pr.set_milestone"
-                    | "pr.watch_fingerprints"
-            )
-        {
+        if super::super::shared::write_methods::is_github_only_method(method) {
             // server.ts:331-332: GitHub-only methods for any other credential provider.
             return Err(Box::new(ForgeError::Unavailable));
         }

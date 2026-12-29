@@ -103,7 +103,7 @@ async fn run_prompt(
     prompts: &Arc<TurnPrompts>,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<String, AsideError> {
-    let prompt = ExtractedPrompt::from_params(&params)?;
+    let prompt = ExtractedPrompt::for_aside(&params, &ctx.config)?;
     // Its images are decoded now: the base64 text is not held for the whole turn.
     drop(params);
 
@@ -210,7 +210,9 @@ async fn run_prompt(
             said.push_str("\n[Sent meanwhile] ");
             said.push_str(&steer);
         }
-        record_summary_turn(&mut live.recent_summary, &said, &assistant_text);
+        // A later turn may be told this summary, and an old id must not come back with it.
+        let answer = crate::turn_id::scrub(&assistant_text);
+        record_summary_turn(&mut live.recent_summary, &said, &answer);
     }
     ctx.persist_session(session_id).await?;
     Ok(stop_reason)
@@ -350,10 +352,10 @@ async fn run_remote_turn(
         format!(
             "{}\n\n{}",
             format_workspace_context(&snap.cwd, &snap.working_dirs),
-            prompt.text
+            prompt.for_remote()
         )
     } else {
-        prompt.text.clone()
+        prompt.for_remote()
     };
 
     // Only Aside itself knows the windows of its models. The CLI's catalog has built-in numbers.

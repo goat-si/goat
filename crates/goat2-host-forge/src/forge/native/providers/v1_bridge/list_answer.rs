@@ -2,9 +2,10 @@
 //! shape, identity, no server-side filters outside GitHub), the frame trim of `respond`, and the
 //! host-side checks of `helper/scoped.rs` `dispatch_list`.
 
-use goat2_contracts::{PullRequestListResult, serde_util::is_rfc3339};
+use goat2_contracts::PullRequestListResult;
 use serde_json::Value;
 
+use super::super::shared::list_scope::valid_list_cursor;
 use super::{Call, backend::exceeds_frame, credential_guard::contains_credential, list_cursor};
 use crate::forge::{ForgeError, PullRequestListRef};
 
@@ -49,18 +50,10 @@ pub(super) fn validate(
         )?);
     }
     if page.items.len() > usize::from(request.limit)
-        || page.next_cursor.as_ref().is_some_and(|cursor| {
-            cursor.scope_hash != scope_hash
-                || !is_rfc3339(&cursor.updated_before)
-                || cursor
-                    .seen_at
-                    .as_ref()
-                    .is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
-                || cursor
-                    .resume_after
-                    .as_ref()
-                    .is_some_and(|after| after.is_empty() || after.len() > 4096)
-        })
+        || page
+            .next_cursor
+            .as_ref()
+            .is_some_and(|cursor| !valid_list_cursor(cursor, scope_hash))
     {
         return Err(ForgeError::Transport);
     }

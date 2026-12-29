@@ -3,8 +3,8 @@ import Observation
 import SwiftUI
 
 /// Browser previews the person hid from a thread's float, kept for the app session: reopening the thread does not bring a
-/// hidden preview back. Hiding never touches the tab on the computer.
-@MainActor
+/// hidden preview back, while `unhideAll(in:)` restores the float cleanly from the status line/sheet. Hiding never touches the tab on the computer.
+@MainActor @Observable
 public final class RemoteBrowserFloatDismissals {
     public static let shared = RemoteBrowserFloatDismissals()
     private var hidden: [String: Set<String>] = [:]
@@ -13,6 +13,13 @@ public final class RemoteBrowserFloatDismissals {
 
     public func hiddenTabs(in key: String) -> Set<String> { hidden[key] ?? [] }
     public func hide(tabId: String, in key: String) { hidden[key, default: []].insert(tabId) }
+    public func unhideAll(in key: String) { hidden[key] = nil }
+
+    public func hasHiddenTabs(in key: String, activeTabIds: [String]) -> Bool {
+        let dismissed = hiddenTabs(in: key)
+        guard !dismissed.isEmpty else { return false }
+        return activeTabIds.contains { dismissed.contains($0) }
+    }
 
     /// One thread on one machine.
     public static func key(_ ref: GoatThreadRef) -> String { "\(ref.environmentId)|\(ref.threadId)" }
@@ -101,7 +108,13 @@ public final class LiveBrowserFloatFeeder {
     /// live view, behind a confirmation.
     public func hide(tabId: String) {
         dismissals.hide(tabId: tabId, in: dismissalKey)
-        input.hidden = dismissals.hiddenTabs(in: dismissalKey)
+        syncHidden()
+    }
+
+    public func syncHidden() {
+        let latest = dismissals.hiddenTabs(in: dismissalKey)
+        guard input.hidden != latest else { return }
+        input.hidden = latest
         applyTabs(input.tabs)
     }
 
@@ -205,18 +218,22 @@ public struct LiveBrowserFloatOverlay: View {
     @State private var feeder: LiveBrowserFloatFeeder
     private let actions: LiveSurfaceActions
     private let isFocused: Bool
+    private let dismissalKey: String
 
     public init(ref: GoatThreadRef, service: any RemoteBrowserServiceProtocol, actions: LiveSurfaceActions,
                 isFocused: Bool) {
+        let key = RemoteBrowserFloatDismissals.key(ref)
         _feeder = State(initialValue: LiveBrowserFloatFeeder(
             service: service, threadId: ref.threadId, isFocused: isFocused,
-            dismissalKey: RemoteBrowserFloatDismissals.key(ref)
+            dismissalKey: key
         ))
         self.actions = actions
         self.isFocused = isFocused
+        self.dismissalKey = key
     }
 
     public var body: some View {
+        let hidden = RemoteBrowserFloatDismissals.shared.hiddenTabs(in: dismissalKey)
         RemoteBrowserThreadFloat(model: feeder.model, onOpen: { tabId in
             actions.openLiveView(sourceThreadId: nil, tabId: tabId)
         }, onRelease: { tabId in
@@ -227,9 +244,10 @@ public struct LiveBrowserFloatOverlay: View {
         // Opening a thumbnail is not a tap on the feed, which would drop the composer's keyboard.
         .threadFeedTapExcluded()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .onAppear { feeder.setForeground(scenePhase == .active); feeder.start() }
+        .onAppear { feeder.setForeground(scenePhase == .active); feeder.syncHidden(); feeder.start() }
         .onDisappear { feeder.stop() }
         .onChange(of: scenePhase) { _, phase in feeder.setForeground(phase == .active) }
         .onChange(of: isFocused) { _, value in feeder.setFocused(value) }
+        .onChange(of: hidden) { _, _ in feeder.syncHidden() }
     }
 }

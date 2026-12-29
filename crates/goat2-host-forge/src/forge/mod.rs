@@ -868,16 +868,22 @@ fn request_matches_origin(host: &str, origin: &str) -> bool {
         && authority.username().is_empty()
         && authority.password().is_none()
 }
-fn contains_value<T: serde::Serialize>(summary: &T, value: &SecretValue) -> bool {
-    fn walk(value: &serde_json::Value, secret: &str) -> bool {
-        match value {
-            serde_json::Value::String(s) => s.contains(secret),
-            serde_json::Value::Array(items) => items.iter().any(|v| walk(v, secret)),
-            serde_json::Value::Object(items) => items.values().any(|v| walk(v, secret)),
-            _ => false,
-        }
+pub(crate) fn json_contains_secret(value: &serde_json::Value, secret: &str) -> bool {
+    if secret.is_empty() {
+        return false;
     }
-    serde_json::to_value(summary).map_or(true, |result| walk(&result, value.expose()))
+    match value {
+        serde_json::Value::String(s) => s.contains(secret),
+        serde_json::Value::Array(items) => items.iter().any(|v| json_contains_secret(v, secret)),
+        serde_json::Value::Object(items) => items
+            .iter()
+            .any(|(key, v)| key.contains(secret) || json_contains_secret(v, secret)),
+        _ => false,
+    }
+}
+fn contains_value<T: serde::Serialize>(summary: &T, value: &SecretValue) -> bool {
+    serde_json::to_value(summary)
+        .map_or(true, |result| json_contains_secret(&result, value.expose()))
 }
 fn invalidate_matching(state: &Arc<Mutex<State>>, matches: impl Fn(&ReadKey) -> bool) {
     let mut state = state.lock().expect("forge state poisoned");
@@ -947,4 +953,30 @@ mod tombstone_tests;
 #[cfg(test)]
 pub(crate) fn test_home() -> std::path::PathBuf {
     goat2_engine_api::home::host_home().expect("HOME or USERPROFILE is set")
+}
+
+#[cfg(test)]
+mod secret_echo_tests {
+    use super::*;
+
+    #[test]
+    fn contains_value_rejects_secret_in_json_object_key() {
+        let secret = SecretValue::new("secret-canary");
+        assert!(contains_value(
+            &serde_json::json!({"nested": {"prefix-secret-canary-suffix": 1}}),
+            &secret
+        ));
+        assert!(contains_value(
+            &serde_json::json!({"nested": ["secret-canary"]}),
+            &secret
+        ));
+        assert!(!contains_value(
+            &serde_json::json!({"nested": {"clean": "value"}}),
+            &secret
+        ));
+        assert!(!contains_value(
+            &serde_json::json!({"any": "value"}),
+            &SecretValue::new("")
+        ));
+    }
 }

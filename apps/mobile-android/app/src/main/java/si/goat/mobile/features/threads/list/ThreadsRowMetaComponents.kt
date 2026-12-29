@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.GppMaybe
 import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +63,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.components.GoatSwipeActionRow
 import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -99,7 +99,7 @@ internal fun StatusWordBadge(
             maxLines = 1,
         )
         if (word.showsSpinner) {
-            CircularProgressIndicator(
+            GoatSpinner(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.5.dp,
                 color = tint,

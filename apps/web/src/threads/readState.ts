@@ -43,22 +43,6 @@ export interface StoredReadState {
 /** Maximum off-page/settled readPositions entries retained in UiState when hostReadState is true (P1-1). */
 export const MAX_READ_POSITIONS = 100;
 
-/** Keeps at most the `max` newest entries (JS object insertion order) of a readPositions map. */
-export function capReadPositions(
-  positions: Record<string, ReadPosition> | undefined,
-  max = MAX_READ_POSITIONS,
-): Record<string, ReadPosition> | undefined {
-  if (!positions) return positions;
-  const keys = Object.keys(positions);
-  if (keys.length <= max) return positions;
-  const kept: Record<string, ReadPosition> = {};
-  for (const key of keys.slice(-max)) {
-    const val = positions[key];
-    if (val !== undefined) kept[key] = val;
-  }
-  return kept;
-}
-
 export interface PrunedReadStateOptions {
   readonly hostReadState?: boolean;
   /** True when the host card already reflects or supersedes this local read position. */

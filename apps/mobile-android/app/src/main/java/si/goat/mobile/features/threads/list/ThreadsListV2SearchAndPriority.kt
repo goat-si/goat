@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.core.ffi.RustPriorityRow
+import si.goat.mobile.core.ffi.hasReason
+import si.goat.mobile.core.ffi.RustPriorityLift
+import si.goat.mobile.core.ffi.DirectThreadReadsUniFfi
 import si.goat.mobile.core.ffi.DirectThreadListUniFfi
 import si.goat.mobile.core.ffi.RustMainGroupKind
 import si.goat.mobile.core.ffi.RustOrderedThread
@@ -220,33 +224,34 @@ internal fun ownLaunchLiftFor(
     }
 }
 
-internal fun resolvePriorityRank(
-    thread: ThreadSummary,
-    meta: ThreadListItemMetadata?,
-    lift: ThreadListV2LaunchLift?,
-): Int? {
-    val status = liftStatus(resolveRawStatus(thread, meta), lift)
-    if (status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT) return 0
-    if (meta?.isRemoteDelegatedChild == true) return null
-    return when {
-        status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING -> 1
-        (status == ThreadListStatus.FAILED && !isThreadSettled(thread, meta)) ||
-            isThreadUnread(thread, meta) ||
-            isThreadWoke(meta) ||
-            lift == ThreadListV2LaunchLift.UNSEEN -> 2
-        else -> null
+/** The rows of [threads] that Priority shows, in its order, each with its rank. The rules are in the shared core (priority.rs). */
+internal fun placeInPriority(
+    threads: List<ThreadSummary>,
+    metaMap: Map<String, ThreadListItemMetadata>,
+    liftByThreadId: Map<String, ThreadListV2LaunchLift>,
+    /** The settled state a row had when Priority last showed it, by scope key. */
+    holds: Map<String, Boolean> = emptyMap(),
+): List<Pair<Int, ThreadSummary>> {
+    if (threads.isEmpty()) return emptyList()
+    val rows = threads.map { thread ->
+        val meta = metaMap[thread.id]
+        val status = resolveRawStatus(thread, meta)
+        val key = threadScopeKey(thread)
+        RustPriorityRow(
+            key = key,
+            needsPerson = status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT,
+            isRemoteTask = meta?.isRemoteDelegatedChild == true,
+            isRunning = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING,
+            isUnread = isThreadUnread(thread, meta) || isThreadWoke(meta),
+            launchLift = liftByThreadId[thread.id]?.let { RustPriorityLift.valueOf(it.name) },
+            isSettled = isThreadSettled(thread, meta),
+            heldSettled = holds[key],
+            promptedAtMs = resolvePromptTimestampMs(thread, meta),
+        )
     }
-}
-
-internal fun applyPriorityHold(
-    rank: Int?,
-    key: String,
-    isSettled: Boolean,
-    holds: Map<String, Boolean>,
-    released: Boolean,
-): Int? {
-    if (released || rank != null || key !in holds) return rank
-    return if (holds[key] == isSettled) 2 else null
+    val asked = rows.indices.filter { rows[it].hasReason }
+    if (asked.isEmpty()) return emptyList()
+    return DirectThreadReadsUniFfi.placePriorityRows(asked.map(rows::get)).map { it.rank to threads[asked[it.row]] }
 }
 
 internal fun computeLaunchLifts(
@@ -355,6 +360,38 @@ internal fun buildMarkAllReadPlan(
     return PriorityReadPlan(ThreadReadPlan(shownSequences(markIds, metaMap), groups), releaseKeys.toList(), rows)
 }
 
+/**
+ * Adds the projects whose unread threads this phone does not all hold. The computer reads every unread thread of such a project, so one with a
+ * loaded unread thread that stays unread, as a pinned one does, is left out.
+ */
+internal fun PriorityReadPlan.withUnloadedProjects(input: ThreadListV2Input): PriorityReadPlan {
+    val counted = input.launched.unreadProjects
+    if (!hasReads || counted.isEmpty()) return this
+    class Held(val example: ThreadSummary) { var unread = 0L; var isWhole = true }
+    val held = HashMap<Pair<String, String>, Held>()
+    for (thread in input.threads) {
+        val meta = input.metadataByThreadId[thread.id]
+        val key = meta?.groupKey.orEmpty()
+        if (key.isEmpty() || thread.isArchived) continue
+        val group = held.getOrPut(thread.environmentId to key) { Held(thread) }
+        if (!isThreadUnread(thread, meta)) continue
+        group.unread++
+        if (thread.id !in reads.threads) group.isWhole = false
+    }
+    val wanted = counted.filter { group ->
+        val known = held[group.machineId to group.group.groupKey]
+        val isInScope = (input.selectedMachineId == null || group.machineId == input.selectedMachineId) && (
+            input.selectedProjectKey == null || known != null &&
+                threadMatchesProject(known.example, input.selectedProjectKey, input.projectGrouping, input.metadataByThreadId[known.example.id])
+            )
+        isInScope && known?.isWhole != false && group.group.counts.unread > (known?.unread ?: 0L)
+    }
+    if (wanted.isEmpty()) return this
+    val groups = wanted.groupBy { it.group.groupKey }.mapValues { (_, groups) -> GroupRead(groups) }
+    // No row of Priority stands for them, so none comes back when the read fails.
+    return copy(reads = reads.copy(groups = reads.groups + groups), rowKeyByThreadId = rowKeyByThreadId + groups.keys.associateWith { "" })
+}
+
 internal fun buildClearReadPlan(
     priorityRoots: List<ThreadSummary>,
     childrenByParentId: Map<String, List<ThreadSummary>>,
@@ -366,10 +403,12 @@ internal fun buildClearReadPlan(
     val releaseKeys = linkedSetOf<String>()
     val rows = HashMap<String, String>()
     val groups = LinkedHashMap<String, GroupRead>()
+    // Their ranks without the holds.
+    val ranks = placeInPriority(priorityRoots, metaMap, liftByThreadId).associate { (rank, thread) -> thread.id to rank }
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
         noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
-        val rank = resolvePriorityRank(root, meta, liftByThreadId[root.id])
+        val rank = ranks[root.id]
         val key = threadScopeKey(root)
         val canOperate = meta?.canOperate ?: true
         when (rank) {

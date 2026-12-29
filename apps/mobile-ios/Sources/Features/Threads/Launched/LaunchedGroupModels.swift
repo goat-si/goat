@@ -139,6 +139,8 @@ struct LaunchedGroupPage: Sendable, Equatable {
 /// One read call that is ready to send. What it covers was noted at the tap.
 struct ThreadReadRequest: Sendable {
     let threadIDs: [String]
+    /// Its threads already wait on this phone, so it is sent even after a call before it met a full queue.
+    var isWaiting = false
     let send: @Sendable (_ visitedAt: Date?) async throws -> Void
 }
 

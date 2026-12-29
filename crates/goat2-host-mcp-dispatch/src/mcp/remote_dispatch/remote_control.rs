@@ -32,42 +32,41 @@ pub async fn thread_send_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
     // A machine that cannot apply the caller's runtime mode takes no message from it, a thread the
     // caller launched there included: its launch binding may be broader than the caller is now
     // (GOAT 1 SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
-    if !client.supports_send_mode {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
+    let mut client = match open_capable_peer_rpc(
+        host,
+        peer_host,
+        |c| c.supports_send_mode,
+        |name| {
             format!(
-                "Update GOAT 2 on {}: it cannot apply this thread's runtime mode to a message, so nothing was sent",
-                client.peer_name
-            ),
-            false,
-        );
-    }
-    // The handshake can take a while: the caller must still be live, in the same mode and out of
-    // Plan mode right before the message leaves (GOAT 1 SshRemoteDispatch.ts:1775-1790).
-    if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
-        return e;
-    }
-    // Under that last fence: the Pool's main bot sends only under its confirmed brain fence.
-    let stamp = match caller_brain_stamp(host, caller) {
-        Ok(stamp) => stamp,
-        Err(e) => return e,
+                "Update GOAT 2 on {name}: it cannot apply this thread's runtime mode to a message, so nothing was sent"
+            )
+        },
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(err) => return err,
     };
-    if let Err(e) = client.stamp(stamp).await {
+    // The handshake can take a while: recheck caller liveness/mode/Plan and stamp the brain fence
+    // before carrying attachments or sending (GOAT 1 SshRemoteDispatch.ts:1775-1790).
+    if let Err(e) = stamp_peer_rpc(
+        host,
+        caller,
+        &mut client,
+        PeerRpcAuth::WriteMode(&caller_runtime_mode),
+    )
+    .await
+    {
         return e;
     }
     let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
         let Some(outside_client) =
             goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller)
         else {
+            client.close_bounded().await;
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
@@ -82,6 +81,7 @@ pub async fn thread_send_remote(
         ) {
             Ok(meta) => Some(meta),
             Err(e) => {
+                client.close_bounded().await;
                 return SurfaceResult::Error {
                     error: e.into_surface_error(),
                 };
@@ -122,7 +122,10 @@ pub async fn thread_send_remote(
             .await
             {
                 Ok(files) => files,
-                Err(refusal) => return refusal,
+                Err(refusal) => {
+                    client.close_bounded().await;
+                    return refusal;
+                }
             }
         }
     };
@@ -134,6 +137,7 @@ pub async fn thread_send_remote(
     // RPC frame (after handshake and attachment streaming), holding `send_fence_read()` only until
     // the frame is written (A-Gate Sec P1-2, #5975).
     if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
+        client.close_bounded().await;
         return e;
     }
     let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
@@ -146,7 +150,10 @@ pub async fn thread_send_remote(
     .await
     {
         Ok(fence) => fence,
-        Err(refused) => return refused,
+        Err(refused) => {
+            client.close_bounded().await;
+            return refused;
+        }
     };
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
@@ -162,13 +169,11 @@ pub async fn thread_send_remote(
         attachments: files.attachments,
     };
     let uncertain = || {
-        SurfaceResult::err(
-            ErrorCode::UnknownOutcome,
+        unknown_outcome_err(
             "outcome_unknown",
             format!(
                 "No valid send receipt from {peer_host}. The message may have arrived. Check thread.read on that host before sending again."
             ),
-            false,
         )
     };
     let (resp, _, peer_name) = match send_peer_rpc_releasing(client, body, capability_fence).await {
@@ -247,28 +252,33 @@ pub async fn thread_wait_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
-    let missing = if args.reply_mode() {
-        (!client.supports_wait_reply).then_some("wait for a reply")
+    let reply_mode = args.reply_mode();
+    let what = if reply_mode {
+        "wait for a reply"
     } else {
-        (!client.supports_wait_run).then_some("wait for a run to end")
+        "wait for a run to end"
     };
-    if let Some(what) = missing {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
+    let mut client = match open_capable_peer_rpc(
+        host,
+        peer_host,
+        |c| {
+            if reply_mode {
+                c.supports_wait_reply
+            } else {
+                c.supports_wait_run
+            }
+        },
+        |name| {
             format!(
-                "GOAT 2 on {} cannot {what} yet: update it, or read the thread there with thread.read and host",
-                client.peer_name
-            ),
-            false,
-        );
-    }
+                "GOAT 2 on {name} cannot {what} yet: update it, or read the thread there with thread.read and host"
+            )
+        },
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
     let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
         host,
         caller,
@@ -280,8 +290,7 @@ pub async fn thread_wait_remote(
     {
         Ok(fence) => fence,
         Err(refused) => {
-            let _ =
-                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            client.close_bounded().await;
             return refused;
         }
     };
@@ -379,18 +388,8 @@ pub async fn thread_wait_remote(
         return SurfaceResult::ok(value);
     }
     let answer = answer.expect("promotion returned above");
-    let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-    match answer {
-        Ok(resp) if resp.ok => {
-            let mut value = resp.value.unwrap_or_else(|| json!({}));
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("host".to_owned(), json!(client.peer_name));
-            }
-            SurfaceResult::ok(value)
-        }
-        Ok(resp) => resp.into_surface(),
-        Err(err) => err,
-    }
+    client.close_bounded().await;
+    finish_peer_rpc_with_host(answer.map(|resp| (resp, client.peer_node_id, client.peer_name)))
 }
 
 /// Remote `thread.stop` routed over Pen 2 (`MESH_CAP_REMOTE_STOP`): stops the current run of a
@@ -544,26 +543,21 @@ pub async fn stop_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
-    if !client.supports_remote_stop {
-        // An older peer would refuse the operation as a bad frame; nothing was sent.
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            format!(
-                "Update GOAT 2 on {} to stop its threads from another machine",
-                client.peer_name
-            ),
-            false,
-        );
-    }
+    let mut client = match open_capable_peer_rpc(
+        host,
+        peer_host,
+        |c| c.supports_remote_stop,
+        |name| format!("Update GOAT 2 on {name} to stop its threads from another machine"),
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(err) => return err,
+    };
     // A peer that decides stops as remote sends gets the caller's mode (its full peers may then
     // stop any thread there not above it); an older one only the thread's launcher, by run.
     let any = client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY);
+    let mut auth = PeerRpcAuth::WriteUnmoded;
     match &mut body {
         PeerRpcBody::StopThread {
             caller_runtime_mode,
@@ -578,30 +572,21 @@ pub async fn stop_remote(
             ..
         } if any => {
             // The mode widens what the peer lets this caller stop: it must still hold right now.
-            if let Err(e) = super::remote_queue::recheck_caller(host, caller, &mode).await {
-                return e;
-            }
-            *caller_runtime_mode = Some(mode);
+            *caller_runtime_mode = Some(mode.clone());
+            auth = PeerRpcAuth::WriteMode(&mode);
         }
         PeerRpcBody::InterruptThread { run_id: None, .. } => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "remote_outdated",
-                format!(
-                    "Update GOAT 2 on {} to interrupt its threads without a runId; nothing was sent there",
-                    client.peer_name
-                ),
-                false,
+            let msg = format!(
+                "Update GOAT 2 on {} to interrupt its threads without a runId; nothing was sent there",
+                client.peer_name
             );
+            client.close_bounded().await;
+            return remote_outdated(msg);
         }
         _ => {}
     }
-    // After the handshake: the permit the fence recorded must still be good now.
-    let stamp = match caller_brain_stamp(host, caller) {
-        Ok(stamp) => stamp,
-        Err(e) => return e,
-    };
-    if let Err(e) = client.stamp(stamp).await {
+    // After the handshake: recheck caller mode (when STOP_ANY) and stamp the confirmed brain fence.
+    if let Err(e) = stamp_peer_rpc(host, caller, &mut client, auth).await {
         return e;
     }
     // thread.stop has no run fence: a repeat after a lost answer could stop a later run, so a
@@ -615,14 +600,12 @@ pub async fn stop_remote(
         }
     );
     match send_peer_rpc(client, body).await {
-        Err(SurfaceResult::Error { error }) if !fenced && error.retryable => SurfaceResult::err(
-            ErrorCode::UnknownOutcome,
+        Err(SurfaceResult::Error { error }) if !fenced && error.retryable => unknown_outcome_err(
             "unknown_outcome",
             format!(
                 "The stop may have reached {peer_host} ({}); read the thread with goat_thread_status and host before stopping again, a repeat can stop a later run",
                 error.message
             ),
-            false,
         ),
         other => finish_peer_rpc_with_host(other),
     }

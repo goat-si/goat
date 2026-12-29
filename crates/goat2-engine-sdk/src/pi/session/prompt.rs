@@ -1,5 +1,7 @@
 //! Prompt payloads, compaction bookkeeping, the start-ack watchdog and settlement probes.
 use super::*;
+use goat2_contracts::limits::ATTACHMENT_FILE_MAX_BYTES;
+use goat2_engine_api::tool_media::{encode_base64_standard, read_regular_capped_no_follow};
 use goat2_engine_api::{image_tokens::image_tokens, output_cap::approx_tokens};
 
 pub(super) fn compact_command(inputs: &[EngineInput]) -> Option<Option<String>> {
@@ -192,17 +194,22 @@ pub(super) async fn prompt_payload(
             });
         let context = if let Some(path) = path {
             if attachment.mime_type.starts_with("image/") {
-                let bytes = tokio::fs::read(&path).await.map_err(|error| {
+                let file = path.clone();
+                let (tokens, data) = tokio::task::spawn_blocking(move || {
+                    let bytes = read_regular_capped_no_follow(&file, ATTACHMENT_FILE_MAX_BYTES)?;
+                    Ok((image_tokens(&bytes), encode_base64_standard(&bytes)))
+                })
+                .await
+                .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+                .map_err(|error| {
                     format!(
                         "Unable to read attachment '{}' at {}: {error}",
                         attachment.name,
                         path.display()
                     )
                 })?;
-                image_cost = image_cost.saturating_add(image_tokens(&bytes));
-                images.push(
-                    json!({"type":"image", "data":base64(&bytes), "mimeType":attachment.mime_type}),
-                );
+                image_cost = image_cost.saturating_add(tokens);
+                images.push(json!({"type":"image", "data":data, "mimeType":attachment.mime_type}));
             }
             format!(
                 "[Attached {kind} \"{}\" is saved at: {}]",

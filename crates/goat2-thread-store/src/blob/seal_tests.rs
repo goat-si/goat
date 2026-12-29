@@ -565,3 +565,292 @@ fn only_a_labelled_send_of_goats_own_gets_a_row() {
         assert_eq!(sent_rows(&item), None, "{tool}");
     }
 }
+
+#[test]
+fn seal_file_change_patch_redacts_pem_private_key_blocks_across_diff_lines() {
+    let body_a = "MIIEpAIBAAKCAQEA0123456789abcdefABCDEF0123456789abcdefABCDEF0123";
+    let body_b = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9876543210fed";
+    let body_c = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtz";
+
+    // Added, removed, and context PEM blocks across RSA/EC/OPENSSH/PKCS8/ENCRYPTED labels.
+    for (prefix, kind) in [
+        ('+', "RSA PRIVATE KEY"),
+        ('-', "EC PRIVATE KEY"),
+        (' ', "OPENSSH PRIVATE KEY"),
+        ('+', "PRIVATE KEY"),
+        ('-', "ENCRYPTED PRIVATE KEY"),
+    ] {
+        let patch = format!(
+            "diff --git a/key.pem b/key.pem\n\
+             --- a/key.pem\n\
+             +++ b/key.pem\n\
+             @@ -1,2 +1,7 @@\n \
+             before\n\
+             {prefix}-----BEGIN {kind}-----\n\
+             {prefix}{body_a}\n\
+             {prefix}{body_b}\n\
+             {prefix}-----END {kind}-----\n \
+             after\n\
+             @@ -10,1 +15,2 @@\n \
+             keep_ctx\n\
+             +keep_added\n"
+        );
+        let sealed = seal_file_change_patch(&patch).expect("within cap");
+        for leak in [body_a, body_b, "BEGIN ", "END "] {
+            assert!(!sealed.contains(leak), "{kind} ({prefix}): {sealed}");
+        }
+        assert!(sealed.contains(" before\n"), "{kind}: {sealed}");
+        assert!(sealed.contains(" after\n"), "{kind}: {sealed}");
+        assert!(
+            sealed.contains("@@ -10,1 +15,2 @@\n keep_ctx\n+keep_added\n"),
+            "{kind}: non-secret hunk must remain intact:\n{sealed}"
+        );
+        assert_eq!(
+            sealed.lines().count(),
+            patch.lines().count(),
+            "{kind}: line count must stay intact:\n{sealed}"
+        );
+        assert_eq!(
+            seal_file_change_patch(&sealed).as_deref(),
+            Some(sealed.as_str())
+        );
+    }
+
+    // Encrypted PEM metadata lines (Proc-Type / DEK-Info) + blank `+` line before body.
+    let encrypted_pem = format!(
+        "@@ -1,1 +1,8 @@\n \
+         header_ctx\n\
+         +-----BEGIN RSA PRIVATE KEY-----\n\
+         +Proc-Type: 4,ENCRYPTED\n\
+         +DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\
+         +\n\
+         +{body_a}\n\
+         +-----END RSA PRIVATE KEY-----\n \
+         footer_ctx\n"
+    );
+    let sealed_enc = seal_file_change_patch(&encrypted_pem).expect("within cap");
+    for leak in ["Proc-Type", "DEK-Info", "AES-128-CBC", body_a] {
+        assert!(!sealed_enc.contains(leak), "{leak} leaked:\n{sealed_enc}");
+    }
+    assert!(
+        sealed_enc.contains(" header_ctx\n") && sealed_enc.contains(" footer_ctx\n"),
+        "{sealed_enc}"
+    );
+
+    // CRLF line endings and `\ No newline at end of file` inside a hunk stay intact without leaking.
+    let crlf_no_eol = format!(
+        "@@ -1,3 +1,3 @@\r\n \
+         keep_before\r\n\
+         -old_line\r\n\
+         \\ No newline at end of file\r\n\
+         +-----BEGIN PRIVATE KEY-----\r\n\
+         +{body_a}\r\n\
+         +-----END PRIVATE KEY-----\r\n\
+         \\ No newline at end of file\r\n \
+         keep_after\r\n"
+    );
+    let sealed_crlf = seal_file_change_patch(&crlf_no_eol).expect("within cap");
+    for leak in [body_a, "BEGIN PRIVATE KEY", "END PRIVATE KEY"] {
+        assert!(!sealed_crlf.contains(leak), "{leak} leaked:\n{sealed_crlf}");
+    }
+    assert!(
+        sealed_crlf.contains(" keep_before\r\n") && sealed_crlf.contains(" keep_after\r\n"),
+        "{sealed_crlf}"
+    );
+
+    // Context BEGIN/END wrapping replaced `-` and `+` key bodies must scrub BOTH sides.
+    let split_patch = format!(
+        "@@ -1,5 +1,5 @@\n \
+         -----BEGIN PRIVATE KEY-----\n\
+         -{body_a}\n\
+         -{body_b}\n\
+         +{body_b}\n\
+         +{body_c}\n \
+         -----END PRIVATE KEY-----\n \
+         tail\n"
+    );
+    let sealed_split = seal_file_change_patch(&split_patch).expect("within cap");
+    for leak in [
+        body_a,
+        body_b,
+        body_c,
+        "BEGIN PRIVATE KEY",
+        "END PRIVATE KEY",
+    ] {
+        assert!(
+            !sealed_split.contains(leak),
+            "{leak} leaked:\n{sealed_split}"
+        );
+    }
+    assert!(sealed_split.ends_with("\n tail\n"), "{sealed_split}");
+    assert_eq!(
+        sealed_split.lines().count(),
+        split_patch.lines().count(),
+        "{sealed_split}"
+    );
+
+    // Partial / truncated PEM blocks (header + multi-line base64 body, no footer) in +, -, and context.
+    for (prefix, kind) in [
+        ('+', "OPENSSH PRIVATE KEY"),
+        ('-', "RSA PRIVATE KEY"),
+        (' ', "EC PRIVATE KEY"),
+    ] {
+        let partial = format!(
+            "diff --git a/trunc.pem b/trunc.pem\n\
+             --- a/trunc.pem\n\
+             +++ b/trunc.pem\n\
+             @@ -1,1 +1,4 @@\n \
+             before\n\
+             {prefix}-----BEGIN {kind}-----\n\
+             {prefix}{body_a}\n\
+             {prefix}{body_c}\n \
+             after\n"
+        );
+        let sealed_partial = seal_file_change_patch(&partial).expect("within cap");
+        for leak in [body_a, body_c, "BEGIN "] {
+            assert!(
+                !sealed_partial.contains(leak),
+                "partial {kind} ({prefix}): {leak} leaked:\n{sealed_partial}"
+            );
+        }
+        assert!(
+            sealed_partial.contains("diff --git a/trunc.pem b/trunc.pem\n")
+                && sealed_partial.contains(" before\n")
+                && sealed_partial.contains(" after\n"),
+            "{sealed_partial}"
+        );
+        assert_eq!(
+            sealed_partial.lines().count(),
+            partial.lines().count(),
+            "{sealed_partial}"
+        );
+    }
+}
+
+#[test]
+fn prepare_item_and_seal_tool_outputs_redact_pem_keys_in_patch_and_diff_str() {
+    let body_a = "MIIEpAIBAAKCAQEA0123456789abcdefABCDEF0123456789abcdefABCDEF0123";
+    let body_b = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9876543210fed";
+    let patch = format!(
+        "diff --git a/secret.pem b/secret.pem\n\
+         --- /dev/null\n\
+         +++ b/secret.pem\n\
+         @@ -0,0 +1,4 @@\n\
+         +-----BEGIN OPENSSH PRIVATE KEY-----\n\
+         +{body_a}\n\
+         +{body_b}\n\
+         +-----END OPENSSH PRIVATE KEY-----\n"
+    );
+    let item = ItemCompleted {
+        run_id: "run-pem".into(),
+        item: TurnItem {
+            id: "item-fc".into(),
+            thread_id: "thr-1".into(),
+            run_id: Some("run-pem".into()),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 1,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: Some("Edit secret.pem".into()),
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-29T00:00:00Z".into(),
+            body: TurnItemBody::FileChange {
+                file_name: "secret.pem".into(),
+                additions: Some(4),
+                deletions: Some(0),
+                diff_str: Some(patch.clone()),
+                patch: Some(patch),
+                patch_omitted: None,
+                changes: None,
+            },
+        },
+        engine_locator: None,
+        blob: None,
+        full_item: None,
+    };
+
+    let mut prepared = item.clone();
+    let blobs = prepare_item(&mut prepared).unwrap();
+    let kept_blob = blobs.blob.expect("patch blob");
+    assert!(!kept_blob.contains(body_a), "{kept_blob}");
+    assert!(!kept_blob.contains(body_b), "{kept_blob}");
+    let TurnItemBody::FileChange { diff_str, .. } = &prepared.item.body else {
+        panic!("expected FileChange");
+    };
+    let kept_diff_str = diff_str.as_deref().expect("diff_str");
+    assert!(!kept_diff_str.contains(body_a), "{kept_diff_str}");
+    assert!(!kept_diff_str.contains(body_b), "{kept_diff_str}");
+
+    let mut events = vec![LogEvent::ItemCompleted(Box::new(item))];
+    seal_tool_outputs(&mut events);
+    let serialized = serde_json::to_string(&events).unwrap();
+    assert!(!serialized.contains(body_a), "{serialized}");
+    assert!(!serialized.contains(body_b), "{serialized}");
+}
+
+#[test]
+fn prepare_item_scrubs_screen_run_cell_id_error_code_and_steps() {
+    use goat2_contracts::{CompactToolOutput, ScreenRunMeta, TurnItemStatus};
+    let secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut item = ItemCompleted {
+        run_id: "run-sr".into(),
+        item: TurnItem {
+            id: "item-sr".into(),
+            thread_id: "thr-1".into(),
+            run_id: Some("run-sr".into()),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 1,
+            status: TurnItemStatus::Completed,
+            title: Some("Screen tool".into()),
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-29T00:00:00Z".into(),
+            body: TurnItemBody::DynamicTool {
+                tool_name: Some("goat_screen_run".into()),
+                input: Value::Null,
+                output: None,
+                output_omitted: None,
+                tool_summary: None,
+                output_meta: Some(Box::new(CompactToolOutput {
+                    screen_run: Some(ScreenRunMeta {
+                        cell_id: Some(secret.into()),
+                        title: Some("Safe title".into()),
+                        status: Some("failed".into()),
+                        action: Some("open".into()),
+                        action_count: Some(1u64.into()),
+                        duration_ms: Some(10u64.into()),
+                        waited_ms: None,
+                        steps: Some(vec!["open".into(), secret.into()]),
+                        targets: None,
+                        error_code: Some(secret.into()),
+                        calls: None,
+                        extra: Default::default(),
+                    }),
+                    ..Default::default()
+                })),
+            },
+        },
+        engine_locator: None,
+        blob: None,
+        full_item: None,
+    };
+    prepare_item(&mut item).unwrap();
+    let serialized = serde_json::to_string(&item).unwrap();
+    assert!(!serialized.contains(secret), "{serialized}");
+    let TurnItemBody::DynamicTool { output_meta, .. } = &item.item.body else {
+        panic!("expected DynamicTool");
+    };
+    let sr = output_meta
+        .as_deref()
+        .and_then(|m| m.screen_run.as_ref())
+        .expect("screen_run retained with safe fields");
+    assert_eq!(sr.cell_id, None);
+    assert_eq!(sr.error_code, None);
+    assert_eq!(sr.steps.as_deref(), Some(&["open".to_owned()][..]));
+}

@@ -17,7 +17,7 @@
 //!    `confirmAutonomous == true` before minting `mcp:full` grants.
 
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -752,52 +752,13 @@ fn load_config_from_disk(data_dir: &Path) -> Option<RemoteMcpConfig> {
 
 pub fn write_config_atomic_0600(data_dir: &Path, config: &RemoteMcpConfig) -> std::io::Result<()> {
     fs::create_dir_all(data_dir)?;
-    let encoded = serde_json::to_vec_pretty(config)
+    let mut encoded = serde_json::to_vec_pretty(config)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let tmp_path = data_dir.join(format!(
-        ".{REMOTE_MCP_CONFIG_FILE}.tmp.{}",
-        uuid::Uuid::new_v4()
-    ));
-    let target_path = data_dir.join(REMOTE_MCP_CONFIG_FILE);
-
-    #[cfg(unix)]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)?
-    };
-    #[cfg(not(unix))]
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
-
-    let write_res = (|| -> std::io::Result<()> {
-        file.write_all(&encoded)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    drop(file);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, &target_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    encoded.push(b'\n');
+    goat2_host_kit::durable_fs::write_file_atomic_private(
+        &data_dir.join(REMOTE_MCP_CONFIG_FILE),
+        &encoded,
+    )
 }
 
 pub(super) fn read_entitlement_token_from(

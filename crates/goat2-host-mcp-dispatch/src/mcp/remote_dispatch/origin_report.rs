@@ -82,23 +82,21 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     if paths.is_some()
         && let Some(node) = &remote_origin_peer
     {
-        let mut client = match open_and_handshake_peer_rpc(dispatch, node).await {
+        let mut client = match open_capable_peer_rpc(
+            host,
+            node,
+            |c| c.supports_report_attachments,
+            |name| {
+                format!(
+                    "Update GOAT 2 on {name} to send it files with a report: it cannot take them yet, so nothing was sent"
+                )
+            },
+        )
+        .await
+        {
             Ok(client) => client,
             Err(error) => return error,
         };
-        if !client.supports_report_attachments {
-            let name = client.peer_name.clone();
-            let _ =
-                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "remote_outdated",
-                format!(
-                    "Update GOAT 2 on {name} to send it files with a report: it cannot take them yet, so nothing was sent"
-                ),
-                false,
-            );
-        }
         if let Err(error) = client.stamp(stamp.clone()).await {
             return error;
         }
@@ -207,11 +205,9 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             None => call_peer_rpc(dispatch, &binding.origin_peer_node_id, body, stamp).await,
         };
         let uncertain = || {
-            SurfaceResult::err(
-                ErrorCode::UnknownOutcome,
+            unknown_outcome_err(
                 "outcome_unknown",
                 "The origin did not confirm this report. Check the launcher before reporting again.",
-                false,
             )
         };
         let (resp, _, _) = match sent {

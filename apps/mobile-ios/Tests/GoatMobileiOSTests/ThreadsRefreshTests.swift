@@ -57,11 +57,11 @@ final class ThreadsRefreshTests: XCTestCase {
         let vm = F.viewModel()
         let load = Task { await vm.loadPage(fetch: host.fetch) }
         await host.waitUntilRequested()
-        vm.notePriorityRows(["t0"])
+        vm.notePriorityRows(["t0": false])
         XCTAssertTrue(vm.priorityHolds.isEmpty, "a pending page does not hold rows")
         host.release()
         await load.value
-        vm.notePriorityRows(["t0"])
+        vm.notePriorityRows(["t0": false])
         XCTAssertEqual(Array(vm.priorityHolds.keys), ["t0"])
     }
 }

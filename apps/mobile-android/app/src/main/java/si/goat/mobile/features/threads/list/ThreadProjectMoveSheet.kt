@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +41,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -188,7 +188,7 @@ private fun ProjectRow(title: String, detail: String, isCurrent: Boolean, target
             }
         }
         if (move.movingTo == target) {
-            CircularProgressIndicator(Modifier.size(16.dp), color = colors.foreground, strokeWidth = 2.dp)
+            GoatSpinner(Modifier.size(16.dp), color = colors.foreground, strokeWidth = 2.dp)
         } else if (isCurrent) {
             Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp))
         }

@@ -1,7 +1,21 @@
 //! SQLite open, hardening, schema and migration helpers for [`super::GatewayStore`].
 
 use super::*;
-use goat2_host_kit::sqlite_journal::Journal;
+use goat2_host_kit::sqlite_journal::{
+    Journal, PrivateSqliteError, harden_sqlite_sidecars, open_private_sqlite_nofollow,
+};
+
+pub(super) use goat2_host_kit::sqlite_journal::sqlite_sidecar_path as sidecar_path;
+
+fn map_private_sqlite_err(err: PrivateSqliteError) -> GatewayStoreError {
+    match err {
+        PrivateSqliteError::InvalidPath(_) => GatewayStoreError::InvalidPath(
+            "database path must be a regular file (symlinks are refused)",
+        ),
+        PrivateSqliteError::Io(_) => GatewayStoreError::Io,
+        PrivateSqliteError::Sqlite(_) => GatewayStoreError::Sqlite,
+    }
+}
 
 pub(in crate::gateway) fn open_hardened_sqlite(
     path: &Path,
@@ -10,65 +24,7 @@ pub(in crate::gateway) fn open_hardened_sqlite(
         return Err(GatewayStoreError::InvalidPath("database path is empty"));
     }
 
-    ensure_not_symlink_or_special(path)?;
-    for suffix in ["-wal", "-shm"] {
-        ensure_not_symlink_or_special(&sidecar_path(path, suffix))?;
-    }
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(parent).map_err(|_| GatewayStoreError::Io)?;
-    }
-
-    // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and macOS system paths such as
-    // /var -> /private/var are symlinks: resolve the parent directory once, keep the file itself
-    // under the no-symlink checks above and below.
-    let resolved;
-    let path: &Path = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
-            resolved = std::fs::canonicalize(parent)
-                .map_err(|_| GatewayStoreError::Io)?
-                .join(name);
-            ensure_not_symlink_or_special(&resolved)?;
-            &resolved
-        }
-        _ => path,
-    };
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if !path.exists() {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-            {
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    ensure_not_symlink_or_special(path)?;
-                }
-                Err(_) => return Err(GatewayStoreError::Io),
-            }
-        }
-        restrict_file_0600(path)?;
-    }
-
-    let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let conn =
-        Connection::open_with_flags(path, open_flags).map_err(|_| GatewayStoreError::Sqlite)?;
+    let (conn, _resolved) = open_private_sqlite_nofollow(path).map_err(map_private_sqlite_err)?;
     conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)
         .map_err(|_| GatewayStoreError::Sqlite)?;
     let journal = Journal::prepare(&conn, "gateway").map_err(|_| GatewayStoreError::Sqlite)?;
@@ -421,46 +377,8 @@ pub(super) fn migrate_secret_rotation(conn: &Connection) -> Result<(), GatewaySt
     Ok(())
 }
 
-fn ensure_not_symlink_or_special(path: &Path) -> Result<(), GatewayStoreError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => Ok(()),
-        Ok(_) => Err(GatewayStoreError::InvalidPath(
-            "database path must be a regular file (symlinks are refused)",
-        )),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(GatewayStoreError::Io),
-    }
-}
-
-pub(super) fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-#[cfg(unix)]
-fn restrict_file_0600(path: &Path) -> Result<(), GatewayStoreError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    ensure_not_symlink_or_special(path)?;
-    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(GatewayStoreError::Io),
-    }
-}
-
 pub(in crate::gateway) fn harden_sqlite_files(db_path: &Path) -> Result<(), GatewayStoreError> {
-    #[cfg(unix)]
-    {
-        restrict_file_0600(db_path)?;
-        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
-        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = db_path;
-    }
-    Ok(())
+    harden_sqlite_sidecars(db_path).map_err(map_private_sqlite_err)
 }
 
 /// Best-effort sidecar permission tightening run after a write has already committed so we never

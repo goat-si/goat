@@ -22,7 +22,9 @@
 //! deadlock or spawn while a descriptor of its own is not yet close-on-exec.
 
 use std::cell::Cell;
+use std::io;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -198,6 +200,156 @@ pub fn tokio_status(
     }
 }
 
+/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
+/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
+const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
+
+/// Linux `ETXTBSY` ("Text file busy") can occur when tests or installs and wrappers write
+/// an executable in the host process. Even after the writer closes its handle, a child forked
+/// by another host thread while the file was open can retain the write fd until it execs.
+/// The race cannot be closed in-process without a lock taken by every spawner (tokio, std,
+/// and other crates). Retry after a yield and then a short pause; return other errors at once.
+/// Only Linux refuses exec of a file open for writing; elsewhere the first result is final.
+fn retry_text_busy<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<T> {
+    for wait in TEXT_BUSY_PAUSES {
+        match attempt() {
+            Err(error) if is_text_busy(&error) => pause(wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn is_text_busy(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    return error.raw_os_error() == Some(libc::ETXTBSY);
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+/// Spawns `command`, again after a short pause while its program is busy ([retry_text_busy]). Each
+/// attempt takes the spawn lock on its own, so the child's stdio pipes are made under it and no
+/// pause holds it.
+pub fn spawn_retrying_text_busy(
+    command: &mut tokio::process::Command,
+) -> io::Result<tokio::process::Child> {
+    let pause = |wait: Duration| {
+        if wait.is_zero() {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(wait);
+        }
+    };
+    retry_text_busy(|| spawn_locked(|| command.spawn()), pause)
+}
+
+/// How [signal_group] ends a process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSignal {
+    Term,
+    Kill,
+}
+
+/// The `kill(2)` target of a child's process group. None for an id no child can lead: 0 would mean
+/// the host's own group, 1 every process this user may signal, and one past `pid_t` some other process.
+#[cfg(unix)]
+fn group_target(pgid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pgid)
+        .ok()
+        .filter(|pgid| *pgid > 1)
+        .map(|pgid| -pgid)
+}
+
+/// Signals every process of the group `pgid`. False when the group no longer exists: its id may be
+/// reused from then on and must not be signalled again.
+#[cfg(unix)]
+pub fn signal_group(pgid: u32, signal: GroupSignal) -> bool {
+    let signal = match signal {
+        GroupSignal::Term => libc::SIGTERM,
+        GroupSignal::Kill => libc::SIGKILL,
+    };
+    group_target(pgid).is_some_and(|target| {
+        // SAFETY: plain syscall on a child's group id.
+        let sent = unsafe { libc::kill(target, signal) } == 0;
+        sent || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    })
+}
+
+/// Whether `kill(target, 0)` finds a process, also one this user may not signal.
+#[cfg(unix)]
+fn signal_target_exists(target: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks existence and delivers nothing.
+    let found = unsafe { libc::kill(target, 0) } == 0;
+    found || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Whether any process of the group `pgid` still exists (for a group id held elsewhere, after its
+/// child was dropped). Windows cannot tell and answers false.
+pub fn group_exists(pgid: u32) -> bool {
+    #[cfg(unix)]
+    return group_target(pgid).is_some_and(signal_target_exists);
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        false
+    }
+}
+
+/// Whether the process `pid` still exists. Windows cannot tell and answers true, as does an id past
+/// `pid_t`, so a caller never removes what a live process may own.
+pub fn process_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    return pid != 0 && libc::pid_t::try_from(pid).map_or(true, signal_target_exists);
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Sum of the resident memory of every live member of the group `pgid`, in bytes. 0 when the group
+/// is gone. Uses `/bin/ps -A -o pgid=,rss=` (KiB on macOS and Linux). Unsupported on Windows.
+pub fn group_rss_bytes(pgid: u32) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        let mut ps = std::process::Command::new("/bin/ps");
+        ps.args(["-A", "-o", "pgid=,rss="])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output = spawn_locked(|| ps.spawn())?.wait_with_output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!("ps failed: {}", output.status)));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut total_kib: u64 = 0;
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(group), Some(rss)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            if group.parse::<u32>().ok() == Some(pgid) {
+                total_kib += rss.parse::<u64>().unwrap_or(0);
+            }
+        }
+        Ok(total_kib * 1024)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "group memory is measured on unix only",
+        ))
+    }
+}
+
 /// A helper owned by one caller. Dropping it terminates the child. On Windows
 /// a non-inheritable job also ends its process tree if the host exits abruptly.
 pub struct OwnedChild {
@@ -210,7 +362,7 @@ impl OwnedChild {
     pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
         command.kill_on_drop(true);
         #[cfg(windows)]
-        command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        command.no_console_window_with(CREATE_SUSPENDED);
         let child = spawn_locked(|| command.spawn())?;
         #[cfg(windows)]
         let job = crate::windows_job::own_before_resume(&child)?;
@@ -260,7 +412,7 @@ impl ProcessTree {
     ) -> std::io::Result<(tokio::process::Child, Self)> {
         command.kill_on_drop(true);
         #[cfg(windows)]
-        command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        command.no_console_window_with(CREATE_SUSPENDED);
         let child = spawn(command)?;
         #[cfg(windows)]
         let job = crate::windows_job::own_before_resume(&child)?;
@@ -283,7 +435,7 @@ impl ProcessTree {
     ) -> std::io::Result<(std::process::Child, Self)> {
         #[cfg(windows)]
         {
-            command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+            command.no_console_window_with(CREATE_SUSPENDED);
             let mut child = spawn(command)?;
             match crate::windows_job::own_std_before_resume(&child) {
                 Ok(job) => Ok((
@@ -440,6 +592,73 @@ mod tests {
         let error = tokio_output(&mut missing).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(tokio_status(&mut missing).await.is_err());
+    }
+
+    /// The closures replace both the spawn and the pause, so no real fork races here.
+    #[cfg(unix)]
+    #[test]
+    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
+        use super::{TEXT_BUSY_PAUSES, retry_text_busy};
+        use std::io;
+        let text_busy = || io::Error::from_raw_os_error(libc::ETXTBSY);
+        // Busy twice, then the exec goes through: the third attempt succeeds.
+        let (mut attempts, mut pauses) = (0, Vec::new());
+        let result = retry_text_busy(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(text_busy())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |wait| pauses.push(wait),
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(pauses, TEXT_BUSY_PAUSES);
+
+        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(text_busy())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
+
+        // Any other error is final at once.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("no pause for a missing program"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
+
+    /// 0, 1 and ids past pid_t would reach the host's own group, every process or a stranger.
+    #[cfg(unix)]
+    #[test]
+    fn group_ids_no_child_can_lead_are_never_signalled() {
+        for pgid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(super::group_target(pgid), None, "{pgid}");
+            assert!(!super::group_exists(pgid), "{pgid}");
+        }
+        assert_eq!(super::group_target(4321), Some(-4321));
+        assert!(!super::process_exists(0));
+        assert!(super::process_exists(std::process::id()));
+        assert!(
+            super::process_exists(u32::MAX),
+            "cannot tell, so it counts as alive"
+        );
     }
 
     /// A std child in a tree that starts a long-lived ping, exits and names it.

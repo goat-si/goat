@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use goat2_contracts::{ServerProviderSkill, ServerProviderState, SkillSource};
+use goat2_engine_api::WorkspaceTrust;
 
 use super::*;
-use crate::WorkspaceTrust;
 
 fn row(id: &str, scope: &str, activation: &str) -> Value {
     json!({ "id": id, "name": id, "scope": scope, "activation": activation,

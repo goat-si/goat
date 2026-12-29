@@ -4,6 +4,7 @@ use crate::contract::{
     NativeRefStrength, PlanId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use crate::protocol::server::ThreadItem;
+pub use goat2_engine_api::tool_redaction::scrub_unified_patch_with;
 use serde_json::{Value, json};
 
 pub struct ItemContext<'a> {
@@ -21,80 +22,6 @@ pub struct ItemContext<'a> {
 /// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item
 /// (matches Claude mid-turn inline diff cap).
 pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
-
-/// Redacts a unified diff patch through `redact`, preserving diff prefixes while scrubbing both
-/// individual body lines and reconstructed old/new hunk sides so multi-line secrets and column-0
-/// deleted secrets never leak.
-pub fn scrub_unified_patch_with(patch: &str, mut redact: impl FnMut(&str) -> String) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut hunk_body_indices: Vec<usize> = Vec::new();
-
-    let scrub_hunk_sides =
-        |lines: &mut [String], indices: &mut Vec<usize>, redact: &mut dyn FnMut(&str) -> String| {
-            if indices.is_empty() {
-                return;
-            }
-            for include_prefix in [b'-', b'+'] {
-                let side: Vec<(usize, u8)> = indices
-                    .iter()
-                    .copied()
-                    .filter_map(|idx| {
-                        let first = lines[idx].as_bytes().first().copied()?;
-                        (first == b' ' || first == include_prefix).then_some((idx, first))
-                    })
-                    .collect();
-                if side.len() < 2 {
-                    continue;
-                }
-                let view = side
-                    .iter()
-                    .map(|&(idx, _)| &lines[idx][1..])
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let scrubbed = redact(&view);
-                if scrubbed == view {
-                    continue;
-                }
-                let scrubbed_lines: Vec<&str> = scrubbed.split('\n').collect();
-                if scrubbed_lines.len() == side.len() {
-                    for (&(idx, prefix), new_body) in side.iter().zip(scrubbed_lines) {
-                        if &lines[idx][1..] != new_body {
-                            let mut rebuilt = String::with_capacity(1 + new_body.len());
-                            rebuilt.push(prefix as char);
-                            rebuilt.push_str(new_body);
-                            lines[idx] = rebuilt;
-                        }
-                    }
-                }
-            }
-            indices.clear();
-        };
-
-    for line in patch.split('\n') {
-        let is_header = line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("diff --git ")
-            || line.starts_with("@@ ");
-        if !is_header
-            && let Some(first) = line.as_bytes().first().copied()
-            && matches!(first, b'+' | b'-' | b' ')
-        {
-            let scrubbed = redact(&line[1..]);
-            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
-            rebuilt.push(first as char);
-            rebuilt.push_str(&scrubbed);
-            hunk_body_indices.push(lines.len());
-            lines.push(rebuilt);
-        } else {
-            if is_header {
-                scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-            }
-            lines.push(redact(line));
-        }
-    }
-    scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
-    redact(&lines.join("\n"))
-}
 
 fn bounded_inline_patch(raw: Option<String>) -> (Option<String>, Option<bool>) {
     let Some(raw) = raw else {

@@ -505,23 +505,7 @@ fn rate_limit_text(body: &[u8]) -> bool {
     .any(|phrase| text.contains(phrase))
 }
 
-/// `encodeURIComponent`: everything but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` percent-encoded (UTF-8).
-pub(crate) fn encode_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-        {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub(crate) use super::super::shared::uri::encode_component;
 
 /// v1 `projectPath`: the trimmed repository path as one URL component.
 pub(crate) fn project_path(repository: &str) -> String {

@@ -1,9 +1,12 @@
 //! `external_jobs.sqlite`: opened as `external_mailboxes.sqlite` is (no symlinks, owner-only files, WAL).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use goat2_host_kit::sqlite_journal::{
+    PrivateSqliteError, harden_sqlite_sidecars, open_private_sqlite_nofollow,
+};
+use rusqlite::Connection;
 
 use super::JobError;
 
@@ -39,78 +42,18 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE INDEX IF NOT EXISTS members_by_job ON members(job_id);
 ";
 
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut os = path.as_os_str().to_owned();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-fn plain_file_or_missing(path: &Path) -> Result<(), JobError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => Ok(()),
-        Ok(_) => Err(JobError::unavailable(
-            "the external jobs database is not a plain file",
+fn map_sqlite_open_error(err: PrivateSqliteError) -> JobError {
+    match err {
+        PrivateSqliteError::Sqlite(e) => JobError::from(e),
+        other => JobError::unavailable(format!(
+            "the external jobs database is unavailable: {other}"
         )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(JobError::unavailable(format!(
-            "the external jobs database could not be inspected: {e}"
-        ))),
     }
-}
-
-#[cfg(unix)]
-fn owner_only(path: &Path) -> Result<(), JobError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    for file in [
-        path.to_owned(),
-        sidecar(path, "-wal"),
-        sidecar(path, "-shm"),
-    ] {
-        plain_file_or_missing(&file)?;
-        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(JobError::unavailable(format!(
-                    "the external jobs database could not be made private: {e}"
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn open(data_dir: &Path) -> Result<Connection, JobError> {
-    let io = |e: std::io::Error| {
-        JobError::unavailable(format!("the external jobs folder is unavailable: {e}"))
-    };
-    std::fs::create_dir_all(data_dir).map_err(io)?;
-    // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and /var is one on macOS.
-    let path = std::fs::canonicalize(data_dir).map_err(io)?.join(DB_FILE);
-    for file in [path.clone(), sidecar(&path, "-wal"), sidecar(&path, "-shm")] {
-        plain_file_or_missing(&file)?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io(e)),
-        }
-        owner_only(&path)?;
-    }
-    let conn = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let (conn, path) =
+        open_private_sqlite_nofollow(&data_dir.join(DB_FILE)).map_err(map_sqlite_open_error)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version > SCHEMA_VERSION {
@@ -126,7 +69,6 @@ pub(super) fn open(data_dir: &Path) -> Result<Connection, JobError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    #[cfg(unix)]
-    owner_only(&path)?;
+    harden_sqlite_sidecars(&path).map_err(map_sqlite_open_error)?;
     Ok(conn)
 }

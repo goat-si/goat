@@ -15,6 +15,8 @@ pub(super) struct SigninPending {
     spec: SessionSpec,
     /// P0-01.8: the session's gate ([EngineFactory::start_gated]), for the later start.
     session_gate: Option<Arc<dyn SendGate>>,
+    /// [EngineSession::set_goat_turn], for the agent a later start brings up.
+    goat_turn: Mutex<Option<String>>,
     events: mpsc::UnboundedSender<EngineEvent>,
     /// The start error, answered to the first turn.
     error: Mutex<Option<String>>,
@@ -50,6 +52,7 @@ impl SigninPending {
                 factory,
                 spec,
                 session_gate,
+                goat_turn: Mutex::default(),
                 events,
                 error: Mutex::new(Some(error.to_string())),
                 live: Mutex::new(None),
@@ -85,8 +88,10 @@ impl SigninPending {
         }
         // A new start: a stop sent before it belongs to an earlier start.
         self.start_stopped.store(false, Ordering::SeqCst);
+        let goat_turn = self.goat_turn.lock().expect("goat turn").clone();
         if let Some(live) = self.live() {
             drop(starting);
+            live.set_goat_turn(goat_turn);
             return live
                 .start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
                 .await;
@@ -117,6 +122,7 @@ impl SigninPending {
                     }
                 });
                 drop(starting);
+                live.set_goat_turn(goat_turn);
                 live.start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
                     .await
             }
@@ -139,6 +145,9 @@ impl SigninPending {
 impl EngineSession for SigninPending {
     fn reports_turn_started(&self) -> bool {
         true
+    }
+    fn set_goat_turn(&self, goat_turn: Option<String>) {
+        *self.goat_turn.lock().expect("goat turn") = goat_turn;
     }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.live()?.live_capabilities()

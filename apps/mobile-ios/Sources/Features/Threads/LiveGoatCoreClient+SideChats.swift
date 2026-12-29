@@ -171,17 +171,23 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// The side chats the main thread shows, from the cards this phone holds.
+    /// The side chats the main thread shows, from the cards this phone holds (active + archived).
     private func sideChatsOnLine(ofThread threadID: String) -> ThreadSideChats {
         guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: nil) else { return ThreadSideChats() }
         readShownSideChats(of: target)
         let machine = HostScopedThreadID.environmentID(from: target.cacheScopedID) ?? target.logicalEnvironmentID
         let held = heldSideChats(of: target.wireThreadID, on: machine)
-        guard !held.isEmpty, let shown = shownSideChats(
-            parentId: target.wireThreadID, machine: machine, cards: held.map { Self.card($0, $1, of: target.wireThreadID, on: machine) },
+        guard !held.isEmpty else { return ThreadSideChats() }
+        let cards = held.map { Self.card($0, $1, of: target.wireThreadID, on: machine) }
+        let shown = shownSideChats(
+            parentId: target.wireThreadID, machine: machine, cards: cards,
             lastId: lastSideChats.last(of: target.cacheScopedID).map { Self.ownID($0.thread.id) }
-        ) else { return ThreadSideChats() }
-        return ThreadSideChats(threads: shown.ids.compactMap { held[$0] }, state: shown.state)
+        )
+        let archivedIDs = ThreadSideChats.archivedIDs(parentID: target.wireThreadID, machine: machine, cards: cards)
+        let openThreads = shown?.ids.compactMap { held[$0] } ?? []
+        let archivedThreads = archivedIDs.compactMap { held[$0] }
+        guard !openThreads.isEmpty || !archivedThreads.isEmpty else { return ThreadSideChats() }
+        return ThreadSideChats(threads: openThreads, state: shown?.state ?? .idle, archivedThreads: archivedThreads)
     }
 
     /// Once for each list the host sends, and only when it counts threads under this one. Their cards arrive as a change of the list.

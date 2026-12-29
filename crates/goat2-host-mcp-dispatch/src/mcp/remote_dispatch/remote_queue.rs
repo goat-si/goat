@@ -74,7 +74,7 @@ pub(super) struct CallerOp<'a> {
     /// The capability the peer must advertise; without it nothing is sent (`remote_outdated`).
     pub capability: &'a str,
     /// What a caller in Plan mode may not change (`another machine's queue`).
-    pub changes: &'a str,
+    pub changes: &'static str,
     /// What an older peer cannot serve (`its queues`).
     pub reaches: &'a str,
     /// How the caller learns a write's outcome after an unknown one.
@@ -99,86 +99,55 @@ pub(super) async fn caller_op_remote(
     write: bool,
     body: impl FnOnce(ThreadId, Option<RuntimeMode>) -> PeerRpcBody,
 ) -> SurfaceResult {
-    if let Err(e) = verify_caller_active(host, caller).await {
-        return e;
+    // Check caller liveness and repo.map target authorization BEFORE network I/O.
+    if let Some(target) = op.recheck_repo_map.as_ref() {
+        if let Err(e) = verify_caller_active(host, caller).await {
+            return e;
+        }
+        if let Err(e) = check_repo_map(host, caller, Some(target)).await {
+            return e;
+        }
     }
-    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
-        return e;
-    }
-    let mode = if write {
-        match remote_send_ceiling(host, caller) {
-            Ok(mode) => Some(mode),
-            Err(e) => return e,
+    let rpc_mode = if write {
+        PeerRpcMode::WriteModed {
+            plan_changes: Some(op.changes),
         }
     } else {
-        None
+        PeerRpcMode::Read
     };
-    if write && (host.is_caller_in_plan_mode(caller)) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "plan_mode",
-            format!("Plan mode cannot change {}; nothing was sent.", op.changes),
-            false,
-        );
-    }
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
-    if !client.supports(op.capability) {
-        // An older peer would refuse the operation as a bad frame; nothing was sent.
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
+    let outcome = dispatch_stamped_peer_rpc(
+        host,
+        caller,
+        peer_host,
+        |c| c.supports(op.capability),
+        |name| {
             format!(
-                "Update GOAT 2 on {} to reach {} from another machine; nothing was sent there",
-                client.peer_name, op.reaches
-            ),
-            false,
-        );
-    }
-    let stamp = match &mode {
-        // After the handshake: still live, in the same mode, out of Plan, the brain permit good.
-        Some(mode) => match recheck_caller(host, caller, mode).await {
-            Err(e) => return e,
-            Ok(()) => match caller_brain_stamp(host, caller) {
-                Ok(stamp) => stamp,
-                Err(e) => return e,
-            },
+                "Update GOAT 2 on {name} to reach {} from another machine; nothing was sent there",
+                op.reaches
+            )
         },
-        None => BrainStamp::NotGated,
-    };
-    if let Err(e) = client.stamp(stamp).await {
-        return e;
-    }
-    if let Err(e) = check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await {
-        return e;
-    }
-    let capability_fence = if op.recheck_history {
-        match crate::bot::capabilities::remote_cross_thread_write_fence(
-            host,
-            caller,
-            false,
-            "capability_denied",
-            "This thread cannot read other conversation history.",
-        )
-        .await
-        {
-            Ok(fence) => fence,
-            Err(refused) => return refused,
-        }
-    } else {
-        None
-    };
-    match send_peer_rpc_releasing(
-        client,
-        body(caller.thread_id.clone(), mode),
-        capability_fence,
+        rpc_mode,
+        |mode| async move {
+            check_repo_map(host, caller, op.recheck_repo_map.as_ref()).await?;
+            let capability_fence = if op.recheck_history {
+                crate::bot::capabilities::remote_cross_thread_write_fence(
+                    host,
+                    caller,
+                    false,
+                    "capability_denied",
+                    "This thread cannot read other conversation history.",
+                )
+                .await?
+            } else {
+                None
+            };
+            Ok((body(caller.thread_id.clone(), mode), capability_fence))
+        },
     )
-    .await
-    {
-        Ok((mut resp, node, peer_name)) if resp.ok => {
+    .await;
+    match outcome {
+        StampedPeerRpcOutcome::NotSent(err) => err,
+        StampedPeerRpcOutcome::Sent(Ok((mut resp, node, peer_name))) if resp.ok => {
             if op.redact
                 && let Some(value) = resp.value.as_mut()
             {
@@ -186,16 +155,18 @@ pub(super) async fn caller_op_remote(
             }
             finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
         }
-        Err(SurfaceResult::Error { error }) if write && error.retryable => SurfaceResult::err(
-            ErrorCode::UnknownOutcome,
-            "unknown_outcome",
-            format!(
-                "The change may have reached {peer_host} ({}); {} before trying again",
-                error.message, op.reconcile
-            ),
-            false,
-        ),
-        other => finish_peer_rpc_with_host(other),
+        StampedPeerRpcOutcome::Sent(Err(SurfaceResult::Error { error }))
+            if write && error.retryable =>
+        {
+            unknown_outcome_err(
+                "unknown_outcome",
+                format!(
+                    "The change may have reached {peer_host} ({}); {} before trying again",
+                    error.message, op.reconcile
+                ),
+            )
+        }
+        StampedPeerRpcOutcome::Sent(other) => finish_peer_rpc_with_host(other),
     }
 }
 

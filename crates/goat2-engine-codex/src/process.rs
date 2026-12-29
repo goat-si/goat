@@ -11,14 +11,16 @@
 //! Priority adjustment after spawn is not atomic. On Linux, threads or descendants created before
 //! the adjustment can retain the host priority; on macOS priority applies to the whole process.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_engine_api::process::{env_name_matches, env_prefix_matches};
+use goat2_engine_api::spawn_guard::{GroupSignal, ProcessTree, spawn_retrying_text_busy};
+pub use goat2_engine_api::spawn_guard::{group_exists, group_rss_bytes as group_rss_bytes_of};
 use goat2_engine_api::vault_fence::{self, FenceRequest, ProgramFence};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -73,8 +75,9 @@ impl std::fmt::Debug for Launch {
     }
 }
 
-pub(crate) fn path_key(name: &std::ffi::OsStr) -> bool {
-    name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"))
+pub(crate) fn path_key(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| env_name_matches(name, "PATH"))
 }
 
 impl Launch {
@@ -109,9 +112,10 @@ impl Launch {
         let not_found_on_path = bare
             && error.kind() == io::ErrorKind::NotFound
             && error.raw_os_error().is_some()
-            && resolve_program(
+            && resolve_program_with(
                 &self.program,
                 self.child_path().as_deref(),
+                self.child_env("PATHEXT").as_deref(),
                 self.cwd.as_deref(),
             )
             .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound);
@@ -134,29 +138,36 @@ impl Launch {
         if let Some(path) = crate::program_fallback::preferred(self) {
             return Ok(path);
         }
-        resolve_program(
+        resolve_program_with(
             &self.program,
             self.child_path().as_deref(),
+            self.child_env("PATHEXT").as_deref(),
             self.cwd.as_deref(),
         )
     }
 
-    /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
-    /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
+    /// The `PATH` the child will see (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     pub(crate) fn child_path(&self) -> Option<OsString> {
-        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| path_key(name)) {
+        self.child_env("PATH")
+    }
+
+    /// The value of `key` the child will see: `env_set`'s last, else the inherited one unless it is
+    /// removed. Names and removed prefixes match whatever their case on Windows, as the child's
+    /// environment block does (`Path`, `PathExt`).
+    fn child_env(&self, key: &str) -> Option<OsString> {
+        let matches = |name: &OsString| {
+            name.to_str()
+                .is_some_and(|name| env_name_matches(name, key))
+        };
+        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| matches(name)) {
             return Some(value.clone());
         }
-        let removed = self.env_remove.iter().any(|name| path_key(name))
+        let removed = self.env_remove.iter().any(matches)
             || self
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| "PATH".starts_with(prefix.as_str()));
-        if removed {
-            None
-        } else {
-            std::env::var_os("PATH")
-        }
+                .any(|prefix| env_prefix_matches(key, prefix));
+        if removed { None } else { std::env::var_os(key) }
     }
 
     /// The host's own agent identity and runtime wiring must not leak into a Codex child.
@@ -197,112 +208,34 @@ impl Launch {
     }
 }
 
-/// The program to hand to std, always absolute on Unix: a name with a path separator joined to the
-/// child's working directory, a bare name resolved the way `execvp` would in the child, against
-/// `child_path` (None = `/usr/bin:/bin`) with relative entries joined to the child's working
-/// directory. Keeps std on `posix_spawn`, which forks never (module docs): on macOS std declines
-/// `posix_spawn` for a relative program when a cwd is set (Rust 1.95 `sys/process/unix/unix.rs`),
-/// and joining a relative cwd here as well as in the child's chdir would apply it twice. A name found
-/// nowhere is the ENOENT error std's own spawn returns, without spawning anything.
+/// The program to hand to std: on Unix an absolute path found as `execvp` would in the child
+/// ([goat2_engine_api::path_env::resolve_program]), which keeps std on `posix_spawn` (module docs);
+/// on Windows a checked native binary with this host's PATHEXT, or an error ([crate::windows_program]).
 pub fn resolve_program(
     program: &Path,
-    child_path: Option<&std::ffi::OsStr>,
+    child_path: Option<&OsStr>,
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
-    let text = program.as_os_str();
-    // Windows: std appends only .exe to a bare name and searches host folders; resolve to a
-    // checked absolute native binary or fail (crate::windows_program).
+    resolve_program_with(
+        program,
+        child_path,
+        std::env::var_os("PATHEXT").as_deref(),
+        cwd,
+    )
+}
+
+/// [resolve_program] with the child's PATHEXT, which only Windows reads.
+fn resolve_program_with(
+    program: &Path,
+    child_path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+    cwd: Option<&Path>,
+) -> io::Result<PathBuf> {
+    // std appends only .exe to a bare name there and searches host folders.
     if cfg!(windows) {
-        return crate::windows_program::resolve_on_host(program, child_path, cwd);
+        return crate::windows_program::resolve_with(program, child_path, pathext, cwd);
     }
-    if !cfg!(unix) || program.is_absolute() || text.is_empty() {
-        return Ok(program.to_path_buf());
-    }
-    // The directory the child runs in, absolute: a relative cwd is taken from the host's.
-    let child_cwd = || -> io::Result<PathBuf> {
-        match cwd {
-            Some(dir) if dir.is_absolute() => Ok(dir.to_path_buf()),
-            Some(dir) => Ok(std::env::current_dir()?.join(dir)),
-            None => std::env::current_dir(),
-        }
-    };
-    if text.to_string_lossy().contains('/') {
-        return Ok(child_cwd()?.join(program));
-    }
-    let default = std::ffi::OsString::from("/usr/bin:/bin");
-    let search = child_path.unwrap_or(&default);
-    // execvp: an entry that exists but cannot be executed is skipped and remembered, so the
-    // search ends in EACCES rather than ENOENT (final review 9 finding 1).
-    let mut denied = false;
-    for entry in goat2_engine_api::path_env::split_paths(search) {
-        // An empty entry is the current directory, as in execvp.
-        let dir = if entry.as_os_str().is_empty() {
-            child_cwd()?
-        } else if entry.is_relative() {
-            child_cwd()?.join(entry)
-        } else {
-            entry
-        };
-        let candidate = dir.join(program);
-        match executable(&candidate) {
-            Candidate::Runs => return Ok(candidate),
-            Candidate::Denied => denied = true,
-            Candidate::Missing => {}
-        }
-    }
-    Err(io::Error::from_raw_os_error(spawn_errno(denied)))
-}
-
-/// ENOENT, or EACCES when a candidate existed but could not be executed.
-fn spawn_errno(denied: bool) -> i32 {
-    #[cfg(unix)]
-    {
-        if denied { libc::EACCES } else { libc::ENOENT }
-    }
-    #[cfg(not(unix))]
-    {
-        if denied { 13 } else { 2 }
-    }
-}
-
-enum Candidate {
-    Runs,
-    /// Exists, but this process may not execute it (or it is a directory).
-    Denied,
-    Missing,
-}
-
-/// Whether this process may execute the path as execvp decides it: access(X_OK) with the
-/// process's own ids, on a regular file.
-fn executable(path: &Path) -> Candidate {
-    // A directory on the way that cannot be searched is EACCES to execvp, as is the file.
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Candidate::Denied,
-        Err(_) => return Candidate::Missing,
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-            return Candidate::Missing;
-        };
-        // SAFETY: plain syscall on a NUL-terminated path.
-        let may_run = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
-        if meta.is_file() && may_run {
-            Candidate::Runs
-        } else {
-            Candidate::Denied
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if meta.is_file() {
-            Candidate::Runs
-        } else {
-            Candidate::Denied
-        }
-    }
+    goat2_engine_api::path_env::resolve_program(program, child_path, cwd)
 }
 
 /// How the child ended.
@@ -452,13 +385,7 @@ impl ChildProcess {
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
         #[cfg(unix)]
-        {
-            let target = unix::target_priority(launch.nice);
-            // SAFETY: plain syscall on the child just spawned; it may already have exited.
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target);
-            }
-        }
+        let _ = goat2_engine_api::process::lower_spawned_priority(pid, launch.nice);
         // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
         // happens elsewhere or for a child that does not opt in). Placing runs in the background
         // and never delays or fails the start.
@@ -588,7 +515,7 @@ impl ChildProcess {
     /// Kill the whole group now (host memory policy, Drop).
     pub fn kill_group(&mut self) {
         self.stdin.take();
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.tree.kill(&mut self.child);
     }
 
@@ -597,27 +524,16 @@ impl ChildProcess {
         self.kill_group();
     }
 
-    /// Sum of the resident memory of every live member of the group, in bytes. 0 when the group
-    /// is gone. Uses `/bin/ps -A -o pgid=,rss=` (KiB on macOS and Linux).
+    /// Sum of the resident memory of every live member of the group ([group_rss_bytes_of]).
     pub fn group_rss_bytes(&self) -> io::Result<u64> {
-        #[cfg(unix)]
-        {
-            unix::group_rss_bytes(self.pid)
-        }
-        #[cfg(not(unix))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "group memory is measured on unix only",
-            ))
-        }
+        group_rss_bytes_of(self.pid)
     }
 
     /// Whether any member of the group is still alive.
     pub fn group_alive(&self) -> bool {
         #[cfg(unix)]
         {
-            !self.group_gone && unix::group_alive(self.pid)
+            !self.group_gone && group_exists(self.pid)
         }
         #[cfg(not(unix))]
         {
@@ -629,7 +545,7 @@ impl ChildProcess {
         let mut signalled = false;
         if self.group_alive() {
             signalled = true;
-            self.signal_group(Signal::Term);
+            self.signal_group(GroupSignal::Term);
             while self.group_alive() && tokio::time::Instant::now() < deadline {
                 if self.reaped.is_none()
                     && let Ok(Some(status)) = self.child.try_wait()
@@ -639,7 +555,7 @@ impl ChildProcess {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             if self.group_alive() {
-                self.signal_group(Signal::Kill);
+                self.signal_group(GroupSignal::Kill);
             }
         }
         if self.reaped.is_none() {
@@ -674,13 +590,13 @@ impl ChildProcess {
         }
     }
 
-    fn signal_group(&mut self, signal: Signal) {
+    fn signal_group(&mut self, signal: GroupSignal) {
         if self.group_gone {
             return;
         }
         #[cfg(unix)]
         {
-            if !unix::signal_group(self.pid, signal) {
+            if !goat2_engine_api::spawn_guard::signal_group(self.pid, signal) {
                 // ESRCH: the group is empty; never signal this pgid again (it could be reused).
                 self.group_gone = true;
             }
@@ -695,7 +611,7 @@ impl ChildProcess {
 
 impl Drop for ChildProcess {
     fn drop(&mut self) {
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.group_gone = true;
         if let Some(watch) = &self.logs_watch {
             watch.abort();
@@ -703,466 +619,14 @@ impl Drop for ChildProcess {
     }
 }
 
-/// Whether any process of the group `pgid` still exists (for a group id held elsewhere, after
-/// its [ChildProcess] was dropped). Windows (Part 2) cannot tell and answers false.
-pub fn group_exists(pgid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        pgid != 0 && unix::group_alive(pgid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        false
-    }
-}
-
-/// [ChildProcess::group_rss_bytes] for a process group id held elsewhere.
-pub fn group_rss_bytes_of(pgid: u32) -> io::Result<u64> {
-    #[cfg(unix)]
-    {
-        unix::group_rss_bytes(pgid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "group memory is measured on unix only",
-        ))
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Signal {
-    Term,
-    Kill,
-}
-
-#[cfg(unix)]
-mod unix {
-    use super::Signal;
-    use std::io;
-    use std::process::Command;
-
-    /// The host's priority plus `nice`, capped at 19.
-    pub fn target_priority(nice: i32) -> i32 {
-        // SAFETY: plain syscall. getpriority can legitimately return -1, so errno is cleared first.
-        let current = unsafe {
-            *errno_location() = 0;
-            libc::getpriority(libc::PRIO_PROCESS, 0)
-        };
-        (current + nice).clamp(-20, 19)
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    unsafe fn errno_location() -> *mut libc::c_int {
-        unsafe { libc::__error() }
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    unsafe fn errno_location() -> *mut libc::c_int {
-        unsafe { libc::__errno_location() }
-    }
-
-    /// Returns false when the group no longer exists.
-    pub fn signal_group(pgid: u32, signal: Signal) -> bool {
-        let sig = match signal {
-            Signal::Term => libc::SIGTERM,
-            Signal::Kill => libc::SIGKILL,
-        };
-        // SAFETY: plain syscall on our own child's group id.
-        let rc = unsafe { libc::kill(-(pgid as libc::pid_t), sig) };
-        rc == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-
-    pub fn group_alive(pgid: u32) -> bool {
-        // SAFETY: signal 0 only checks existence.
-        let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
-        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-
-    pub fn group_rss_bytes(pgid: u32) -> io::Result<u64> {
-        // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-        // the wait runs outside it.
-        let mut ps = Command::new("/bin/ps");
-        ps.args(["-A", "-o", "pgid=,rss="])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let output =
-            goat2_engine_api::spawn_guard::spawn_locked(|| ps.spawn())?.wait_with_output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!("ps failed: {}", output.status)));
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut total_kib: u64 = 0;
-        for line in text.lines() {
-            let mut fields = line.split_whitespace();
-            let (Some(group), Some(rss)) = (fields.next(), fields.next()) else {
-                continue;
-            };
-            if group.parse::<u32>().ok() == Some(pgid) {
-                total_kib += rss.parse::<u64>().unwrap_or(0);
-            }
-        }
-        Ok(total_kib * 1024)
-    }
-}
-
-/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
-/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
-const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
-
-/// Linux `ETXTBSY` ("Text file busy") can occur when tests or installs and wrappers write
-/// an executable in the host process. Even after the writer closes its handle, a child forked
-/// by another host thread while the file was open can retain the write fd until it execs.
-/// The race cannot be closed in-process without a lock taken by every spawner (tokio, std,
-/// and other crates). Retry after a yield and then a short pause; return other errors at once.
-/// Only Linux refuses exec of a file open for writing; elsewhere the first result is final.
-pub(crate) fn retry_text_busy<T>(
-    mut attempt: impl FnMut() -> io::Result<T>,
-    mut pause: impl FnMut(Duration),
-) -> io::Result<T> {
-    for wait in TEXT_BUSY_PAUSES {
-        match attempt() {
-            Err(error) if is_text_busy(&error) => pause(wait),
-            done => return done,
-        }
-    }
-    attempt()
-}
-
-fn pause_for_text_busy(wait: Duration) {
-    if wait.is_zero() {
-        std::thread::yield_now();
-    } else {
-        std::thread::sleep(wait);
-    }
-}
-
-/// Spawn `command` with [retry_text_busy].
-pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
-    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
-}
-
-/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
-/// fork race.
-fn spawn_once(command: &mut Command) -> io::Result<Child> {
-    #[cfg(all(test, unix))]
-    if text_busy_seam::take() {
-        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
-    }
-    // Under the host's spawn lock (goat2_engine_api::spawn_guard): the agent's stdio pipes are made here,
-    // so no guarded spawn on another thread inherits them. Each retry attempt takes the lock on its own.
-    goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-}
-
-/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
 #[cfg(all(test, unix))]
-pub(crate) mod text_busy_seam {
-    use std::cell::Cell;
-
-    thread_local! {
-        static REMAINING: Cell<u32> = const { Cell::new(0) };
-        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
-    }
-
-    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
-    pub(crate) fn fail_next(count: u32) {
-        REMAINING.with(|r| r.set(count));
-        ATTEMPTS.with(|a| a.set(0));
-    }
-
-    /// Spawn attempts made on this thread since [fail_next].
-    pub(crate) fn attempts() -> u32 {
-        ATTEMPTS.with(Cell::get)
-    }
-
-    pub(super) fn take() -> bool {
-        ATTEMPTS.with(|a| a.set(a.get() + 1));
-        REMAINING.with(|r| {
-            let left = r.get();
-            if left == 0 {
-                return false;
-            }
-            if left != u32::MAX {
-                r.set(left - 1);
-            }
-            true
-        })
-    }
-}
-
-#[cfg(unix)]
-fn is_text_busy(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ETXTBSY)
-}
-
-#[cfg(not(unix))]
-fn is_text_busy(_: &io::Error) -> bool {
-    false
-}
-
-#[cfg(all(test, unix))]
-mod spawn_safety_tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    fn text_busy() -> io::Error {
-        io::Error::from_raw_os_error(libc::ETXTBSY)
-    }
-
-    /// The seam replaces both the spawn and the pause, so no real fork races here.
-    #[test]
-    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
-        // Busy twice, then the exec goes through: the third attempt succeeds.
-        let mut attempts = 0;
-        let mut pauses = Vec::new();
-        let result = retry_text_busy(
-            || {
-                attempts += 1;
-                if attempts <= 2 {
-                    Err(text_busy())
-                } else {
-                    Ok(attempts)
-                }
-            },
-            |wait| pauses.push(wait),
-        );
-        assert_eq!(result.unwrap(), 3);
-        assert_eq!(pauses, TEXT_BUSY_PAUSES);
-
-        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
-        let mut attempts = 0;
-        let error = retry_text_busy(
-            || -> io::Result<()> {
-                attempts += 1;
-                Err(text_busy())
-            },
-            |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
-        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
-
-        // Any other error is final at once.
-        let mut attempts = 0;
-        let error = retry_text_busy(
-            || -> io::Result<()> {
-                attempts += 1;
-                Err(io::Error::from(io::ErrorKind::NotFound))
-            },
-            |_| panic!("no pause for a missing program"),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert_eq!(attempts, 1);
-    }
-
-    #[tokio::test]
-    async fn child_spawn_retries_text_busy() {
-        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
-        text_busy_seam::fail_next(2);
-        let mut child = ChildProcess::spawn(&launch).expect("third attempt succeeds");
-        assert_eq!(text_busy_seam::attempts(), 3);
-        child.shutdown().await;
-        text_busy_seam::fail_next(u32::MAX);
-        let error = match ChildProcess::spawn(&launch) {
-            Ok(mut child) => {
-                child.shutdown().await;
-                panic!("expected ETXTBSY");
-            }
-            Err(error) => error,
-        };
-        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
-        assert_eq!(text_busy_seam::attempts(), 3);
-        text_busy_seam::fail_next(0);
-    }
-
-    #[test]
-    fn resolve_relative_cwd_and_program() {
-        let cwd = PathBuf::from(format!(
-            "../../target/resolve-relative-codex-{}",
-            std::process::id()
-        ));
-        let root = std::env::current_dir().unwrap().join(&cwd);
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        let agent = root.join("bin/agent");
-        std::fs::write(&agent, b"#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let searched = resolve_program(Path::new("agent"), Some("bin".as_ref()), Some(&cwd));
-        let explicit = resolve_program(Path::new("./bin/agent"), None, Some(&cwd));
-        std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(searched.unwrap(), agent);
-        assert_eq!(explicit.unwrap(), root.join("./bin/agent"));
-    }
-
-    #[test]
-    fn resolve_denied_search_directory() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(format!("resolve-permission-codex-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("agent"), b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(root.join("agent"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = resolve_program(Path::new("agent"), Some(root.as_os_str()), None);
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        // SAFETY: geteuid has no arguments and no side effects.
-        if unsafe { libc::geteuid() } != 0 {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        }
-    }
-
-    #[test]
-    fn resolve_search_skips_denied_and_reports_missing() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(format!("resolve-codex-{}", std::process::id()));
-        let first = root.join("a");
-        let second = root.join("b");
-        std::fs::create_dir_all(&first).unwrap();
-        std::fs::create_dir_all(&second).unwrap();
-        let blocked = first.join("agent");
-        let runs = second.join("agent");
-        std::fs::write(&blocked, b"blocked").unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
-        std::fs::write(&runs, b"#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let denied = std::env::join_paths([&first]).unwrap();
-        assert_eq!(
-            resolve_program(Path::new("agent"), Some(&denied), None)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        let both = std::env::join_paths([&first, &second]).unwrap();
-        assert_eq!(
-            resolve_program(Path::new("agent"), Some(&both), None).unwrap(),
-            runs
-        );
-        assert_eq!(
-            resolve_program(Path::new("missing"), Some(&both), None)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_agent_runs_at_the_lowered_priority() {
-        let launch = Launch::new("/bin/sh").arg("-c").arg("exec sleep 30");
-        let mut child = ChildProcess::spawn(&launch).unwrap();
-        let expected = unix::target_priority(launch.nice);
-        // SAFETY: reading the priority of our own child.
-        let got = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.pid() as libc::id_t) };
-        child.terminate_group().await;
-        assert_eq!(got, expected);
-    }
-
-    #[tokio::test]
-    async fn wait_and_shutdown_mark_group_gone_after_reap() {
-        let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");
-        let mut child_wait = ChildProcess::spawn(&launch).unwrap();
-        let status = child_wait.wait().await;
-        assert!(status.is_some_and(|s| s.success()));
-        assert!(
-            child_wait.group_gone,
-            "wait() must mark group_gone once leader is reaped and group is empty"
-        );
-
-        let mut child_shutdown = ChildProcess::spawn(&launch).unwrap();
-        let summary = child_shutdown.shutdown().await;
-        assert!(summary.status.is_some_and(|s| s.success()));
-        assert!(
-            child_shutdown.group_gone,
-            "shutdown() must mark group_gone once leader is reaped and group is empty"
-        );
-    }
-}
+#[path = "process_spawn_safety_tests.rs"]
+mod spawn_safety_tests;
 
 #[cfg(all(test, unix))]
 #[path = "process_spawn_error_tests.rs"]
 mod spawn_error_detail_tests;
 
 #[cfg(test)]
-mod stderr_tail_tests {
-    use super::{STDERR_TAIL_BYTES, StderrTail};
-
-    /// A launch's Debug output shows variable names, never values, arguments or paths.
-    #[test]
-    fn launch_debug_never_prints_values() {
-        let mut launch = super::Launch::new("/private/home/bin/codex")
-            .arg("--token=SECRET-ARG")
-            .arg("app-server");
-        launch.cwd = Some("/private/home/cwd".into());
-        launch
-            .env_set
-            .push(("OPENAI_API_KEY".into(), "sk-test-SECRET-VALUE".into()));
-        let shown = format!("{launch:?}");
-        assert!(shown.contains("OPENAI_API_KEY"), "{shown}");
-        for secret in ["SECRET-VALUE", "SECRET-ARG", "/private/home"] {
-            assert!(!shown.contains(secret), "{shown}");
-        }
-    }
-
-    /// API-key final review: once the kept stderr is cut at its front, its partial first line
-    /// (which could hold the tail of a key) is left out.
-    #[test]
-    fn a_cut_stderr_tail_starts_at_a_whole_line() {
-        let mut tail = StderrTail::default();
-        tail.push(b"one\ntwo\n");
-        assert_eq!(tail.text(), "one\ntwo\n");
-        let mut tail = StderrTail::default();
-        tail.push(b"sk-proj-SECRETPREFIX");
-        tail.push(&vec![b'x'; STDERR_TAIL_BYTES - 10]);
-        tail.push(b"\nlast line\n");
-        assert_eq!(tail.text(), "last line\n");
-    }
-
-    /// Codex's stderr is bytes (a path or a tool's text in any encoding): what is not UTF-8 shows
-    /// as U+FFFD and the text around it stays.
-    #[test]
-    fn stderr_that_is_not_utf8_keeps_its_text() {
-        let mut tail = StderrTail::default();
-        tail.push(b"bad \xff\xfe path\nlast line");
-        assert_eq!(tail.text(), "bad \u{fffd}\u{fffd} path\nlast line");
-        // A character split across two reads is whole again; one cut off by the exit is replaced.
-        let mut tail = StderrTail::default();
-        let word = "오류".as_bytes();
-        tail.push(&word[..2]);
-        tail.push(&word[2..]);
-        tail.push(&word[..4]);
-        assert_eq!(tail.text(), "오류오\u{fffd}");
-    }
-
-    /// The cap can fall inside a character: the text still starts at a whole line.
-    #[test]
-    fn a_cap_inside_a_character_keeps_the_later_lines() {
-        for extra in 0..4 {
-            let mut tail = StderrTail::default();
-            tail.push("가".repeat(STDERR_TAIL_BYTES / 3 + 1).as_bytes());
-            tail.push(&vec![b'x'; extra]);
-            tail.push("\n마지막 줄".as_bytes());
-            assert!(tail.is_truncated());
-            assert_eq!(tail.text(), "마지막 줄");
-        }
-    }
-
-    /// The same through a real child: its last unfinished line is there after it exits.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_childs_last_broken_line_reaches_the_tail() {
-        let launch = super::Launch::new("/bin/sh")
-            .arg("-c")
-            .arg("printf 'first\\nfatal: \\377\\354\\230' >&2; exit 3");
-        let mut child = super::ChildProcess::spawn(&launch).unwrap();
-        let summary = child.shutdown().await;
-        assert_eq!(summary.status.and_then(|s| s.code()), Some(3));
-        assert_eq!(child.stderr_tail(), "first\nfatal: \u{fffd}\u{fffd}");
-    }
-}
+#[path = "process_tests.rs"]
+mod tests;

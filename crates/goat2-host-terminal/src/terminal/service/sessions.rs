@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -55,14 +54,7 @@ impl TerminalService {
         let Ok(bytes) = serde_json::to_vec_pretty(entries) else {
             return;
         };
-        let tmp = self.config.data_dir.join(format!(
-            "{SESSIONS_FILE}.tmp.{}.{}",
-            std::process::id(),
-            self.next_epoch.fetch_add(1, Ordering::Relaxed)
-        ));
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        let _ = goat2_host_kit::durable_fs::write_file_atomic_private(&path, &bytes);
     }
 
     pub(super) fn record_persisted_session(&self, info: &TerminalInfo) {

@@ -26,6 +26,8 @@ mod notifications_tests;
 mod outputs;
 pub mod rich_paste;
 mod session;
+#[cfg(test)]
+mod v087_compat_tests;
 mod verification;
 mod visual;
 mod vocabulary;
@@ -63,10 +65,11 @@ pub use cursor::{
 pub use inputs::{
     owner_input_schema, ActionTarget, CaptureScope, ClickButton, ClickInput, ClickPosition,
     ClipboardReadInput, ClipboardWriteInput, CursorBadgeSelection, CursorMotionSelection,
-    DesktopScope, DragInput, EndSessionInput, GetAgentCursorStateInput, GetCursorPositionInput,
-    GetDesktopStateInput, GetScreenSizeInput, GetSessionInput, HotkeyInput, InputDeliveryMode,
-    InvokeMenuInput, LegacyClickInput, ListSessionsInput, MoveCursorInput, PressKeyInput, ScrollBy,
-    ScrollDirection, ScrollInput, SetAgentCursorBadgeInput, SetAgentCursorEnabledInput,
+    DesktopMetadata, DesktopScope, DragInput, EndSessionInput, GetAgentCursorStateInput,
+    GetCursorPositionInput, GetDesktopStateInput, GetScreenSizeInput, GetSessionInput, HotkeyInput,
+    HoverInput, InputDeliveryMode, InvokeMenuInput, LegacyClickInput, ListSessionsInput,
+    MoveCursorInput, PressKeyInput, ScrollBy, ScrollDirection, ScrollInput,
+    SetAgentCursorBadgeInput, SetAgentCursorEnabledInput, SetAgentCursorInput,
     SetAgentCursorMotionInput, SetAgentCursorThemeInput, SetWindowFrameInput, StartSessionInput,
     ToolInput, TypeTextInput, MULTI_CALL_SESSION_DESCRIPTION,
 };
@@ -97,8 +100,8 @@ pub use outputs::{
     OpenedSurfaceTarget, OpenedSurfacesStatus, RetrySafety, ScreenSizeOutput,
     SessionClientKindOutput, SessionLifecycleState, SessionOutput, SessionStateOutput,
     SessionTransportOutput, SetAgentCursorBadgeOutput, SetAgentCursorEnabledOutput,
-    SetAgentCursorMotionOutput, SetAgentCursorThemeOutput, StartSessionOutput, ToolOutput,
-    TOOL_INVOCATION_FAILED_CODE,
+    SetAgentCursorMotionOutput, SetAgentCursorOutput, SetAgentCursorThemeOutput,
+    StartSessionOutput, ToolOutput, TOOL_INVOCATION_FAILED_CODE,
 };
 pub use verification::{
     BoundsExpectation, ElementPredicate, ElementSelector, PredicateOutcome, StatePredicate,
@@ -143,6 +146,7 @@ pub const ACTION_RESULT_TOOLS: &[&str] = &[
     "mouse_drag",
     "parallel_mouse_drag",
     "move_cursor",
+    "hover",
     "mouse_button_down",
     "mouse_button_up",
     "type_text",
@@ -589,6 +593,7 @@ mod tests {
             "hotkey",
             "invoke_menu",
             "move_cursor",
+            "hover",
             "press_key",
             "scroll",
             "set_window_frame",
@@ -654,6 +659,7 @@ mod tests {
             "hotkey",
             "invoke_menu",
             "move_cursor",
+            "hover",
             "press_key",
             "scroll",
             "set_window_frame",
@@ -850,6 +856,7 @@ mod tests {
             "drag",
             "hotkey",
             "move_cursor",
+            "hover",
             "press_key",
             "scroll",
             "type_text",

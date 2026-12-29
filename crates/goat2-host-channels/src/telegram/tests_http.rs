@@ -707,3 +707,313 @@ async fn an_outbox_reply_shows_a_goat_link_by_its_title_in_html_and_plain_text()
     );
     assert_eq!(sent[1]["text"], "**끝** 빌드 [PR](https://x.test/1)");
 }
+
+#[tokio::test]
+async fn flush_outbox_claims_one_row_at_a_time_so_mid_batch_stop_keeps_remaining_pending() {
+    use tokio::sync::Notify;
+
+    let first_started = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let send_calls = Arc::new(AtomicUsize::new(0));
+    let fs = first_started.clone();
+    let rf = release_first.clone();
+    let sc = send_calls.clone();
+
+    let app = Router::new()
+        .route(
+            "/bot{token}/getMe",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": { "id": 12345, "username": "one_row_bot", "first_name": "OneRow" }
+                }))
+            }),
+        )
+        .route(
+            "/bot{token}/sendMessage",
+            post(move |Json(body): Json<Value>| {
+                let call = sc.fetch_add(1, Ordering::SeqCst);
+                let fs = fs.clone();
+                let rf = rf.clone();
+                async move {
+                    if call == 0 {
+                        fs.notify_one();
+                        rf.notified().await;
+                    }
+                    let mid = 100 + call as i64;
+                    let _ = body;
+                    Json(json!({ "ok": true, "result": { "message_id": mid } }))
+                }
+            }),
+        );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Arc::new(
+        TelegramChannelManager::open_in_memory(
+            dir.path(),
+            TelegramBotApiClient::with_timeout(
+                spawn_mock_telegram(app).await,
+                Duration::from_secs(5),
+            ),
+            TelegramOutboxConfig::default(),
+        )
+        .unwrap(),
+    );
+    mgr.configure_byob(byob_request("tg-stop", "12345:ABCdefToken"))
+        .await
+        .unwrap();
+    let lease1 = mgr.leases().acquire("tg-stop", "mac-1", 1_000).unwrap();
+
+    for idx in 1..=4 {
+        mgr.enqueue_reply(
+            TelegramOutboxEnqueueRequest {
+                connection_id: "tg-stop".into(),
+                idempotency_key: format!("reply-{idx}"),
+                lease_seq: lease1.lease_seq,
+                chat_id: format!("{}", 9_000 + idx),
+                message_thread_id: None,
+                reply_to_message_id: None,
+                target_external_user_id: Some(format!("{}", 9_000 + idx)),
+                text: format!("message {idx}"),
+                parse_mode: None,
+                max_attempts: None,
+            },
+            1_000 + idx as u64,
+        )
+        .unwrap();
+    }
+
+    let mgr_task = mgr.clone();
+    let handle = tokio::spawn(async move {
+        mgr_task
+            .flush_outbox("tg-stop", "mac-1", lease1.lease_seq, 2_000, 16)
+            .await
+    });
+
+    // Wait until reply #1 is mid-send, then abort the worker to simulate stopping mid-batch.
+    first_started.notified().await;
+    handle.abort();
+    let _ = handle.await;
+    release_first.notify_waiters();
+
+    // Recovery under a new lease settles stale in-flight rows to ambiguous.
+    let lease2 = mgr.leases().acquire("tg-stop", "mac-2", 60_000).unwrap();
+    let settled = mgr
+        .store()
+        .mark_stale_in_flight_ambiguous("tg-stop", lease2.lease_seq, 60_000)
+        .unwrap();
+    assert_eq!(
+        settled, 1,
+        "only the single row mid-send may become ambiguous; unsent rows must stay pending"
+    );
+
+    let rows = mgr.store().list_outbox("tg-stop").unwrap();
+    assert_eq!(rows[0].status, TelegramOutboxStatus::Ambiguous);
+    for row in &rows[1..] {
+        assert_eq!(
+            row.status,
+            TelegramOutboxStatus::Pending,
+            "unsent row {} must remain retryable",
+            row.idempotency_key
+        );
+        assert_eq!(row.attempts, 0);
+    }
+
+    // Remaining 3 replies deliver cleanly on the next flush under lease2.
+    let report = mgr
+        .flush_outbox("tg-stop", "mac-2", lease2.lease_seq, 60_000, 16)
+        .await
+        .unwrap();
+    assert_eq!(report.claimed, 3);
+    assert_eq!(report.delivered, 3);
+    assert_eq!(report.ambiguous, 0);
+}
+
+#[tokio::test]
+async fn flush_outbox_stops_before_claiming_next_row_when_lease_is_lost_mid_batch() {
+    use tokio::sync::Notify;
+
+    let first_started = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let send_calls = Arc::new(AtomicUsize::new(0));
+    let fs = first_started.clone();
+    let rf = release_first.clone();
+    let sc = send_calls.clone();
+
+    let app = Router::new()
+        .route(
+            "/bot{token}/getMe",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": { "id": 12345, "username": "lease_loss_bot", "first_name": "LeaseLoss" }
+                }))
+            }),
+        )
+        .route(
+            "/bot{token}/sendMessage",
+            post(move || {
+                let call = sc.fetch_add(1, Ordering::SeqCst);
+                let fs = fs.clone();
+                let rf = rf.clone();
+                async move {
+                    if call == 0 {
+                        fs.notify_one();
+                        rf.notified().await;
+                    }
+                    Json(json!({ "ok": true, "result": { "message_id": 200 + call as i64 } }))
+                }
+            }),
+        );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Arc::new(
+        TelegramChannelManager::open_in_memory(
+            dir.path(),
+            TelegramBotApiClient::with_timeout(
+                spawn_mock_telegram(app).await,
+                Duration::from_secs(5),
+            ),
+            TelegramOutboxConfig::default(),
+        )
+        .unwrap(),
+    );
+    mgr.configure_byob(byob_request("tg-lease", "12345:ABCdefToken"))
+        .await
+        .unwrap();
+    let lease1 = mgr.leases().acquire("tg-lease", "mac-1", 1_000).unwrap();
+
+    for idx in 1..=3 {
+        mgr.enqueue_reply(
+            TelegramOutboxEnqueueRequest {
+                connection_id: "tg-lease".into(),
+                idempotency_key: format!("reply-{idx}"),
+                lease_seq: lease1.lease_seq,
+                chat_id: format!("{}", 9_100 + idx),
+                message_thread_id: None,
+                reply_to_message_id: None,
+                target_external_user_id: Some(format!("{}", 9_100 + idx)),
+                text: format!("msg {idx}"),
+                parse_mode: None,
+                max_attempts: None,
+            },
+            1_000 + idx as u64,
+        )
+        .unwrap();
+    }
+
+    let mgr_task = mgr.clone();
+    let handle = tokio::spawn(async move {
+        mgr_task
+            .flush_outbox("tg-lease", "mac-1", lease1.lease_seq, 2_000, 16)
+            .await
+    });
+
+    first_started.notified().await;
+    // Another host takes over the lease while reply #1 is mid-send.
+    let lease2 = mgr.leases().acquire("tg-lease", "mac-2", 60_000).unwrap();
+    release_first.notify_one();
+
+    let flush_res = handle.await.unwrap();
+    assert!(
+        flush_res.is_err(),
+        "stale lease must stop batch before claiming row #2: {flush_res:?}"
+    );
+    assert_eq!(send_calls.load(Ordering::SeqCst), 1);
+
+    // Rows #2 and #3 were never claimed and remain pending for lease2.
+    let rows = mgr.store().list_outbox("tg-lease").unwrap();
+    assert_eq!(rows[0].status, TelegramOutboxStatus::Delivered);
+    assert_eq!(rows[1].status, TelegramOutboxStatus::Pending);
+    assert_eq!(rows[2].status, TelegramOutboxStatus::Pending);
+
+    let r2 = mgr
+        .flush_outbox("tg-lease", "mac-2", lease2.lease_seq, 60_000, 16)
+        .await
+        .unwrap();
+    assert_eq!(r2.claimed, 2);
+    assert_eq!(r2.delivered, 2);
+}
+
+#[tokio::test]
+async fn flush_outbox_with_clock_stops_when_lease_expires_mid_batch() {
+    use std::sync::atomic::AtomicU64;
+
+    let clock_ms = Arc::new(AtomicU64::new(2_000));
+    let send_calls = Arc::new(AtomicUsize::new(0));
+    let clk_srv = clock_ms.clone();
+    let sc = send_calls.clone();
+
+    let app =
+        Router::new()
+            .route(
+                "/bot{token}/getMe",
+                get(|| async {
+                    Json(json!({
+                        "ok": true,
+                        "result": { "id": 12345, "username": "exp_bot", "first_name": "Exp" }
+                    }))
+                }),
+            )
+            .route(
+                "/bot{token}/sendMessage",
+                post(move || {
+                    let call = sc.fetch_add(1, Ordering::SeqCst);
+                    // Advance clock past lease expiry during the first HTTP send.
+                    if call == 0 {
+                        clk_srv.store(120_000, Ordering::SeqCst);
+                    }
+                    async move {
+                        Json(json!({ "ok": true, "result": { "message_id": 300 + call as i64 } }))
+                    }
+                }),
+            );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::with_timeout(spawn_mock_telegram(app).await, Duration::from_secs(5)),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+    mgr.configure_byob(byob_request("tg-exp", "12345:ABCdefToken"))
+        .await
+        .unwrap();
+    let lease1 = mgr.leases().acquire("tg-exp", "mac-1", 1_000).unwrap();
+
+    for idx in 1..=3 {
+        mgr.enqueue_reply(
+            TelegramOutboxEnqueueRequest {
+                connection_id: "tg-exp".into(),
+                idempotency_key: format!("reply-{idx}"),
+                lease_seq: lease1.lease_seq,
+                chat_id: format!("{}", 9_200 + idx),
+                message_thread_id: None,
+                reply_to_message_id: None,
+                target_external_user_id: Some(format!("{}", 9_200 + idx)),
+                text: format!("msg {idx}"),
+                parse_mode: None,
+                max_attempts: None,
+            },
+            1_000 + idx as u64,
+        )
+        .unwrap();
+    }
+
+    let clk_ref = clock_ms.clone();
+    let res = mgr
+        .flush_outbox_with_clock("tg-exp", "mac-1", lease1.lease_seq, 16, || {
+            clk_ref.load(Ordering::SeqCst)
+        })
+        .await;
+    assert!(
+        res.is_err(),
+        "expired lease must stop batch before claiming row #2: {res:?}"
+    );
+    assert_eq!(send_calls.load(Ordering::SeqCst), 1);
+
+    let rows = mgr.store().list_outbox("tg-exp").unwrap();
+    assert_eq!(rows[0].status, TelegramOutboxStatus::Delivered);
+    assert_eq!(rows[1].status, TelegramOutboxStatus::Pending);
+    assert_eq!(rows[2].status, TelegramOutboxStatus::Pending);
+}

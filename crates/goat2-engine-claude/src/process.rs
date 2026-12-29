@@ -18,7 +18,8 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_engine_api::spawn_guard::ProcessTree;
+pub use goat2_engine_api::spawn_guard::group_rss_bytes as group_rss_bytes_of;
+use goat2_engine_api::spawn_guard::{GroupSignal, ProcessTree, spawn_retrying_text_busy};
 use goat2_engine_api::vault_fence;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -27,14 +28,8 @@ pub mod orphans;
 mod resolve;
 #[cfg(unix)]
 mod scan;
-mod text_busy;
-#[allow(unused_imports, reason = "the parent re-exports what resolve defines")]
-pub use resolve::*;
-#[allow(
-    unused_imports,
-    reason = "the parent re-exports what text_busy defines"
-)]
-pub(crate) use text_busy::*;
+pub(crate) use resolve::command_parts;
+pub use resolve::resolve_program;
 
 /// Environment marker injected into tracked Claude CLI launches (`#49350` parity) so detached
 /// background jobs (`nohup ... &`, `setsid`) that leave the CLI process group are still swept
@@ -42,7 +37,7 @@ pub(crate) use text_busy::*;
 pub const CLAUDE_CLI_MARKER_ENV: &str = "GOAT2_CLAUDE_CLI_MARKER";
 
 /// How to start a child.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -67,6 +62,30 @@ pub struct Launch {
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
     /// How it starts while a Vault fence is installed ([crate::fence::kind]).
     pub fence: vault_fence::ProgramFence,
+}
+
+impl std::fmt::Debug for Launch {
+    /// Names only: variable values (API keys, tokens), argument values and paths are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<_> = self
+            .env_set
+            .iter()
+            .map(|(k, _)| k.to_string_lossy())
+            .collect();
+        f.debug_struct("Launch")
+            .field("program", &"<redacted>")
+            .field("args", &format_args!("<{} redacted>", self.args.len()))
+            .field("cwd", &self.cwd.as_ref().map(|_| "<redacted>"))
+            .field("env_remove", &self.env_remove)
+            .field("env_remove_prefixes", &self.env_remove_prefixes)
+            .field("env_set", &env)
+            .field("nice", &self.nice)
+            .field("memory_limit", &self.memory_limit)
+            .field("kill_grace", &self.kill_grace)
+            .field("detached_marker", &self.detached_marker.is_some())
+            .field("registry", &self.registry.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Launch {
@@ -298,13 +317,7 @@ impl ChildProcess {
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
         #[cfg(unix)]
-        {
-            let target = unix::target_priority(launch.nice);
-            // SAFETY: plain syscall on the child just spawned; it may already have exited.
-            unsafe {
-                libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target);
-            }
-        }
+        let _ = goat2_engine_api::process::lower_spawned_priority(pid, launch.nice);
         // PERF-P1-07: an agent session moves into its own memory-limited scope (Linux; nothing
         // happens elsewhere or for a child that does not opt in). Placing runs in the background
         // and never delays or fails the start.
@@ -432,7 +445,7 @@ impl ChildProcess {
     /// sweeping is offloaded off the caller's thread so async/tokio workers are never stalled.
     pub fn kill_group(&mut self) {
         self.stdin.take();
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.tree.kill(&mut self.child);
         #[cfg(unix)]
         if let Some(record) = self.launch_record.clone() {
@@ -445,27 +458,16 @@ impl ChildProcess {
         self.kill_group();
     }
 
-    /// Sum of the resident memory of every live member of the group, in bytes. 0 when the group
-    /// is gone. Uses `/bin/ps -A -o pgid=,rss=` (KiB on macOS and Linux).
+    /// Sum of the resident memory of every live member of the group ([group_rss_bytes_of]).
     pub fn group_rss_bytes(&self) -> io::Result<u64> {
-        #[cfg(unix)]
-        {
-            unix::group_rss_bytes(self.pid)
-        }
-        #[cfg(not(unix))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "group memory is measured on unix only",
-            ))
-        }
+        group_rss_bytes_of(self.pid)
     }
 
     /// Whether any member of the group is still alive.
     pub fn group_alive(&self) -> bool {
         #[cfg(unix)]
         {
-            !self.group_gone && unix::group_alive(self.pid)
+            !self.group_gone && goat2_engine_api::spawn_guard::group_exists(self.pid)
         }
         #[cfg(not(unix))]
         {
@@ -477,7 +479,7 @@ impl ChildProcess {
         let mut signalled = false;
         if self.group_alive() {
             signalled = true;
-            self.signal_group(Signal::Term);
+            self.signal_group(GroupSignal::Term);
             while self.group_alive() && tokio::time::Instant::now() < deadline {
                 if self.reaped.is_none()
                     && let Ok(Some(status)) = self.child.try_wait()
@@ -487,7 +489,7 @@ impl ChildProcess {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             if self.group_alive() {
-                self.signal_group(Signal::Kill);
+                self.signal_group(GroupSignal::Kill);
             }
         }
         if self.reaped.is_none() {
@@ -524,13 +526,13 @@ impl ChildProcess {
         }
     }
 
-    fn signal_group(&mut self, signal: Signal) {
+    fn signal_group(&mut self, signal: GroupSignal) {
         if self.group_gone {
             return;
         }
         #[cfg(unix)]
         {
-            if !unix::signal_group(self.pid, signal) {
+            if !goat2_engine_api::spawn_guard::signal_group(self.pid, signal) {
                 // ESRCH: the group is empty; never signal this pgid again (it could be reused).
                 self.group_gone = true;
             }
@@ -545,7 +547,7 @@ impl ChildProcess {
 
 impl Drop for ChildProcess {
     fn drop(&mut self) {
-        self.signal_group(Signal::Kill);
+        self.signal_group(GroupSignal::Kill);
         self.group_gone = true;
         #[cfg(unix)]
         if let Some(record) = self.launch_record.take() {
@@ -553,31 +555,6 @@ impl Drop for ChildProcess {
         }
     }
 }
-
-/// [ChildProcess::group_rss_bytes] for a process group id held elsewhere.
-pub fn group_rss_bytes_of(pgid: u32) -> io::Result<u64> {
-    #[cfg(unix)]
-    {
-        unix::group_rss_bytes(pgid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "group memory is measured on unix only",
-        ))
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Signal {
-    Term,
-    Kill,
-}
-
-#[cfg(unix)]
-mod unix;
 
 #[cfg(all(test, unix))]
 mod spawn_safety_tests;

@@ -64,6 +64,7 @@ mod machines;
 mod memory_backoff;
 mod mux;
 mod mux_conn;
+pub(crate) mod peer_rpc;
 mod peer_streams;
 mod peers;
 mod probe_wait;

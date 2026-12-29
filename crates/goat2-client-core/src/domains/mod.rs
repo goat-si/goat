@@ -25,6 +25,7 @@ pub mod settings_suite;
 pub mod side_chats;
 pub mod terminal;
 pub mod thread_groups;
+pub mod thread_reads;
 pub mod usage_queue;
 pub mod workflows;
 

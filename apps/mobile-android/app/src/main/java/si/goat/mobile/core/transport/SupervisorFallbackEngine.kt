@@ -28,6 +28,18 @@ internal enum class SupervisorEvictionKind {
 }
 
 internal sealed interface SupervisorHostState {
+    // Not at the top of the file: a build without the library also compiles the stand-in file of the same name.
+    private companion object {
+        const val OVER_CAP_ERROR = "ERR_PEN_OVER_CAP"
+    }
+
+    /** The relay has no room for another phone. */
+    val isOverCap: Boolean
+        get() = (this as? CircuitOpen)?.reason == OVER_CAP_ERROR || (this as? Backoff)?.lastError == OVER_CAP_ERROR
+
+    fun isDialBlocked(nowMs: Long): Boolean =
+        (this is CircuitOpen && cooldownUntilMs > nowMs) || (this is Backoff && lastError == OVER_CAP_ERROR && retryAtMs > nowMs)
+
     data object Disconnected : SupervisorHostState
     data class Connecting(val attempt: Int, val socketId: String, val startedAtMs: Long) : SupervisorHostState
     data class Connected(val socketId: String, val connectedAtMs: Long, val lastActivityAtMs: Long) : SupervisorHostState

@@ -51,6 +51,7 @@ internal class LiveGoatCoreClientCardsStore(
         if (cardsPublishDebounceMs == LiveGoatCoreClientFrames.DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS) HIDDEN_LIST_INTERVAL_MS else cardsPublishDebounceMs,
     /** The newest line this phone received of a thread. */
     private val newestLine: (scopedId: String) -> Long = { 0L },
+    private val waitingReads: WaitingReadOverlay = WaitingReadOverlay(latestSeqByThread) { emptyMap() },
 ) {
     private val cardsLock = Any()
     private val cardsPublishLock = Any()
@@ -672,7 +673,8 @@ internal class LiveGoatCoreClientCardsStore(
     private fun publishWaitingAlone(): Unit = synchronized(cardsPublishLock) {
         val current = synchronized(cardsLock) {
             lastPublishedAloneAtMs = clockMs()
-            waitingAlone.mapNotNull { id -> publishedAloneAtGen[id] = cardsSnapshotGen; currentCardLocked(id) }.also { waitingAlone.clear() }
+            waitingAlone.forEach { publishedAloneAtGen[it] = cardsSnapshotGen }
+            currentCardsLocked(waitingAlone).also { waitingAlone.clear() }
         }
         if (current.isEmpty()) return@synchronized
         val metadata = withMetadata(latestThreadsListMetadata, current)
@@ -699,6 +701,9 @@ internal class LiveGoatCoreClientCardsStore(
         return best
     }
 
+    private fun currentCardsLocked(scopedIds: Collection<String>): List<Pair<ThreadSummary, ThreadListItemMetadata?>> =
+        waitingReads.over(scopedIds.mapNotNull(::currentCardLocked))
+
     private fun withMetadata(
         all: Map<String, ThreadListItemMetadata>, cards: List<Pair<ThreadSummary, ThreadListItemMetadata?>>,
     ): Map<String, ThreadListItemMetadata> {
@@ -709,7 +714,7 @@ internal class LiveGoatCoreClientCardsStore(
     /** Cards published alone after the pass [snapshotGen] took its copy. */
     private fun publishedAloneSince(snapshotGen: Long): List<Pair<ThreadSummary, ThreadListItemMetadata?>> = synchronized(cardsLock) {
         publishedAloneAtGen.values.removeAll { it < snapshotGen }
-        publishedAloneAtGen.keys.mapNotNull(::currentCardLocked)
+        currentCardsLocked(publishedAloneAtGen.keys)
     }
 
     internal fun flushCardsNow(forceIfDirtyOnly: Boolean = true, waitForInFlightPublish: Boolean = false) {
@@ -726,7 +731,7 @@ internal class LiveGoatCoreClientCardsStore(
                 catchupGuard.onPublishStarted(snapshotGen)
                 if (doCards || doMeta) {
                     val (deduped, meta) = LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata(cardsByEnv, metadataByEnv, doMeta)
-                    if (doCards) rawCards = deduped; allMeta = meta
+                    waitingReads.over(if (doCards) deduped else emptyList(), meta).let { (cards, metadata) -> rawCards = cards; allMeta = metadata }
                 }
                 if (doPagination) nextPage = cardPagesByEnv.values.firstNotNullOfOrNull { l -> l.firstOrNull { it.remaining > 0 && !it.before.isNullOrBlank() } }
             }

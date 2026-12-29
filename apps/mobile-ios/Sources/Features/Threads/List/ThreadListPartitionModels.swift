@@ -21,6 +21,8 @@ public struct ThreadListRowModel: Sendable, Equatable, Identifiable {
     public let lift: LaunchLift?
     /// True when the line of a group follows this row.
     public let hasLaunchGroup: Bool
+    /// 0 needs the person, 1 works, 2 has news or is held. Nil outside Priority.
+    var priorityRank: Int?
 
     public var id: String { thread.id }
 
@@ -161,6 +163,12 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let hasAnyThreads: Bool
     /// Folded unseen descendant thread IDs grouped under each parent row ID (for Priority mark-read/clear parity).
     public let foldedUnseenByParentID: [String: [String]]
+    /// Priority with the rows behind Show more. Mark all as read and Clear read threads cover these too.
+    var everyPriorityThreadID: [String] = []
+    /// Whether each of those rows is settled, which holds it next time. Nil when the list shows no Priority, as in a search.
+    var settledByPriorityID: [String: Bool]?
+    /// What each of those rows shows of the threads it started.
+    var liftByPriorityID: [String: LaunchLift] = [:]
     /// The coordinators with unread threads under each Priority row, the row itself included.
     var unreadGroupsByRowID: [String: [ThreadListUnreadGroup]] = [:]
     /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.

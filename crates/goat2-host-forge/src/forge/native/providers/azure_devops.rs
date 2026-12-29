@@ -22,10 +22,11 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 
 use super::super::{NativeContext, NativeForgeBackend, NativeProvider};
+use super::shared::patch_paths::parse_diff_file_paths_filled;
 use super::v1_wire::{
     self, Admitted, HttpPool, WireCall, WireProvider, capability_metadata,
-    exclude_seen_at_boundary, fail_closed_permissions, hold_reason, list_cursor_at,
-    parse_diff_file_paths, to_detail, to_summary,
+    exclude_seen_at_boundary, fail_closed_permissions, hold_reason, list_cursor_at, to_detail,
+    to_summary,
 };
 use crate::forge::ForgeError;
 use cli::{CliError, CliResult, Scope};
@@ -310,17 +311,9 @@ impl AzureDevOps {
                 seen.push(cursor.clone());
             }
             let page = self.diff_page(call, repo, cursor.as_deref()).await?;
-            let named = parse_diff_file_paths(page["patch"].as_str().unwrap_or(""))
+            let named = parse_diff_file_paths_filled(page["patch"].as_str().unwrap_or(""))
                 .into_iter()
-                .any(|file| {
-                    let old = file
-                        .old_path
-                        .clone()
-                        .or_else(|| file.new_path.clone())
-                        .unwrap_or_default();
-                    let new = file.new_path.or(file.old_path).unwrap_or_default();
-                    old == old_path && new == new_path
-                });
+                .any(|(old, new)| old == old_path && new == new_path);
             if named {
                 let (key, provider) = self.key(call)?;
                 let mut scope = self.scope(repo, call.credential);

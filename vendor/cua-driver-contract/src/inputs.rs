@@ -575,6 +575,40 @@ impl ToolInput for SetAgentCursorBadgeInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
 #[serde(deny_unknown_fields)]
+pub struct SetAgentCursorInput {
+    /// Session that owns the cursor. Omitted settings keep their current values.
+    pub session: String,
+    /// Show or hide the cursor overlay for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub badge: Option<CursorBadgeSelection>,
+}
+
+impl ToolInput for SetAgentCursorInput {
+    const TOOL_NAME: &'static str = "set_agent_cursor";
+
+    fn validate(&self) -> Result<(), String> {
+        if self.session.is_empty() {
+            return Err("A cursor session is required.".into());
+        }
+        if self.enabled.is_none()
+            && self
+                .badge
+                .as_ref()
+                .and_then(|b| b.show_session_label)
+                .is_none()
+        {
+            return Err("Supply enabled or badge.show_session_label.".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
 pub struct GetAgentCursorStateInput {
     /// Public label of the session whose cursor to inspect.
     pub session: String,
@@ -596,11 +630,11 @@ pub struct GetDesktopStateInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
     pub session: Option<String>,
-    /// Write the PNG here instead of returning base64.
+    /// Write the screenshot here instead of returning base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
     pub screenshot_out_file: Option<String>,
-    /// Optional long-edge cap for the returned PNG, in pixels. Pass 0 for the
+    /// Optional long-edge cap for the returned image, in pixels. Pass 0 for the
     /// full-size native capture. When omitted, macOS uses the configured
     /// default (1366 unless changed via config), while Linux and Windows return
     /// the full-size capture. When the cap downsizes the image, desktop-scope
@@ -609,14 +643,69 @@ pub struct GetDesktopStateInput {
     #[schemars(schema_with = "nonnegative_integer_schema")]
     #[uniffi(default = None)]
     pub max_image_dimension: Option<u32>,
+    /// Read only display geometry or pointer position, without capturing pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    #[schemars(with = "DesktopMetadata")]
+    pub metadata_only: Option<DesktopMetadata>,
+    /// Encoding of the returned screenshot: `png` (default) or `jpeg`. A JPEG
+    /// is smaller, drops alpha and mints no `capture_id`; desktop-scope x/y
+    /// taken from it still map back to the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "screenshot_format_schema")]
+    #[uniffi(default = None)]
+    pub screenshot_format: Option<String>,
+    /// JPEG quality, 1 to 95, with `screenshot_format: "jpeg"` only. Default 85.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "screenshot_quality_schema")]
+    #[uniffi(default = None)]
+    pub screenshot_quality: Option<u32>,
+    /// Return pixels for display only: no `capture_id`, and the frame that
+    /// desktop-scope x/y refer to stays the previous capture's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "boolean_schema")]
+    #[uniffi(default = None)]
+    pub display_only: Option<bool>,
+}
+
+fn boolean_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "boolean" })
+}
+
+fn screenshot_format_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "enum": ["png", "jpeg"] })
+}
+
+fn screenshot_quality_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "integer", "minimum": 1, "maximum": 95 })
 }
 
 fn nonnegative_integer_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "integer", "minimum": 0 })
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopMetadata {
+    Display,
+    Pointer,
+}
+
 impl ToolInput for GetDesktopStateInput {
     const TOOL_NAME: &'static str = "get_desktop_state";
+
+    fn validate(&self) -> Result<(), String> {
+        if self.metadata_only.is_some()
+            && (self.screenshot_out_file.is_some()
+                || self.max_image_dimension.is_some()
+                || self.screenshot_format.is_some()
+                || self.screenshot_quality.is_some()
+                || self.display_only.is_some())
+        {
+            return Err("metadata_only cannot be combined with screenshot options".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
@@ -746,6 +835,43 @@ impl ToolInput for InvokeMenuInput {
 
 impl ToolInput for MoveCursorInput {
     const TOOL_NAME: &'static str = "move_cursor";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct HoverInput {
+    /// Destination X in screenshot pixels: the target window's own screenshot for a window
+    /// target, the get_desktop_state screenshot for a desktop target.
+    #[schemars(schema_with = "number_schema")]
+    pub x: f64,
+    /// Destination Y, in the same screenshot as `x`.
+    #[schemars(schema_with = "number_schema")]
+    pub y: f64,
+    /// Per-call target: an exact window (`kind="window"`, `pid`, `window_id`) or the
+    /// primary desktop (`kind="desktop"`, `display_id="primary"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ActionTarget>,
+    /// `background` (default for a window) never moves the user's pointer. `foreground` may
+    /// move the real pointer to the point and leave it there. A desktop target always moves the
+    /// real pointer, so it refuses `background`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "input_delivery_mode_schema")]
+    #[uniffi(default = None)]
+    pub delivery_mode: Option<InputDeliveryMode>,
+    /// For multi-call work, prefer a short public session label and repeat it on every call that
+    /// accepts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "string_schema")]
+    pub session: Option<String>,
+}
+
+impl HoverInput {
+    pub const DESKTOP_BACKGROUND_MESSAGE: &'static str =
+        "desktop hovers require delivery_mode:\"foreground\"; background delivery is unavailable for desktop targets";
+}
+
+impl ToolInput for HoverInput {
+    const TOOL_NAME: &'static str = "hover";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]

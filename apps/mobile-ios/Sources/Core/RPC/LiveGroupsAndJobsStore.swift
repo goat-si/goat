@@ -54,6 +54,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     private var listStarts: [String: Int] = [:]
     /// By the scoped id of the thread that started the groups.
     private var coordinators: [String: Coordinator] = [:]
+    /// The groups of top-level threads with unread ones, on computers that can be asked.
+    private var _unreadProjects: [CountedGroup] = []
     private var waits: [String: PageWait] = [:]
     /// Archived or deleted threads that still have threads under them, by scoped id.
     private var goneOwners: Set<String> = []
@@ -132,9 +134,17 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
                     }
                 }
             }
-            var gone: Set<String> = [], whole: Set<String> = []
+            var gone: Set<String> = [], whole: Set<String> = [], projects: [(isLinked: Bool, group: CountedGroup)] = []
             for (environmentID, host) in known {
                 for groups in host.groups.allMainGroups() {
+                    if !host.isAway, groups.isKnown, !groups.isStale, let epoch = groups.epoch {
+                        projects += groups.groups.filter { ($0.kind == .project || $0.kind == .other) && $0.counts.unread > 0 }.map { row in
+                            (groups.nodeId != nil, CountedGroup(environmentID: environmentID, machineID: scoped(groups.nodeId, environmentID), group: FfiThreadGroup(
+                                nodeId: groups.nodeId, groupKey: row.groupKey, ownerThreadId: "", ownerNodeId: nil, counts: row.counts, epoch: epoch,
+                                latestSeq: row.latestSeq, isStale: false
+                            )))
+                        }
+                    }
                     if groups.isKnown, groups.hasEveryGroup { whole.insert(scoped(groups.nodeId, environmentID)) }
                     for group in groups.groups where group.kind == .ownerMissing {
                         guard let owner = group.ownerThreadId else { continue }
@@ -146,11 +156,17 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
             // is left without this coordinator.
             let before = lock.withLock { goneOwners }
             gone.formUnion(before.filter { found[$0] == nil && !whole.contains(HostScopedThreadID.environmentID(from: $0) ?? "") })
-            lock.withLock { (coordinators, goneOwners) = (found, gone) }
+            var named = Set<[String]>()
+            let unread = (projects.filter { !$0.isLinked } + projects.filter(\.isLinked)).map(\.group).filter {
+                named.insert([$0.machineID, $0.group.groupKey]).inserted
+            }
+            lock.withLock { (coordinators, goneOwners, _unreadProjects) = (found, gone, unread) }
         }
     }
 
     func groups(ownedBy scopedID: String) -> [CountedGroup] { lock.withLock { coordinators[scopedID]?.groups ?? [] } }
+
+    var unreadProjects: [CountedGroup] { lock.withLock { _unreadProjects } }
 
     /// The groups of the main list, of the host itself and of every machine that reported through it.
     func mainGroups(environmentID: String) -> [FfiMainGroups] { host(environmentID)?.groups.allMainGroups() ?? [] }

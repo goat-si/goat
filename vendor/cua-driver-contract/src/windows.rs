@@ -98,6 +98,14 @@ pub struct GetWindowStateInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "bool_schema")]
     pub include_screenshot: Option<bool>,
+    /// Optional local OCR grounding over the window surface. Pass `false` to
+    /// guarantee text-only reads never run OCR; pass `true` on macOS/Windows to
+    /// force OCR (refused on Linux where local OCR is unavailable). When
+    /// omitted, macOS and Windows only run OCR automatically on sparse trees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "bool_schema")]
+    #[uniffi(default = None)]
+    pub include_ocr: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
     pub screenshot_out_file: Option<String>,

@@ -243,7 +243,7 @@ async fn a_087_driver_starts_and_gets_only_tools_and_arguments_it_has() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_087_driver_gets_the_goat_tools_it_lists_and_later_apps() {
-    for (version, reloads) in [("0.87.0-goat.1", true), ("0.87.0", false)] {
+    for (version, reloads) in [("0.88.0-goat.1", true), ("0.87.0", false)] {
         let rig = ContractRig::start(version, |log| strict_087_script(version, log, reloads)).await;
         let allows = |tool: &str| crate::cua::manifest::manifest_allows_tool(&rig.manifest(), tool);
         assert_eq!(allows("select_text"), reloads, "{version}");

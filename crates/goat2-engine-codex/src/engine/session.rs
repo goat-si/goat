@@ -679,7 +679,7 @@ pub(super) async fn read_usage(
     });
     let mut read = Box::pin(async move {
         let read = conn
-            .request::<_, crate::usage::RateLimitsRead>(
+            .request::<_, goat2_usage::codex::usage::RateLimitsRead>(
                 methods::ACCOUNT_RATE_LIMITS_READ,
                 &Value::Null,
             )

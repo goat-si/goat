@@ -153,6 +153,7 @@ public enum ThreadFloatingControlLogic {
 public final class ThreadFloatingControlModel {
     public private(set) var devicePreviewCount = 0
     public private(set) var browserTabCount = 0
+    public private(set) var browserTabs: [RemoteBrowserTab] = []
     public private(set) var agents: AgentPillSegment?
     private(set) var roster: ThreadAgentRoster?
     /// This connection may stop the thread's agents by name.
@@ -209,6 +210,7 @@ public final class ThreadFloatingControlModel {
     }
 
     func receiveTabs(_ tabs: [RemoteBrowserTab]) {
+        browserTabs = tabs.filter { $0.owner == .agent }
         browserTabCount = ThreadFloatingControlLogic.browserTabCount(tabs)
     }
 

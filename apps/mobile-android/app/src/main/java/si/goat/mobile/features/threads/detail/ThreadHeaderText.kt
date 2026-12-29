@@ -8,6 +8,7 @@ import si.goat.mobile.R
 @Composable
 internal fun ThreadHeaderAction.localized(liveTerminals: Int): ThreadHeaderAction = when (id) {
     "return-to-chat" -> stringResource(R.string.b34_return_to_chat)
+    "side-chat-finish" -> stringResource(R.string.secondary_ux_side_chat_finish_a11y)
     "files" -> stringResource(if (selected) R.string.b34_close_files else R.string.b34_open_files)
     "terminal" -> if (liveTerminals > 0) stringResource(R.string.b34_open_terminal_running, liveTerminals) else stringResource(R.string.palette_open_terminal)
     "git" -> stringResource(R.string.b34_open_git)
@@ -26,6 +27,7 @@ internal fun ThreadActionsMenuItem.localized(scripts: List<ThreadProjectScript>,
     "side-chat-new" -> stringResource(R.string.side_chats_new)
     "side-chat-back" -> stringResource(R.string.b34_back_to_main)
     "side-chat-archive" -> stringResource(R.string.b34_archive_side_chat)
+    "side-chat-delete" -> stringResource(R.string.secondary_ux_side_chat_delete_menu)
     "input-history" -> stringResource(R.string.w11f_mount_computer_use_history)
     "bot-follow" -> stringResource(R.string.b34_ask_follow)
     "bot-stop-following" -> stringResource(R.string.bot_home_stop_following)

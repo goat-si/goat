@@ -452,7 +452,7 @@ impl ScopedForgeBackend for GitHubBackend {
         let params = params.clone();
         Ok(Self::boxed(async move {
             let value = Self::call(cx, method, input).await?;
-            wire::decode_pr_read(&params, value)
+            crate::forge::pr_read_decode::decode_pr_read(&params, value)
         }))
     }
 

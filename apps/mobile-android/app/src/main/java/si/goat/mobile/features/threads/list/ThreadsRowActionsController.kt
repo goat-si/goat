@@ -161,6 +161,7 @@ internal class ThreadsRowActionsController(
             }
             ThreadRowAction.MarkUnread -> {
                 ManualUnreadThreads.mark(thread.id, clockEpochMs())
+                actionsClient?.cancelWaitingRead(thread.id)
                 return
             }
             else -> Unit

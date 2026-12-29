@@ -115,8 +115,6 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []
     var inFlightMarkReadTasks: [String: Task<String?, any Error>] = [:]
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
-    /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
-    var unbatchedReadMarkRoutes: Set<String> = []
     let heldFirstCards = HeldFirstCards()
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
@@ -160,6 +158,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         enableNetworkMonitor: Bool = true,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
         cardCursorStore: LiveCardCursorStore? = nil,
+        waitingReadsFile: URL? = nil,
         goatBotSelection: @escaping @Sendable () -> GoatBotDeviceSelection = { .none }
     ) {
         self.bridge = bridge
@@ -173,7 +172,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.secretSigner = OwnerCheckedApprovalSigner(key: approvalKey, owner: DeviceOwnerAuthorizer())
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
-        self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
+        self.frames = LiveGoatCoreClientFrames(
+            cardCursorStore: cursorStore,
+            waitingReads: waitingReadsFile == nil && enableNetworkMonitor
+                ? .live(bundleIdentifier: identity.bundleIdentifier) : LiveThreadReadQueue(fileURL: waitingReadsFile)
+        )
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
         if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
@@ -233,6 +236,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             if notify { self.notifyTerminalsChanged() }
         }
+        frames.onWaitingReadsDue = { [weak self] in self?.resumeWaitingReads() }
         frames.onCardsRemoved = { [weak self] in self?.forgetOnSavedScreen($0) }
         frames.onMainListDue = { [weak self] envID, isAnswer in
             if isAnswer { self?.startMainListFill(environmentID: envID) } else { self?.continueMainListFill() }

@@ -19,12 +19,17 @@ mod rest_live;
 mod tests;
 pub mod tools;
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use goat2_contracts::{ChannelAttachmentCapability, ChannelConnectionMode};
-use goat2_control::state::{Command, ControlEntry, ControlState, Lease, Response};
+pub use goat2_control::lease_client::{
+    InMemoryLeaseBackend as InMemoryDiscordLeaseBackend, LeaseBackend as DiscordLeaseBackend,
+    LeaseError as DiscordLeaseError,
+};
+use goat2_control::lease_client::{
+    LeaseCoordinator, LeaseLabel, LeasePlatform, LeaseSnapshot, lease_key,
+};
 use regex::Regex;
 use zeroize::Zeroizing;
 
@@ -117,7 +122,7 @@ pub fn public_key_secret_name(connection_id: &str) -> String {
 
 /// Canonical control-plane lease key for a Discord connection (`discord.conn/<id>`).
 pub fn discord_lease_key(connection_id: &str) -> String {
-    format!("discord.conn/{connection_id}")
+    lease_key::<DiscordLease>(connection_id)
 }
 
 /// Returns the honest per-mode attachment capability descriptor for Discord (§5.3).
@@ -163,6 +168,9 @@ pub fn redact_discord_error(raw: &str, extra_secrets: &[&str]) -> String {
 // Control-plane lease fencing (`discord.conn/<id>`)
 // -----------------------------------------------------------------------------
 
+/// Coordinates `discord.conn/<connection_id>` ownership and monotonic `lease_seq` fencing.
+pub type DiscordLeaseCoordinator = LeaseCoordinator<DiscordLease>;
+
 /// Current state of a `discord.conn/<connection_id>` lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscordLeaseState {
@@ -174,345 +182,85 @@ pub struct DiscordLeaseState {
     pub active: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DiscordLeaseError {
-    #[error("discord lease is currently held by {holder} (fence {current_fence})")]
-    HeldByOther {
-        holder: String,
-        current_fence: u64,
-        expires_at_ms: u64,
-    },
-    #[error("stale discord lease fence {expected} (current: {current:?})")]
-    StaleFence { expected: u64, current: Option<u64> },
-    #[error("discord lease fence {lease_seq} expired at {expires_at_ms} (now {now_ms})")]
-    Expired {
-        lease_seq: u64,
-        expires_at_ms: u64,
-        now_ms: u64,
-    },
-    #[error("discord lease is not held")]
-    NotHeld,
-    #[error("discord lease holder mismatch: expected {expected}, actual {actual}")]
-    WrongHolder { expected: String, actual: String },
-    #[error("lease backend error: {0}")]
-    Backend(String),
-}
+/// Discord's part of the shared lease client.
+pub struct DiscordLease;
 
-pub trait DiscordLeaseBackend: Send + Sync {
-    fn apply_command(&self, now_ms: u64, cmd: Command) -> Result<Response, DiscordLeaseError>;
-    fn current_lease(&self, key: &str) -> Result<Option<Lease>, DiscordLeaseError>;
-    fn clock_ms(&self) -> Result<u64, DiscordLeaseError>;
-    fn seed_min_fence(&self, _min_fence: u64) {}
-}
+impl LeasePlatform for DiscordLease {
+    const KEY_PREFIX: &'static str = "discord.conn";
+    const LABEL: LeaseLabel = LeaseLabel {
+        lease: "discord lease",
+        fence: "discord lease fence",
+    };
+    const DEFAULT_TTL_MS: u64 = DEFAULT_DISCORD_LEASE_TTL_MS;
+    type State = DiscordLeaseState;
 
-struct InMemoryLeaseState {
-    next_index: u64,
-    state: ControlState,
-}
-
-/// Deterministic single-node [`DiscordLeaseBackend`] backed by [`ControlState`].
-pub struct InMemoryDiscordLeaseBackend {
-    inner: Mutex<InMemoryLeaseState>,
-}
-
-impl Default for InMemoryDiscordLeaseBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl InMemoryDiscordLeaseBackend {
-    pub fn new() -> Self {
-        Self {
-            inner: Mutex::new(InMemoryLeaseState {
-                next_index: 1,
-                state: ControlState::default(),
-            }),
+    fn state(snapshot: LeaseSnapshot) -> DiscordLeaseState {
+        DiscordLeaseState {
+            connection_id: snapshot.connection_id,
+            lease_key: snapshot.lease_key,
+            holder_machine_id: snapshot.holder_machine_id,
+            lease_seq: snapshot.lease_seq,
+            expires_at_ms: snapshot.expires_at_ms,
+            active: snapshot.active,
         }
     }
 }
 
-impl DiscordLeaseBackend for InMemoryDiscordLeaseBackend {
-    fn apply_command(&self, now_ms: u64, cmd: Command) -> Result<Response, DiscordLeaseError> {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let index = guard.next_index;
-        guard.next_index = guard.next_index.saturating_add(1);
-        let entry = ControlEntry::new(now_ms, &cmd);
-        Ok(guard.state.apply(index, &entry))
-    }
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
 
-    fn current_lease(&self, key: &str) -> Result<Option<Lease>, DiscordLeaseError> {
-        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(guard.state.leases.get(key).cloned())
-    }
-
-    fn clock_ms(&self) -> Result<u64, DiscordLeaseError> {
-        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(guard.state.clock_ms)
-    }
-
-    fn seed_min_fence(&self, min_fence: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        guard.next_index = guard.next_index.max(min_fence.saturating_add(1));
-    }
-}
-
-/// Coordinates `discord.conn/<connection_id>` ownership and monotonic `lease_seq` fencing.
-pub struct DiscordLeaseCoordinator {
-    backend: Arc<dyn DiscordLeaseBackend>,
-    default_ttl_ms: u64,
-    highest_seen: Mutex<BTreeMap<String, u64>>,
-}
-
-impl DiscordLeaseCoordinator {
-    pub fn new(backend: Arc<dyn DiscordLeaseBackend>) -> Self {
-        Self {
-            backend,
-            default_ttl_ms: DEFAULT_DISCORD_LEASE_TTL_MS,
-            highest_seen: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    pub fn in_memory() -> Self {
-        Self::new(Arc::new(InMemoryDiscordLeaseBackend::new()))
-    }
-
-    pub fn acquire(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        now_ms: u64,
-    ) -> Result<DiscordLeaseState, DiscordLeaseError> {
-        self.acquire_with_ttl(
-            connection_id,
-            holder_machine_id,
-            self.default_ttl_ms,
-            now_ms,
-        )
-    }
-
-    pub fn acquire_with_ttl(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        ttl_ms: u64,
-        now_ms: u64,
-    ) -> Result<DiscordLeaseState, DiscordLeaseError> {
-        let key = discord_lease_key(connection_id);
-        let resp = self.backend.apply_command(
-            now_ms,
-            Command::LeaseAcquire {
-                key: key.clone(),
-                holder: holder_machine_id.to_owned(),
-                ttl_ms: ttl_ms.max(1),
-            },
-        )?;
-        match resp {
-            Response::LeaseGranted {
-                fence,
-                expires_at_ms,
-            } => {
-                self.record_highest(connection_id, fence);
-                Ok(DiscordLeaseState {
-                    connection_id: connection_id.to_owned(),
-                    lease_key: key,
-                    holder_machine_id: Some(holder_machine_id.to_owned()),
-                    lease_seq: fence,
-                    expires_at_ms: Some(expires_at_ms),
-                    active: true,
-                })
-            }
-            Response::LeaseHeld {
-                holder,
-                fence,
-                expires_at_ms,
-            } => {
-                self.record_highest(connection_id, fence);
-                Err(DiscordLeaseError::HeldByOther {
-                    holder,
-                    current_fence: fence,
-                    expires_at_ms,
-                })
-            }
-            other => Err(DiscordLeaseError::Backend(format!(
-                "unexpected LeaseAcquire response: {other:?}"
-            ))),
-        }
-    }
-
-    pub fn renew(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        lease_seq: u64,
-        now_ms: u64,
-    ) -> Result<DiscordLeaseState, DiscordLeaseError> {
-        let key = discord_lease_key(connection_id);
-        let resp = self.backend.apply_command(
-            now_ms,
-            Command::LeaseRenew {
-                key: key.clone(),
-                holder: holder_machine_id.to_owned(),
-                fence: lease_seq,
-                ttl_ms: self.default_ttl_ms,
-            },
-        )?;
-        match resp {
-            Response::LeaseGranted {
-                fence,
-                expires_at_ms,
-            } => {
-                self.record_highest(connection_id, fence);
-                Ok(DiscordLeaseState {
-                    connection_id: connection_id.to_owned(),
-                    lease_key: key,
-                    holder_machine_id: Some(holder_machine_id.to_owned()),
-                    lease_seq: fence,
-                    expires_at_ms: Some(expires_at_ms),
-                    active: true,
-                })
-            }
-            Response::StaleFence { current } => {
-                if let Some(c) = current {
-                    self.record_highest(connection_id, c);
-                }
-                Err(DiscordLeaseError::StaleFence {
-                    expected: lease_seq,
-                    current: current.or_else(|| self.highest_fence(connection_id)),
-                })
-            }
-            other => Err(DiscordLeaseError::Backend(format!(
-                "unexpected LeaseRenew response: {other:?}"
-            ))),
-        }
-    }
-
-    pub fn release(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        lease_seq: u64,
-        now_ms: u64,
-    ) -> Result<(), DiscordLeaseError> {
-        let key = discord_lease_key(connection_id);
-        let resp = self.backend.apply_command(
-            now_ms,
-            Command::LeaseRelease {
-                key,
-                holder: holder_machine_id.to_owned(),
-                fence: lease_seq,
-            },
-        )?;
-        match resp {
-            Response::LeaseReleased => {
-                self.record_highest(connection_id, lease_seq);
-                Ok(())
-            }
-            Response::StaleFence { current } => {
-                if let Some(c) = current {
-                    self.record_highest(connection_id, c);
-                }
-                Err(DiscordLeaseError::StaleFence {
-                    expected: lease_seq,
-                    current,
-                })
-            }
-            other => Err(DiscordLeaseError::Backend(format!(
-                "unexpected LeaseRelease response: {other:?}"
-            ))),
-        }
-    }
-
-    pub fn verify_fence(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        lease_seq: u64,
-        now_ms: u64,
-    ) -> Result<(), DiscordLeaseError> {
-        if lease_seq == 0 {
-            return Err(DiscordLeaseError::StaleFence {
-                expected: 0,
-                current: self.highest_fence(connection_id),
-            });
-        }
-        if let Some(highest) = self.highest_fence(connection_id)
-            && lease_seq < highest
-        {
-            return Err(DiscordLeaseError::StaleFence {
-                expected: lease_seq,
-                current: Some(highest),
-            });
-        }
-
-        let key = discord_lease_key(connection_id);
-        let Some(lease) = self.backend.current_lease(&key)? else {
-            return Err(match self.highest_fence(connection_id) {
-                Some(highest) => DiscordLeaseError::StaleFence {
-                    expected: lease_seq,
-                    current: Some(highest),
-                },
-                None => DiscordLeaseError::NotHeld,
-            });
+    /// Every labelled error text, in one fixed order.
+    fn error_texts() -> [String; 5] {
+        let leases = DiscordLeaseCoordinator::in_memory();
+        let refused = |holder, seq, now| {
+            leases
+                .verify_fence("c1", holder, seq, now)
+                .unwrap_err()
+                .to_string()
         };
-        self.record_highest(connection_id, lease.fence);
-        if lease.fence != lease_seq {
-            return Err(DiscordLeaseError::StaleFence {
-                expected: lease_seq,
-                current: Some(lease.fence),
-            });
-        }
-        if lease.holder != holder_machine_id {
-            return Err(DiscordLeaseError::WrongHolder {
-                expected: holder_machine_id.to_owned(),
-                actual: lease.holder,
-            });
-        }
-        let effective_now = self.backend.clock_ms()?.max(now_ms);
-        if effective_now >= lease.expires_at_ms {
-            return Err(DiscordLeaseError::Expired {
-                lease_seq,
-                expires_at_ms: lease.expires_at_ms,
-                now_ms: effective_now,
-            });
-        }
-        Ok(())
+        let not_held = refused("mac-a", 1, 1_000);
+        assert_eq!(leases.acquire("c1", "mac-a", 1_000).unwrap().lease_seq, 1);
+        let held = leases.acquire("c1", "mac-b", 2_000).unwrap_err();
+        [
+            not_held,
+            held.to_string(),
+            refused("mac-a", 0, 2_000),
+            refused("mac-b", 1, 2_000),
+            refused("mac-a", 1, 16_000),
+        ]
     }
 
-    pub fn current_state(
-        &self,
-        connection_id: &str,
-        now_ms: u64,
-    ) -> Result<Option<DiscordLeaseState>, DiscordLeaseError> {
-        let key = discord_lease_key(connection_id);
-        let effective_now = self.backend.clock_ms()?.max(now_ms);
-        if let Some(lease) = self.backend.current_lease(&key)? {
-            self.record_highest(connection_id, lease.fence);
-            return Ok(Some(DiscordLeaseState {
-                connection_id: connection_id.to_owned(),
-                lease_key: key,
-                holder_machine_id: Some(lease.holder),
-                lease_seq: lease.fence,
-                expires_at_ms: Some(lease.expires_at_ms),
-                active: effective_now < lease.expires_at_ms,
-            }));
-        }
-        Ok(None)
+    #[test]
+    fn errors_name_the_platform() {
+        assert_eq!(
+            error_texts(),
+            [
+                "discord lease is not held",
+                "discord lease is currently held by mac-a (fence 1)",
+                "stale discord lease fence 0 (current: Some(1))",
+                "discord lease holder mismatch: expected mac-b, actual mac-a",
+                "discord lease fence 1 expired at 16000 (now 16000)",
+            ]
+        );
     }
 
-    pub fn highest_fence(&self, connection_id: &str) -> Option<u64> {
-        self.highest_seen
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(connection_id)
-            .copied()
-    }
+    #[test]
+    fn state_carries_the_platform_key() {
+        let leases = DiscordLeaseCoordinator::in_memory();
+        leases.acquire("c1", "mac-a", 1_000).unwrap();
+        let held = DiscordLeaseState {
+            connection_id: "c1".to_owned(),
+            lease_key: "discord.conn/c1".to_owned(),
+            holder_machine_id: Some("mac-a".to_owned()),
+            lease_seq: 1,
+            expires_at_ms: Some(17_000),
+            active: true,
+        };
+        assert_eq!(leases.renew("c1", "mac-a", 1, 2_000).unwrap(), held);
+        assert_eq!(leases.current_state("c1", 2_000).unwrap(), Some(held));
 
-    fn record_highest(&self, connection_id: &str, fence: u64) {
-        let mut map = self.highest_seen.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = map.entry(connection_id.to_owned()).or_insert(0);
-        if fence > *entry {
-            *entry = fence;
-        }
+        leases.release("c1", "mac-a", 1, 3_000).unwrap();
+        assert_eq!(leases.current_state("c1", 3_000).unwrap(), None);
     }
 }

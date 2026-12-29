@@ -5,6 +5,7 @@
 //! home directory, and redactable external MCP server secrets) with the single shared credential
 //! ruleset (`goat2-secret-redaction` over `packages/secret-redaction/rules.json`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use goat2_contracts::{
@@ -374,6 +375,123 @@ impl ToolRedaction {
     }
 }
 
+/// Redacts a unified diff patch through `redact` and keeps its line count and `+`/`-`/` ` prefixes.
+///
+/// 1. The old and the new side of each hunk are read whole and unchanged, so a secret over several
+///    lines is found, also when it shares a line with the other side ([scrub_hunk]).
+/// 2. Each body line is read without its prefix: a rule that does not match after a `-` still finds a
+///    key at the first column of a deleted line.
+/// 3. Header lines, and the assembled patch at the end, are read as they are.
+pub fn scrub_unified_patch_with(patch: &str, mut redact: impl FnMut(&str) -> String) -> String {
+    let mut lines: Vec<String> = patch.split('\n').map(str::to_owned).collect();
+    let mut body = Vec::new();
+    for at in 0..lines.len() {
+        let line = &lines[at];
+        let header = ["--- ", "+++ ", "diff --git ", "@@ "]
+            .iter()
+            .any(|start| line.starts_with(start));
+        if !header && line.starts_with(['+', '-', ' ']) {
+            body.push(at);
+            continue;
+        }
+        if header {
+            scrub_hunk(&mut lines, &std::mem::take(&mut body), &mut redact);
+        }
+        lines[at] = redact(&lines[at]);
+    }
+    scrub_hunk(&mut lines, &body, &mut redact);
+    redact(&lines.join("\n"))
+}
+
+/// Scrubs the body lines (indices into `lines`) of one hunk. Both sides are compared before any
+/// line changes: redacting the first line of a private key alone would hide the rest of it from the
+/// rule that reads the key whole. When a secret collapses into fewer lines, every line it covered
+/// becomes the marker, so nothing of it stays and the hunk keeps its counts.
+fn scrub_hunk(lines: &mut [String], body: &[usize], redact: &mut dyn FnMut(&str) -> String) {
+    let marker = goat2_secret_redaction::replacement();
+    let mut changed: BTreeMap<usize, String> = BTreeMap::new();
+    for prefix in ['-', '+'] {
+        let side: Vec<usize> = body
+            .iter()
+            .copied()
+            .filter(|&at| lines[at].starts_with([' ', prefix]))
+            .collect();
+        let before: Vec<&str> = side.iter().map(|&at| &lines[at][1..]).collect();
+        let view = before.join("\n");
+        let scrubbed = redact(&view);
+        if scrubbed == view {
+            continue;
+        }
+        let after: Vec<&str> = scrubbed.split('\n').collect();
+        let same_count = before.len() == after.len();
+        let span = if same_count {
+            0..before.len()
+        } else {
+            changed_span(&before, &after)
+        };
+        for at in span {
+            let text = if same_count { after[at] } else { marker };
+            if text != before[at] {
+                changed
+                    .entry(side[at])
+                    // A context line both sides changed differently keeps neither half.
+                    .and_modify(|kept| {
+                        if kept != text {
+                            marker.clone_into(kept);
+                        }
+                    })
+                    .or_insert_with(|| text.to_owned());
+            }
+        }
+    }
+    for &at in body {
+        let text = redact(changed.get(&at).map_or(&lines[at][1..], String::as_str));
+        lines[at].replace_range(1.., &text);
+    }
+}
+
+/// The lines of `before` that `after` does not begin or end with, or all of them when none stands out.
+fn changed_span(before: &[&str], after: &[&str]) -> std::ops::Range<usize> {
+    let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let kept_end = before[start..]
+        .iter()
+        .rev()
+        .zip(after[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = before.len() - kept_end;
+    if start < end {
+        start..end
+    } else {
+        0..before.len()
+    }
+}
+
+/// `path` as git writes it in a diff header: in double quotes with C escapes when it holds a quote,
+/// a backslash or a control character, else unchanged.
+pub fn quote_diff_path(path: &str) -> String {
+    let mut quoted = String::with_capacity(path.len());
+    let mut needs = false;
+    for c in path.chars() {
+        let code = c as u32;
+        let escaped = match c {
+            '"' | '\\' => format!("\\{c}"),
+            '\t' => "\\t".into(),
+            '\n' => "\\n".into(),
+            '\r' => "\\r".into(),
+            _ if code < 0x20 || code == 0x7f => format!("\\{code:03o}"),
+            _ => c.to_string(),
+        };
+        needs |= escaped.len() != c.len_utf8() || !escaped.starts_with(c);
+        quoted.push_str(&escaped);
+    }
+    if needs {
+        format!("\"{quoted}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,5 +700,68 @@ mod tests {
                 .and_then(|c| c.args_summary.as_deref()),
             Some("[redacted]")
         );
+    }
+
+    #[test]
+    fn a_patch_keeps_its_shape_and_loses_every_form_of_a_secret() {
+        let redaction = ToolRedaction::new("tok-0123456789", None);
+        let scrub = |patch: &str| scrub_unified_patch_with(patch, |t| redaction.scrub_text(t));
+        // A removed line starts with a dash, which would hide a key at its first column.
+        let key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
+        let patch = format!("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n ok\n-{key}\n+tok-0123456789");
+        let scrubbed = scrub(&patch);
+        assert!(
+            !scrubbed.contains(key) && !scrubbed.contains("tok-0123456789"),
+            "{scrubbed}"
+        );
+        assert_eq!(scrubbed.lines().count(), patch.lines().count());
+        assert_eq!(scrub("@@ -1 +1 @@\n-old\n+new"), "@@ -1 +1 @@\n-old\n+new");
+    }
+
+    /// The rules turn a whole private key into one marker, so the hunk would lose lines: every line
+    /// of the key is replaced instead.
+    #[test]
+    fn a_private_key_that_collapses_leaves_no_line_behind() {
+        let body = "MIIEpAIBAAKCAQEA0123456789abcdefABCDEF";
+        let patch = format!(
+            "@@ -1,2 +1,6 @@\n before\n+-----BEGIN RSA PRIVATE KEY-----\n+{body}\n+{body}\n+-----END RSA PRIVATE KEY-----\n after"
+        );
+        let scrubbed = scrub_unified_patch_with(&patch, goat2_secret_redaction::redact_text);
+        assert!(!scrubbed.contains(body), "{scrubbed}");
+        assert_eq!(
+            scrubbed.lines().count(),
+            patch.lines().count(),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains(" before") && scrubbed.contains(" after"),
+            "{scrubbed}"
+        );
+    }
+
+    /// The first line of the key is context, so each side needs it to find its own body.
+    #[test]
+    fn both_bodies_of_a_replaced_private_key_go() {
+        let (old, new) = ("A".repeat(40), "B".repeat(40));
+        let patch = format!(
+            "@@ -1,4 +1,4 @@\n -----BEGIN PRIVATE KEY-----\n-{old}\n+{new}\n -----END PRIVATE KEY-----\n tail"
+        );
+        let scrubbed = scrub_unified_patch_with(&patch, goat2_secret_redaction::redact_text);
+        assert!(
+            !scrubbed.contains(&old) && !scrubbed.contains(&new),
+            "{scrubbed}"
+        );
+        assert!(scrubbed.ends_with("\n tail"), "{scrubbed}");
+        assert_eq!(
+            scrubbed.lines().count(),
+            patch.lines().count(),
+            "{scrubbed}"
+        );
+    }
+
+    #[test]
+    fn diff_paths_are_quoted_as_git_does() {
+        assert_eq!(quote_diff_path("a/한글 file.rs"), "a/한글 file.rs");
+        assert_eq!(quote_diff_path("a/q\"\\\t\u{1}"), "\"a/q\\\"\\\\\\t\\001\"");
     }
 }

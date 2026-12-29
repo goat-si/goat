@@ -65,7 +65,10 @@ extension RemoteBrowserViewModel {
             guard loadState != .idle, choices == tabChoices else { return }
             newTabRequested = false
             addressDraft = ""
-            if let opened = state?.tabId { follow(openedTab: opened) }
+            if let opened = state?.tabId {
+                recordKnownURL(url, for: opened)
+                follow(openedTab: opened)
+            }
         } catch {
             guard generation == navigationGeneration else { return }
             isNavigating = false

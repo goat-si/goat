@@ -1,8 +1,9 @@
 //! Outer relay or direct WebSocket link: the socket writer and control state, the relay and direct dials,
 //! and the failback relay probe.
 
-use crate::liveness::{LinkStats, LinkTiming, Liveness, Pinger, Watchdog};
+use crate::liveness::{LinkStats, LinkTiming, Liveness, Pinger, Watchdog, WorkChange, WorkWatch};
 use crate::pen::wire::{
+    DIRECT_KEEPALIVE_ADAPTIVE, DIRECT_KEEPALIVE_HEADER, DIRECT_LINK_ACTIVE, DIRECT_LINK_IDLE,
     MAX_RELAY_MESSAGE, POST_CONFIRM_RECV_QUEUE_BYTES, PRE_CONFIRM_RECV_QUEUE_BYTES,
     RelayAckTracker, close_code, effective_relay_close_code, websocket_url,
 };
@@ -18,6 +19,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WsCloseFrame, WebSocketConfig};
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, client_async_with_config};
@@ -258,7 +260,6 @@ impl OuterLink {
 pub(super) struct OuterCtrlState {
     pong_text: bool,
     ack_text: Option<String>,
-    ws_pong: Option<tokio_tungstenite::tungstenite::Bytes>,
 }
 
 pub(super) struct OuterCtrl {
@@ -340,9 +341,16 @@ async fn dial_outer_ws_inner(
     write_timeout: Duration,
     too_late: impl Future<Output = ()>,
 ) -> Result<OuterLink, PenClientError> {
-    let req = url
+    let mut req = url
         .into_client_request()
         .map_err(|e| PenClientError::Transport(format!("invalid ws url: {e}")))?;
+    let mut keepalive = NodeKeepalive::EverySecond;
+    if is_direct {
+        req.headers_mut().insert(
+            DIRECT_KEEPALIVE_HEADER,
+            HeaderValue::from_static(DIRECT_KEEPALIVE_ADAPTIVE),
+        );
+    }
 
     let mut ws_cfg = WebSocketConfig::default();
     ws_cfg.max_message_size = Some(MAX_RELAY_MESSAGE);
@@ -385,26 +393,40 @@ async fn dial_outer_ws_inner(
         }
         .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
         let _ = tcp.set_nodelay(true);
-        let (stream, _resp) =
+        let (stream, resp) =
             client_async_with_config(req, MaybeTlsStream::Plain(tcp), Some(ws_cfg))
                 .await
                 .map_err(|e| PenClientError::Transport(format!("ws handshake failed: {e}")))?;
+        let answer = resp.headers().get(DIRECT_KEEPALIVE_HEADER);
+        if is_direct && answer.is_some_and(|v| v == DIRECT_KEEPALIVE_ADAPTIVE) {
+            keepalive = NodeKeepalive::FollowsWork;
+        }
         stream
     };
 
     Ok(start_outer_link(
         ws,
         is_direct,
+        keepalive,
         write_timeout,
         &Liveness::process(),
         ping_grid(),
     ))
 }
 
+/// How the node pings a direct socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodeKeepalive {
+    /// An older node: it does not know the texts about work and would close the socket.
+    EverySecond,
+    FollowsWork,
+}
+
 /// Runs an upgraded socket: its writer and its reader.
 pub(super) fn start_outer_link<S>(
     ws: WebSocketStream<S>,
     is_direct: bool,
+    keepalive: NodeKeepalive,
     write_timeout: Duration,
     liveness: &Liveness,
     grid: tokio::time::Instant,
@@ -419,6 +441,8 @@ where
         Some(grid),
         Arc::clone(&stats),
     );
+    let mut work = WorkWatch::new(Arc::clone(&stats));
+    let liveness_w = liveness.clone();
     let mut watchdog = Watchdog::new(liveness, LinkTiming::default(), Arc::clone(&stats));
     let (stats_w, stats_r) = (Arc::clone(&stats), Arc::clone(&stats));
     let (mut sink, mut stream) = ws.split();
@@ -473,21 +497,39 @@ where
                     let st = std::mem::take(
                         &mut *ctrl_w.state.lock().unwrap_or_else(|e| e.into_inner()),
                     );
-                    let mut frames = Vec::with_capacity(3);
+                    let mut frames = Vec::with_capacity(2);
                     if st.pong_text {
                         frames.push(WsMessage::Text("pong".into()));
                     }
                     if let Some(ack_text) = st.ack_text {
                         frames.push(WsMessage::Text(ack_text.into()));
                     }
-                    if let Some(p) = st.ws_pong {
-                        frames.push(WsMessage::Pong(p));
-                    }
                     for msg in frames {
                         if let Err(err) = send_outer_ws_frame(&mut sink, msg, write_timeout).await {
                             record_fail(err);
                             return;
                         }
+                    }
+                }
+                change = work.changed(), if is_direct => {
+                    let text = match change {
+                        WorkChange::Began => Some(DIRECT_LINK_ACTIVE),
+                        WorkChange::Ended => Some(DIRECT_LINK_IDLE),
+                        WorkChange::SentIntoSilence => None,
+                    };
+                    if let Some(text) = text.filter(|_| keepalive == NodeKeepalive::FollowsWork)
+                        && let Err(err) = send_outer_ws_frame(
+                            &mut sink,
+                            WsMessage::Text(text.into()),
+                            write_timeout,
+                        )
+                        .await
+                    {
+                        record_fail(err);
+                        return;
+                    }
+                    if change != WorkChange::Ended {
+                        stats_w.check_after_rest(&liveness_w);
                     }
                 }
                 () = pinger.due() => {
@@ -630,11 +672,8 @@ where
                         watchdog.on_pong();
                     }
                 }
-                Ok(WsMessage::Ping(p)) => {
-                    ctrl.state.lock().unwrap_or_else(|e| e.into_inner()).ws_pong = Some(p);
-                    ctrl.notify.notify_one();
-                }
-                Ok(WsMessage::Pong(_)) => {}
+                // The next read writes the pong (tungstenite `WebSocketContext::read`). A second one here doubled every answer.
+                Ok(WsMessage::Ping(_) | WsMessage::Pong(_)) => {}
                 Ok(WsMessage::Close(frame)) => {
                     let (raw_code, reason) = match frame {
                         Some(f) => (u16::from(f.code), f.reason.to_string()),

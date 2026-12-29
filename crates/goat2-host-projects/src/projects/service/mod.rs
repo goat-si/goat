@@ -18,7 +18,7 @@
 //! callers run them on a blocking thread.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -259,62 +259,6 @@ fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// How a write failed: before the rename the old file is untouched; after it the new file is in place
-/// but its folder entry may not be durable yet.
-enum WriteFailure {
-    NotWritten(io::Error),
-    NotDurable(io::Error),
-}
-
-/// Write through a unique temporary file in the same folder, then rename it over `path` (the
-/// thread store's card.json rule, `crates/goat2-thread-store/src/fsutil.rs:73-103`).
-fn atomic_write(
-    path: &Path,
-    bytes: &[u8],
-    fsync: bool,
-    fail_dir_sync: bool,
-) -> Result<(), WriteFailure> {
-    let not_written = WriteFailure::NotWritten;
-    let dir = path
-        .parent()
-        .ok_or_else(|| not_written(io::Error::other("path without a parent directory")))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| not_written(io::Error::other("path without a UTF-8 file name")))?;
-    let tmp = dir.join(format!(
-        ".{name}.tmp-{}-{}",
-        std::process::id(),
-        random_hex(8)
-    ));
-    let staged = (|| {
-        fs::create_dir_all(dir)?;
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(bytes)?;
-        if fsync {
-            file.sync_all()?;
-        }
-        drop(file);
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = staged {
-        let _ = fs::remove_file(&tmp);
-        return Err(not_written(e));
-    }
-    if fail_dir_sync {
-        return Err(WriteFailure::NotDurable(io::Error::other(
-            "injected folder sync failure",
-        )));
-    }
-    if fsync {
-        #[cfg(unix)]
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(WriteFailure::NotDurable)?;
-    }
-    Ok(())
-}
-
 /// Lock files an instance in this process owns. POSIX record locks do not conflict within one process,
 /// so a second instance here is refused by this set.
 static OWNED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
@@ -525,11 +469,8 @@ impl Projects {
         if !self.options.fsync {
             return Ok(());
         }
-        #[cfg(unix)]
         if let Some(dir) = self.options.path.parent() {
-            fs::File::open(dir)
-                .and_then(|d| d.sync_all())
-                .map_err(|e| e.to_string())?;
+            goat2_host_kit::durable_fs::sync_parent_dir(dir).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -558,29 +499,45 @@ impl Projects {
         let _policy_guard = crate::worktree::setup_script::REPOSITORY_ACTION_POLICY_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        match atomic_write(
+        if let Some(dir) = self
+            .options
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            fs::create_dir_all(dir).map_err(|e| fail(e.to_string()))?;
+        }
+        let dir_sync = goat2_host_kit::durable_fs::write_file_atomic_then_sync_dir(
             &self.options.path,
             &bytes,
-            self.options.fsync,
-            fail_dir_sync,
-        ) {
-            Ok(()) => {
-                // The folder entry is synced now, which also persists any earlier undurable rename.
-                self.undurable
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                Ok(None)
-            }
-            Err(WriteFailure::NotWritten(e)) => Err(fail(e.to_string())),
-            Err(WriteFailure::NotDurable(e)) => {
-                tracing::warn!(
-                    operation,
-                    path = %self.options.path.display(),
-                    error = %e,
-                    "projects.json was replaced but its folder could not be synced"
-                );
-                Ok(Some(e.to_string()))
-            }
+            Some(0o600),
+        )
+        .map_err(|e| fail(e.to_string()))?;
+        if fail_dir_sync {
+            let reason = "injected folder sync failure".to_owned();
+            tracing::warn!(
+                operation,
+                path = %self.options.path.display(),
+                error = %reason,
+                "projects.json was replaced but its folder could not be synced"
+            );
+            return Ok(Some(reason));
         }
+        if self.options.fsync
+            && let Err(e) = dir_sync
+        {
+            tracing::warn!(
+                operation,
+                path = %self.options.path.display(),
+                error = %e,
+                "projects.json was replaced but its folder could not be synced"
+            );
+            return Ok(Some(e.to_string()));
+        }
+        // The folder entry is synced now, which also persists any earlier undurable rename.
+        self.undurable
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(None)
     }
 
     /// Active projects (or every row with `include_deleted`), oldest first (ProjectStore.ts:145).

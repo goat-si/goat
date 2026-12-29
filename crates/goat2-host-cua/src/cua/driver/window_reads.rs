@@ -1,9 +1,10 @@
 //! Two optional ways a driver may answer the host faster: a second socket for control calls, and pictures
 //! through a shared frame file.
 //!
-//! The daemon names the ones it has in `capabilities` of its metadata answer (0.79.2-goat.8 advertises
-//! `two_lane/1` and `shm_ring_8mib/1` when available; earlier releases such as 0.79.2-goat.7 leave the
-//! field out). This is the contract a driver must keep to turn one on:
+//! The daemon names the ones it has in `capabilities` of its metadata answer (`0.79.2-goat.8` and
+//! `0.87.0-goat.1` advertise `two_lane/1` and `shm_ring_8mib/1` when available; earlier releases
+//! such as `0.79.2-goat.7` leave the field out). This is the contract a driver must keep to turn
+//! one on:
 //!
 //! - `two_lane/1`: the daemon also listens at its endpoint with `.ctl` added and speaks the same protocol there.
 //!   It answers there without waiting for a read on the first socket. The host sends the calls of

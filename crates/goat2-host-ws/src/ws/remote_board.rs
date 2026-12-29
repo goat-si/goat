@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use goat2_contracts::{
     AgentSurfaceErrorCode, BOARD_WS_MAX_SUBSCRIPTIONS, BoardErrorBody, BoardErrorCode, BoardId,
     BoardUpdate, ClientFrame, CommandError, CommandValue, HostFrame, MachineRef,
@@ -17,7 +17,10 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 use super::{
     Tx, WsHost, board,
-    peer::{MESH_CAP_UI_REMOTE_BOARD, PEER_PANEL_STREAM_PATH, PeerIo},
+    peer::{
+        MESH_CAP_UI_REMOTE_BOARD, PEER_PANEL_STREAM_PATH, PEER_RPC_WRITE_TIMEOUT, PeerIo,
+        close_peer_socket_bounded, write_peer_frame_bounded,
+    },
     peer_open::{OpenRefusal, open_capable},
     remote_thread, send,
 };
@@ -349,7 +352,7 @@ impl RemoteBoardConn {
 
 async fn write(socket: &mut WebSocketStream<PeerIo>, msg: Message) -> bool {
     caller_authority::still_allowed()
-        && matches!(timeout(IO_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
+        && write_peer_frame_bounded(socket, msg, PEER_RPC_WRITE_TIMEOUT).await
 }
 
 async fn run(
@@ -469,6 +472,7 @@ async fn run(
         }
     }
     let _ = events.send(event(Err(OpenRefusal::Unreachable))).await;
+    close_peer_socket_bounded(&mut socket).await;
 }
 
 /// Rewrite or refuse Board v2 wire frames before sending to a peer that lacks `board/2`, so

@@ -25,7 +25,7 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
         "../../../tests/fixtures/cua/upstream-0.87.0-linux-tools.json"
     ))
     .unwrap();
-    for version in ["0.87.0", "0.87.0-goat.1", "0.88.1-goat.3", "1.0.0"] {
+    for version in ["0.87.0", "0.88.1-goat.3", "1.0.0"] {
         let tools = ToolSet::of_version(version);
         assert_eq!(tools, ToolSet::Merged, "{version}");
         for read_only in [false, true] {
@@ -37,7 +37,15 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
             }
         }
     }
-    for version in ["0.79.2-goat.7", "0.79.2-goat.8", "0.86.0", "", "new"] {
+    for version in [
+        "0.79.2-goat.7",
+        "0.79.2-goat.8",
+        "0.86.0",
+        "0.87.0-goat.1",
+        " 0.87.0-goat.1 ",
+        "",
+        "new",
+    ] {
         let tools = ToolSet::of_version(version);
         assert_eq!(tools, ToolSet::Split, "{version}");
         assert!(tools.extra_tools(false).is_empty());

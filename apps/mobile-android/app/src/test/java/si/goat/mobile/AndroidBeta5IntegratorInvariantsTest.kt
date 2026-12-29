@@ -41,6 +41,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.voice.AndroidPcmVoiceCaptureBackend
 import si.goat.mobile.features.voice.VoiceAudioPermissionHost
 import si.goat.mobile.features.voice.VoicePermission
+import si.goat.mobile.features.threads.list.threadScopeKey
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
@@ -150,6 +151,7 @@ class AndroidBeta5IntegratorInvariantsTest {
                 environmentId = "env-a",
                 status = ThreadListStatus.FAILED,
                 lastPromptEpochMs = 300L,
+                hasUnseenCompletion = true,
             ),
             idleNewest.id to ThreadListItemMetadata(
                 threadId = idleNewest.id,
@@ -179,6 +181,16 @@ class AndroidBeta5IntegratorInvariantsTest {
             rowIds,
         )
         assertEquals(4, partition.priorityRootKeys.size)
+
+        // As on web and iOS, a failed thread that was read has no place in Priority any more.
+        val afterReading = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = listOf(idleNewest, failedThread, workingEarlierPrompt, workingNewerPrompt, approval),
+                metadataByThreadId = meta + (failedThread.id to meta.getValue(failedThread.id).copy(hasUnseenCompletion = false)),
+                workingShelfEnabled = false,
+            ),
+        )
+        assertEquals(setOf(approval, workingEarlierPrompt, workingNewerPrompt).map { threadScopeKey(it) }.toSet(), afterReading.priorityRootKeys.keys)
     }
 
     @Test

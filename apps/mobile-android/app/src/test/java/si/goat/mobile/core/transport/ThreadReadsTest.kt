@@ -104,7 +104,8 @@ class ThreadReadsTest {
         computer.answers["mark_read_many"] = { """{"markReadMany":{"failed":[{"threadId":"t-2","code":"not_found","reason":"thread_not_found"}]}}""" }
         assertEquals(setOf("$ENV::t-2"), (read(computer, ids) as CoreActionResult.Rejected).failedThreadIds)
         assertEquals(listOf(500, 100), computer.batches().map { it.length() })
-        assertEquals("""{"threadId":"t-1","seq":7}""", computer.batches().first().getJSONObject(0).toString())
+        val first = computer.batches().first().getJSONObject(0)
+        assertEquals(mapOf("threadId" to "t-1", "seq" to 7), first.keys().asSequence().associateWith(first::get))
         assertEquals(emptyList<JSONObject>(), computer.sent("mark_read"))
         assertEquals(setOf("t-2"), computer.unreadTitles())
     }

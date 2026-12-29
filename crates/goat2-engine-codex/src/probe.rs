@@ -479,10 +479,10 @@ fn usage_from_snapshot(
         }
         match snapshot.rate_limits.take() {
             Some(Ok((read, read_at_ms))) => {
-                if !crate::usage::read_has_main_limit(&read) {
+                if !goat2_usage::codex::usage::read_has_main_limit(&read) {
                     ProbeUsageUpdate::Unchanged
                 } else {
-                    ProbeUsageUpdate::Snapshot(crate::usage::snapshot_from_read(
+                    ProbeUsageUpdate::Snapshot(goat2_usage::codex::usage::snapshot_from_read(
                         instance_id,
                         read,
                         read_at_ms,
@@ -490,14 +490,14 @@ fn usage_from_snapshot(
                 }
             }
             Some(Err(RateLimitsReadError::TimedOut)) => {
-                ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
+                ProbeUsageUpdate::Snapshot(goat2_usage::codex::usage::unavailable_snapshot(
                     instance_id,
                     checked_at.to_string(),
                     Some("Codex rate-limits request timed out".to_owned()),
                 ))
             }
             Some(Err(RateLimitsReadError::Failed)) | None => {
-                ProbeUsageUpdate::Snapshot(crate::usage::unavailable_snapshot(
+                ProbeUsageUpdate::Snapshot(goat2_usage::codex::usage::unavailable_snapshot(
                     instance_id,
                     checked_at.to_string(),
                     Some("Codex rate-limits request failed".to_owned()),
@@ -651,7 +651,7 @@ async fn discover(
         let rate_limits = if native_quota {
             match timeout_at(
                 discovery_deadline,
-                conn.request::<_, crate::usage::RateLimitsRead>(
+                conn.request::<_, goat2_usage::codex::usage::RateLimitsRead>(
                     methods::ACCOUNT_RATE_LIMITS_READ,
                     &Value::Null,
                 ),

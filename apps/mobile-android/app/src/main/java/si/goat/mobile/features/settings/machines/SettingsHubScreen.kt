@@ -36,6 +36,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSearchField
@@ -83,7 +86,24 @@ import si.goat.mobile.features.settings.visibleSnapshot
 @Composable
 fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsActions, modifier: Modifier = Modifier) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { if (state.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
+    LaunchedEffect(viewModel) {
+        if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load()
+        else viewModel.refreshIfLoaded(reloadRemote = true)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        viewModel.setScreenVisible(true)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshIfLoaded(reloadRemote = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setScreenVisible(false)
+        }
+    }
     val shown = state.visibleSnapshot
     val connectedEnvIds = remember(shown) {
         shown?.environments
@@ -231,7 +251,8 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     snapshot.environments.none { it.connected } &&
                     snapshot.machines.any { !it.connectionState.isNullOrBlank() && it.connectionState != "connected" }
                 fun completed(step: SettingsChecklistStep): Boolean = when (step) {
-                    SettingsChecklistStep.PAIR_MACHINE -> snapshot.environments.isNotEmpty()
+                    SettingsChecklistStep.PAIR_MACHINE ->
+                        snapshot.environments.isNotEmpty() || snapshot.machines.isNotEmpty() || snapshot.hubInputs.pairedCount > 0
                     SettingsChecklistStep.VERIFY_CONNECTION -> snapshot.environments.any { it.connected }
                     SettingsChecklistStep.NOTIFICATIONS ->
                         snapshot.notifications.permission == SettingsNotificationPermission.ENABLED &&

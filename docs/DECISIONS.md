@@ -314,8 +314,9 @@ Newest at the bottom.
   `secret_envelopes/2`, bound to the sink they are for and with Pen Lock on.
 - **Aside's `shareActiveThreadMcp` is ON by default unless explicitly turned off** (owner, 2026-12-29).
   `shareActiveThreadMcp` is ON by default for Aside accounts (explicit `"false"`, or legacy `null`/empty patch from older
-  clients, turns it off and persists `"false"`). While on, it lets a local external MCP client with full access act as the
-  active local Aside thread while a turn runs; turning it back on via `provider.update` still requires human approval.
+  clients, turns it off and persists `"false"`). While on, GOAT gives each running Aside turn its own `goatTurn` ID, and
+  only local full-access MCP calls carrying a valid `goatTurn` for that running turn act as that thread (calls omitting
+  `goatTurn` remain outside-client calls); turning it back on via `provider.update` still requires human approval.
 - **R4 trust-root pairing and VM attach/detach are agent-initiated and strictly single-use human-confirmed (`human_approval/1`)**
   (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
   Pen VM/machine attach, reattach, re-trust, onboarding invite creation, detach/forget, and phone pairing invite creation,

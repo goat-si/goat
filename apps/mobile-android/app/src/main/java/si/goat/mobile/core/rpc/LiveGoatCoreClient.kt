@@ -9,7 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.app.GoatBridgeLifecycleParticipant
 import si.goat.mobile.app.GoatMemoryTrimParticipant
@@ -61,6 +65,7 @@ import si.goat.mobile.core.push.SealedPushStore
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.core.transport.BackgroundSocketClose
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveThreadsAndFleetClients
@@ -268,6 +273,17 @@ class LiveGoatCoreClient private constructor(
         bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
     )
 
+    private val backgroundClose = BackgroundSocketClose(
+        scope = runtime.scope,
+        pushRegistered = pushController.pushRegistrationState.map { it.registeredEnvironments }.distinctUntilChanged(),
+        connections = runtime.fastRecovery.connections,
+        openConnections = runtime::connectedEnvironmentIds,
+        sendsPhoneAlerts = { runtime.frames.hostSupportsCapability(it, PhoneAlertPoster.PHONE_ALERTS_CAPABILITY) },
+        isBusy = { runtime.fastRecovery.isSending(it) || runtime.rpc.isWaiting(it) },
+        close = { LiveGoatCoreClientRuntimeSocketLifecycle.closeInBackground(runtime, it) },
+        reopen = ::dialInBackground,
+    )
+
     private val roster = LiveBotRoster(
         runtime, workspace, { pairingController.getHost(it) != null },
         { hostConnector.reconnectHostById(it) }, penHttp, botAvatarCache,
@@ -304,6 +320,7 @@ class LiveGoatCoreClient private constructor(
         addHostDirectAddress = { e, a -> hostConnector.addHostDirectAddress(e, a) },
         removeHostDirectAddress = { e, a -> hostConnector.removeHostDirectAddress(e, a) },
         pairedHostLookup = { pairingController.getHost(it) },
+        contextProvider = { si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings.appContext ?: applicationContext ?: alertContext },
         liveViewHttpProvider = { this }, cloudCallsProvider = { this },
     )
     private val botServices = ConcurrentHashMap<Pair<String?, String?>, GoatBotFullService>()
@@ -359,9 +376,11 @@ class LiveGoatCoreClient private constructor(
             terminalsStore.onEnvironmentDisconnected(envId)
         }
         runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
+        runtime.waitingReads.onDue = runtime.readMarks::resume
         applicationContext?.applicationContext?.let { ctx ->
             runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
             runtime.outboxSync.uploads.attach(ctx)
+            runtime.waitingReads.attach(ctx)
             runtime.outboxSync.quoteForms.attach(ctx)
         }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
@@ -408,9 +427,7 @@ class LiveGoatCoreClient private constructor(
         val flow = threadFlows.getOrPut(scoped.compositeId) { MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId)) }
         runtime.touchThreadFlow(scoped.compositeId)
         if (scoped.environmentId.isNotEmpty() && scoped.threadId.isNotEmpty()) {
-            val surface = NativeClientSurface.Thread(scoped.environmentId, scoped.threadId)
-            lastForegroundSurface = surface
-            runCatching { bridge.setActiveSurface(surface, clockMs()) }
+            showSurface(scoped.environmentId, scoped.threadId)
             ensureRemoteProvidersForEnvironment(scoped.environmentId)
             runtime.subscribeForScreen(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
@@ -561,7 +578,21 @@ class LiveGoatCoreClient private constructor(
 
     override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) = runtime.setActiveThreadPresence(environmentId, rawThreadId)
 
-    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) = runtime.enterThread(environmentId, rawThreadId, screen)
+    override fun enterThread(environmentId: String, rawThreadId: String, screen: Any) {
+        // A bot chat is not observed as a thread, and its turn needs a watched connection too.
+        if (environmentId.isNotBlank() && rawThreadId.isNotBlank()) showSurface(environmentId, rawThreadId)
+        runtime.enterThread(environmentId, rawThreadId, screen)
+    }
+
+    /** A link names the machine by its node, and the frames come from the paired computer. */
+    private fun watchedEnvironmentId(environmentId: String): String =
+        LiveGoatCoreClientProjections.canonicalizeMachineNodeId(environmentId, runtime.frames.localNodeIdToEnvironmentIdSnapshot()) ?: environmentId
+
+    private fun showSurface(environmentId: String, rawThreadId: String) {
+        val surface = NativeClientSurface.Thread(watchedEnvironmentId(environmentId), rawThreadId)
+        lastForegroundSurface = surface
+        runCatching { bridge.setActiveSurface(surface, clockMs()) }
+    }
 
     override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
         if (runtime.leaveThread(environmentId, rawThreadId, screen)) leaveSurface(environmentId, rawThreadId)
@@ -575,10 +606,13 @@ class LiveGoatCoreClient private constructor(
 
     private fun leaveSurface(environmentId: String?, rawThreadId: String?) {
         val surface = lastForegroundSurface
-        if (surface is NativeClientSurface.Thread && (environmentId == null || (surface.environmentId == environmentId && (rawThreadId == null || surface.threadId == rawThreadId)))) {
-            lastForegroundSurface = NativeClientSurface.Workspace
-            runCatching { bridge.setActiveSurface(NativeClientSurface.Workspace, clockMs()) }
-        }
+        if (surface !is NativeClientSurface.Thread) return
+        if (environmentId != null && (surface.environmentId != watchedEnvironmentId(environmentId) || (rawThreadId != null && surface.threadId != rawThreadId))) return
+        // After a cancelled back gesture the page below leaves, and the one above never left.
+        val left = runtime.threadScreens.newest()?.let { HostScopedThreadId.parse(it) }
+        if (left != null) return showSurface(left.environmentId, left.threadId)
+        lastForegroundSurface = NativeClientSurface.Workspace
+        runCatching { bridge.setActiveSurface(NativeClientSurface.Workspace, clockMs()) }
     }
 
     internal fun shouldIncludeRemoteForHost(environmentId: String): Boolean =
@@ -659,6 +693,7 @@ class LiveGoatCoreClient private constructor(
 
     override fun didEnterBackground() {
         visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.setForeground(false)
+        backgroundClose.onBackground()
         if (quiescedInBackground.compareAndSet(false, true)) {
             runCatching {
                 bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -673,6 +708,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override fun didBecomeActive() {
+        backgroundClose.onForeground()
         visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.setForeground(true)
         runCatching {
             if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
@@ -681,6 +717,29 @@ class LiveGoatCoreClient private constructor(
         runtime.retryOfflineHostsImmediately(reason = "foreground")
         runtime.probeConnectedSocketsOnForeground()
         runtime.scheduleDrain()
+    }
+
+    /**
+     * Runs [answer] for a notification that the person answers from the shade, where the app does not run and its connection may be
+     * closed. Connects first, for [timeoutMs] at most: the answer itself then says what is wrong. The connection stays until it is done.
+     */
+    internal suspend fun <T> withConnectionForAnswer(environmentId: String, timeoutMs: Long, answer: suspend () -> T): T {
+        // A machine behind a hub is answered over the hub, which is known also while it is not connected.
+        val carrier = runtime.resolveRouteTarget(environmentId)?.transportEnvironmentId ?: environmentId
+        return backgroundClose.holding(carrier) {
+            withTimeoutOrNull(timeoutMs) {
+                if (!runtime.isConnected(carrier)) dialInBackground(carrier)
+                runtime.fastRecovery.connections.first { runtime.isConnected(carrier) }
+            }
+            answer()
+        }
+    }
+
+    /** Leaves the hub role and a computer that the person disconnected alone, unlike [LiveGoatCoreClientHostConnector.reconnectHostById]. */
+    private fun dialInBackground(environmentId: String) {
+        val host = pairingController.getHost(environmentId) ?: return
+        if (runtime.hasPendingSocket(environmentId) || runtime.reconnect.isUserDisconnected(environmentId)) return
+        hostConnector.tryDial(host, explicitDemand = true)
     }
 
     /**
@@ -733,6 +792,5 @@ class LiveGoatCoreClient private constructor(
         const val METHOD_SNOOZE_THREAD: String = "snooze_thread"
         const val METHOD_UNSNOOZE_THREAD: String = "unsnooze_thread"
         const val METHOD_MARK_READ: String = "mark_read"
-        const val METHOD_MARK_READ_MANY: String = "mark_read_many"
     }
 }

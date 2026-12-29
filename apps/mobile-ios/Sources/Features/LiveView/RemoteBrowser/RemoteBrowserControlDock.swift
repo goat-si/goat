@@ -14,12 +14,16 @@ enum RemoteBrowserPhoneCopy {
     }
 }
 
-/// The RN control dock (`BrowserPreviewRouteScreen.tsx` `goat2-live-view-controls`): edge-to-edge bottom panel
-/// with address field + Go pill, error/status/stop notices, bordered circular Back/Forward/Reload pills, solid
-/// crimson Stop control pill, Take/Release control pill, and the text row while in control.
+/// Mode-split control dock for Remote Browser & Desktop Live View (`PHIL-01..07`, `INV-03`, `§2.3`):
+/// - View Mode (`!hasControlLease && !opensNewTab`): delegates to `RemoteBrowserViewModeDock` (no empty disabled
+///   URL input and no dimmed history circles).
+/// - Direct Control / Open-Page Mode: expands inline active status bar (`제어 중 · 놓기`), `--radius-control` (`10pt`)
+///   address bar, enabled Back/Forward/Reload controls, and TextEntry -> KeyRow (matching Android vertical order).
 struct RemoteBrowserControlDock: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: RemoteBrowserViewModel
+    var onOpenTabsSheet: () -> Void = {}
+    var onRequestCloseTab: () -> Void = {}
     @Environment(\.locale) private var locale
     private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     private func t(_ key: RemoteBrowserL10n.Key) -> String { RemoteBrowserL10n.string(key, locale: language) }
@@ -30,14 +34,14 @@ struct RemoteBrowserControlDock: View {
     @FocusState private var addressFocused: Bool
     @FocusState private var textFocused: Bool
 
-    /// RN `--color-composer-stop` crimson fill with white foreground (`BrowserPreviewRouteScreen.tsx:645-657`).
-    private var stopButtonFill: Color {
-        ThreadRNFeedStyle.isDark(palette) ? Color(red: 0.72, green: 0.11, blue: 0.18) : Color(red: 0.57, green: 0.09, blue: 0.16)
-    }
+    private let controlRadius: CGFloat = 10
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if viewModel.showsAddressBar {
+            if viewModel.hasControlLease {
+                activeControlHeader
+            }
+            if viewModel.showsInteractiveAddressBar {
                 addressBar
             }
             if let error = viewModel.errorMessage {
@@ -52,27 +56,22 @@ struct RemoteBrowserControlDock: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // RN flex-wrap row: history on the left, Stop and Take/Release on the right, wrapping to a second
-            // line when the phone is too narrow for both groups.
             if viewModel.showsDockControls {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        if viewModel.surface == .browser { historyButtons }
-                        Spacer(minLength: 0)
-                        controlButtons
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        if viewModel.surface == .browser { historyButtons }
-                        HStack(spacing: 8) {
-                            Spacer(minLength: 0)
-                            controlButtons
-                        }
-                    }
+                if viewModel.hasControlLease {
+                    directControlActionRow
+                } else if !viewModel.opensNewTab {
+                    RemoteBrowserViewModeDock(
+                        viewModel: viewModel,
+                        onOpenTabsSheet: onOpenTabsSheet,
+                        onRequestCloseTab: onRequestCloseTab,
+                        onEmergencyStop: { Task { await viewModel.emergencyStop() } }
+                    )
                 }
             }
             if viewModel.hasControlLease {
-                RemoteBrowserKeyRow { viewModel.pressKey($0) }
+                // Unified iOS + Android vertical order: TextEntry above quick KeyRow so keys sit beside the IME.
                 textRow
+                RemoteBrowserKeyRow { viewModel.pressKey($0) }
             }
         }
         .padding(.horizontal, 12)
@@ -103,95 +102,98 @@ struct RemoteBrowserControlDock: View {
         ].compactMap { $0 }
     }
 
-    private var historyButtons: some View {
-        HStack(spacing: 6) {
-            historyPill(symbol: "chevron.left", label: t(.back), isEnabled: viewModel.hasControlLease) {
-                viewModel.goBack()
+    private var activeControlHeader: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(palette.primary.color)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(RemoteBrowserL10n.controllingActivePill(locale: language))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
             }
-            historyPill(symbol: "chevron.right", label: t(.forward), isEnabled: viewModel.hasControlLease) {
-                viewModel.goForward()
+            Spacer(minLength: 4)
+            Button {
+                Task { await viewModel.releaseControl() }
+            } label: {
+                Text(RemoteBrowserL10n.releaseShortLabel(locale: language))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
             }
-            historyPill(symbol: "arrow.clockwise", label: t(.reload), isEnabled: viewModel.hasControlLease) {
-                viewModel.reload()
+            .buttonStyle(.plain)
+            .disabled(viewModel.isControlBusy || viewModel.isStopping)
+            .accessibilityLabel(t(.releaseControl))
+            .accessibilityIdentifier("remote-browser-release-control")
+        }
+    }
+
+    private var directControlActionRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                if viewModel.surface == .browser { historyButtons }
+                Spacer(minLength: 0)
+                if viewModel.showsStop { stopButton }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                if viewModel.surface == .browser { historyButtons }
+                if viewModel.showsStop {
+                    HStack { Spacer(minLength: 0); stopButton }
+                }
             }
         }
     }
 
-    /// RN `ControlPill` circle (`ControlPill.tsx:55-68`): 44pt bordered circle on `bg-subtle`.
-    private func historyPill(symbol: String, label: String, isEnabled: Bool, action: @escaping () -> Void) -> some View {
+    private var historyButtons: some View {
+        HStack(spacing: 6) {
+            historyButton(symbol: "chevron.left", label: t(.back)) { viewModel.goBack() }
+            historyButton(symbol: "chevron.right", label: t(.forward)) { viewModel.goForward() }
+            historyButton(symbol: "arrow.clockwise", label: t(.reload)) { viewModel.reload() }
+        }
+    }
+
+    private func historyButton(symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(palette.icon.color)
                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                .background(palette.groupedCard.color, in: Circle())
-                .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                .contentShape(Circle())
-                .opacity(isEnabled ? 1 : 0.45)
+                .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(!isEnabled)
         .accessibilityLabel(label)
     }
 
-    private var controlButtons: some View {
-        HStack(spacing: 8) {
-            if viewModel.showsStop {
-                Button {
-                    Task { await viewModel.emergencyStop() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if viewModel.isStopping {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.white)
-                        } else {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        Text(viewModel.isStopping ? t(.stopping) : viewModel.surface.stopLabel)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(stopButtonFill, in: Capsule())
-                    .contentShape(Capsule())
+    private var stopButton: some View {
+        let stopTitle = viewModel.surface.stopLabel(locale: language)
+        return Button {
+            Task { await viewModel.emergencyStop() }
+        } label: {
+            HStack(spacing: 6) {
+                if viewModel.isStopping {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isStopping)
-                .accessibilityLabel(viewModel.surface.stopLabel)
-                .fixedSize()
+                Text(viewModel.isStopping ? t(.stopping) : stopTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
             }
-            if viewModel.isInControl {
-                secondaryControlPill(t(.releaseControl), isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
-                    Task { await viewModel.releaseControl() }
-                }
-            } else if viewModel.showsTakeControl {
-                secondaryControlPill(t(.takeControl), isDisabled: !viewModel.canTakeControl) {
-                    Task { await viewModel.takeControl() }
-                }
-            }
-        }
-    }
-
-    private func secondaryControlPill(_ title: String, isDisabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(1)
-                .padding(.horizontal, 16)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.groupedCard.color, in: Capsule())
-                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-                .contentShape(Capsule())
-                .opacity(isDisabled ? 0.45 : 1)
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(palette.stopActionFill.color, in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .accessibilityLabel(title)
+        .disabled(viewModel.isStopping)
+        .accessibilityLabel(stopTitle)
         .fixedSize()
     }
 
@@ -204,7 +206,7 @@ struct RemoteBrowserControlDock: View {
         let canSubmit = enabled && !viewModel.addressDraft.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                well(isEnabled: enabled) {
+                inputWell(isEnabled: enabled) {
                     if isEditingAddress, enabled {
                         HStack {
                             TextField(placeholder, text: $viewModel.addressDraft, selection: $addressSelection)
@@ -221,6 +223,7 @@ struct RemoteBrowserControlDock: View {
                                     viewModel.addressDraft = ""
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(t(.clearAddress))
@@ -245,19 +248,17 @@ struct RemoteBrowserControlDock: View {
                         viewModel.cancelNewTab()
                     }
                 }
-                GoatSecondaryButton(t(.go), isDisabled: !canSubmit) { submitAddress() }
-                    .fixedSize()
+                dockActionButton(t(.go), enabled: canSubmit) { submitAddress() }
             }
             if let addressError = viewModel.addressError {
                 Text(addressError)
                     .font(.footnote)
                     .foregroundStyle(palette.danger.color)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 12)
             }
         }
         .onChange(of: addressFocused) { _, focused in
             if focused {
-                // LiveViewAddressBar.tsx:70-71 selects the whole address on focus.
                 addressSelection = TextSelection(range: viewModel.addressDraft.startIndex..<viewModel.addressDraft.endIndex)
             } else {
                 isEditingAddress = false
@@ -284,16 +285,17 @@ struct RemoteBrowserControlDock: View {
     // MARK: Text
 
     private var textRow: some View {
-        HStack(spacing: 8) {
-            well(isEnabled: true) {
+        let placeholder = viewModel.surface.textPlaceholder(locale: language)
+        return HStack(spacing: 8) {
+            inputWell(isEnabled: true) {
                 if isEditingText {
                     #if os(iOS)
                     RemoteBrowserTextField(
-                        placeholder: viewModel.surface.textPlaceholder, text: $viewModel.textDraft, isEditing: $isEditingText,
+                        placeholder: placeholder, text: $viewModel.textDraft, isEditing: $isEditingText,
                         onSubmit: { viewModel.submitText() }, onKey: { viewModel.pressKey($0) }
                     )
                     #else
-                    TextField(viewModel.surface.textPlaceholder, text: $viewModel.textDraft)
+                    TextField(placeholder, text: $viewModel.textDraft)
                         .textFieldStyle(.plain)
                         .font(.body)
                         .foregroundStyle(palette.foreground.color)
@@ -305,8 +307,8 @@ struct RemoteBrowserControlDock: View {
                 } else {
                     restingField(
                         text: viewModel.textDraft,
-                        placeholder: viewModel.surface.textPlaceholder,
-                        accessibilityLabel: viewModel.surface.textPlaceholder,
+                        placeholder: placeholder,
+                        accessibilityLabel: placeholder,
                         truncation: .tail
                     ) {
                         isEditingText = true
@@ -316,8 +318,7 @@ struct RemoteBrowserControlDock: View {
                     }
                 }
             }
-            GoatSecondaryButton(t(.send), isDisabled: viewModel.textDraft.isEmpty) { viewModel.sendText() }
-                .fixedSize()
+            dockActionButton(t(.send), enabled: !viewModel.textDraft.isEmpty) { viewModel.sendText() }
         }
         .onChange(of: textFocused) { _, focused in
             if !focused { isEditingText = false }
@@ -326,17 +327,34 @@ struct RemoteBrowserControlDock: View {
 
     // MARK: Pieces
 
-    /// One bordered capsule input well matching RN `LiveViewAddressBar.tsx` (`border-input-border bg-input`).
-    private func well<Content: View>(isEnabled: Bool, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .background(palette.recessedTray.color, in: Capsule())
-            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-            .opacity(isEnabled ? 1 : 0.65)
+    private func dockActionButton(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                .padding(.horizontal, 14)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(
+                    enabled ? palette.primary.color : palette.groupedCard.color,
+                    in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .fixedSize()
     }
 
-    /// The field at rest: its value or placeholder; tapping it turns it into the text field.
+    private func inputWell<Content: View>(isEnabled: Bool, @ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: controlRadius, style: .continuous)
+        return content()
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .background(palette.recessedTray.color, in: shape)
+            .overlay(shape.strokeBorder(palette.border.color, lineWidth: 0.5))
+            .opacity(isEnabled ? 1 : 0.7)
+    }
+
     private func restingField(
         text: String,
         placeholder: String,
@@ -360,7 +378,6 @@ struct RemoteBrowserControlDock: View {
 }
 
 private extension View {
-    /// URL keyboard with no auto-capitalization and Go as the return key (LiveViewAddressBar.tsx).
     @ViewBuilder
     func remoteBrowserURLFieldTraits() -> some View {
         #if os(iOS)
@@ -374,7 +391,6 @@ private extension View {
         #endif
     }
 
-    /// No auto-capitalization and Send as the return key.
     @ViewBuilder
     func remoteBrowserPlainTextFieldTraits() -> some View {
         #if os(iOS)

@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
     ProviderTarget, RequestAnswer, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
-    SteerResult, SteerStatus, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
+    SteerResult, SteerStatus, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult, now_ms,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -275,7 +275,7 @@ enum Internal {
     /// The session's account/rateLimits/read, sent at `generation`; None when it failed.
     UsageRead {
         generation: u64,
-        read: Option<Box<crate::usage::RateLimitsRead>>,
+        read: Option<Box<goat2_usage::codex::usage::RateLimitsRead>>,
     },
     /// The session's route read ([read_usage]); None when it failed or was unreadable.
     UsageRoute {
@@ -598,8 +598,8 @@ struct Actor {
     /// Bumped on every thread status and turn start/completion notification.
     status_gen: u64,
     stopped_turns: HashSet<String>,
-    /// The account's rate limits as merged so far (src/usage.rs).
-    usage: crate::usage::AccountUsage,
+    /// The account's rate limits as merged so far (`goat2_usage::codex::usage`).
+    usage: goat2_usage::codex::usage::AccountUsage,
     /// Whether [Self::usage] is reported to the host at all ([read_usage]).
     usage_route: UsageRouteState,
     /// Codex native subagents of this thread (src/subagents.rs).
@@ -728,14 +728,6 @@ fn waiting_ctx<'a>(
         ordinal,
         now_ms,
     }
-}
-
-/// Inputs batched into one turn are separate messages; v1 sends each as its own text input.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[allow(dead_code)]

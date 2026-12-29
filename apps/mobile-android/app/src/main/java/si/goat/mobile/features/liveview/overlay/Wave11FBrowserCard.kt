@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.HorizontalDivider
@@ -92,7 +92,15 @@ internal object BrowserFloatHiddenCards {
 
     fun hide(threadKey: String, tabId: String) = hidden.update { it + key(threadKey, tabId) }
 
+    fun unhideAll(threadKey: String) = hidden.update { existing ->
+        val prefix = "$threadKey\u0000"
+        existing.filterNotTo(HashSet()) { it.startsWith(prefix) }
+    }
+
     fun isHidden(keys: Set<String>, threadKey: String, tabId: String): Boolean = key(threadKey, tabId) in keys
+
+    fun hasHiddenTabs(keys: Set<String>, threadKey: String, tabIds: List<String>): Boolean =
+        tabIds.any { isHidden(keys, threadKey, it) }
 
     internal fun resetForTest() = hidden.update { emptySet() }
 }
@@ -207,7 +215,7 @@ internal fun Wave11FBrowserFloatCard(
                         modifier = Modifier.size(GoatTokens.MinTouchTarget).testTag("browser-float-hide"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = stringResource(R.string.hb_browser_hide_preview),
                             tint = colors.foregroundMuted,
                             modifier = Modifier.size(18.dp),

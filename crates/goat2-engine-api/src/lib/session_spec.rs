@@ -800,3 +800,49 @@ impl TurnSettings {
         self
     }
 }
+
+/// Whether the host trusts a workspace. The policy lives in the host, above engine drivers, so
+/// the host hands this handle into drivers that read project-local skills or content.
+///
+/// A driver without one treats project content it was never allowed to read before as untrusted.
+/// `Debug` prints `"WorkspaceTrust"` only so no paths or policy internals leak into logs.
+#[derive(Clone)]
+pub struct WorkspaceTrust(std::sync::Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>);
+
+impl WorkspaceTrust {
+    /// `trusted` answers true when project content below `path` may be used. It may touch the disk.
+    pub fn new(trusted: impl Fn(&std::path::Path) -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(trusted))
+    }
+
+    /// Returns whether project content below `path` is trusted by the host policy.
+    pub fn is_trusted(&self, path: &std::path::Path) -> bool {
+        (self.0)(path)
+    }
+}
+
+impl std::fmt::Debug for WorkspaceTrust {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkspaceTrust")
+    }
+}
+
+#[cfg(test)]
+mod workspace_trust_tests {
+    use super::WorkspaceTrust;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn evaluates_predicate_and_redacts_debug() {
+        let secret_root = PathBuf::from("/private/secret-workspace-canary-98765");
+        let expected = secret_root.clone();
+        let trust = WorkspaceTrust::new(move |path: &Path| path.starts_with(&expected));
+        let cloned = trust.clone();
+
+        assert!(cloned.is_trusted(&secret_root.join("project")));
+        assert!(!cloned.is_trusted(Path::new("/tmp/untrusted")));
+        assert_eq!(format!("{trust:?}"), "WorkspaceTrust");
+        assert_eq!(format!("{trust:#?}"), "WorkspaceTrust");
+        assert!(!format!("{trust:?}").contains("secret-workspace-canary-98765"));
+    }
+}

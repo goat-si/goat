@@ -15,7 +15,7 @@ use goat2_contracts::{
     WebhookSignatureEncoding,
 };
 use rusqlite::OptionalExtension;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use tokio::sync::Notify;
 
 use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookRateLimits, WebhookSecret};

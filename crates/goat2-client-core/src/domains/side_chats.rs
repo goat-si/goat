@@ -120,6 +120,33 @@ fn is_open_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) -> boo
         && card.side_chat_of.as_deref().map(str::trim) == Some(parent_id)
 }
 
+fn is_archived_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) -> bool {
+    card.is_archived
+        && card.machine == machine
+        && card.side_chat_of.as_deref().map(str::trim) == Some(parent_id)
+}
+
+/// Archived side chats of a main thread, newest activity first, for the reversible "Archived side chats"
+/// disclosure in mobile Side Chats sheets (1:1 mirrored in Swift & Kotlin until the next UniFFI refresh).
+pub fn archived_side_chats(parent_id: &str, machine: &str, cards: &[SideChatCard]) -> Vec<String> {
+    let parent_id = parent_id.trim();
+    if parent_id.is_empty() {
+        return Vec::new();
+    }
+    let mut archived: Vec<&SideChatCard> = cards
+        .iter()
+        .filter(|card| is_archived_side_chat(card, parent_id, machine))
+        .collect();
+    archived.sort_by_key(|card| {
+        std::cmp::Reverse((
+            card.updated_ms.max(card.created_ms),
+            card.created_ms,
+            card.id.as_str(),
+        ))
+    });
+    archived.into_iter().map(|card| card.id.clone()).collect()
+}
+
 /// The side chat to go back to: the one opened last, else the newest with a conversation, else the newest. None when the
 /// main thread has no open side chat, and then the client starts one.
 pub fn resume_side_chat(
@@ -148,4 +175,62 @@ pub fn resume_side_chat(
         .filter(|card| !card.is_archived)
         .max_by_key(|card| (card.has_conversation, card.created_ms, card.id.as_str()))
         .map(|card| card.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(
+        id: &str,
+        machine: &str,
+        parent: Option<&str>,
+        is_archived: bool,
+        created_ms: Option<i64>,
+        updated_ms: Option<i64>,
+    ) -> SideChatCard {
+        SideChatCard {
+            id: id.to_string(),
+            machine: machine.to_string(),
+            side_chat_of: parent.map(str::to_string),
+            is_archived,
+            has_conversation: true,
+            created_ms,
+            state: SideChatState::Idle,
+            updated_ms,
+        }
+    }
+
+    #[test]
+    fn archived_side_chats_filters_and_sorts_newest_first() {
+        let cards = vec![
+            card("open-1", "mac", Some("p1"), false, Some(100), Some(500)),
+            card("arch-old", "mac", Some("p1"), true, Some(100), Some(200)),
+            card("arch-new", "mac", Some("p1"), true, Some(150), Some(400)),
+            card("arch-tie-a", "mac", Some("p1"), true, Some(300), None),
+            card("arch-tie-b", "mac", Some("p1"), true, Some(300), None),
+            card(
+                "arch-other-machine",
+                "linux",
+                Some("p1"),
+                true,
+                Some(900),
+                Some(900),
+            ),
+            card(
+                "arch-other-parent",
+                "mac",
+                Some("p2"),
+                true,
+                Some(900),
+                Some(900),
+            ),
+            card("arch-no-parent", "mac", None, true, Some(900), Some(900)),
+        ];
+        assert_eq!(
+            archived_side_chats("p1", "mac", &cards),
+            vec!["arch-new", "arch-tie-b", "arch-tie-a", "arch-old"]
+        );
+        assert!(archived_side_chats("  ", "mac", &cards).is_empty());
+    }
 }
