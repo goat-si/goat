@@ -1919,3 +1919,6 @@ mod windows_tree_tests {
 #[cfg(all(test, unix))]
 #[path = "install_lock_tests.rs"]
 mod lock_tests;
+
+#[cfg(all(test, unix))]
+mod receipt_tests;
