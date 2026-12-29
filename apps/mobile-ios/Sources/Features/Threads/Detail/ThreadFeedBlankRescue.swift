@@ -73,10 +73,17 @@ extension ChatFeedBlankRescue {
     /// Returns at once in the foreground. In the background nobody sees the feed and it may lay no rows out, so a rescue would
     /// go on for nothing. It waits there without a timer. Also returns when its task is cancelled.
     @MainActor
-    static func waitForForeground(isInBackground: Bool? = nil, center: NotificationCenter = .default) async {
+    static func waitForForeground(isInBackground: (() -> Bool)? = nil, center: NotificationCenter = .default) async {
         #if canImport(UIKit)
-        guard isInBackground ?? (UIApplication.shared.applicationState == .background) else { return }
-        for await _ in center.notifications(named: UIApplication.willEnterForegroundNotification).map({ _ in () }) { return }
+        // It listens before it asks, so a return in between is heard. The app still counts as in the background while it says
+        // that it will enter the foreground, so a question right after that needs the second notification.
+        let (returns, heard) = AsyncStream.makeStream(of: Void.self)
+        let observers = [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification].map {
+            center.addObserver(forName: $0, object: nil, queue: nil) { _ in heard.yield() }
+        }
+        defer { observers.forEach { center.removeObserver($0) } }
+        guard isInBackground?() ?? (UIApplication.shared.applicationState == .background) else { return }
+        for await _ in returns { return }
         #endif
     }
 

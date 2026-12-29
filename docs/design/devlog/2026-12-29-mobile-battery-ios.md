@@ -142,6 +142,18 @@ Phase 2, on `9e282c398e` (later commits change documents only):
 - Independent Opus review of `1b34dc2463`: no P0 or P1, two P2, six P3. Both P2 are fixed in `a1f7c314ee`. The later commits were not reviewed again.
 - NOT RUN: a physical iPhone, iOS 18 to 26, iPad, VoiceOver, several machines at once after the fixes.
 
+After a second review (`1b34dc2463..a009c261cf`, no P0 or P1) and a merge of `goat2` at `6106c3b485`:
+
+- The three scroll observers of `ThreadMarkdownLiveViewport` use `MainQueue.run` like the feed keepers since #7741. With the old callbacks the new
+  test ends the test process.
+- The blank-feed rescue listens before it asks whether the app is in the background, and also hears `didBecomeActive`: the app still
+  counts as in the background while it says that it will enter the foreground. With the old order the new test times out.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` -> exit 0. `swift test` for `BatteryIdleWorkTests` and `CrashSweepWave2Tests` -> 28 run, 0 failures.
+- CI's `GoatMobileiOS` simulator build with warnings as errors -> exit 0, without the locally built Rust core, as in CI.
+- Simulator, also without that core: `BatteryIdleWorkTests`, `BatteryStreamingRedrawTests`, `CrashSweepWave2Tests`, `Build28LiveTextViewTests` -> 47 run, 0 failures.
+  `ThreadsListEdgesTests.swift` was left out of that build, because it does not compile without the core.
+- NOT RUN after the merge: the full suites, `BatteryIdleFaceTests` (needs the core), the measurements, new captures.
+
 ## Open Gaps
 - Confirm 1 and 2 on a physical iPhone with Instruments.
 - Decide on the ping interval together with the Android lane, because it is one host-side constant.

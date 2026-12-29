@@ -92,11 +92,11 @@ final class ThreadMarkdownLiveViewport {
         guard let scroll = sequence(first: view.superview, next: { $0?.superview }).lazy.compactMap({ $0 as? UIScrollView }).first else { return }
         self.scroll = scroll
         observations = [
-            scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUp() } },
+            scroll.observe(\.contentOffset) { @Sendable [weak self] _, _ in MainQueue.run { self?.keepUp() } },
             // The window got higher at the same offset.
-            scroll.observe(\.bounds) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUp() } },
+            scroll.observe(\.bounds) { @Sendable [weak self] _, _ in MainQueue.run { self?.keepUp() } },
             // Another row got a new height. The rows get their places after this.
-            scroll.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.keepUpLater() } },
+            scroll.observe(\.contentSize) { @Sendable [weak self] _, _ in MainQueue.run { self?.keepUpLater() } },
         ]
     }
 

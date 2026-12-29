@@ -63,26 +63,40 @@ final class BatteryIdleWorkTests: XCTestCase {
     }
 
     #if canImport(UIKit)
-    func testTheRescueOfABlankFeedWaitsForTheForeground() async throws {
+    func testTheRescueOfABlankFeedWaitsForTheForeground() async {
         let center = NotificationCenter()
-        await ChatFeedBlankRescue.waitForForeground(isInBackground: false, center: center)
-        var isBack = false
-        let rescue = Task { @MainActor in
-            await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center)
-            isBack = true
+        await ChatFeedBlankRescue.waitForForeground(isInBackground: { false }, center: center)
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            var isBack = false
+            let asked = expectation(description: "asked")
+            let rescue = Task { @MainActor in
+                await ChatFeedBlankRescue.waitForForeground(isInBackground: { asked.fulfill(); return true }, center: center)
+                isBack = true
+            }
+            await fulfillment(of: [asked], timeout: 10)
+            for _ in 0..<50 { await Task.yield() }
+            XCTAssertFalse(isBack)
+            center.post(name: name, object: nil)
+            await rescue.value
+            XCTAssertTrue(isBack)
         }
-        for _ in 0..<50 { await Task.yield() }
-        XCTAssertFalse(isBack)
-        // The first one can come before it listens.
-        for _ in 0..<1_000 where !isBack {
-            center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-            await Task.yield()
-        }
-        await rescue.value
-        XCTAssertTrue(isBack)
-        let left = Task { @MainActor in await ChatFeedBlankRescue.waitForForeground(isInBackground: true, center: center) }
+        let left = Task { @MainActor in await ChatFeedBlankRescue.waitForForeground(isInBackground: { true }, center: center) }
         left.cancel()
         await left.value
+    }
+
+    func testAReturnWhileTheRescueAsksIsHeard() async {
+        let center = NotificationCenter()
+        let isBack = expectation(description: "back")
+        let rescue = Task { @MainActor in
+            await ChatFeedBlankRescue.waitForForeground(isInBackground: {
+                center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+                return true
+            }, center: center)
+            isBack.fulfill()
+        }
+        await fulfillment(of: [isBack], timeout: 10)
+        rescue.cancel()
     }
     #endif
 
@@ -223,6 +237,25 @@ final class BatteryStreamingRedrawTests: XCTestCase {
             scroll.contentOffset.y = end * part
             XCTAssertEqual(waiting(in: view), 0, "Scrolling a finished reply draws nothing again")
         }
+    }
+
+    /// Core Animation can report a change from another thread while a view goes away. A main-actor check there ends the app.
+    func testAGrowingReplyIsToldOfAScrollOffTheMainThread() throws {
+        let live = ThreadMarkdownLiveProse()
+        show(paragraphs(240, last: "The end"), live: live)
+        show(paragraphs(240, last: "The end grows"), live: live)
+        let view = try textView(), scroll = try scroll(around: view)
+        if #available(iOS 27.0, *) { XCTAssertLessThan(drawn(in: view).count, 240, "It observes the scroll view") }
+        for key in ["contentOffset", "bounds", "contentSize"] {
+            let done = expectation(description: key)
+            DispatchQueue.global().async {
+                scroll.willChangeValue(forKey: key)
+                scroll.didChangeValue(forKey: key)
+                DispatchQueue.main.async { done.fulfill() }
+            }
+            wait(for: [done], timeout: 10)
+        }
+        try assertNothingIsBlank(view, "after the reports")
     }
 
     func testAHigherWindowShowsNoBlankPart() throws {
