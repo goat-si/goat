@@ -39,6 +39,7 @@ import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
 import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.designsystem.components.LocalGoatComposerSendChoice
 
 private data class ThreadComposerFeedSlice(
@@ -157,24 +158,26 @@ internal fun ThreadComposerSection(
     val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
     if (popover != null && popover.isVisible) {
-        ThreadComposerPopover(
-            state = popover,
-            onSelect = { row ->
-                val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
-                if (addsSecret) secrets.open()
-                viewModel.selectPopoverRow(
-                    row = if (addsSecret) row.copy(insertText = "") else row,
-                    onOpenBoard = { wave11f.openBoard() },
-                    onOpenThread = onOpenThread,
-                )
-            },
-            onDismiss = viewModel::dismissPopover,
-        )
+        Box(modifier = Modifier.goatChatColumn()) {
+            ThreadComposerPopover(
+                state = popover,
+                onSelect = { row ->
+                    val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
+                    if (addsSecret) secrets.open()
+                    viewModel.selectPopoverRow(
+                        row = if (addsSecret) row.copy(insertText = "") else row,
+                        onOpenBoard = { wave11f.openBoard() },
+                        onOpenThread = onOpenThread,
+                    )
+                },
+                onDismiss = viewModel::dismissPopover,
+            )
+        }
     }
 
     if (state.feedbackMessage != null || (feedSlice.errorMessage != null && !feedSlice.hasOpenRequest)) {
         val generic = stringResource(R.string.b23t_notice_generic)
-        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Box(modifier = Modifier.goatChatColumn().padding(horizontal = 12.dp, vertical = 4.dp)) {
             GoatFeedbackBanner(
                 message = state.feedbackMessage ?: ThreadNoticeText.clean(feedSlice.errorMessage.orEmpty()) { generic },
                 isWarning = !state.feedbackIsGoodNews,

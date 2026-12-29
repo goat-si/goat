@@ -67,6 +67,7 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -233,6 +234,7 @@ fun NewTaskDraftScreen(
         NewTaskScreenHeader(
             title = stringResource(R.string.action_new_thread),
             containerColor = draftCanvas,
+            allowSidebarToggle = true,
             onBack = { if (!state.submitting) navigator.goBack() },
             trailing = if (project != null) {
                 {
@@ -526,7 +528,7 @@ private fun WorkspaceControls(
         else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode, state.pullRequestReference)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        modifier = Modifier.goatChatColumn().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -585,7 +587,7 @@ private fun NoModelDraft(
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier.goatChatColumn().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box { environmentControl() }
@@ -593,7 +595,7 @@ private fun NoModelDraft(
         }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .goatChatColumn()
                 .padding(horizontal = GoatLayout.ComposerScreenInset)
                 .padding(top = 4.dp, bottom = 10.dp),
         ) {

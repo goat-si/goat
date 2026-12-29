@@ -90,6 +90,8 @@ import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
@@ -302,7 +304,7 @@ private fun GoatBotComposerBarContent(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .goatChatColumn()
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -420,6 +422,7 @@ private fun GoatBotComposerBarContent(
                         onValueChange = triggers.onTextEdited,
                         placeholder = localizedComposerPlaceholder(slice.placeholder),
                         enabled = slice.canType,
+                        modifier = Modifier.adaptiveComposerInput(),
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },

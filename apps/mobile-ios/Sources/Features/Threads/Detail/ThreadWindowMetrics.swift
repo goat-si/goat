@@ -42,12 +42,58 @@ public struct ThreadWindowMetrics: Sendable, Equatable {
     }
 }
 
+/// Decides whether `ThreadDetailView` hides the system Back button: only at the iPad split-view detail root
+/// (`usesColumns && !hasModalPresentation && pathCount <= 1`, where the fullscreen/sidebar toggle leads).
+/// Nested threads/side-chats, iPhone Plus/Pro Max landscape (`usesColumns == false`), and presented modal stacks
+/// always keep Back.
+public enum ThreadDetailBackPolicy {
+    public static func hidesBackButton(
+        usesColumns: Bool,
+        hasModalPresentation: Bool = false,
+        pathCount: Int
+    ) -> Bool {
+        usesColumns && !hasModalPresentation && pathCount <= 1
+    }
+
+    @MainActor
+    static func hidesBackButton(
+        navigator: GoatNavigator?,
+        isSideChatScreen: Bool,
+        usesSplitView: Bool
+    ) -> Bool {
+        if isSideChatScreen && !usesSplitView { return true }
+        return hidesBackButton(
+            usesColumns: navigator?.usesColumns ?? false,
+            hasModalPresentation: !(navigator?.presentations.isEmpty ?? true),
+            pathCount: navigator?.path.count ?? 0
+        )
+    }
+}
+
 public extension ThreadHeaderLayout {
     /// RN: split view needs a regular horizontal size class and room for the 280pt sidebar plus the 320pt detail
     /// (`layout.ts:148-151`); only an iPad keeps the Terminal menu (`ThreadGitControls.logic.ts:29-31`).
     static func derive(isPad: Bool, horizontalRegular: Bool, window: ThreadWindowMetrics?) -> ThreadHeaderLayout {
         let wideEnough = (window?.usableWidth ?? 0) >= 280 + 320
         return ThreadHeaderLayout(usesSplitView: horizontalRegular && wideEnough, oneTapTerminal: !isPad)
+    }
+
+    /// Uses measured `window` metrics when available, falling back on frame 0 to `usesColumns` so split view never flashes compact chrome.
+    static func deriveWithFallback(
+        isPad: Bool,
+        horizontalRegular: Bool,
+        window: ThreadWindowMetrics?,
+        usesColumns: Bool
+    ) -> ThreadHeaderLayout {
+        if let window { return derive(isPad: isPad, horizontalRegular: horizontalRegular, window: window) }
+        return ThreadHeaderLayout(usesSplitView: usesColumns && horizontalRegular, oneTapTerminal: !isPad)
+    }
+}
+
+extension View {
+    func threadAdaptiveChatColumn(usesSplitView: Bool) -> some View {
+        frame(maxWidth: usesSplitView ? AdaptiveSplitMetrics.chatContentMaxWidth : .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

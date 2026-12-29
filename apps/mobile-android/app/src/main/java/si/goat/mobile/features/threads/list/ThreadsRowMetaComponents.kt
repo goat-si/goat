@@ -166,6 +166,7 @@ internal fun CardMetadataLine(
     colors: GoatColorTokens,
     onOpenPullRequest: (GoatRoute) -> Unit,
     showMachine: Boolean = true,
+    narrowSidebar: Boolean = false,
 ) {
     val hasDetail = entry.lastError != null || entry.searchExcerpt != null || entry.historyArchive != null
     Row(
@@ -174,7 +175,7 @@ internal fun CardMetadataLine(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).widthIn(min = if (narrowSidebar) 64.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -227,7 +228,7 @@ internal fun CardMetadataLine(
 
         if (showMachine && entry.machineLabel != null) {
             Row(
-                modifier = Modifier.widthIn(max = 120.dp),
+                modifier = Modifier.widthIn(max = if (narrowSidebar) 84.dp else 120.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {

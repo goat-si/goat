@@ -131,6 +131,7 @@ public struct BotsTabView: View {
             trailingVisible: !workspace.isDemoMode
                 && BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             extraActions: headerActions,
+            allowExtraActionFolding: !isSearchOpen,
             centerAlignment: .leading,
             onAccountTap: { workspace.presentAccountMenu() },
             onTrailingTap: openNewBot

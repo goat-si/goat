@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -41,9 +42,9 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.quotes.quoteHighlight
 import si.goat.mobile.features.threads.detail.JumpToBottomPill
 import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
 import si.goat.mobile.features.threads.detail.ThreadOlderHistoryRow
-import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 
 private const val TRAILING_STEPS_KEY = "goat-bot-steps-trailing"
@@ -300,7 +301,7 @@ internal fun GoatBotTranscript(
             LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = Modifier.fillMaxSize().dismissKeyboardOnTouch().dismissKeyboardOnChatTouch(),
+            modifier = Modifier.goatChatColumn().fillMaxHeight().dismissKeyboardOnChatTouch(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
