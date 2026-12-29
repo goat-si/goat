@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -104,16 +105,22 @@ internal fun ThreadsFilterRow(
         if (it.scratch) noProjectLabel else it.label
     } ?: allProjectsLabel
 
-    Box(modifier = modifier.fillMaxWidth().onPlaced { row = it }) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().onPlaced { row = it }) {
         val shownView = view?.takeIf { !state.terminalsSelected && !state.isSearchOpen }
+        val narrowStrip = maxWidth < 320.dp
+        val stripStartPadding = if (narrowStrip) 12.dp else 16.dp
+        val stripEndPadding = if (narrowStrip) 8.dp else 16.dp
+        val trailingReserve = if (shownView != null) GoatTokens.MinTouchTarget + 4.dp else 0.dp
+        val machinePillMaxWidth = (maxWidth - trailingReserve - stripStartPadding - stripEndPadding)
+            .coerceIn(148.dp, 260.dp)
         // Stands beside the strip, so it stays in reach however far the filters scroll.
         if (shownView != null) ThreadsViewMenuButton(shownView, Modifier.align(Alignment.CenterEnd).padding(end = 4.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = if (shownView != null) GoatTokens.MinTouchTarget + 4.dp else 0.dp)
+                .padding(end = trailingReserve)
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
+                .padding(start = stripStartPadding, end = stripEndPadding, top = 4.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(GoatPillSpec.StripGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -125,6 +132,7 @@ internal fun ThreadsFilterRow(
                     needsYouCount = fleetCounts.needsYou,
                     active = state.selectedMachineId != null,
                     compact = true,
+                    maxWidth = machinePillMaxWidth,
                     onClick = { fleetSheetOpen = true },
                 )
             } else if (canOpenPairing) {
@@ -135,6 +143,7 @@ internal fun ThreadsFilterRow(
                     needsYouCount = 0,
                     active = false,
                     compact = true,
+                    maxWidth = machinePillMaxWidth,
                     onClick = { navigator.openAddEnvironment() },
                 )
             }

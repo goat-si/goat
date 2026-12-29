@@ -48,6 +48,7 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.adaptive.LocalAdaptiveDetailState
 import si.goat.mobile.navigation.LocalThreadBesideList
 
 private const val ROW_NESTING_INDENT_DP = 16
@@ -259,6 +260,8 @@ private fun ThreadListV2CardRow(
 ) {
     val colors = GoatTheme.colors
     val isOpen = entry.thread.isBesideList()
+    val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..310f } == true
+    val horizontalPad = if (narrowSidebar) 12.dp else 20.dp
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
@@ -281,7 +284,7 @@ private fun ThreadListV2CardRow(
                 )
                 .semantics { if (isOpen) selected = true }
                 .describeHiddenSlots(slots, entry, prControl, onOpenPullRequest)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = horizontalPad, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (slots != null) {
@@ -323,11 +326,12 @@ private fun ThreadListV2CardRow(
                 prControl = prControl,
                 colors = colors,
                 onOpenPullRequest = onOpenPullRequest,
+                narrowSidebar = narrowSidebar,
             )
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 20.dp),
+                modifier = Modifier.padding(start = horizontalPad),
                 thickness = GoatTokens.BorderWidth,
                 color = colors.divider,
             )
@@ -433,6 +437,8 @@ private fun ThreadListV2SlimRow(
 ) {
     val colors = GoatTheme.colors
     val isOpen = entry.thread.isBesideList()
+    val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..310f } == true
+    val horizontalPad = if (narrowSidebar) 12.dp else 20.dp
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
 
@@ -452,7 +458,7 @@ private fun ThreadListV2SlimRow(
                     onLongClick = onLongPress,
                 )
                 .semantics { if (isOpen) selected = true }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = horizontalPad, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -490,11 +496,11 @@ private fun ThreadListV2SlimRow(
                     )
                 }
             }
-            CardMetadataLine(entry, null, colors, NoOpOpenPullRequest, showMachine = false)
+            CardMetadataLine(entry, null, colors, NoOpOpenPullRequest, showMachine = false, narrowSidebar = narrowSidebar)
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 20.dp),
+                modifier = Modifier.padding(start = horizontalPad),
                 thickness = GoatTokens.BorderWidth,
                 color = colors.divider,
             )

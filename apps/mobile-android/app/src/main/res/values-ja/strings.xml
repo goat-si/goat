@@ -357,6 +357,8 @@
     <string name="diagnostics_no_recent_logs">最近の診断ログはありません。</string>
     <string name="adaptive_rail_navigation">ナビゲーション</string>
     <string name="adaptive_rail_close">閉じる</string>
+    <string name="adaptive_sidebar_maximize">全画面表示</string>
+    <string name="adaptive_sidebar_show">サイドバーを表示</string>
     <string name="adaptive_pending_badge">%1$d件保留中</string>
     <string name="adaptive_connect_hub_title">コンピューターを接続</string>
     <string name="adaptive_connect_hub_detail">コンピューターに表示される QR コードをスキャンすると、ここにセッションが表示されます。</string>

@@ -386,6 +386,7 @@ internal fun PullRequestDetailScreen(
                 title = tr(state.headerTitle),
                 subtitle = state.headerSubtitle,
                 onBack = onBack,
+                allowSidebarToggle = true,
                 actions = {
                     inlineActions.forEach { action ->
                         PullRequestCircleButton(

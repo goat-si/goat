@@ -183,6 +183,7 @@ public struct ThreadDetailView: View {
             }
         }
         .coordinateSpace(.named(Self.columnSpace))
+        .threadAdaptiveChatColumn(usesSplitView: headerLayout.usesSplitView)
         .modifier(ThreadForgeLinksModifier(viewModel: viewModel, destinations: destinations, projectID: forgeProjectID))
         .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
@@ -211,7 +212,7 @@ public struct ThreadDetailView: View {
         .modifier(ThreadNavigationSubtitle(subtitle: usesCompactHeader ? nil : navigationSubtitle))
         .toolbar { headerToolbar }
         #if os(iOS)
-        .navigationBarBackButtonHidden(isSideChatScreen || headerLayout.usesSplitView)
+        .navigationBarBackButtonHidden(ThreadDetailBackPolicy.hidesBackButton(navigator: navigator, isSideChatScreen: isSideChatScreen, usesSplitView: headerLayout.usesSplitView))
         .background { ThreadWindowMetricsReader(metrics: $windowMetrics) }
         .modifier(ThreadMcpAppAlertHost())
         #endif
@@ -628,11 +629,7 @@ public struct ThreadDetailView: View {
     private var headerLayout: ThreadHeaderLayout {
         if let headerLayoutOverride { return headerLayoutOverride }
         #if os(iOS)
-        return ThreadHeaderLayout.derive(
-            isPad: UIDevice.current.userInterfaceIdiom == .pad,
-            horizontalRegular: horizontalSizeClass == .regular,
-            window: windowMetrics
-        )
+        return ThreadHeaderLayout.deriveWithFallback(isPad: UIDevice.current.userInterfaceIdiom == .pad, horizontalRegular: horizontalSizeClass == .regular, window: windowMetrics, usesColumns: navigator?.usesColumns ?? false)
         #else
         return .phone
         #endif

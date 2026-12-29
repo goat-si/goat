@@ -160,18 +160,18 @@ final class Wave12DAdaptiveLayoutTests: XCTestCase {
         XCTAssertTrue(AdaptiveWorkspaceLayout.isPrimarySidebarPinned(isListRoot: true, usesSplitView: false))
         XCTAssertFalse(AdaptiveWorkspaceLayout.isPrimarySidebarPinned(isListRoot: true, usesSplitView: true))
         XCTAssertFalse(AdaptiveWorkspaceLayout.isPrimarySidebarPinned(isListRoot: false, usesSplitView: false))
-        XCTAssertEqual(layout(.iPadPro13Landscape).sidebarToggleLabel, "Maximize content")
+        XCTAssertEqual(layout(.iPadPro13Landscape).sidebarToggleLabel(locale: Locale(identifier: "en")), "Maximize content")
         let hidden = layout(.iPadPro13Landscape, preferences: AdaptivePanePreferences(sidebarPreferredVisible: false))
-        XCTAssertEqual(hidden.sidebarToggleLabel, "Show thread sidebar")
+        XCTAssertEqual(hidden.sidebarToggleLabel(locale: Locale(identifier: "en")), "Show sidebar")
         XCTAssertEqual(hidden.columns, .detail)
     }
 
     func testSidebarToggleSymbolFollowsVisibility() {
         XCTAssertEqual(layout(.iPadPro13Landscape).sidebarToggleSymbol, "arrow.up.left.and.arrow.down.right")
-        XCTAssertEqual(layout(.iPadPro13Landscape).sidebarToggleLabel, "Maximize content")
+        XCTAssertEqual(layout(.iPadPro13Landscape).sidebarToggleLabel(locale: Locale(identifier: "en")), "Maximize content")
         let hidden = layout(.iPadPro13Landscape, preferences: AdaptivePanePreferences(sidebarPreferredVisible: false))
         XCTAssertEqual(hidden.sidebarToggleSymbol, "sidebar.left")
-        XCTAssertEqual(hidden.sidebarToggleLabel, "Show thread sidebar")
+        XCTAssertEqual(hidden.sidebarToggleLabel(locale: Locale(identifier: "en")), "Show sidebar")
     }
 
     func testEmptyDetailOffersNewThreadForThreadsAndBotsOnly() {

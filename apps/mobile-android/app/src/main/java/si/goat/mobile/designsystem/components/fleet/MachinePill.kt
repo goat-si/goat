@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -70,7 +71,7 @@ fun CompactMachinePill(machineName: String?, machineOnline: Boolean, onlineCount
 /** RN apps/mobile/src/features/fleet/MachinePill.tsx:27-79. */
 @Composable
 fun MachinePill(machineName: String?, onlineCount: Int, totalCount: Int, needsYouCount: Int = 0,
-    active: Boolean = false, compact: Boolean = false, onClick: (() -> Unit)?) {
+    active: Boolean = false, compact: Boolean = false, maxWidth: Dp = 260.dp, onClick: (() -> Unit)?) {
     val colors = GoatTheme.colors
     val presentation = fleetPillPresentation(machineName, onlineCount, totalCount, needsYouCount)
     val label = if (totalCount == 0) stringResource(R.string.fleet_pair) else machineName ?: stringResource(R.string.fleet_all_machines)
@@ -78,7 +79,7 @@ fun MachinePill(machineName: String?, onlineCount: Int, totalCount: Int, needsYo
     val dot = when (presentation.dot) { FleetPillDot.MUTED -> colors.foregroundMuted; FleetPillDot.ATTENTION -> colors.attention; FleetPillDot.ONLINE -> colors.statusOnline }
     if (compact) {
         // The chip of a filter strip is as tall as its neighbours. The Bots header keeps the taller pill below.
-        GoatPillChip(selected = active, onClick = onClick, modifier = Modifier.widthIn(max = 260.dp), accessibilityLabel = description) { parts ->
+        GoatPillChip(selected = active, onClick = onClick, modifier = Modifier.widthIn(max = maxWidth), accessibilityLabel = description) { parts ->
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             GoatPillIcon(if (presentation.serverIcon) Icons.Outlined.Storage else Icons.Outlined.Laptop, parts.muted)
             GoatPillLabel(label, parts.content, Modifier.weight(1f, false))

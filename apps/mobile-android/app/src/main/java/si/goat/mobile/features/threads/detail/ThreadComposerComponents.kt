@@ -70,6 +70,7 @@ import si.goat.mobile.features.threads.attach.rememberComposerAttachmentViewer
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.threads.composer.rememberThreadComposerTokens
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.voice.live.LiveVoiceTriggerButton
 import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
@@ -349,7 +350,7 @@ private fun ThreadComposerBarContent(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .goatChatColumn()
             .padding(horizontal = GoatLayout.ComposerScreenInset)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {

@@ -63,6 +63,9 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingButton
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingKind
+import si.goat.mobile.features.adaptive.rememberAdaptiveDetailLeadingKind
 import si.goat.mobile.designsystem.theme.cardAlt
 import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.iconMuted
@@ -151,9 +154,14 @@ internal fun NewTaskScreenHeader(
     trailing: (@Composable () -> Unit)? = null,
     containerColor: Color = GoatTheme.colors.screen,
     showDivider: Boolean = false,
+    allowSidebarToggle: Boolean = false,
     below: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val leadingKind = rememberAdaptiveDetailLeadingKind(
+        allowSidebarToggle = allowSidebarToggle,
+        hasBack = true,
+    )
     Column(Modifier.fillMaxWidth().background(containerColor).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(
             modifier = Modifier
@@ -163,11 +171,19 @@ internal fun NewTaskScreenHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            NewTaskHeaderCircleButton(
-                icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                label = stringResource(R.string.action_back),
-                onClick = onBack,
-            )
+            if (leadingKind == AdaptiveDetailLeadingKind.BACK) {
+                NewTaskHeaderCircleButton(
+                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    label = stringResource(R.string.action_back),
+                    onClick = onBack,
+                )
+            } else {
+                AdaptiveDetailLeadingButton(
+                    onBack = onBack,
+                    allowSidebarToggle = allowSidebarToggle,
+                    backIcon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                )
+            }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                 Text(
                     text = title,

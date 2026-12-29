@@ -156,13 +156,17 @@ public struct AdaptiveWorkspaceLayout: Equatable, Sendable {
     }
 
     public var sidebarToggleLabel: String {
-        sidebarVisible ? GoatL10n.sourceText("Maximize content") : GoatL10n.sourceText("Show thread sidebar")
+        sidebarToggleLabel(locale: GoatL10n.activeLocale)
+    }
+
+    public func sidebarToggleLabel(locale: Locale) -> String {
+        WorkspaceSidebarTogglePresentation.label(sidebarVisible: sidebarVisible, locale: locale)
     }
 
     /// RN `useWorkspaceSidebarHeaderItem.ts`: the split column uses the maximize glyph while the
     /// sidebar is showing. This layout has no overlay column, so visible means that glyph.
     public var sidebarToggleSymbol: String {
-        sidebarVisible ? "arrow.up.left.and.arrow.down.right" : "sidebar.left"
+        WorkspaceSidebarTogglePresentation.symbol(sidebarVisible: sidebarVisible)
     }
 
     /// Native iOS split: regular size class and room for a 280 sidebar plus a 320 detail.
@@ -384,6 +388,20 @@ public final class AdaptiveWorkspaceState {
 
 private func adaptiveClamp(_ value: CGFloat, min lower: CGFloat, max upper: CGFloat) -> CGFloat {
     Swift.min(upper, Swift.max(lower, value))
+}
+
+/// Shared symbol and localized Korean/English accessibility copy for the iPad split-view
+/// fullscreen / sidebar toggle (1:1 parity with Android `AdaptiveDetailLeadingButton`).
+public enum WorkspaceSidebarTogglePresentation {
+    public static func symbol(sidebarVisible: Bool) -> String {
+        sidebarVisible ? "arrow.up.left.and.arrow.down.right" : "sidebar.left"
+    }
+
+    public static func label(sidebarVisible: Bool, locale: Locale) -> String {
+        sidebarVisible
+            ? GoatL10n.sourceText("Maximize content", ko: "전체 화면", locale: locale)
+            : GoatL10n.sourceText("Show sidebar", ko: "사이드바 보기", locale: locale)
+    }
 }
 
 /// Empty detail copy from RN `WorkspaceEmptyDetail.tsx`. Inbox and Library render a blank column.

@@ -238,6 +238,8 @@ public struct GoatBotChatView: View {
                     }
             }
         }
+        .frame(maxWidth: AdaptiveSplitMetrics.chatContentMaxWidth, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { columnHeight = $0 }
     }
 
@@ -264,6 +266,8 @@ public struct GoatBotChatView: View {
             GoatBotPausedQueueStrip(viewModel: viewModel)
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
+        .frame(maxWidth: AdaptiveSplitMetrics.chatContentMaxWidth)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder

@@ -233,7 +233,7 @@ struct ThreadRowView: View, Equatable {
                                 .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minWidth: 56, maxWidth: .infinity, alignment: .leading)
                             if row.lifecycle.autoReviewActive {
                                 ThreadAutoReviewBadgeView(active: true)
                             }
@@ -245,6 +245,7 @@ struct ThreadRowView: View, Equatable {
                                     .font(.footnote)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .lineLimit(1)
+                                    .frame(maxWidth: 108, alignment: .trailing)
                             }
                         }
                     }

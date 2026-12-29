@@ -9,13 +9,13 @@ import kotlin.math.min
  * lib/adaptive-viewport.ts (Android path: no native layout metrics, nativeWorkspace false).
  */
 
-/** lib/layout.ts:16-24. */
+/** Expanded-screen breakpoints in dp (1:1 parity with iPad 280pt sidebar legibility on Galaxy Fold 673–768dp). */
 const val ANDROID_SPLIT_LAYOUT_MIN_WIDTH = 600f
 const val ANDROID_SPLIT_LAYOUT_MIN_HEIGHT = 480f
 const val ANDROID_LARGE_TABLET_MIN_WIDTH = 840f
 const val ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH = 52f
-const val ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 204f
-const val ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH = 212f
+const val ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 228f
+const val ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH = 296f
 const val SPLIT_DETAIL_MIN_WIDTH = 320f
 const val SPLIT_SIDEBAR_MIN_WIDTH = 280f
 private const val SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380f
@@ -55,9 +55,10 @@ fun androidExpandedRailWidth(compactRail: Boolean): Float =
     if (compactRail) COMPACT_EXPANDED_RAIL_WIDTH else EXPANDED_RAIL_WIDTH
 
 /**
- * RN deriveLayout on the Android foldable path (lib/layout.ts:117-205): split from 600dp of usable width
- * and 480dp of height when the width after the rail holds a 204dp list and a 320dp detail. Below 840dp the
- * list is 30% of the usable width, clamped to 204-212dp; from 840dp it is 34%, clamped to 280-380dp.
+ * Expanded Android split layout: splits from 600dp of usable width and 480dp of height when the width after
+ * the rail holds a readable sidebar (>= 228dp) and detail (>= 320dp). Below 840dp (unfolded foldables such as
+ * Galaxy Fold at 673–768dp) the sidebar takes 40% of usable width clamped to 228–296dp (matching iPad's 280pt
+ * sidebar at 700dp while keeping detail >= 320dp); from 840dp it takes 34% clamped to 280–380dp.
  */
 fun deriveAndroidLayout(width: Float, height: Float, horizontalSafeArea: Float, leadingWidth: Float): SplitLayout {
     val usableWidth = max(0f, width - max(0f, horizontalSafeArea))
@@ -74,7 +75,7 @@ fun deriveAndroidLayout(width: Float, height: Float, horizontalSafeArea: Float, 
             usableWidth - leadingWidth - SPLIT_DETAIL_MIN_WIDTH,
         ),
     )
-    val ratio = if (compactFoldable) 0.3f else 0.34f
+    val ratio = if (compactFoldable) 0.4f else 0.34f
     return SplitLayout(usesSplitView = true, listPaneWidth = clamp(jsRound(usableWidth * ratio), minSidebar, maxSidebar))
 }
 
