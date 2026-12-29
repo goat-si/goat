@@ -47,7 +47,7 @@ brings its own header, imports and function signatures.
 
 ## Verification
 
-On macOS (Apple silicon), at `66c9e37062`:
+On macOS (Apple silicon), on the final code:
 
 - `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-cua -p goat2-host-diagnostics`: 1,321 and 206 passed, 0 failed, 7
   ignored. The base had 1,319 and 205 passed with the same 7 ignored. No test was removed.
