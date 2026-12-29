@@ -7,11 +7,17 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
+
+#[path = "spill_common.rs"]
+pub(super) mod spill_common;
+use spill_common::{
+    build_progress_throttler, cancel_with_progress, catch_unwind_lock_or, catch_unwind_result,
+    ensure_active, run_locked_with_progress,
+};
 
 use super::spill_path::{PinnedCacheRoot, encode_hex_lower, normalize_expected_sha256};
 use super::spill_progress::{
@@ -84,13 +90,7 @@ impl SourceInner {
         &mut self,
         requested_max: u32,
     ) -> Result<(MediaSpillReadChunk, Option<QueuedProgress>), MediaSpillError> {
-        match self.state {
-            MediaSpillState::Active => {}
-            MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
-            MediaSpillState::Finalized | MediaSpillState::Failed => {
-                return Err(MediaSpillError::AlreadyClosed);
-            }
-        }
+        ensure_active(self.state)?;
 
         let max_bytes = if requested_max == 0 {
             DEFAULT_MEDIA_SPILL_READ_CHUNK_BYTES as usize
@@ -216,21 +216,13 @@ impl MediaSpillSource {
         let root = PinnedCacheRoot::pin(&config.cache_root)?;
         let (file, total_bytes) = root.open_read_file(&config.relative_source_path)?;
 
-        let min_interval_ms = config
-            .progress_min_interval_ms
-            .unwrap_or(DEFAULT_PROGRESS_MIN_INTERVAL_MS);
-        let min_bytes = config
-            .progress_min_bytes
-            .unwrap_or(DEFAULT_PROGRESS_MIN_BYTES);
-
-        let has_callback = progress.is_some();
-        let throttler = ProgressThrottler::new(
+        let throttler = build_progress_throttler(
             config.transfer_id,
             Some(total_bytes),
-            has_callback,
+            progress.is_some(),
             clock,
-            min_interval_ms,
-            min_bytes,
+            config.progress_min_interval_ms,
+            config.progress_min_bytes,
         );
 
         Ok(Arc::new(Self {
@@ -256,55 +248,31 @@ impl MediaSpillSource {
         config: MediaSpillSourceConfig,
         progress: Option<Arc<dyn MediaProgressCallback>>,
     ) -> Result<Arc<Self>, MediaSpillError> {
-        match std::panic::catch_unwind(AssertUnwindSafe(|| {
+        catch_unwind_result(|| {
             Self::open_with_clock(config, progress, MonotonicProgressClock::new())
-        })) {
-            Ok(res) => res,
-            Err(_) => Err(MediaSpillError::Internal),
-        }
+        })
     }
 
     /// Cancels reading and closes the underlying file descriptor immediately. Idempotent.
     pub fn cancel(&self) -> bool {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let canceled = {
-                let Ok(mut guard) = self.inner.lock() else {
-                    return false;
-                };
-                let (canceled, update) = guard.cancel();
-                if let Some(u) = update {
-                    self.dispatcher.enqueue(u);
-                }
-                canceled
-            };
-            self.dispatcher.drain(&self.callback_faults);
-            canceled
-        }))
-        .unwrap_or(false)
+        cancel_with_progress(
+            &self.inner,
+            &self.dispatcher,
+            &self.callback_faults,
+            SourceInner::cancel,
+        )
     }
 
     pub fn total_bytes(&self) -> u64 {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.inner.lock().map(|g| g.total_bytes).unwrap_or(0)
-        }))
-        .unwrap_or(0)
+        catch_unwind_lock_or(&self.inner, 0, |g| g.total_bytes)
     }
 
     pub fn bytes_read(&self) -> u64 {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.inner.lock().map(|g| g.bytes_read).unwrap_or(0)
-        }))
-        .unwrap_or(0)
+        catch_unwind_lock_or(&self.inner, 0, |g| g.bytes_read)
     }
 
     pub fn state(&self) -> MediaSpillState {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.inner
-                .lock()
-                .map(|g| g.state)
-                .unwrap_or(MediaSpillState::Failed)
-        }))
-        .unwrap_or(MediaSpillState::Failed)
+        catch_unwind_lock_or(&self.inner, MediaSpillState::Failed, |g| g.state)
     }
 }
 
@@ -312,22 +280,12 @@ impl MediaSpillSource {
 impl MediaSpillSource {
     /// Reads the next bounded chunk (`0` uses the 64 KiB default; capped at 4 MiB).
     pub fn read_next_chunk(&self, max_bytes: u32) -> Result<MediaSpillReadChunk, MediaSpillError> {
-        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let chunk = {
-                let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                let (chunk, update) = guard.read_next_chunk(max_bytes)?;
-                if let Some(u) = update {
-                    self.dispatcher.enqueue(u);
-                }
-                chunk
-            };
-            self.dispatcher.drain(&self.callback_faults);
-            Ok(chunk)
-        }));
-        match outcome {
-            Ok(res) => res,
-            Err(_) => Err(MediaSpillError::Internal),
-        }
+        run_locked_with_progress(
+            &self.inner,
+            &self.dispatcher,
+            &self.callback_faults,
+            |guard| guard.read_next_chunk(max_bytes),
+        )
     }
 
     pub fn callback_faults(&self) -> u64 {
