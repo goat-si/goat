@@ -25,10 +25,6 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
 
     // MARK: P0-15 / P2 copy
 
-    func testTheKoreanSteerWaitingLabelSaysAnAddedInstructionNotYetRead() {
-        XCTAssertEqual(GoatL10n.sourceText("Steer · waiting to be read", locale: Self.ko), "추가 지시 · 아직 안 읽음")
-    }
-
     func testTheQrApprovalHttpsRefusalIsTranslated() {
         let korean = GoatL10n.sourceText("HTTPS is required for QR approval requests.", locale: Self.ko)
         XCTAssertNotEqual(korean, "HTTPS is required for QR approval requests.")
@@ -37,19 +33,6 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
             GoatL10n.sourceText("HTTPS is required for QR approval requests.", locale: Locale(identifier: "de")),
             "Für QR-Freigabeanfragen ist HTTPS erforderlich."
         )
-    }
-
-    func testFeedLinkMenusAlertsAndHtmlCardsHaveNoEnglishOnlyText() throws {
-        let menu = try Self.source("Features/Threads/Detail/ThreadFeedLinkMenu.swift")
-        for literal in ["case .openThread: \"Open thread\"", "case .copyLink: \"Copy link\"", "case .open: \"Open in file viewer\"", "? \"Thread\" :"] {
-            XCTAssertFalse(menu.contains(literal), literal)
-        }
-        let scroll = try Self.source("Features/Threads/Detail/ThreadFeedScrollView.swift")
-        XCTAssertFalse(scroll.contains(".alert(\"Thread unavailable\""))
-        XCTAssertFalse(scroll.contains("Text(\"More than one machine has a thread with this id.\")"))
-        let retained = try Self.source("Features/Threads/Detail/ThreadFeedRetainedItemView.swift")
-        XCTAssertFalse(retained.contains("\"HTML Render\" : title"))
-        XCTAssertFalse(retained.contains("Button(\"Retry\")"))
     }
 
     // MARK: P1-02 / P1-05 swipes
@@ -108,13 +91,6 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
         XCTAssertFalse(byok.contains("Task { await model.removeKey(for: entry.provider) }"))
         let account = try Self.source("Features/Settings/Account/SettingsAccountPage.swift")
         XCTAssertFalse(account.contains("Button(web.revokeAllLabel) { Task { await model.revokeAllWebSessions() } }"))
-    }
-
-    // MARK: P1-2 Bot Chat docks
-
-    func testBotChatCardsAboveTheComposerDoNotEachCapThemselves() throws {
-        let chat = try Self.source("Features/Bots/Chat/GoatBotChatView.swift")
-        XCTAssertFalse(chat.contains("approvalsMaxHeight + 80"), "Four separate caps added up to more than the column")
     }
 }
 

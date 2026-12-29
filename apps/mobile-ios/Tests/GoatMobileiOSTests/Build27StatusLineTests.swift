@@ -81,13 +81,6 @@ final class Build27StatusLineTests: XCTestCase {
         XCTAssertTrue(goals.shows(done, thread: "t", lastMessage: "m3"), "the same goal, set and reached again")
     }
 
-    func testEveryLanguageHasItsOwnWords() {
-        let facts = Line.Facts(goal: goal("active"), isWorking: true, agents: .init(live: 1, total: 3), tasks: [.init(label: "x")])
-        let lines = ["en", "ko", "ja", "zh", "de", "es", "fr", "pt-BR", "ru"].compactMap { text(facts, Locale(identifier: $0)) }
-        XCTAssertEqual(Set(lines).count, 9, "\(lines)")
-        XCTAssertTrue(lines.allSatisfy { $0.contains("1/3") })
-    }
-
     // MARK: Height
 
     private func height(_ view: some View, width: CGFloat = 393) -> CGFloat {

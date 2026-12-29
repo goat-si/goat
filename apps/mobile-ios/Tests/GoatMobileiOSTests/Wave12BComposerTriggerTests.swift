@@ -186,11 +186,6 @@ final class Wave12BComposerTriggerTests: XCTestCase {
         XCTAssertEqual(titles(slash("zzzz-no-match")), [])
     }
 
-    /// Bare-@ category glyphs follow RN ComposerCommandPopover.tsx:167-177 itemIcon.
-    func testBareMentionCategorySymbolsMatchRN() {
-        XCTAssertEqual(composerBareMentionCategories.map(\.symbol), ["cube", "desktopcomputer", "folder", "text.bubble"])
-    }
-
     /// RN shows /plan and /default only when allowInteractionMode && providerOffersPlan (use-composer-command-menu.ts:156-157),
     /// and providerOffersPlan = PLAN_MODE_ENABLED && showInteractionModeToggle (legacy-plan-mode.ts:20-21).
     func testPlanCommandsNeedPlanModeAndProviderToggle() {

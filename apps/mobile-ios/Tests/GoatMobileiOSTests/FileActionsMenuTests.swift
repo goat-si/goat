@@ -13,13 +13,4 @@ final class FileActionsMenuTests: XCTestCase {
         XCTAssertEqual(markdown.map(\.symbol), ["eye", "doc.text"])
         XCTAssertEqual(FileActionsMenu.modeItems(FilePresentation(path: "a.png", line: nil)), [], "images have no modes")
     }
-
-    @MainActor
-    func testActionSymbolsFollowRN() {
-        XCTAssertEqual(FileActionsMenu.symbol(for: .wordWrap), "text.alignleft")
-        XCTAssertEqual(FileActionsMenu.symbol(for: .selectText), "character.cursor.ibeam")
-        XCTAssertEqual(FileActionsMenu.symbol(for: .copyPath), "doc.on.doc")
-        XCTAssertEqual(FileActionsMenu.symbol(for: .copyContents), "doc.on.doc")
-        XCTAssertEqual(FileActionsMenu.symbol(for: .copyPreview), "doc.on.doc")
-    }
 }

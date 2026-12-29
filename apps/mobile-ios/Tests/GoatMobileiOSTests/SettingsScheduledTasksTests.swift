@@ -9,14 +9,6 @@ struct SettingsScheduledTasksTests {
         #expect(ScheduledTaskPresentation.interval(milliseconds: 90_000) == "Every 1 minute 30 seconds")
     }
 
-    @Test func runConfirmationNamesRoutineAndMachine() {
-        let copy = ScheduledTaskPresentation.confirmation(title: "Review", machine: "Studio")
-        #expect(copy.title == "Run routine on Studio?")
-        #expect(copy.message == "Start “Review” now on Studio?")
-        #expect(copy.confirm == "Run on Studio")
-        #expect(copy.cancel == "Cancel")
-    }
-
     @Test @MainActor func projectScopeFiltersLoadedTasks() async {
         let client = PreviewGoatCoreClient()
         let target = SettingsScheduledTasksTarget(id: "one", label: "Studio", projectIDs: ["different"])

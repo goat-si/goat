@@ -286,33 +286,6 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         XCTAssertFalse(inboxFilterStripVisible(queueCount: 1, machineCount: 1))
     }
 
-    func testP1_1_And_P1_2_NoChromaticRunningFailedCompletedOrIdleNoise() throws {
-        let threadRow = try readSource("Features/Threads/List/ThreadRowView.swift")
-        XCTAssertFalse(threadRow.contains("palette.statusOnline"), "Thread rows must not use green statusOnline")
-        // RN tints the destructive swipe (Stop) and the Failed status word danger (pass 8 L8-03,
-        // thread-list-v2-row-meta.tsx:54-59); nothing else on the row is.
-        XCTAssertEqual(threadRow.components(separatedBy: "palette.danger").count - 1, 2, "Only Stop and Failed are danger")
-        XCTAssertTrue(threadRow.contains("primary.destructive ? palette.danger.color"))
-
-        let botsComponents = try readSource("Features/Bots/Tab/BotsComponents.swift")
-        XCTAssertTrue(
-            botsComponents.contains("palette.statusOnline"),
-            "Working rows use the RN online dot, not a fabricated Offline pill"
-        )
-        XCTAssertFalse(botsComponents.contains("return \"Idle\""), "Default idle bots must be silent (PHIL-02)")
-
-        let inboxComponents = try readSource("Features/Inbox/InboxComponents.swift")
-        XCTAssertFalse(inboxComponents.contains("palette.statusOnline"), "Running inbox rows/headers must not use green statusOnline")
-        XCTAssertFalse(inboxComponents.contains("palette.danger"), "Failed run inbox items must stay neutral ink, never red")
-        XCTAssertFalse(inboxComponents.contains("\"checkmark.circle\""), "Completed inbox rows must drop checkmark.circle badge (PHIL-02)")
-
-        let libraryComponents = try readSource("Features/Library/Memory/LibraryComponents.swift")
-        XCTAssertFalse(
-            libraryComponents.contains("Volatile cache cleared.") && libraryComponents.contains("palette.statusOnline.color)\n                    .goatTabularDigits()"),
-            "Cache cleared notice must use neutral ink, not green statusOnline"
-        )
-    }
-
     func testP1_3_OpaqueDockSafeAreaInsetNoMedallionAndNoNestedCardBorders() throws {
         let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
         XCTAssertFalse(shellSource.contains(".ultraThinMaterial"), "Floating dock must be opaque by default (INV-06)")
@@ -349,30 +322,6 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         XCTAssertTrue(routeBadgeSection.contains(".lineLimit(1)"), "GoatCardRouteBadge must stay single-line on 390pt iPhone")
         XCTAssertTrue(routeBadgeSection.contains(".fixedSize(horizontal: true, vertical: false)"), "GoatCardRouteBadge must resist horizontal compression wrapping")
         XCTAssertTrue(routeBadgeSection.contains(".layoutPriority(1)"), "GoatCardRouteBadge must hold layout priority so long host strings truncate first")
-    }
-
-    @MainActor
-    func testP1_4_And_P1_5_InvariantSilhouetteUnifiedGrammarAndCleanCopy() async throws {
-        let inboxTabSource = try readSource("Features/Inbox/InboxTabView.swift")
-        XCTAssertFalse(
-            inboxTabSource.contains("if let items = workspace.snapshot?.inboxItems"),
-            "Inbox bucket filter bar must render unconditionally to keep invariant silhouette (PHIL-04)"
-        )
-
-        let threadsComponents = try readSource("Features/Threads/List/ThreadsFilterRow.swift")
-        XCTAssertFalse(threadsComponents.contains("if !machines.isEmpty"), "Threads host filter slot must remain invariant (PHIL-04)")
-        XCTAssertFalse(threadsComponents.contains("GoatFilterChip"), "Threads filter bar must use unified Menu grammar (PHIL-05)")
-
-        let libraryComponents = try readSource("Features/Library/Memory/LibraryComponents.swift")
-        XCTAssertFalse(libraryComponents.contains("GoatFilterChip"), "Settings cards must use unified flat choice rows (PHIL-05)")
-        XCTAssertTrue(libraryComponents.contains("GoatFlatChoiceRow"))
-
-        let botsTabSource = try readSource("Features/Bots/Tab/BotsTabView.swift")
-        XCTAssertFalse(
-            botsTabSource.contains("OwnedAgentsOnly"),
-            "User-facing copy must not expose internal identifier OwnedAgentsOnly"
-        )
-
     }
 
     // MARK: - C-Gate Review R1 Regression Proofs

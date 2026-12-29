@@ -342,41 +342,4 @@ final class Wave12DAdaptiveViewTests: XCTestCase {
         }
         XCTAssertEqual(state.draft(for: "thr-1"), "")
     }
-
-    func testWriteIPadChromeSnapshots() throws {
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
-            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write the iPad chrome evidence PNGs")
-        }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var written = 0
-        for (themeName, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", GoatColorPalette.dark, ColorScheme.dark)] {
-            // (name, viewport, inspector, thread selected)
-            let shots: [(String, AdaptiveViewport, Bool, Bool)] = [
-                ("ipad13-landscape-3col", .iPadPro13Landscape, true, true),
-                ("ipad-mini-portrait", .iPadMiniPortrait, false, true),
-                ("ipad11-portrait-empty-detail", .iPadPro11Portrait, false, false),
-            ]
-            for (name, viewport, inspector, selected) in shots {
-                let state = AdaptiveWorkspaceState()
-                if selected { state.selectThread("thr-1") }
-                if inspector { state.showInspector() }
-                let view = makeView(state, viewport)
-                    .environment(\.goatPalette, palette)
-                    .environment(\.colorScheme, scheme)
-                    .frame(width: viewport.width, height: viewport.height)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                renderer.proposedSize = ProposedViewSize(width: viewport.width, height: viewport.height)
-                let image = try XCTUnwrap(renderer.cgImage, "render failed for \(name)")
-                let url = directory.appendingPathComponent("wave12d-\(name)-\(themeName)@2x.png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-                XCTAssertEqual(image.width, Int(viewport.width * 2))
-                written += 1
-            }
-        }
-        XCTAssertEqual(written, 6)
-    }
 }

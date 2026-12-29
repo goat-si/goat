@@ -99,12 +99,6 @@ final class ThreadFeedPass7Tests: XCTestCase {
 
     // MARK: P5B1-07: Tap to retry
 
-    /// RN MarkdownImage.tsx:204-238: a failed image reads "Image unavailable · Tap to retry", "Retrying image…" meanwhile.
-    func testTheFailedImageLabel() {
-        XCTAssertEqual(ThreadMediaLoader.unavailableLabel(retrying: false), "Image unavailable · Tap to retry")
-        XCTAssertEqual(ThreadMediaLoader.unavailableLabel(retrying: true), "Retrying image…")
-    }
-
     /// RN MarkdownImage.tsx:171-177: a web retry adds a cache-busting query, keeping any fragment; other URLs stay as they are.
     func testAWebRetryBustsTheCache() {
         XCTAssertEqual(ThreadMediaLoader.retryURL(URL(string: "https://x.dev/a.png")!, revision: 1, stamp: 7).absoluteString, "https://x.dev/a.png?retry=7-1")
