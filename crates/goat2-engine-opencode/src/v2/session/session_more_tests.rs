@@ -351,14 +351,31 @@ async fn an_event_that_is_not_json_is_a_lost_stream_that_reconnects() {
     let fake = Fake::new().await;
     let sink = RecordingSink::new();
     let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
+    let active_before = fake.count("session.active");
     fake.emit_raw("not json");
     assert!(fake_wait(&fake, "reconnect", 1).await);
+    // `fake` records `reconnect` as soon as GET /event arrives, before `recover()` finishes
+    // reconciling (`session.active`) and clears `st.recovering`; wait for recovery to settle so
+    // `start_turn` does not race against `st.recovering == true` and decline.
+    assert!(fake_wait(&fake, "session.active", active_before + 1).await);
+    assert!(wait_recovered(&session).await);
     assert!(sink.failures().is_empty(), "{:?}", sink.failures());
     assert_eq!(
         status(&session.start_turn(input("i", "hold"), settings()).await),
         "accepted"
     );
     session.shutdown().await;
+}
+
+async fn wait_recovered(session: &super::Session) -> bool {
+    for _ in 0..400 {
+        if !session.inner.st().recovering {
+            return true;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) until consume::recover clears st.recovering
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    false
 }
 
 pub(super) async fn fake_wait(fake: &Fake, method: &str, count: usize) -> bool {

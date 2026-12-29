@@ -257,11 +257,18 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(getComputedStyle(scroller.parentElement!, '::after').content).not.toBe('none')
     const root = document.documentElement
     const wasDark = root.classList.contains('dark')
-    root.classList.toggle('dark', scheme === 'dark')
-    // Animations in the timeline (the working row's shimmer) would move between the two captures.
+    // Animations in the timeline (the working row's shimmer), pseudo-elements, and theme transitions would move
+    // between the two captures.
     const still = document.createElement('style')
-    still.textContent = '[data-goat2-timeline-root] * { animation: none !important; transition: none !important; }'
+    still.textContent = 'html, html *, html *::before, html *::after { animation: none !important; transition: none !important; }'
     document.head.append(still)
+    root.classList.toggle('dark', scheme === 'dark')
+    // V1ThreadTimeline owns data-timeline-more-below; if a background tick re-renders the running thread between
+    // setAttribute and the overlay screenshot, React strips the attribute and drops ::after while the mask still fades.
+    const keepMoreBelow = new MutationObserver(() => {
+      if (!timelineRoot.hasAttribute('data-timeline-more-below')) timelineRoot.setAttribute('data-timeline-more-below', '')
+    })
+    keepMoreBelow.observe(timelineRoot, { attributes: true, attributeFilter: ['data-timeline-more-below'] })
     const viewport = scroller.parentElement!
     const box = viewport.getBoundingClientRect()
     const band = document.createElement('div')
@@ -270,6 +277,7 @@ for (const scheme of ['light', 'dark'] as const) {
     const shot = async () => { await frames(3); return pixels((await page.screenshot({ element: page.elementLocator(band), base64: true, save: false })) as unknown as string) }
     try {
       const overlay = await shot()
+      expect(timelineRoot.hasAttribute('data-timeline-more-below'), 'more-below stayed on for overlay shot').toBe(true)
       const mask = document.createElement('style')
       mask.textContent = '[data-v1] [data-goat2-timeline-root] .messages-timeline-scroll { -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%) !important; mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%) !important; } [data-v1] [data-goat2-timeline-root] [data-assistant-citation-viewport]::after { display: none !important; }'
       document.head.append(mask)
@@ -287,6 +295,7 @@ for (const scheme of ['light', 'dark'] as const) {
       console.log('FADE ' + scheme + ' ' + overlay.width + 'x' + overlay.height + ' differing ' + differing + ' worst channel difference ' + worst)
       expect(worst).toBeLessThanOrEqual(2)
     } finally {
+      keepMoreBelow.disconnect()
       band.remove()
       still.remove()
       timelineRoot.removeAttribute('data-timeline-more-below')
