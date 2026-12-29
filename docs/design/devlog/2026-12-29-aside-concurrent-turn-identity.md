@@ -154,19 +154,20 @@ only one line of a test and this file changed.
 | `goat2-host`: `core_behaviour` | 398 passed, 4 failed (1), 2 failed (2) |
 | `goat2-host`: `account_health`, `artifacts_mcp`, `board_mcp`, `code_mode`, `mcp_client_tokens`, `mcp_screen_run_token`, `plan_children`, `provider_accounts_mcp` | Passed |
 | `cargo fmt`, Clippy with `-D warnings` on the ten changed crates, layers, ratchets, discipline against the merge base | Passed. No `.dSYM` |
-| Web: i18n, typecheck, `AsideDetailsFields.test.tsx` | Passed, before the merge of `goat2` |
+| Web: i18n, typecheck, `AsideDetailsFields.test.tsx` | Passed |
 | iOS: parity and localization tests, Light and Dark snapshots | 25 passed |
 | Android: `AsideUxParityTest`, Light and Dark images | Passed. `Wave8FLocalizationCompletenessTest` failed (1): six languages lack 31 `secondary_ux` keys |
 
 (1) Fails on `goat2` without this work too. Checked at `2123945b07` for `force_stop_answers_when_the_engine_never_stops` and for
 `a_failed_run_start_fences_the_thread_and_input_is_refused_visibly`, `a_fenced_thread_refuses_a_queued_start_first`,
-`a_fenced_thread_writes_no_withdrawal` and `restart_stale_sessions_keeps_a_session_with_a_running_subagent`. The ten are the
-`stdio_pool::teardown_tests`.
+`a_fenced_thread_writes_no_withdrawal` and `restart_stale_sessions_keeps_a_session_with_a_running_subagent`. The ten are among the 16
+`stdio_pool::teardown_tests`. They and the Android test were checked earlier the same day on a clean checkout of `goat2`.
 (2) Failed once while other builds ran, and passed when run again on their own.
 
 Review: Gemini 4 Hydrogen, independent. The first round found one P1. The answer to a steer, or to the prompt before it, let the held
 start of an id out, and the rest of the id followed in the next chunk.
 `the_answer_to_another_prompt_of_a_running_turn_lets_no_id_out` failed on that code and passes now.
+The second round approved the change, with no P0 or P1. Its P2 is the last entry but one under Open Gaps.
 
 - NOT RUN: two Aside threads at once in the packaged app. The parity reviewer does it on a signed-in Mac after the Nightly.
 - NOT RUN: real Aside turns of any kind, Linux and Windows, the full workspace suite, a simulator or an emulator.
@@ -182,4 +183,6 @@ start of an id out, and the rest of the id followed in the next chunk.
 - `provider.list` answers `thread_not_found` to every outside client, although the list of allowed tools has it. This is older than this
   work and not changed here.
 - No test covers the id of a start that waits for a sign-in link (`SigninPending`), or a call that comes while the start is still open.
+- `aside-acp` follows open prompts by request id. A client that sends prompts without an id, or uses one id twice at once, could
+  still see a split turn id. GOAT's own client does neither.
 - An SSH or raw TCP tunnel that keeps the loopback `Host` and adds no header looks local, as before.
