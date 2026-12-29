@@ -8,10 +8,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::ThreadId;
 use goat2_host::api::WsHost;
 use goat2_host::assets::AssetSource;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::http_guard::{
     CHALLENGE_ALGORITHM, HEADER_CHALLENGE_ID, HEADER_CHALLENGE_MAC, HEADER_CHALLENGE_REQUIRED,
@@ -22,20 +22,18 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use fake_config::fake_config;
+use start_thread::start_thread;
+
 fn cfg(dir: &std::path::Path) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: Some("ui-secret-token".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
         owner_id: Some("install-guard".into()),
+        ..fake_config(dir)
     }
 }
 
@@ -321,31 +319,7 @@ async fn layer2_and_layer3_origin_and_sec_fetch_site_block_cross_origin_ws_and_h
     //    cross-site) still works when Host is valid, while Host rebinding still blocks it.
     let thread = goat2_host::api::WsHost::command(
         &running.host,
-        goat2_contracts::ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("asset-test".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        },
+        start_thread("c1", json!({"title": "asset-test"})),
     )
     .await
     .unwrap()
@@ -408,31 +382,7 @@ async fn start_thread_and_get_mcp_token(
     key: &str,
 ) -> (ThreadId, String) {
     let thread_id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: key.into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(key, json!({"text": "go"})))
         .await
         .unwrap()
         .thread_id

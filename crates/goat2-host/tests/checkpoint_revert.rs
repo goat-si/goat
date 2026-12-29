@@ -5,14 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, ClientFrame, FollowUpMode, RunId, ThreadCard, ThreadCreated, ThreadId,
-    ThreadKind,
+    AgentSurfaceErrorCode, ClientFrame, RunId, ThreadCard, ThreadCreated, ThreadId,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 fn git(repo: &Path, args: &[&str]) {
     let status = goat2_host_testkit::git()
@@ -64,23 +67,8 @@ async fn setup_harness(with_git: bool, auto_finish: bool) -> Harness {
         .create(
             &thread,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "revert test".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
                 engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created("revert test")
             },
         )
         .unwrap();
@@ -457,23 +445,8 @@ async fn revert_checkpoint_refuses_when_another_busy_thread_shares_folder() {
         .create(
             &other_id,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "Other active thread".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
                 engine: source_card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created("Other active thread")
             },
         )
         .expect("create other thread");

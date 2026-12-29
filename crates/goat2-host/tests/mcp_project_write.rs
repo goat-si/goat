@@ -11,6 +11,10 @@ use goat2_host::store::{LaneAStore, ThreadStore};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
+
 fn caller(id: &str, kind: ThreadKind) -> Caller {
     Caller {
         process_generation: 1,
@@ -180,23 +184,9 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
             .create(
                 &ThreadId::new(id),
                 goat2_contracts::ThreadCreated {
-                    capability_ceiling: None,
                     kind: ThreadKind::Bot,
-                    title: id.into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
                     engine: card.engine,
-                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..thread_created(id)
                 },
             )
             .unwrap();

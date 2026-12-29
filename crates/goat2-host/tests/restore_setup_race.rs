@@ -10,14 +10,17 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::storage_cleanup::WorkspaceRestoreMode;
 use goat2_contracts::{
-    ClientFrame, ModelSelection, ThreadCard, ThreadId, ThreadKind, ThreadStatus, WorkspaceStrategy,
-    WorktreePreparation,
+    ClientFrame, ThreadCard, ThreadId, ThreadStatus, WorkspaceStrategy, WorktreePreparation,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 fn git(cwd: &Path, args: &[&str]) {
     let out = goat2_host_testkit::git()
@@ -186,31 +189,11 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
         }))
         .unwrap();
         let reply = host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                req_id: "start-1".into(),
-                client_request_id: "start-1".into(),
-                kind: ThreadKind::User,
-                title: Some("race".into()),
-                cwd: Some(repo.to_string_lossy().into_owned()),
-                project_id: Some(project_id),
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "test-model".into(),
-                    options: None,
-                }),
-                runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-                mode: None,
-                workspace_strategy: Some(strategy),
-                text: Some("hello".into()),
-                attachments: None,
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                machine: None,
-            })
+            .command(start_thread("start-1", serde_json::json!({
+                "title": "race", "cwd": repo.to_string_lossy().into_owned(),
+                "projectId": project_id, "runtimeMode": goat2_contracts::RuntimeMode::FullAccess,
+                "workspaceStrategy": strategy, "text": "hello"
+            })))
             .await
             .unwrap();
         let thread_id = reply.thread_id.unwrap();

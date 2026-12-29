@@ -11,8 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    ClientFrame, ModelSelection, PullRequestActor, PullRequestChecksState, PullRequestState,
-    PullRequestSummary, ThreadId, ThreadKind,
+    PullRequestActor, PullRequestChecksState, PullRequestState, PullRequestSummary, ThreadId,
+    ThreadKind,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -31,6 +31,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -234,6 +238,28 @@ async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
     host.shutdown().await;
 }
 
+/// This forge and PR driver, polled so rarely that a test sees only the lookups it asks for.
+fn quiet_forge(backend: Arc<MockBackend>, driver: Arc<MockPrDriver>) -> ForgeHostConfig {
+    let rarely = Duration::from_secs(600);
+    ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver),
+        text_generator: None,
+        credential_source: None,
+        cli_credentials: None,
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
+        gh_program: None,
+        poll: ForgePollCadence {
+            open_interval: rarely,
+            checks_pending_interval: rarely,
+            merged_interval: rarely,
+        },
+        git: Default::default(),
+    }
+}
+
 fn run_git(cwd: &Path, args: &[&str]) {
     let out = goat2_host_testkit::git()
         .args(args)
@@ -365,23 +391,7 @@ async fn start_ws_host(
     );
     opts.auto_settle_after = auto_settle_after;
     opts.auto_settle_sweep = Duration::from_secs(3600);
-    opts.forge = Some(ForgeHostConfig {
-        service: Some(ForgeService::new(backend)),
-        pr_driver: Some(driver),
-        text_generator: None,
-        credential_source: None,
-        cli_credentials: None,
-        azure_credentials: None,
-        gitea_credentials: None,
-        github_app: None,
-        gh_program: None,
-        poll: ForgePollCadence {
-            open_interval: Duration::from_secs(600),
-            checks_pending_interval: Duration::from_secs(600),
-            merged_interval: Duration::from_secs(600),
-        },
-        git: Default::default(),
-    });
+    opts.forge = Some(quiet_forge(backend, driver));
     let host = Host::open(
         opts,
         Arc::new(store),
@@ -439,31 +449,13 @@ async fn create_thread_kind(
     parent: Option<ThreadId>,
 ) -> ThreadId {
     let val = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: key.into(),
-            client_request_id: key.into(),
-            kind,
-            title: Some("PR Card Thread".into()),
-            project_id: None,
-            bot_id: None,
-            parent,
-            side_chat_of: None,
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
+        .command(start_thread(
+            key,
+            json!({
+                "title": "PR Card Thread", "kind": kind, "cwd": cwd.to_string_lossy().into_owned(),
+                "parent": parent, "runtimeMode": goat2_contracts::RuntimeMode::FullAccess
             }),
-            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
-            mode: None,
-            workspace_strategy: None,
-            text: None,
-        })
+        ))
         .await
         .unwrap();
     val.thread_id.expect("thread id")

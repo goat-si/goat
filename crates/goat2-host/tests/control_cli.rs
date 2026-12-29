@@ -7,9 +7,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::Value;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 const TEST_UI_TOKEN: &str = "cli-secret-token-xyz-999";
 
@@ -26,18 +30,8 @@ fn private_tempdir() -> tempfile::TempDir {
 
 async fn start_test_host(dir: &Path) -> goat2_host::server::Running {
     let cfg = HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: Some(TEST_UI_TOKEN.into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir)
     };
     let started = std::time::Instant::now();
     loop {

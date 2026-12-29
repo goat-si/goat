@@ -3,7 +3,9 @@
 #![cfg(unix)]
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_engine_api::vault_fence::HostFence;
 use goat2_host_testkit as _;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
-use goat2_engine_api::vault_fence::{self, HostFence, VaultFenceSupport, compile_profile};
+use goat2_engine_api::vault_fence::{self, VaultFenceSupport, compile_profile};
 use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
 use goat2_host::phones::Phones;
 use goat2_host::ws::WsOptions;
@@ -24,7 +26,11 @@ use goat2_host_projects::vault_fence::{
 };
 use goat2_mesh::pen::ServiceClient;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+use tokio_tungstenite::tungstenite::{self, Message};
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 mod remote_settings_support;
 use remote_settings_support::{Mesh, TestHost, remote_machine};
@@ -70,18 +76,10 @@ fn turn_on(home: &Path, host: &TestHost) -> Arc<VaultFence> {
     // The folder of the session below.
     std::fs::create_dir_all(data.join("threads/t1")).unwrap();
     let config = HostConfig {
-        data_dir: data.clone(),
-        port: 0,
-        ui_token: None,
         engine: EngineChoice::Codex,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
         owner: HostOwner::App,
-        owner_id: None,
+        ui_token: None,
+        ..fake_config(&data)
     };
     let fence = VaultFence::new(FenceConfig {
         chosen: goat2_host::server::vault_fence_accounts(&config, &data),

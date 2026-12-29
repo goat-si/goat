@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{
-    DeliveredAs, DeliveryOutcome, EngineDriver, EngineRef, EngineTurnRef, InputAccepted,
-    InputDelivered, InputId, InputMode, InputSource, RunAccepted, RunFinished, RunOutcome,
-    RunStarted,
+    DeliveredAs, DeliveryOutcome, EngineDriver, EngineRef, EngineTurnRef, InputDelivered, InputId,
+    RunAccepted, RunFinished, RunOutcome, RunStarted,
 };
 use serde_json::json;
 
+use super::tests::{created, delegate_thread_store, input};
 use super::*;
 
 fn now_policy() -> ColdPolicy {
@@ -22,43 +22,9 @@ fn now_policy() -> ColdPolicy {
     }
 }
 
-fn created() -> ThreadCreated {
-    serde_json::from_value(json!({
-        "kind": "user", "title": "cold", "followUpMode": "steer",
-        "engine": {
-            "providerInstanceId": "codex",
-            "modelSelection": {"instanceId": "codex", "model": "m"},
-            "runtimeMode": "full-access", "cwd": "/work"
-        }
-    }))
-    .unwrap()
-}
-
-fn input(id: &str) -> LogEvent {
-    LogEvent::InputAccepted(InputAccepted {
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        input_id: InputId::new(id),
-        from: InputSource::User,
-        mode: InputMode::Followup,
-        text: format!("question {id}"),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        client_request_id: format!("cr-{id}"),
-        kind: None,
-        source: None,
-        request_hash: None,
-        starts_run: false,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    })
-}
-
 fn run_start(run: &str, input_id: &str) -> Vec<LogEvent> {
     vec![
-        input(input_id),
+        input(input_id, &format!("question {input_id}")),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new(run),
             input_ids: vec![InputId::new(input_id)],
@@ -318,65 +284,7 @@ struct FailingCold {
 }
 
 impl ThreadStore for FailingCold {
-    fn index_epoch(&self) -> Epoch {
-        self.inner.index_epoch()
-    }
-    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        self.inner.create(id, created)
-    }
-    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.inner.append(id, events)
-    }
-    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
-        self.inner.card(id)
-    }
-    fn fold(&self, id: &ThreadId) -> Option<Fold> {
-        self.inner.fold(id)
-    }
-    fn cards(&self) -> Vec<ThreadCard> {
-        self.inner.cards()
-    }
-    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
-        self.inner.cards_after(after)
-    }
-    fn subscribe_cards(
-        &self,
-        after: Option<&CardCursor>,
-    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
-        self.inner.subscribe_cards(after)
-    }
-    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
-        self.inner.delete(id)
-    }
-    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
-        self.inner.thread_epoch(id)
-    }
-    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
-        self.inner.last_seq(id)
-    }
-    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        self.inner.read_after(id, after)
-    }
-    fn read_page(
-        &self,
-        id: &ThreadId,
-        before: u64,
-        limit: usize,
-    ) -> StoreResult<(Vec<LogLine>, bool)> {
-        self.inner.read_page(id, before, limit)
-    }
-    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
-        self.inner.read_blob(id, blob)
-    }
-    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        self.inner.latest_checkpoint_seq(id)
-    }
-    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
-        self.inner.latest_run_started(id)
-    }
-    fn flush(&self) -> StoreResult<()> {
-        self.inner.flush()
-    }
+    delegate_thread_store!(inner);
     fn cold_candidates(&self, policy: &ColdPolicy) -> Vec<ThreadId> {
         self.inner.cold_candidates(policy)
     }
@@ -561,65 +469,7 @@ fn a_store_without_cold_storage_has_no_candidates_and_refuses_compaction() {
         }
     }
     impl ThreadStore for Plain {
-        fn index_epoch(&self) -> Epoch {
-            self.0.index_epoch()
-        }
-        fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-            self.0.create(id, created)
-        }
-        fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-            self.0.append(id, events)
-        }
-        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
-            self.0.card(id)
-        }
-        fn fold(&self, id: &ThreadId) -> Option<Fold> {
-            self.0.fold(id)
-        }
-        fn cards(&self) -> Vec<ThreadCard> {
-            self.0.cards()
-        }
-        fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
-            self.0.cards_after(after)
-        }
-        fn subscribe_cards(
-            &self,
-            after: Option<&CardCursor>,
-        ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
-            self.0.subscribe_cards(after)
-        }
-        fn delete(&self, id: &ThreadId) -> StoreResult<()> {
-            self.0.delete(id)
-        }
-        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
-            self.0.thread_epoch(id)
-        }
-        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
-            self.0.last_seq(id)
-        }
-        fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-            self.0.read_after(id, after)
-        }
-        fn read_page(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> StoreResult<(Vec<LogLine>, bool)> {
-            self.0.read_page(id, before, limit)
-        }
-        fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
-            self.0.read_blob(id, blob)
-        }
-        fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-            self.0.latest_checkpoint_seq(id)
-        }
-        fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
-            self.0.latest_run_started(id)
-        }
-        fn flush(&self) -> StoreResult<()> {
-            self.0.flush()
-        }
+        delegate_thread_store!(0);
     }
     let dir = tempfile::tempdir().unwrap();
     let store = Plain(LaneAStore::open(dir.path()).unwrap().0);

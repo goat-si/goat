@@ -9,31 +9,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, FleetRuntimeUpdateEntry, FleetServerUpdateEntry, ModelSelection, OpenCodexRole,
-    ThreadKind,
+    ClientFrame, FleetRuntimeUpdateEntry, FleetServerUpdateEntry, OpenCodexRole,
 };
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::service::fleet_updater::{
     ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, RuntimeProbeSnapshot,
     ServerProbeSnapshot,
 };
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use fake_config::fake_config;
+use start_thread::start_thread;
+
 fn cfg(dir: &std::path::Path) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
         owner_id: Some("install-a".into()),
+        ..fake_config(dir)
     }
 }
 
@@ -77,31 +73,10 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     let port = running.ready.port;
     let thread = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("busy".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(
+            "c1",
+            serde_json::json!({"title": "busy", "text": "go"}),
+        ))
         .await
         .unwrap()
         .thread_id

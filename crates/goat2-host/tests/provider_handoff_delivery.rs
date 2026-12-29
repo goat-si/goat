@@ -1,8 +1,8 @@
-//! G16 H2 delivery gaps: a provider switch's handoff item is recorded \`ready\` (and clears
-//! \`pendingHandoff\`) only on a turn whose prompt actually carries the handoff context, and an
-//! input that arrives while the handoff still waits (a deferred bare \`/compact\` turn) is not
+//! G16 H2 delivery gaps: a provider switch's handoff item is recorded `ready` (and clears
+//! `pendingHandoff`) only on a turn whose prompt actually carries the handoff context, and an
+//! input that arrives while the handoff still waits (a deferred bare `/compact` turn) is not
 //! steered into the new provider's empty session but queued for the turn that delivers it.
-//! v1 \`ContextHandoffDelivery.ts\` wraps the delivered turn whatever the session's personal
+//! v1 `ContextHandoffDelivery.ts` wraps the delivered turn whatever the session's personal
 //! capabilities: the summary is the thread's own history, which its previous provider already had.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
@@ -15,13 +15,17 @@ use std::time::{Duration, Instant};
 use goat2_contracts::bot::BotSessionCapabilities;
 use goat2_contracts::{
     ClientFrame, EngineConfig, FollowUpMode, HandoffStatus, LogEvent, ModelSelection,
-    ProviderInstanceId, RuntimeMode, ThreadCreated, ThreadId, ThreadKind, TurnItemBody,
+    ProviderInstanceId, RuntimeMode, ThreadCreated, ThreadId, TurnItemBody,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 const HANDOFF_HEADER: &str = "Context handoff (full_thread_summary):";
 
@@ -116,7 +120,7 @@ fn ready_handoffs(host: &Host, id: &ThreadId) -> usize {
 }
 
 /// A user thread whose capability ceiling withholds the person's context (a spawned worker,
-/// side chat or fork with \`contextAwareness: false\`) still gets its own history after a switch.
+/// side chat or fork with `contextAwareness: false`) still gets its own history after a switch.
 #[tokio::test]
 async fn a_thread_without_context_awareness_still_receives_its_own_handoff() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,18 +132,6 @@ async fn a_thread_without_context_awareness_still_receives_its_own_handoff() {
                 &id,
                 ThreadCreated {
                     capability_ceiling: Some(BotSessionCapabilities::NO_PERSONAL_CAPABILITIES),
-                    kind: ThreadKind::User,
-                    title: "ceiling".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
                     engine: EngineConfig {
                         additional_workspace_roots: None,
                         interaction_mode: None,
@@ -153,8 +145,7 @@ async fn a_thread_without_context_awareness_still_receives_its_own_handoff() {
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Followup,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..thread_created("ceiling")
                 },
             )
             .unwrap();
@@ -192,7 +183,7 @@ async fn a_thread_without_context_awareness_still_receives_its_own_handoff() {
 }
 
 /// A bot without personal-memory access (organization trust) gets the restricted brief, which
-/// has no handoff note: the switch's context must still reach the engine before \`ready\`.
+/// has no handoff note: the switch's context must still reach the engine before `ready`.
 #[tokio::test]
 async fn a_restricted_bot_receives_the_handoff_its_brief_cannot_carry() {
     let dir = tempfile::tempdir().unwrap();
@@ -247,7 +238,7 @@ async fn a_restricted_bot_receives_the_handoff_its_brief_cannot_carry() {
     host.shutdown().await;
 }
 
-/// A message steered while the handoff waits behind a bare \`/compact\` would be answered by the
+/// A message steered while the handoff waits behind a bare `/compact` would be answered by the
 /// new provider's empty session and never get the context: it waits for the delivering turn.
 #[tokio::test]
 async fn a_steer_during_a_deferred_handoff_turn_waits_for_the_handoff() {

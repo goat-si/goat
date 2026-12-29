@@ -13,9 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{
-    ClientFrame, ModelSelection, RuntimeMode, RuntimeModeKnown, ThreadId, ThreadKind,
-};
+use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadId, ThreadKind};
 use goat2_engine_api::vault_fence::{
     FenceFailure, FenceRequest, FencedCommand, VaultFenceSupport, compile_profile, probe_machine,
 };
@@ -32,6 +30,10 @@ use goat2_host_projects::vault_fence::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 const CANARY: &str = "canary_secret";
 
@@ -213,31 +215,14 @@ impl Scene {
 /// The caller of a run that a person started in `folder`.
 async fn person_run(host: &Host, codex: &FakeEngine, folder: &Path) -> Caller {
     let id: ThreadId = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "agent".into(),
-            kind: ThreadKind::User,
-            title: Some("agent".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
+        .command(start_thread(
+            "agent",
+            json!({
+                "cwd": folder.display().to_string(),
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+                "runtimeMode": RuntimeMode::FullAccess, "text": "hello"
             }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some(folder.display().to_string()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap()
         .thread_id

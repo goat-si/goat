@@ -4,9 +4,10 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{FollowUpMode, RunId, ThreadCard, ThreadCreated, ThreadId, ThreadKind};
+use goat2_contracts::{RunId, ThreadCard, ThreadCreated, ThreadId};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -14,7 +15,11 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws::router;
 use serde_json::{Value, json};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -50,23 +55,9 @@ fn create(store: &LaneAStore, id: &str, cwd: &Path, workspace: Option<Value>) ->
         .create(
             &thread,
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: id.into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
                 workspace: workspace.map(|w| serde_json::from_value(w).unwrap()),
-                client_request_id: None,
-                request_hash: None,
                 engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created(id)
             },
         )
         .unwrap();

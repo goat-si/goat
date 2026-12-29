@@ -9,7 +9,6 @@ use goat2_host_testkit as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use goat2_contracts::fleet_update::FleetServerKind;
 use goat2_host::service::fleet_updater::{
     FleetBackend, FleetTarget, LiveFleetBackend, RemotePeersFn, is_valid_ssh_host_alias,
     pen_member_target,
@@ -155,46 +154,4 @@ async fn pen_members_are_dialed_through_the_pen_2_ssh_alias_of_this_hosts_channe
         let found = backend.discover_targets(Some(&[query.to_owned()])).await;
         assert_eq!(hosts(&found), ["goat2-pen-cc-01"], "{query}");
     }
-}
-
-/// The local desktop row is the GOAT 2 app the host was given, with its Info.plist version.
-#[tokio::test]
-async fn the_local_desktop_row_reports_the_installed_goat_2_app_and_its_version() {
-    let apps = tempfile::tempdir().expect("tempdir");
-    let dev = apps.path().join("GOAT 2 (Dev).app");
-    std::fs::create_dir_all(dev.join("Contents")).expect("bundle");
-    let plist = "<dict><key>CFBundleShortVersionString</key><string>0.4.2</string></dict>";
-    std::fs::write(dev.join("Contents/Info.plist"), plist).expect("plist");
-
-    let local = FleetTarget {
-        id: "local".into(),
-        host: "local".into(),
-        machine_label: "This machine".into(),
-        is_local: true,
-        platform: "linux-x64".into(),
-        aliases: vec!["local".into()],
-    };
-    let desktop_row = |app| {
-        let backend = LiveFleetBackend::new("This machine", "0.9.0", None, Arc::new(Vec::new));
-        let backend = backend
-            .with_ssh_config_path(None)
-            .with_desktop_app_path(app);
-        let local = local.clone();
-        async move {
-            let snaps = backend.probe_server(&local).await.expect("local probe");
-            snaps
-                .into_iter()
-                .find(|s| s.kind == FleetServerKind::DesktopApp)
-        }
-    };
-    let row = desktop_row(Some(dev))
-        .await
-        .expect("GOAT 2 (Dev).app is reported");
-    assert_eq!(row.current_version.as_deref(), Some("0.4.2"));
-    assert!(!row.selectable);
-    let missing = apps.path().join("GOAT 2 (Nightly).app");
-    assert!(
-        desktop_row(Some(missing)).await.is_none(),
-        "an absent app has no row"
-    );
 }

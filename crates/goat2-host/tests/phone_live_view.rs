@@ -170,35 +170,58 @@ async fn send_phone_json(
     .expect("send phone json");
 }
 
-#[tokio::test]
-async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_revocation() {
+/// A host whose browser live view comes from a fake browser.
+fn live_view_host() -> (
+    tempfile::TempDir,
+    Arc<goat2_host::core::Host>,
+    Arc<FakeBrowserLivePort>,
+    Arc<BrowserLiveFramesHub>,
+) {
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
+    let store = Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
     let port = FakeBrowserLivePort::new();
-    let browser_hub = BrowserLiveFramesHub::new(port.clone());
+    let hub = BrowserLiveFramesHub::new(port.clone());
     let mut opts = goat2_host::core::HostOptions::new(
         dir.path().to_path_buf(),
         1,
         "secret".into(),
         dir.path().display().to_string(),
     );
-    opts.browser_preview_frames = Some(browser_hub.clone());
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
+    opts.browser_preview_frames = Some(hub.clone());
+    let stall = goat2_host::stall::StallRecorder::open(dir.path()).unwrap();
+    let host = goat2_host::core::Host::open_with_factories(opts, store, Default::default(), stall)
+        .unwrap();
+    host.set_machine(
+        serde_json::from_value(json!({"nodeId": "host-env-1", "name": "Host Machine"})).unwrap(),
     );
-    let machine: goat2_contracts::MachineRef = serde_json::from_value(json!({
-        "nodeId": "host-env-1",
-        "name": "Host Machine"
-    }))
-    .unwrap();
-    host.set_machine(machine);
+    (dir, Arc::new(host), port, hub)
+}
+
+/// The phone router with the live view switch on or off.
+fn serve_live_view(
+    host: &Arc<goat2_host::core::Host>,
+    phones: &Arc<Phones>,
+    gate: &PhoneGate,
+    on: bool,
+) -> (
+    mpsc::Sender<(goat2_host::ws::peer::PeerIo, ServiceClient)>,
+    tokio::task::JoinHandle<()>,
+) {
+    let router = phone_router_with_services_and_live_view(
+        host.clone(),
+        phones.clone(),
+        gate.clone(),
+        WsOptions::default(),
+        PhoneServices::default(),
+        on,
+    );
+    let (tx, rx) = mpsc::channel(8);
+    (tx, tokio::spawn(serve_phones(rx, router)))
+}
+
+#[tokio::test]
+async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_revocation() {
+    let (_dir, host, port, browser_hub) = live_view_host();
 
     let phones = Arc::new(Phones::in_memory());
     let paired = ServiceClient {
@@ -210,16 +233,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     let gate = PhoneGate::new();
 
     // 1. Switch OFF (default): phone_hello omits browser_preview_frames and subscribe is refused.
-    let router_off = phone_router_with_services_and_live_view(
-        host.clone(),
-        phones.clone(),
-        gate.clone(),
-        WsOptions::default(),
-        PhoneServices::default(),
-        false,
-    );
-    let (tx_off, rx_off) = mpsc::channel(8);
-    let task_off = tokio::spawn(serve_phones(rx_off, router_off));
+    let (tx_off, task_off) = serve_live_view(&host, &phones, &gate, false);
     let mut ws_off = open_phone_ws(&tx_off, &paired).await;
     let hello_off = read_phone_json(&mut ws_off).await;
     assert_eq!(hello_off["type"], "phone_hello");
@@ -248,16 +262,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
 
     // 2. Switch ON: phone_hello advertises browser_preview_frames, receives redacted JPEG,
     //    maps redaction refusal to Private wipe, and drops immediately on phone revocation.
-    let router_on = phone_router_with_services_and_live_view(
-        host.clone(),
-        phones.clone(),
-        gate.clone(),
-        WsOptions::default(),
-        PhoneServices::default(),
-        true,
-    );
-    let (tx_on, rx_on) = mpsc::channel(8);
-    let task_on = tokio::spawn(serve_phones(rx_on, router_on));
+    let (tx_on, task_on) = serve_live_view(&host, &phones, &gate, true);
     let mut ws_on = open_phone_ws(&tx_on, &paired).await;
     let hello_on = read_phone_json(&mut ws_on).await;
     assert_eq!(hello_on["type"], "phone_hello");
@@ -408,30 +413,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
 
 #[tokio::test]
 async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_revocation_release() {
-    let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let port = FakeBrowserLivePort::new();
-    let browser_hub = BrowserLiveFramesHub::new(port.clone());
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
-    opts.browser_preview_frames = Some(browser_hub.clone());
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
-    host.set_machine(
-        serde_json::from_value(json!({"nodeId": "host-env-2", "name": "Host 2"})).unwrap(),
-    );
+    let (_dir, host, port, browser_hub) = live_view_host();
 
     let phones = Arc::new(Phones::in_memory());
     let phone1 = ServiceClient {
@@ -460,16 +442,7 @@ async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_re
     let gate = PhoneGate::new();
 
     // 1. Switch OFF refuses live_view_take_control and omits live_view_control capability.
-    let router_off = phone_router_with_services_and_live_view(
-        host.clone(),
-        phones.clone(),
-        gate.clone(),
-        WsOptions::default(),
-        PhoneServices::default(),
-        false,
-    );
-    let (tx_off, rx_off) = mpsc::channel(8);
-    let task_off = tokio::spawn(serve_phones(rx_off, router_off));
+    let (tx_off, task_off) = serve_live_view(&host, &phones, &gate, false);
     let mut ws_off = open_phone_ws(&tx_off, &phone1).await;
     let hello_off = read_phone_json(&mut ws_off).await;
     assert!(
@@ -500,16 +473,7 @@ async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_re
 
     // 2. Switch ON: read-only phone refused operate frames; phone1 takes exclusive control,
     //    phone2 sees anotherViewer and cannot inject input, live revocation releases lease.
-    let router_on = phone_router_with_services_and_live_view(
-        host.clone(),
-        phones.clone(),
-        gate.clone(),
-        WsOptions::default(),
-        PhoneServices::default(),
-        true,
-    );
-    let (tx_on, rx_on) = mpsc::channel(8);
-    let task_on = tokio::spawn(serve_phones(rx_on, router_on));
+    let (tx_on, task_on) = serve_live_view(&host, &phones, &gate, true);
 
     let mut ws_ro = open_phone_ws(&tx_on, &readonly_phone).await;
     let _ = read_phone_json(&mut ws_ro).await;
@@ -660,30 +624,7 @@ async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_re
 #[tokio::test]
 async fn phone_live_view_follows_the_owners_remote_live_access() {
     use goat2_contracts::LiveAccessMode;
-    let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let port = FakeBrowserLivePort::new();
-    let browser_hub = BrowserLiveFramesHub::new(port.clone());
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
-    opts.browser_preview_frames = Some(browser_hub.clone());
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
-    host.set_machine(
-        serde_json::from_value(json!({"nodeId": "host-env-3", "name": "Host 3"})).unwrap(),
-    );
+    let (_dir, host, _port, browser_hub) = live_view_host();
     let phones = Arc::new(Phones::in_memory());
     let phone = ServiceClient {
         id: "cccccccccccccccccccccccccc".into(),
