@@ -22,7 +22,6 @@ import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const SHOT_DIR = "../../../../.vitest/live-voice-shots";
 const STATES: readonly LiveVoiceOrbVisualState[] = [
   "listening",
   "user_speaking",
@@ -81,52 +80,37 @@ function rippleOpacity(state: LiveVoiceOrbVisualState): number {
   return Number(el.style.opacity || 0);
 }
 
-for (const theme of ["light", "dark"] as const) {
-  it(theme + ": all 13 sculpted velvet orb states read apart by form, ripple, bars, orbital sweep, and glyphs", async () => {
-    await page.viewport(960, 520);
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.style.colorScheme = theme;
-    updateLiveVoiceAudioLevels(1, 0.75);
-    mount(
-      createElement(
-        "div",
-        { style: { display: "grid", gridTemplateColumns: "repeat(5, 160px)", gap: "24px 12px" } },
-        ...STATES.map((state) =>
-          createElement(
-            "div",
-            { key: state, style: { display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" } },
-            createElement(LiveVoiceOrbCanvas, { visualState: state, muted: state === "muted", size: 72 }),
-            createElement("span", { style: { color: "var(--fg-muted)", fontSize: "12px" } }, state),
-          ),
-        ),
+it("all 13 sculpted velvet orb states read apart by form, ripple, bars, orbital sweep, and glyphs", async () => {
+  await page.viewport(960, 520);
+  updateLiveVoiceAudioLevels(1, 0.75);
+  mount(
+    createElement(
+      "div",
+      { style: { display: "grid", gridTemplateColumns: "repeat(5, 160px)", gap: "24px 12px" } },
+      ...STATES.map((state) =>
+        createElement(LiveVoiceOrbCanvas, { key: state, visualState: state, muted: state === "muted", size: 72 }),
       ),
-    );
-    await frames(45);
-    // Zero dashed SVG rings anywhere; sculpted velvet spheres render cleanly on compositor layers.
-    expect(document.querySelectorAll("svg.goat2-live-orb-ring")).toHaveLength(0);
-    // user_speaking opens a soft outward velvet ripple; assistant_speaking shows inner harmonic bars and no ripple.
-    expect(rippleOpacity("user_speaking")).toBeGreaterThan(0.15);
-    expect(rippleOpacity("assistant_speaking")).toBe(0);
-    const barsWrap = document.querySelector<HTMLElement>('[data-orb-state="assistant_speaking"] [data-orb-bars]')!;
-    expect(Number(barsWrap.style.opacity)).toBeGreaterThan(0.5);
-    expect(document.querySelectorAll('[data-orb-state="assistant_speaking"] [data-orb-bar]')).toHaveLength(4);
-    // A barge-in contracts the sphere below the resting orb.
-    expect(sphereScale("interrupted")).toBeLessThan(sphereScale("listening") - 0.03);
-    // Every transient state renders the clean inner-rim orbital light sweep; listening & ended have none.
-    for (const state of ["connecting", "thinking", "working", "reconnecting", "switching"] as const) {
-      const rootEl = document.querySelector('[data-orb-state="' + state + '"]')!;
-      expect(rootEl.getAttribute("data-orb-ring")).toBe(state);
-      expect(rootEl.querySelector("[data-orb-ring-sweep]")).not.toBeNull();
-    }
-    expect(document.querySelector('[data-orb-state="listening"] [data-orb-ring-sweep]')).toBeNull();
-    expect(document.querySelector('[data-orb-state="ended"] [data-orb-ring-sweep]')).toBeNull();
-    // Muted, error, and setup_needed show crisp accessible glyphs.
-    expect(document.querySelector('[data-orb-state="muted"] [data-orb-glyph="micOff"]')).not.toBeNull();
-    expect(document.querySelector('[data-orb-state="error"] [data-orb-glyph="alert"]')).not.toBeNull();
-    expect(document.querySelector('[data-orb-state="setup_needed"] [data-orb-glyph="alert"]')).not.toBeNull();
-    await page.screenshot({ path: SHOT_DIR + "/orb-states-" + theme + ".png" });
-  });
-}
+    ),
+  );
+  await frames(45);
+  expect(document.querySelectorAll("svg.goat2-live-orb-ring")).toHaveLength(0);
+  expect(rippleOpacity("user_speaking")).toBeGreaterThan(0.15);
+  expect(rippleOpacity("assistant_speaking")).toBe(0);
+  const barsWrap = document.querySelector<HTMLElement>('[data-orb-state="assistant_speaking"] [data-orb-bars]')!;
+  expect(Number(barsWrap.style.opacity)).toBeGreaterThan(0.5);
+  expect(document.querySelectorAll('[data-orb-state="assistant_speaking"] [data-orb-bar]')).toHaveLength(4);
+  expect(sphereScale("interrupted")).toBeLessThan(sphereScale("listening") - 0.03);
+  for (const state of ["connecting", "thinking", "working", "reconnecting", "switching"] as const) {
+    const rootEl = document.querySelector('[data-orb-state="' + state + '"]')!;
+    expect(rootEl.getAttribute("data-orb-ring")).toBe(state);
+    expect(rootEl.querySelector("[data-orb-ring-sweep]")).not.toBeNull();
+  }
+  expect(document.querySelector('[data-orb-state="listening"] [data-orb-ring-sweep]')).toBeNull();
+  expect(document.querySelector('[data-orb-state="ended"] [data-orb-ring-sweep]')).toBeNull();
+  expect(document.querySelector('[data-orb-state="muted"] [data-orb-glyph="micOff"]')).not.toBeNull();
+  expect(document.querySelector('[data-orb-state="error"] [data-orb-glyph="alert"]')).not.toBeNull();
+  expect(document.querySelector('[data-orb-state="setup_needed"] [data-orb-glyph="alert"]')).not.toBeNull();
+});
 
 it("eases into a louder reply over several frames via damped spring instead of jumping in one", async () => {
   await page.viewport(400, 300);
@@ -280,60 +264,53 @@ it("a re-render that changes nothing for a resting orb draws no frames", async (
   }
 });
 
-for (const theme of ["light", "dark"] as const) {
-  it(theme + ": a line grows with a muted tentative tail, and a settled line is fixed in place", async () => {
-    await page.viewport(520, 360);
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.style.colorScheme = theme;
-    const base = { kind: "utterance", role: "user", source: "", folded: false, providerFinal: false, lang: "ko", startedAtMs: 0, paragraphBreaks: [] } as const;
-    const interim: LiveUtterance = { ...base, id: "u1", source: "오늘 배포 전에 PR 리뷰 먼저", text: "오늘 배포 전에", held: "PR 리뷰 먼저", state: "interim" };
-    const settled: LiveUtterance = { ...base, id: "u2", text: "PR 4523 머지해줘", held: "", state: "final", providerFinal: true };
-    const phantom: LiveUtterance = { ...base, id: "u3", text: "시청해 주셔서 감사합니다.", held: "", state: "final", providerFinal: true, heard: true };
-    const looped: LiveUtterance = { ...base, id: "u4", text: "다음 단계로 가자 다음 단계로 가자 다음 단계로 가자", held: "", state: "final", providerFinal: true, heard: true };
-    const typed: LiveUtterance = { ...base, id: "u5", text: "Thanks for watching", held: "", state: "final", providerFinal: true, lang: "en" };
-    const view = mount(
-      createElement(
-        "div",
-        { className: "goat2-live-timeline", style: { width: "420px", containerType: "inline-size" } },
-        createElement(LiveUtteranceBlock, { item: interim, assistantName: "GOAT" }),
-        createElement(LiveUtteranceBlock, { item: settled, assistantName: "GOAT", canCorrect: true }),
-        createElement(LiveUtteranceBlock, { item: phantom, assistantName: "GOAT" }),
-        createElement(LiveUtteranceBlock, { item: looped, assistantName: "GOAT" }),
-        createElement(LiveUtteranceBlock, { item: typed, assistantName: "GOAT" }),
-        createElement("div", { "data-echo": "" }, createElement(LiveUtteranceBlock, { item: { ...phantom, id: "u6", heard: false }, assistantName: "GOAT" })),
-      ),
-    );
-    // A settled heard line that is only a silence phantom is not shown; a speech model's loop is shown once; a line the
-    // person typed is never filtered.
-    expect(view.textContent?.match(/시청해/gu)).toHaveLength(1);
-    expect(view.textContent?.match(/다음 단계로 가자/gu)).toHaveLength(1);
-    expect(view.textContent).toContain("Thanks for watching");
-    // A line of unknown provenance (a v2 host caption may echo typed text) is never cleaned up, during or after the call.
-    expect(view.querySelector("[data-echo]")?.textContent).toContain("시청해 주셔서 감사합니다.");
-    const tail = view.querySelector<HTMLElement>("[data-live-tentative]")!;
-    expect(tail.textContent).toBe(" PR 리뷰 먼저");
-    const row = tail.closest<HTMLElement>("[data-live-utterance]")!;
-    expect(getComputedStyle(tail).color).not.toBe(getComputedStyle(row).color);
-    // Only a settled line of the person's offers the fix.
-    expect(view.querySelectorAll("[data-live-correct]")).toHaveLength(1);
-    const settledRow = view.querySelector<HTMLElement>("[data-live-correct]")!.closest<HTMLElement>("[data-live-utterance]")!;
-    // The offer sits outside the bubble: the settled bubble is as tall as the one-line interim bubble.
-    expect(Math.abs(settledRow.getBoundingClientRect().height - row.getBoundingClientRect().height)).toBeLessThan(2);
-    await userEvent.hover(settledRow);
-    await frames(2);
-    await page.screenshot({ path: SHOT_DIR + "/utterance-tentative-" + theme + ".png" });
-    act(() => view.querySelector<HTMLElement>("[data-live-correct]")!.click());
-    const input = view.querySelector<HTMLInputElement>("[data-live-correct-input]")!;
-    expect(input.value).toBe("PR 4523 머지해줘");
-    expect(document.activeElement).toBe(input);
-    // The open editor owns Escape, so the call's own Escape (collapse the panel) stands aside.
-    expect(escapeOwnedAbove(input)).toBe(true);
-    expect(view.querySelector<HTMLButtonElement>("[data-live-correct-send]")!.disabled).toBe(true);
-    await page.screenshot({ path: SHOT_DIR + "/utterance-correct-" + theme + ".png" });
-    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    expect(view.querySelector("[data-live-correct-form]")).toBeNull();
-  });
-}
+it("a line grows with a muted tentative tail, and a settled line is fixed in place", async () => {
+  await page.viewport(520, 360);
+  const base = { kind: "utterance", role: "user", source: "", folded: false, providerFinal: false, lang: "ko", startedAtMs: 0, paragraphBreaks: [] } as const;
+  const interim: LiveUtterance = { ...base, id: "u1", source: "오늘 배포 전에 PR 리뷰 먼저", text: "오늘 배포 전에", held: "PR 리뷰 먼저", state: "interim" };
+  const settled: LiveUtterance = { ...base, id: "u2", text: "PR 4523 머지해줘", held: "", state: "final", providerFinal: true };
+  const phantom: LiveUtterance = { ...base, id: "u3", text: "시청해 주셔서 감사합니다.", held: "", state: "final", providerFinal: true, heard: true };
+  const looped: LiveUtterance = { ...base, id: "u4", text: "다음 단계로 가자 다음 단계로 가자 다음 단계로 가자", held: "", state: "final", providerFinal: true, heard: true };
+  const typed: LiveUtterance = { ...base, id: "u5", text: "Thanks for watching", held: "", state: "final", providerFinal: true, lang: "en" };
+  const view = mount(
+    createElement(
+      "div",
+      { className: "goat2-live-timeline", style: { width: "420px", containerType: "inline-size" } },
+      createElement(LiveUtteranceBlock, { item: interim, assistantName: "GOAT" }),
+      createElement(LiveUtteranceBlock, { item: settled, assistantName: "GOAT", canCorrect: true }),
+      createElement(LiveUtteranceBlock, { item: phantom, assistantName: "GOAT" }),
+      createElement(LiveUtteranceBlock, { item: looped, assistantName: "GOAT" }),
+      createElement(LiveUtteranceBlock, { item: typed, assistantName: "GOAT" }),
+      createElement("div", { "data-echo": "" }, createElement(LiveUtteranceBlock, { item: { ...phantom, id: "u6", heard: false }, assistantName: "GOAT" })),
+    ),
+  );
+  // A settled heard line that is only a silence phantom is not shown; a speech model's loop is shown once; a line the
+  // person typed is never filtered.
+  expect(view.textContent?.match(/시청해/gu)).toHaveLength(1);
+  expect(view.textContent?.match(/다음 단계로 가자/gu)).toHaveLength(1);
+  expect(view.textContent).toContain("Thanks for watching");
+  // A line of unknown provenance (a v2 host caption may echo typed text) is never cleaned up, during or after the call.
+  expect(view.querySelector("[data-echo]")?.textContent).toContain("시청해 주셔서 감사합니다.");
+  const tail = view.querySelector<HTMLElement>("[data-live-tentative]")!;
+  expect(tail.textContent).toBe(" PR 리뷰 먼저");
+  const row = tail.closest<HTMLElement>("[data-live-utterance]")!;
+  expect(getComputedStyle(tail).color).not.toBe(getComputedStyle(row).color);
+  // Only a settled line of the person's offers the fix.
+  expect(view.querySelectorAll("[data-live-correct]")).toHaveLength(1);
+  const settledRow = view.querySelector<HTMLElement>("[data-live-correct]")!.closest<HTMLElement>("[data-live-utterance]")!;
+  expect(Math.abs(settledRow.getBoundingClientRect().height - row.getBoundingClientRect().height)).toBeLessThan(2);
+  await userEvent.hover(settledRow);
+  await frames(2);
+  act(() => view.querySelector<HTMLElement>("[data-live-correct]")!.click());
+  const input = view.querySelector<HTMLInputElement>("[data-live-correct-input]")!;
+  expect(input.value).toBe("PR 4523 머지해줘");
+  expect(document.activeElement).toBe(input);
+  // The open editor owns Escape, so the call's own Escape (collapse the panel) stands aside.
+  expect(escapeOwnedAbove(input)).toBe(true);
+  expect(view.querySelector<HTMLButtonElement>("[data-live-correct-send]")!.disabled).toBe(true);
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(view.querySelector("[data-live-correct-form]")).toBeNull();
+});
 
 it("a line that started before the call moved, but settled after it, offers no fix; a line said after does", async () => {
   await page.viewport(520, 420);

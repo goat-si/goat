@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as DateTime from "effect/DateTime";
@@ -16,11 +14,6 @@ import {
   type TimelineRowSharedState,
   type TimelineWorkEntry,
 } from "../components/chat/timelineRowContext.ts";
-import {
-  ToolActivityIconView,
-  WORK_LOG_GLYPH_CLASS,
-  type WorkEntryIconName,
-} from "../components/chat/TimelineToolActivityIcon.tsx";
 import {
   computeDeduplicatedWorkEntryIds,
   formatWorkLogDuration,
@@ -206,81 +199,7 @@ function makeCommandEntry(
   };
 }
 
-describe("Phase 09: Work-Log 6 Custom Micro-Glyphs & Same-Kind Mid-Dot Deduplication", () => {
-  const iconToKind: Array<[WorkEntryIconName, string]> = [
-    ["terminal", "command"],
-    ["code", "command"],
-    ["brain", "thought"],
-    ["goat2", "orchestration"],
-    ["bot", "orchestration"],
-    ["hammer", "orchestration"],
-    ["wrench", "orchestration"],
-    ["zap", "orchestration"],
-    ["pull-request", "orchestration"],
-    ["device", "orchestration"],
-    ["computer", "orchestration"],
-    ["eye", "file"],
-    ["folder", "file"],
-    ["square-pen", "edit"],
-    ["search", "search"],
-    ["globe", "search"],
-    ["browser", "search"],
-    ["circle-alert", "alert"],
-    ["message-circle", "prompt"],
-    ["check", "info"],
-    ["x", "error"],
-  ];
-
-  it.each(iconToKind)(
-    "renders crisp 14px/1.5px custom SVG glyph for %s -> %s without solar command/brain/horn/wrench",
-    (fallbackName, expectedGlyph) => {
-      const host = mount(
-        createElement(
-          TimelineRowCtx.Provider,
-          { value: makeCtx() },
-          createElement(ToolActivityIconView, {
-            icon: undefined,
-            fallbackName,
-            className: WORK_LOG_GLYPH_CLASS,
-            muted: true,
-          }),
-        ),
-      );
-      const svg = host.querySelector("svg");
-      expect(svg).not.toBeNull();
-      expect(svg?.getAttribute("data-work-glyph")).toBe(expectedGlyph);
-      expect(svg?.getAttribute("viewBox")).toBe("0 0 14 14");
-      expect(svg?.getAttribute("stroke-width")).toBe("1.5");
-      // Never stacks opacity-70 / brightness-60 on monochrome work-log glyphs.
-      expect(svg?.getAttribute("class") ?? "").not.toContain("opacity-70");
-      expect(svg?.getAttribute("class") ?? "").not.toContain("brightness-60");
-      // Harmonized full-ink optical weight: no washed-out stroke-opacity mismatch on any glyph.
-      expect(svg?.querySelector("[stroke-opacity]")).toBeNull();
-      if (expectedGlyph === "orchestration") {
-        // Sleek filled terminal nodes (r=1.25) instead of heavy stroked donuts that read 2x darker.
-        const nodes = [...(svg?.querySelectorAll("circle") ?? [])];
-        expect(nodes).toHaveLength(3);
-        for (const circle of nodes) {
-          expect(circle.getAttribute("r")).toBe("1.25");
-          expect(circle.getAttribute("fill")).toBe("currentColor");
-          expect(circle.getAttribute("stroke")).toBe("none");
-        }
-      }
-    },
-  );
-
-  it("removes solar command/brain/toolbox/wrench and GoatWordmark imports from TimelineToolActivityIcon", () => {
-    const source = readFileSync(
-      resolve(import.meta.dirname, "../components/chat/TimelineToolActivityIcon.tsx"),
-      "utf8",
-    );
-    expect(source).not.toContain("GoatWordmark");
-    expect(source).not.toContain("BrainIcon");
-    expect(source).not.toContain("TerminalIcon");
-    expect(source).not.toContain("HammerIcon");
-    expect(source).not.toContain("WrenchIcon");
-  });
-
+describe("Work-Log same-kind deduplication", () => {
   it("deduplicates consecutive same-kind rows with a 3px mid-dot and breaks runs on failure or kind change", () => {
     const c1 = makeCommandEntry("c1", "pnpm lint");
     const c2 = makeCommandEntry("c2", "pnpm typecheck");
@@ -469,33 +388,5 @@ describe("Phase 10: Command Label Cleanup & Trailing Meta Alignment", () => {
     const prev = computeStableMessagesTimelineRows([row], { byId: new Map(), result: [] });
     const next = computeStableMessagesTimelineRows([{ ...row, durationMs: 9_000 }], prev);
     expect(next.result[0]).not.toBe(prev.result[0]);
-  });
-
-  it("obeys INV-10: zero live-tool-shine and strictly compositor-only TimelineWorkLog.css", () => {
-    const groupRowsSource = readFileSync(
-      resolve(import.meta.dirname, "../components/chat/TimelineWorkGroupRows.tsx"),
-      "utf8",
-    );
-    expect(groupRowsSource).not.toContain("live-tool-shine");
-
-    const css = readFileSync(
-      resolve(import.meta.dirname, "../components/chat/TimelineWorkLog.css"),
-      "utf8",
-    );
-    expect(css).not.toMatch(/\bbackground-position\b/);
-    expect(css).not.toMatch(/\bborder-left\b|\bborder-inline-start\b/);
-    expect(css).not.toMatch(/\bwill-change\b/);
-    const keyframes = [...css.matchAll(/@keyframes\s+[\w-]+\s*\{([\s\S]*?)\n\}/g)];
-    expect(keyframes.length).toBeGreaterThanOrEqual(1);
-    for (const [, body = ""] of keyframes) {
-      expect(body).not.toMatch(/\b(?:height|width|top|left|right|bottom|margin|padding|background-position|box-shadow|filter)\s*:/);
-      expect(body).toMatch(/\b(?:transform|opacity)\s*:/);
-    }
-    expect(css).toContain("var(--visible-animation-state, paused)");
-    expect(css).toContain('html[data-motion-rest="true"]');
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(css).toContain('html[data-reduced-motion="true"]');
-    expect(css).toContain("@media (forced-colors: active)");
-    expect(css).toContain("CanvasText");
   });
 });

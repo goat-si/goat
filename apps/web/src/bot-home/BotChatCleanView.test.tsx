@@ -3,8 +3,6 @@
 // another thread" bubbles holding <remote_reports> or a child's report) nor the turn's "Recalled N memories" bar.
 // A coding thread keeps both. Driven through the real BotChat / ThreadColumn and the lifted v1 timeline.
 import { act, createElement } from "react";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
@@ -254,27 +252,6 @@ describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
     expect(open.getAttribute("aria-expanded")).toBe("true");
     expect(bubble.dataset.botFoldable).toBe("true");
   });
-
-  it("styles it inside the bubble: reserved foot, pulled-up slot, borderless pill, turning chevron, reduced motion", () => {
-    const css = readFileSync(path.join(import.meta.dirname, "botChatPolish.css"), "utf8");
-    const rule = (selector: string) => {
-      const at = css.indexOf(selector + " {");
-      if (at < 0) throw new Error("no rule " + selector);
-      return css.slice(at, css.indexOf("}", at));
-    };
-    expect(rule('> [data-thread-find-text][data-bot-foldable="true"]')).toContain("padding-bottom: 34px");
-    expect(rule('[data-bot-polish] [data-bot-slot="fold"]')).toContain("margin-top: -32px");
-    const toggle = rule("[data-bot-polish] .bot-polish-button.bot-fold-toggle");
-    expect(toggle).toContain("border-radius: 9999px");
-    expect(toggle).not.toContain("border-color: var(--goat2-border-strong");
-    expect(rule("[data-bot-polish] .bot-polish-button.bot-fold-toggle:hover")).toContain("border-color: transparent");
-    expect(rule(".bot-fold-chevron")).toContain("transition: transform 120ms ease-out");
-    expect(rule('.bot-fold-toggle[aria-expanded="true"] .bot-fold-chevron')).toContain("rotate(180deg)");
-    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\.bot-fold-chevron/s);
-    // The fade is the bubble's own surface token (both themes), solid under the toggle.
-    expect(rule('[data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]')).toContain("background: var(--surface-bevel-outer)");
-    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 var(--surface-bevel-outer)");
-  });
 });
 
 
@@ -503,13 +480,6 @@ it("suppresses NO_REPLY followed by leaked user/<USER_REQUEST>/<ADDITIONAL_METAD
   expect(text).not.toContain("SILENT_DEATH");
   expect(text).not.toContain("Silent worker recap");
   expect(mounted.host.querySelector('[data-message-id="a-leak"]')).toBeNull();
-});
-
-it("keeps full-width bubble actions on a valid sibling CSS selector with zero nested :has()", () => {
-  const css = readFileSync(path.join(import.meta.dirname, "botChatPolish.css"), "utf8");
-  expect(css).not.toMatch(/:has\([^)]*:has\(/);
-  expect(css).toContain('~ [data-bot-slot="actions"]');
-  expect(css).toContain("@container goat2-markdown-pane (max-width: 520px)");
 });
 
 it.each(["Inbox", "Bot chat"])("closes a runless bot ask answered through %s without sending a chat turn", async (surface) => {

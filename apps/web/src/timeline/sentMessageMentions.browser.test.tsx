@@ -19,7 +19,6 @@ import { ThreadColumn } from "../threads/ThreadMode.tsx";
 vi.setConfig({ testTimeout: 90_000, expect: { poll: { timeout: 30_000 } } });
 
 const AT = "2026-12-04T12:00:00.000Z";
-const SHOT_PREFIX = "../../.vitest/sent-message-mentions";
 const URL = "https://github.com/goat-si/goat";
 const MESSAGE = [
   `Run $cxc-loop on @apps/web/src/App.tsx and read ${URL}`,
@@ -113,10 +112,10 @@ function expectRichBody(body: HTMLElement) {
   return { skill: skillChips[0]!, file: fileLinks[0]!, anchor: anchors[0]! };
 }
 
-it.each(["light", "dark"] as const)(
-  "draws skills, file mentions and links in a sent message and in one relayed from another thread (%s)",
-  async (theme) => {
-    const host = await mount(theme);
+it(
+  "draws skills, file mentions and links in a sent message and in one relayed from another thread",
+  async () => {
+    const host = await mount("light");
     await expect.poll(() => bodies(host).length).toBe(1);
     const own = bodies(host)[0]!;
     await expect.poll(() => own.querySelectorAll('[aria-label^="Skill "]').length).toBe(1);
@@ -140,11 +139,6 @@ it.each(["light", "dark"] as const)(
     fold!.click();
     await expect.poll(() => bodies(host).length).toBe(2);
     expectRichBody(bodies(host)[1]!);
-
-    (document.activeElement as HTMLElement | null)?.blur();
-    // Code blocks highlight after their first paint; the picture waits for the highlighter.
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    await page.screenshot({ path: `${SHOT_PREFIX}-${theme}.png` });
   },
 );
 

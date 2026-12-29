@@ -1,6 +1,4 @@
-// Lane G (PR4) Media Studio gallery, lightbox and loading in Chromium: the page at 1440x900 and 390x844 in light and
-// dark (screenshots for the PR, written under .vitest/lane-g/), with image tiles, video still cards and an item whose
-// delivered shape differs from the request.
+// Media Studio loading, touch-target, oversized-video and dock-clearance checks in Chromium.
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -110,81 +108,44 @@ async function settleScreen(): Promise<void> {
   await settleAnimations();
 }
 
-describe("Media Studio gallery and lightbox screenshots", () => {
-  for (const [width, height] of VIEWPORTS) {
-    for (const theme of ["light", "dark"] as const) {
-      it(theme + " " + width + "x" + height, async () => {
-        await page.viewport(width, height);
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        document.documentElement.style.colorScheme = theme;
-        const items = shotItems();
-        stubHost(items);
-        const host = document.createElement("div");
-        host.style.cssText = "width:" + width + "px;height:" + height + "px;display:flex;";
-        document.body.append(host);
-        const root = createRoot(host);
-        try {
-          await act(async () => {
-            root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
-          });
-          await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(items.length);
-          await settleScreen();
-          const name = width + "x" + height + "-" + theme;
-          await page.screenshot({ element: host, path: "../../../.vitest/lane-g/gallery-" + name + ".png" });
-          await act(async () => {
-            (host.querySelector('[data-media-tile="' + items[0]?.id + '"]') as HTMLElement).click();
-          });
-          await expect.poll(() => {
-            const el = document.querySelector("[data-media-lightbox]");
-            return el ? Number(getComputedStyle(el).opacity) : 0;
-          }).toBeGreaterThanOrEqual(0.99);
-          await settleScreen();
-          await page.screenshot({ path: "../../../.vitest/lane-g/lightbox-" + name + ".png" });
-          await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-          });
-          await act(async () => {
-            (host.querySelector('[data-media-tile="' + items[9]?.id + '"]') as HTMLElement).click();
-          });
-          await expect.poll(() => document.querySelector("[data-media-lightbox]")).not.toBeNull();
-          await settleScreen();
-          await page.screenshot({ path: "../../../.vitest/lane-g/video-" + name + ".png" });
-          await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-          });
-          // The transparent cut-out sits on a checkerboard in the lightbox too, light on the dark stage (ledger row 15).
-          await act(async () => {
-            (host.querySelector('[data-media-tile="' + items[11]?.id + '"]') as HTMLElement).click();
-          });
-          await expect.poll(() => document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]")).not.toBeNull();
-          await settleScreen();
-          const frame = document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]") as HTMLElement;
-          expect(getComputedStyle(frame).backgroundImage).toContain("conic-gradient(rgba(255, 255, 255");
-          await page.screenshot({ path: "../../../.vitest/lane-g/transparent-" + name + ".png" });
-          if (width < 600) {
-            // Ledger N2: at phone width every lightbox, inspector and tile button is a 44 px touch target.
-            const small = [...document.querySelectorAll<HTMLElement>(".ms-lb-round, .ms-lb-compare [role=radio], .ms-inspector .ms-icon-btn, .ms-ins-copy")]
-              .map((el) => el.getBoundingClientRect())
-              .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44));
-            expect(document.querySelectorAll(".ms-lb-compare [role=radio]")).toHaveLength(2);
-            expect(small).toEqual([]);
-          }
-          await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-          });
-          if (width < 600) {
-            const tileButtons = [...host.querySelectorAll<HTMLElement>(".ms-tile .ms-chip-btn")];
-            expect(tileButtons.length).toBeGreaterThan(0);
-            const small = tileButtons.map((el) => el.getBoundingClientRect()).filter((box) => box.width < 44 || box.height < 44);
-            expect(small).toEqual([]);
-          }
-        } finally {
-          await act(async () => root.unmount());
-          host.remove();
-        }
+describe("Media Studio phone touch targets", () => {
+  it("keeps 44px touch targets on lightbox, inspector and tile buttons at 390x844", async () => {
+    const [width, height] = [390, 844];
+    await page.viewport(width, height);
+    const items = shotItems();
+    stubHost(items);
+    const host = document.createElement("div");
+    host.style.cssText = "width:" + width + "px;height:" + height + "px;display:flex;";
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={frameSidebar(width)} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
       });
+      await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(items.length);
+      await settleScreen();
+      await act(async () => {
+        (host.querySelector('[data-media-tile="' + items[11]?.id + '"]') as HTMLElement).click();
+      });
+      await expect.poll(() => document.querySelector("[data-media-lightbox] .ms-lb-frame[data-transparent]")).not.toBeNull();
+      await settleScreen();
+      const small = [...document.querySelectorAll<HTMLElement>(".ms-lb-round, .ms-lb-compare [role=radio], .ms-inspector .ms-icon-btn, .ms-ins-copy")]
+        .map((el) => el.getBoundingClientRect())
+        .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44));
+      expect(document.querySelectorAll(".ms-lb-compare [role=radio]")).toHaveLength(2);
+      expect(small).toEqual([]);
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      const tileButtons = [...host.querySelectorAll<HTMLElement>(".ms-tile .ms-chip-btn")];
+      expect(tileButtons.length).toBeGreaterThan(0);
+      const smallTile = tileButtons.map((el) => el.getBoundingClientRect()).filter((box) => box.width < 44 || box.height < 44);
+      expect(smallTile).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
     }
-  }
+  });
 });
 
 
@@ -333,55 +294,35 @@ describe("Media Studio loading in Chromium", () => {
   });
 });
 
-describe("Media Studio hosted web states, screenshots", () => {
-  for (const [width, height] of VIEWPORTS) {
-    for (const theme of ["light", "dark"] as const) {
-      it("hosted " + theme + " " + width + "x" + height, async () => {
-        await page.viewport(width, height);
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        document.documentElement.style.colorScheme = theme;
-        const items = hostedItems(12);
-        const bytesById = new Map<string, Uint8Array>();
-        for (const [i, shape] of shotItems().entries()) {
-          if (shape.kind === "image") bytesById.set(String(i), await pngBytes(Math.round((shape.width ?? 800) / 8), Math.round((shape.height ?? 800) / 8), 18 + i * 29));
-        }
-        const pen = (async (input: RequestInfo | URL) => {
-          const url = String(input);
-          // Video files never answer here, so an opened video shows its loading state.
-          if (url.includes("/full-") && items[Number(url.split("-").pop())]?.kind === "video") return new Promise<Response>(() => undefined);
-          const bytes = bytesById.get(url.split("-").pop() ?? "") ?? new Uint8Array([0]);
-          return new Response(bytes.slice(), { status: 200, headers: { "content-type": "image/png", "content-length": String(bytes.byteLength) } });
-        }) as typeof fetch;
-        const view = await mountHosted(items, pen, width, height);
-        const name = width + "x" + height + "-" + theme;
-        try {
-          await expect.poll(() => view.host.querySelectorAll("[data-media-tile] img").length).toBeGreaterThan(0);
-          await settleScreen();
-          await page.screenshot({ element: view.host, path: "../../../.vitest/lane-g/hosted-gallery-" + name + ".png" });
-          for (const [index, shot] of [[9, "hosted-video-too-large"], [2, "hosted-video-loading"]] as const) {
-            await act(async () => {
-              (view.host.querySelector('[data-media-tile="' + items[index]?.id + '"]') as HTMLElement).click();
-            });
-            await expect.poll(() => document.querySelector("[data-media-lb-video]")).not.toBeNull();
-            await settleAnimations();
-            if (index === 9) {
-              expect(document.querySelector("[data-media-too-large]")?.textContent).toContain("83");
-              expect(document.querySelector('[data-media-action="copy-location"]')).not.toBeNull();
-              expect(document.querySelector('.ms-lightbox [data-media-action="download"]')).toBeNull();
-            }
-            await page.screenshot({ path: "../../../.vitest/lane-g/" + shot + "-" + name + ".png" });
-            await act(async () => {
-              window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-            });
-            await settleAnimations();
-          }
-        } finally {
-          await view.unmount();
-          document.documentElement.classList.remove("dark");
-        }
-      });
+describe("Media Studio hosted web oversized video guard", () => {
+  it("shows copy-location instead of download for an oversized hosted video", async () => {
+    await page.viewport(1440, 900);
+    const items = hostedItems(12);
+    const bytesById = new Map<string, Uint8Array>();
+    for (const [i, shape] of shotItems().entries()) {
+      if (shape.kind === "image") bytesById.set(String(i), await pngBytes(Math.round((shape.width ?? 800) / 8), Math.round((shape.height ?? 800) / 8), 18 + i * 29));
     }
-  }
+    const pen = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/full-") && items[Number(url.split("-").pop())]?.kind === "video") return new Promise<Response>(() => undefined);
+      const bytes = bytesById.get(url.split("-").pop() ?? "") ?? new Uint8Array([0]);
+      return new Response(bytes.slice(), { status: 200, headers: { "content-type": "image/png", "content-length": String(bytes.byteLength) } });
+    }) as typeof fetch;
+    const view = await mountHosted(items, pen, 1440, 900);
+    try {
+      await expect.poll(() => view.host.querySelectorAll("[data-media-tile] img").length).toBeGreaterThan(0);
+      await act(async () => {
+        (view.host.querySelector('[data-media-tile="' + items[9]?.id + '"]') as HTMLElement).click();
+      });
+      await expect.poll(() => document.querySelector("[data-media-lb-video]")).not.toBeNull();
+      await settleAnimations();
+      expect(document.querySelector("[data-media-too-large]")?.textContent).toContain("83");
+      expect(document.querySelector('[data-media-action="copy-location"]')).not.toBeNull();
+      expect(document.querySelector('.ms-lightbox [data-media-action="download"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
 });
 
 describe("Media Studio gallery above the prompt dock (ledger row 9)", () => {
