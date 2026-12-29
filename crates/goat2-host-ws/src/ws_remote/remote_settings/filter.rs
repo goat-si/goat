@@ -40,7 +40,7 @@ impl<'a> PeerSecretFilter<'a> {
         }
     }
 
-    pub(super) fn is_short_exact(&self, value: &str) -> bool {
+    fn is_short_exact(&self, value: &str) -> bool {
         let trimmed = value.trim();
         self.short_secrets
             .iter()
@@ -67,7 +67,7 @@ impl<'a> PeerSecretFilter<'a> {
 
     /// Every string in a command reply, including short secrets that the host-wide reply
     /// redaction leaves alone (provider install and sign-in messages, operation ids).
-    pub(super) fn redact_value_strings(&self, value: &mut Value) {
+    fn redact_value_strings(&self, value: &mut Value) {
         match value {
             Value::String(s) => *s = self.redact_str(s),
             Value::Array(items) => items.iter_mut().for_each(|v| self.redact_value_strings(v)),

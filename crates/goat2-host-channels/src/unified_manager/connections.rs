@@ -694,7 +694,7 @@ impl UnifiedBotChannelsManager {
             .map(|e| goat2_secret_redaction::redact_text(&e.to_string()))
     }
 
-    pub(super) fn resolve_bridge_auth(&self, ctx: &ChannelOpContext) -> Option<(String, String)> {
+    fn resolve_bridge_auth(&self, ctx: &ChannelOpContext) -> Option<(String, String)> {
         if let (Some(jwt), Some(nid)) = (
             non_empty(ctx.entitlement_jwt.as_deref()),
             non_empty(ctx.node_id.as_deref()),

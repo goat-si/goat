@@ -276,12 +276,12 @@ pub fn accept_temp_web_delivery(
     ))
 }
 
-pub(super) fn has_phone_scope(phones: &Phones, client: &PhoneDeliveryClient, scope: &str) -> bool {
+fn has_phone_scope(phones: &Phones, client: &PhoneDeliveryClient, scope: &str) -> bool {
     delivery_session_grant(phones, client)
         .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == scope))
 }
 
-pub(super) fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool {
+fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool {
     has_phone_scope(phones, client, PHONE_SPEECH_SCOPE)
 }
 
