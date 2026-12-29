@@ -6,16 +6,15 @@ mod support;
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]
 mod test_script;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use goat2_contracts::ProviderInstanceId;
 use goat2_engine_api::{
     ConsumeResetCreditOutcome, ConsumeResetCreditRequest, EngineError, EngineFactory,
-    ProviderTarget,
 };
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
+use support::fake::default_target;
 use support::schema::SchemaBook;
 
 /// Answers each request from the file named after its method. A redemption marks its time in "running", so
@@ -103,25 +102,14 @@ impl Scene {
         instance: &str,
         req: ConsumeResetCreditRequest,
     ) -> Result<ConsumeResetCreditOutcome, EngineError> {
-        // No deadline of its own: the driver bounds both halves.
-        let target = target(instance);
-        self.factory.consume_reset_credit(&target, req).await
+        self.factory
+            .consume_reset_credit(&default_target(instance), req)
+            .await
     }
 }
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
-}
-
-fn target(instance: &str) -> ProviderTarget {
-    ProviderTarget {
-        instance_id: ProviderInstanceId::new(instance),
-        launch: None,
-        home: None::<PathBuf>,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    }
 }
 
 fn request() -> ConsumeResetCreditRequest {
@@ -216,7 +204,7 @@ async fn a_codex_without_the_call_is_unsupported_and_another_error_is_not() {
 }
 
 #[tokio::test]
-async fn nothing_is_redeemed_on_another_account_or_one_codex_does_not_name() {
+async fn nothing_is_redeemed_when_account_mismatches_missing_or_not_chatgpt() {
     for limits in [
         r#""result":{"accountId":"acct-2","rateLimits":null}"#,
         r#""result":{"rateLimits":null}"#,
@@ -229,11 +217,6 @@ async fn nothing_is_redeemed_on_another_account_or_one_codex_does_not_name() {
         assert!(!error.to_string().contains("acct-"), "{error}");
         assert!(!scene.methods().iter().any(|m| m == CONSUME), "{limits}");
     }
-}
-
-/// Neither side may leave the account open: two missing names are not the same account.
-#[tokio::test]
-async fn nothing_is_redeemed_when_the_caller_names_no_account() {
     for limits in [
         r#""result":{"accountId":"acct-1","rateLimits":null}"#,
         r#""result":{"rateLimits":null}"#,
@@ -244,22 +227,22 @@ async fn nothing_is_redeemed_when_the_caller_names_no_account() {
             expected_account_id: None,
             ..request()
         };
-        let error = scene.redeem_as("codex", unnamed).await.unwrap_err();
-        assert!(matches!(error, EngineError::NotAllowed(_)), "{error}");
+        assert!(matches!(
+            scene.redeem_as("codex", unnamed).await.unwrap_err(),
+            EngineError::NotAllowed(_)
+        ));
         assert!(!scene.methods().iter().any(|m| m == CONSUME), "{limits}");
     }
-}
-
-#[tokio::test]
-async fn nothing_is_redeemed_without_a_chatgpt_sign_in() {
     for account in [
         r#""result":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}"#,
         r#""result":{"account":null,"requiresOpenaiAuth":true}"#,
     ] {
         let scene = Scene::new(r#""result":{"outcome":"reset"}"#);
         scene.answer("account", account);
-        let error = scene.redeem().await.unwrap_err();
-        assert!(matches!(error, EngineError::NotAllowed(_)), "{error}");
+        assert!(matches!(
+            scene.redeem().await.unwrap_err(),
+            EngineError::NotAllowed(_)
+        ));
         assert!(!scene.methods().iter().any(|m| m == CONSUME), "{account}");
     }
 }

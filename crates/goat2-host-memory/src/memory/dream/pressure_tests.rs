@@ -1,6 +1,7 @@
 //! Pressure Dream: L1 slot pressure admission, spacing, Tier 0 only, cursor isolation, pressure-mode
 //! demotion, approval races and trigger coalescing.
 
+use super::tests::read_doc;
 use super::*;
 use std::sync::atomic::AtomicUsize;
 use tempfile::TempDir;
@@ -90,19 +91,15 @@ fn skipped(outcome: PressureDreamOutcome) -> &'static str {
 async fn red_first_pressure_dream_admits_over_80_percent_without_idle_gates_or_providers() {
     let dir = TempDir::new().unwrap();
     let svc = open_at(dir.path());
-    let root = svc.memory_root().to_path_buf();
-    fs::write(root.join("USER.md"), pressured_user_md()).unwrap();
-    // Idle gates are closed: dreamed a minute ago, zero completed sessions.
-    let cursor_store = svc.dream_engine().cursor_store();
-    cursor_store
+    fs::write(svc.memory_root().join("USER.md"), pressured_user_md()).unwrap();
+    svc.dream_engine()
+        .cursor_store()
         .save(&DreamCursor {
             last_dream_at: Some(format_rfc3339(t0() - chrono::Duration::minutes(1))),
-            ..DreamCursor::default()
+            ..Default::default()
         })
         .unwrap();
-    // A fully authorized Tier 1 provider is present: a pressure run must still never touch it.
-    let pool_calls = Arc::new(AtomicUsize::new(0));
-    let model_calls = Arc::new(AtomicUsize::new(0));
+    let (pool_calls, model_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     svc.dream_engine()
         .set_provider_pool(Arc::new(CountingPool(pool_calls.clone())));
     svc.dream_engine()
@@ -125,14 +122,10 @@ async fn red_first_pressure_dream_admits_over_80_percent_without_idle_gates_or_p
         res.fallback_reason.as_deref(),
         Some("pressure_dream_tier0_only")
     );
-    assert_eq!(pool_calls.load(Ordering::SeqCst), 0, "no provider lookup");
-    assert_eq!(model_calls.load(Ordering::SeqCst), 0, "no model call");
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(dup_count(&user), 1, "ordered duplicate collapsed:\n{user}");
+    assert_eq!(pool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(model_calls.load(Ordering::SeqCst), 0);
+    let user = read_doc(&svc, "USER.md").await;
+    assert_eq!(dup_count(&user), 1);
     assert!(user.contains("Handwritten preference number 24"));
 }
 
@@ -159,12 +152,7 @@ async fn red_first_pressure_dream_below_threshold_or_disabled_is_skipped() {
         skipped(svc.run_pressure_dream_if_due(t0()).await.unwrap()),
         "dream_disabled"
     );
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(dup_count(&user), 2, "nothing ran");
+    assert_eq!(dup_count(&read_doc(&svc, "USER.md").await), 2);
 }
 
 #[tokio::test]
@@ -174,7 +162,6 @@ async fn red_first_pressure_dream_spacing_survives_restart_and_monotonic_guard_h
         let svc = open_at(dir.path());
         fs::write(svc.memory_root().join("USER.md"), pressured_user_md()).unwrap();
         ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
-        // Same process, wall clock moved +2 h: the in-process monotonic guard still refuses.
         assert_eq!(
             skipped(
                 svc.run_pressure_dream_if_due(t0() + chrono::Duration::hours(2))
@@ -186,14 +173,14 @@ async fn red_first_pressure_dream_spacing_survives_restart_and_monotonic_guard_h
         svc.shutdown();
     }
     let svc = open_at(dir.path());
-    let stamp = svc
-        .dream_engine()
-        .cursor_store()
-        .load()
-        .unwrap()
-        .last_pressure_dream_at;
-    assert_eq!(stamp, Some(format_rfc3339(t0())), "stamp persisted");
-    // Restarted 30 min later: the persisted stamp refuses.
+    assert_eq!(
+        svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .last_pressure_dream_at,
+        Some(format_rfc3339(t0()))
+    );
     assert_eq!(
         skipped(
             svc.run_pressure_dream_if_due(t0() + chrono::Duration::minutes(30))
@@ -202,7 +189,6 @@ async fn red_first_pressure_dream_spacing_survives_restart_and_monotonic_guard_h
         ),
         "spacing"
     );
-    // Clock rolled back before the stamp: fails closed.
     assert_eq!(
         skipped(
             svc.run_pressure_dream_if_due(t0() - chrono::Duration::hours(5))
@@ -211,7 +197,6 @@ async fn red_first_pressure_dream_spacing_survives_restart_and_monotonic_guard_h
         ),
         "spacing"
     );
-    // Restarted after the hour: admitted again.
     drop(svc);
     let svc = open_at(dir.path());
     ran(svc
@@ -229,10 +214,7 @@ async fn red_first_pressure_dream_leaves_backlog_cursor_and_episodic_entries_unt
     fs::create_dir_all(root.join("episodic/2026-12-09")).unwrap();
     fs::write(
         root.join("episodic/2026-12-09/dev.md"),
-        "# Episodic Log — 2026-12-09 (device: dev)\n\n\
-         ## 10:00 UTC · thread:t-p\n\
-         <!-- e:01JPRESSURE000000000000001 src:user observed:2026-12-09 scope:shared -->\n\
-         - I prefer dark theme in editors.\n",
+        "# Episodic Log — 2026-12-09 (device: dev)\n\n## 10:00 UTC · thread:t-p\n<!-- e:01JPRESSURE000000000000001 src:user observed:2026-12-09 scope:shared -->\n- I prefer dark theme in editors.\n",
     )
     .unwrap();
     let before = DreamCursor {
@@ -266,19 +248,9 @@ async fn red_first_pressure_dream_leaves_backlog_cursor_and_episodic_entries_unt
         before.last_attempted_sort_key
     );
     assert!(after.consumed_entry_ids.is_empty());
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(
-        !user.contains("dark theme"),
-        "episodic entries are not consumed"
-    );
+    assert!(!read_doc(&svc, "USER.md").await.contains("dark theme"));
 }
 
-/// `USER.md`: 22 hand-written bullets plus 5 dream-owned bullets; ~84% of the slot after metadata
-/// comments are filtered, raw under the 2,000-char limit, so a normal dream demotes nothing.
 fn user_md_between_80_and_100() -> String {
     let mut s = String::from("# User Profile\n");
     for i in 0..22 {
@@ -300,7 +272,6 @@ async fn red_first_pressure_mode_demotes_dream_bullets_between_80_and_100_percen
     let content = user_md_between_80_and_100();
     assert!(content.chars().count() < USER_L1_MAX_CHARS);
 
-    // A normal forced dream leaves the file alone (below the full slot limit).
     let normal_dir = TempDir::new().unwrap();
     let normal = open_at(normal_dir.path());
     fs::write(normal.memory_root().join("USER.md"), &content).unwrap();
@@ -309,37 +280,27 @@ async fn red_first_pressure_mode_demotes_dream_bullets_between_80_and_100_percen
             TransactionalDreamOptions {
                 force: true,
                 episodic_retention: MemoryEpisodicRetention::Never,
-                ..TransactionalDreamOptions::default()
+                ..Default::default()
             },
             t0(),
         )
         .await
         .unwrap();
-    let normal_user = normal
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(normal_user.contains("Dreamed preference 00"));
+    assert!(
+        read_doc(&normal, "USER.md")
+            .await
+            .contains("Dreamed preference 00")
+    );
 
     let dir = TempDir::new().unwrap();
     let svc = open_at(dir.path());
     fs::write(svc.memory_root().join("USER.md"), &content).unwrap();
     let res = ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert!(
-        user.chars().count() < USER_L1_MAX_CHARS * 800 / 1000,
-        "pressure demotion frees the slot below the 80% trigger ({} chars):\n{user}",
-        user.chars().count()
-    );
+    let user = read_doc(&svc, "USER.md").await;
+    assert!(user.chars().count() < USER_L1_MAX_CHARS * 800 / 1000);
     for i in 0..22 {
         assert!(user.contains(&format!("Handwritten preference number {i:02}")));
     }
-    // Hand-written lines alone are just above the 70% target, so every dream-owned bullet moves.
     for i in 0..5 {
         assert!(!user.contains(&format!("Dreamed preference {i:02}")));
     }
@@ -350,15 +311,14 @@ async fn red_first_pressure_mode_demotes_dream_bullets_between_80_and_100_percen
         .await
         .unwrap()
     {
-        let page = svc.read_file(entry.path, false).await.unwrap().content;
+        let page = read_doc(&svc, &entry.path).await;
         if page.contains("## History") && page.contains("Dreamed preference 00") {
             archived = true;
         }
     }
-    assert!(archived, "demoted bullet archived in an L2 History section");
+    assert!(archived);
 }
 
-/// `MEMORY.md` at ~84% with an ordered duplicate (proposals need approval by default).
 fn pressured_memory_md() -> String {
     let mut s =
         String::from("# Global Operating Rules\n- Always run the formatter before committing.\n");
@@ -386,13 +346,8 @@ async fn red_first_pressure_dream_memory_md_stages_approval_instead_of_writing()
     let original = pressured_memory_md();
     fs::write(svc.memory_root().join("MEMORY.md"), &original).unwrap();
     let res = ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
-    let pending = res.pending_l1_approval.expect("pending proposal staged");
-    let live = svc
-        .read_file("MEMORY.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(live, original, "MEMORY.md waits for approval");
+    let pending = res.pending_l1_approval.unwrap();
+    assert_eq!(read_doc(&svc, "MEMORY.md").await, original);
     assert_eq!(
         pending
             .proposed_content
@@ -408,16 +363,12 @@ async fn pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured() {
     let svc = open_at(dir.path());
     let root = svc.memory_root().to_path_buf();
     fs::write(root.join("USER.md"), pressured_user_md()).unwrap();
-    // MEMORY.md: raw size above 80% of its 2,500-char slot only because of metadata comment
-    // lines; its filtered prompt occupancy is under half the slot.
     let mut mem = String::from("# Global Operating Rules\n");
     for i in 0..26 {
-        mem.push_str(&format!(
-            "<!-- dream:l1 observed:2026-06-01 -->\n- Rule {i:02}: keep builds reproducible always.\n"
-        ));
+        mem.push_str(&format!("<!-- dream:l1 observed:2026-06-01 -->\n- Rule {i:02}: keep builds reproducible always.\n"));
     }
     let raw = mem.chars().count();
-    assert!(raw > 2_000 && raw < MEMORY_RULES_L1_MAX_CHARS, "raw {raw}");
+    assert!(raw > 2_000 && raw < MEMORY_RULES_L1_MAX_CHARS);
     fs::write(root.join("MEMORY.md"), &mem).unwrap();
     svc.update_settings_v2(
         true,
@@ -429,18 +380,8 @@ async fn pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured() {
     );
     let res = ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
     assert!(res.pending_l1_approval.is_none());
-    let live = svc
-        .read_file("MEMORY.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(live, mem, "MEMORY.md is not pressured: nothing demoted");
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(dup_count(&user), 1);
+    assert_eq!(read_doc(&svc, "MEMORY.md").await, mem);
+    assert_eq!(dup_count(&read_doc(&svc, "USER.md").await), 1);
 }
 
 async fn race_pending_during_gate(replace: bool) {

@@ -242,7 +242,11 @@ async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
     assert_person_only_disabled_copy(next_step);
     let diag = engine.availability_diagnostic(&c.thread).await;
     assert_eq!(diag.code, "computer_use_disabled");
-    assert!(diag.message.contains("Settings > Computer use"), "{}", diag.message);
+    assert!(
+        diag.message.contains("Settings > Computer use"),
+        "{}",
+        diag.message
+    );
     assert_person_only_disabled_copy(diag.next_step.as_deref().unwrap_or_default());
     let err = engine
         .call(c, AppMethod::ListApps, json!({}))
@@ -250,7 +254,11 @@ async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
         .unwrap_err();
     assert_eq!(err.code(), "computer_use_disabled");
     assert_eq!(err.effect(), Effect::NotSent);
-    assert!(err.message().contains("Settings > Computer use"), "{}", err.message());
+    assert!(
+        err.message().contains("Settings > Computer use"),
+        "{}",
+        err.message()
+    );
     assert_person_only_disabled_copy(err.next_step().unwrap_or_default());
     assert_eq!(
         super::COMPUTER_USE_DISABLED_TEXT,
@@ -264,51 +272,21 @@ async fn disabled_toggle_fails_closed_on_readiness_and_calls() {
 
 #[cfg(unix)]
 async fn audit_engine_with_fake_driver(desk: Arc<Desk>) -> (CuaAppEngine, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("cua-audit-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let log = dir.path().join("audit-test-driver.jsonl");
     let extra = r#"
         if name == "get_window_state":
-            content = [{"type": "text", "text": "window"}]
-            if args.get("include_screenshot"):
-                content.append({"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="})
-            send({"jsonrpc": "2.0", "id": req_id, "result": {
-                "content": content,
-                "structuredContent": {
-                    "pid": 42,
-                    "window_id": 7,
-                    "window_title": "Doc",
-                    "window_bounds": {"x": 0, "y": 0, "w": 400, "h": 300},
-                    "screenshot_width": 1,
-                    "screenshot_height": 1,
-                    "tree_markdown": "- [0] AXWindow \"Doc\"",
-                    "elements_complete": True,
-                    "snapshot_id": "snap-1",
-                    "elements": [
-                        {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {"x": 0, "y": 0, "w": 400, "h": 300}}
-                    ]
-                },
-                "isError": False
-            }})
-            handled = True
+            reply_win(req_id, bounds={"x": 0, "y": 0, "w": 400, "h": 300}, shot=bool(args.get("include_screenshot"))); handled = True
 "#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
-    let exe = write_fake_mcp_executable(dir.path(), "audit-test-driver", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind_app starts the fake driver");
+    let engine = CuaAppEngine::new(
+        Some(make_driver_launch(dir.path(), &log, extra)),
+        None,
+        desk.clone(),
+    );
+    bind_textedit(&engine, &log).await;
     desk.audit_records.lock().unwrap().clear();
     desk.audit_calls
         .store(0, std::sync::atomic::Ordering::SeqCst);
@@ -318,13 +296,12 @@ async fn audit_engine_with_fake_driver(desk: Arc<Desk>) -> (CuaAppEngine, tempfi
 #[cfg(unix)]
 #[tokio::test]
 async fn audit_success_and_refusal_preserve_privacy_and_current_gates() {
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+    let desk = desk_with(Some(AppAnswer::AllowOnce));
     let (engine, _dir) = audit_engine_with_fake_driver(desk.clone()).await;
     engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
         .await
-        .expect("observation succeeds through the unchanged inner path");
+        .expect("observe");
     let _ = engine.emergency_stop_esc().await;
     let error = engine
         .call(
@@ -337,146 +314,131 @@ async fn audit_success_and_refusal_preserve_privacy_and_current_gates() {
     assert_eq!(error.code(), "computer_use_emergency_stopped");
     let records = desk.audit_records.lock().unwrap();
     assert_eq!(records.len(), 4);
-    let text = serde_json::to_string(&*records).unwrap();
-    assert!(!text.contains("SECRET-CANARY-TYPED"));
-    assert!(records[0]["window"].is_null());
-    assert!(records[0]["bundle"].is_null());
-    assert_eq!(records[1]["outcome"], "completed");
-    assert_eq!(records[1]["window"], 7);
-    assert_eq!(records[1]["bundle"], "com.apple.TextEdit");
-    assert!(records[2]["window"].is_null());
-    assert!(records[2]["bundle"].is_null());
-    assert_eq!(records[3]["refusal"], "computer_use_emergency_stopped");
-    assert_eq!(records[3]["window"], 7);
-    assert_eq!(records[3]["bundle"], "com.apple.TextEdit");
+    assert!(
+        !serde_json::to_string(&*records)
+            .unwrap()
+            .contains("SECRET-CANARY-TYPED")
+    );
+    assert!(records[0]["window"].is_null() && records[0]["bundle"].is_null());
+    assert_eq!(
+        (
+            &records[1]["outcome"],
+            &records[1]["window"],
+            &records[1]["bundle"]
+        ),
+        (&json!("completed"), &json!(7), &json!("com.apple.TextEdit"))
+    );
+    assert!(records[2]["window"].is_null() && records[2]["bundle"].is_null());
+    assert_eq!(
+        (
+            &records[3]["refusal"],
+            &records[3]["window"],
+            &records[3]["bundle"]
+        ),
+        (
+            &json!("computer_use_emergency_stopped"),
+            &json!(7),
+            &json!("com.apple.TextEdit")
+        )
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn audit_attributes_recoverable_refusals_confirmed_writes_and_unknown_privacy() {
-    let dir = tempfile::Builder::new()
-        .prefix("cua-audit-df805-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let log = dir.path().join("calls.jsonl");
     let extra = r#"
         if name == "get_window_state":
-            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
-                "pid":42,"window_id":7,"window_title":"Doc",
-                "window_bounds":{"x":0,"y":0,"width":400,"height":300},
-                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Save\"\n  - [2] AXButton \"Blocked\"\n  - [3] AXButton \"Unknown\"",
-                "elements_complete":True,"snapshot_id":"snap-audit",
-                "elements":[
-                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
-                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Save","actions":["AXPress"],"frame":{"x":10,"y":10,"w":50,"h":20}},
-                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Blocked","actions":["AXPress"],"frame":{"x":70,"y":10,"w":50,"h":20}},
-                    {"element_index":3,"element_token":"t3","parent_index":0,"role":"AXButton","label":"Unknown","actions":["AXPress"],"frame":{"x":130,"y":10,"w":50,"h":20}}
-                ]
-            })})
-            handled = True
+            labels = ["Save", "Blocked", "Unknown"]
+            elems = [{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}}] + [
+                {"element_index":i+1,"element_token":f"t{i+1}","parent_index":0,"role":"AXButton","label":l,"actions":["AXPress"],"frame":{"x":10+60*i,"y":10,"w":50,"h":20}}
+                for i, l in enumerate(labels)
+            ]
+            reply_win(req_id, snap="snap-audit", md='- [0] AXWindow "Doc"\n  - [1] AXButton "Save"\n  - [2] AXButton "Blocked"\n  - [3] AXButton "Unknown"', elems=elems); handled = True
         elif name == "click":
             tok = args.get("element_token")
-            if tok == "t1":
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
-                handled = True
-            elif tok == "t2":
-                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
-                    "effect":"refused",
-                    "code":"target_obstructed"
-                },"button covered")})
-                handled = True
-            elif tok == "t3":
-                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable"})})
-                handled = True
+            if tok == "t1": reply_ok(req_id, {"effect":"confirmed"})
+            elif tok == "t2": reply_err(req_id, {"effect":"refused","code":"target_obstructed"}, "button covered")
+            elif tok == "t3": reply_ok(req_id, {"effect":"unverifiable"})
+            handled = True
 "#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
-    let exe = write_fake_mcp_executable(dir.path(), "audit-df805-driver", &script);
-    let launch = DriverLaunch {
-        executable: exe,
-        state_dir: dir.path().join("cua"),
-        helper: None,
-    };
-    let desk = Arc::new(Desk::default());
-    *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
-    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
-    wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
-    .expect("bind");
-    // Cold bind_app must record separated resolve_ms on its terminal audit record.
+    let rig = DriverRig::bound(extra).await;
     {
-        let recs = desk.audit_records.lock().unwrap();
-        assert!(
-            recs.last().unwrap().get("resolve_ms").is_some(),
-            "cold resolve must separate resolve_ms: {:?}",
-            recs.last()
+        let recs = rig.desk.audit_records.lock().unwrap();
+        let last = recs.last().unwrap();
+        assert!(last.get("resolve_ms").is_some());
+        assert_eq!(
+            (&last["bundle"], &last["window"]),
+            (&json!("com.apple.TextEdit"), &json!(7))
         );
-        assert_eq!(recs.last().unwrap()["bundle"], "com.apple.TextEdit");
-        assert_eq!(recs.last().unwrap()["window"], 7);
     }
-    let obs = engine
+    let obs = rig
+        .engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
         .await
         .expect("observe");
-    let elements = obs.value["elements"].as_array().unwrap();
-    let ref_of = |idx: u64| elements.iter().find(|e| e["index"] == idx).unwrap()["ref"].clone();
-    desk.audit_records.lock().unwrap().clear();
+    rig.desk.audit_records.lock().unwrap().clear();
 
-    // 1. Confirmed write -> outcome == "completed" with bundle & window.
-    let ok = engine
+    let ok = rig
+        .engine
         .call(
             bound_ctx(),
             AppMethod::Click,
-            json!({"elementRef": ref_of(1)}),
+            json!({"elementRef": elem_ref(&obs, 1)}),
         )
         .await
-        .expect("confirmed click");
+        .expect("confirmed");
     assert_eq!(ok.value["category"], "confirmed");
-
-    // 2. Tier 2 pass-through refusal -> outcome == "refused_recoverable", raw_code, bundle & window.
-    let pass = engine
+    let pass = rig
+        .engine
         .call(
             bound_ctx(),
             AppMethod::Click,
-            json!({"elementRef": ref_of(2)}),
+            json!({"elementRef": elem_ref(&obs, 2)}),
         )
         .await
-        .expect("recoverable refusal");
-    assert_eq!(pass.value["category"], "refused");
-    assert_eq!(pass.value["refusal"]["recoverable"], true);
-
-    // 3. Ok(Effect::Unknown) -> outcome == "unknown", window: null, bundle: null (privacy).
-    let unk = engine
+        .expect("recoverable");
+    assert_eq!(
+        (
+            &pass.value["category"],
+            &pass.value["refusal"]["recoverable"]
+        ),
+        (&json!("refused"), &json!(true))
+    );
+    let unk = rig
+        .engine
         .call(
             bound_ctx(),
             AppMethod::Click,
-            json!({"elementRef": ref_of(3)}),
+            json!({"elementRef": elem_ref(&obs, 3)}),
         )
         .await
-        .expect("unverifiable click");
+        .expect("unverifiable");
     assert_eq!(unk.effect, Effect::Unknown);
 
-    let recs = desk.audit_records.lock().unwrap();
+    let recs = rig.desk.audit_records.lock().unwrap();
     assert_eq!(recs.len(), 6);
-    assert_eq!(recs[1]["outcome"], "completed");
-    assert_eq!(recs[1]["bundle"], "com.apple.TextEdit");
-    assert_eq!(recs[1]["window"], 7);
-
-    assert_eq!(recs[3]["outcome"], "refused_recoverable");
-    assert_eq!(recs[3]["refusal"], "driver_refused");
-    assert_eq!(recs[3]["raw_code"], "target_obstructed");
-    assert_eq!(recs[3]["bundle"], "com.apple.TextEdit");
-    assert_eq!(recs[3]["window"], 7);
-
+    assert_eq!(
+        (&recs[1]["outcome"], &recs[1]["bundle"], &recs[1]["window"]),
+        (&json!("completed"), &json!("com.apple.TextEdit"), &json!(7))
+    );
+    assert_eq!(
+        (
+            &recs[3]["outcome"],
+            &recs[3]["refusal"],
+            &recs[3]["raw_code"],
+            &recs[3]["bundle"],
+            &recs[3]["window"]
+        ),
+        (
+            &json!("refused_recoverable"),
+            &json!("driver_refused"),
+            &json!("target_obstructed"),
+            &json!("com.apple.TextEdit"),
+            &json!(7)
+        )
+    );
     assert_eq!(recs[5]["outcome"], "unknown");
-    assert!(recs[5]["window"].is_null());
-    assert!(recs[5]["bundle"].is_null());
+    assert!(recs[5]["window"].is_null() && recs[5]["bundle"].is_null());
 }
 
 #[cfg(unix)]

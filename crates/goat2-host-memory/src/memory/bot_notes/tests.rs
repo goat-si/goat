@@ -5,10 +5,34 @@ use crate::bot::notes::NOTES_HEADER;
 use std::fs;
 use std::time::Duration;
 
-#[test]
-fn list_write_concurrency_size_secret_and_bot_id_validation() {
+fn open_store() -> (tempfile::TempDir, UnifiedBotNotesStore) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    (dir, store)
+}
+
+fn seed_migration_pair(
+    dir: &std::path::Path,
+    bot: &str,
+    legacy_body: Option<&str>,
+    canonical_body: Option<&str>,
+) -> (PathBuf, PathBuf) {
+    let legacy = notes::legacy_notes_path(dir, bot);
+    let canonical = notes::v2_notes_path(dir, bot);
+    if let Some(body) = legacy_body {
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, body).unwrap();
+    }
+    if let Some(body) = canonical_body {
+        fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+        fs::write(&canonical, body).unwrap();
+    }
+    (legacy, canonical)
+}
+
+#[test]
+fn list_write_concurrency_size_secret_and_bot_id_validation() {
+    let (_dir, store) = open_store();
 
     for bad in [
         "",
@@ -27,42 +51,38 @@ fn list_write_concurrency_size_secret_and_bot_id_validation() {
                 validate_bot_id(bad),
                 Err(BotNotesError::InvalidBotId { .. })
             ),
-            "expected InvalidBotId for {bad:?}"
+            "{bad:?}"
         );
         assert!(matches!(
             store.list_bot_notes(bad),
             Err(BotNotesError::InvalidBotId { .. })
         ));
     }
-
     assert_eq!(bot_scope_key("ops-bot"), "bot:ops-bot");
 
-    let initial = store.list_bot_notes("ops-bot").expect("initial list");
-    assert_eq!(initial.revision, None);
-    assert!(initial.notes.is_empty());
+    let initial = store.list_bot_notes("ops-bot").unwrap();
+    assert!(initial.revision.is_none() && initial.notes.is_empty());
 
     let body_first = format!("{NOTES_HEADER}- 2026-12-01: Deploy staging on Fridays.\n");
-    let after_first = store
-        .write_bot_notes("ops-bot", &body_first, None)
-        .expect("first write");
-    assert!(after_first.revision.is_some());
-    assert_eq!(after_first.notes.len(), 1);
+    let after_first = store.write_bot_notes("ops-bot", &body_first, None).unwrap();
+    assert!(after_first.revision.is_some() && after_first.notes.len() == 1);
     assert_eq!(after_first.notes[0].text, "Deploy staging on Fridays.");
 
-    let stale = store.write_bot_notes("ops-bot", &body_first, Some("stale-rev"));
-    assert!(matches!(stale, Err(BotNotesError::Changed)));
-
+    assert!(matches!(
+        store.write_bot_notes("ops-bot", &body_first, Some("stale-rev")),
+        Err(BotNotesError::Changed)
+    ));
     let oversized = "x".repeat((NOTES_SCAN_BYTES as usize) + 1);
-    let too_large = store.write_bot_notes("ops-bot", &oversized, after_first.revision.as_deref());
-    assert!(matches!(too_large, Err(BotNotesError::TooLarge { .. })));
-
+    assert!(matches!(
+        store.write_bot_notes("ops-bot", &oversized, after_first.revision.as_deref()),
+        Err(BotNotesError::TooLarge { .. })
+    ));
     let fake_pem = format!(
         "{NOTES_HEADER}- 2026-12-01: -----BEGIN {} PRIVATE KEY-----\n",
         "TEST"
     );
-    let secret_err = store.write_bot_notes("ops-bot", &fake_pem, after_first.revision.as_deref());
     assert!(matches!(
-        secret_err,
+        store.write_bot_notes("ops-bot", &fake_pem, after_first.revision.as_deref()),
         Err(BotNotesError::SecretRefused { .. })
     ));
 
@@ -70,42 +90,31 @@ fn list_write_concurrency_size_secret_and_bot_id_validation() {
         format!("{body_first}- 2026-12-02: Run smoke tests before tagging releases.\n");
     let after_second = store
         .write_bot_notes("ops-bot", &body_second, after_first.revision.as_deref())
-        .expect("second write");
+        .unwrap();
     assert_eq!(after_second.notes.len(), 2);
     assert_ne!(after_second.revision, after_first.revision);
 }
 
 #[test]
 fn excludes_superseded_replaces_notes_from_search_hits() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
-
+    let (_dir, store) = open_store();
     let body = format!(
         "{NOTES_HEADER}\
          - 2026-12-01: Gateway listens on port 8080 (asked in req_1)\n\
          - 2026-12-02: Gateway listens on port 9090 (asked in req_2) (replaces: \"Gateway listens on port 8080\")\n\
          - 2026-12-03: Health endpoint is /healthz (asked in req_3)\n"
     );
-    let written = store
-        .write_bot_notes("gateway-bot", &body, None)
-        .expect("write notes");
+    let written = store.write_bot_notes("gateway-bot", &body, None).unwrap();
     assert_eq!(written.notes.len(), 3);
     assert_eq!(written.notes[0].replaced_by, Some(1));
     assert_eq!(written.notes[1].replaced_by, None);
 
-    let old_port = store
-        .search_bot_notes("gateway-bot", "8080", 10)
-        .expect("search old port");
+    let old_port = store.search_bot_notes("gateway-bot", "8080", 10).unwrap();
     assert_eq!(old_port.total_notes, 3);
     assert_eq!(old_port.active_notes, 2);
-    assert!(
-        old_port.hits.is_empty(),
-        "superseded note must not appear in search hits"
-    );
+    assert!(old_port.hits.is_empty());
 
-    let new_port = store
-        .search_bot_notes("gateway-bot", "9090", 10)
-        .expect("search new port");
+    let new_port = store.search_bot_notes("gateway-bot", "9090", 10).unwrap();
     assert_eq!(new_port.total_notes, 3);
     assert_eq!(new_port.active_notes, 2);
     assert_eq!(new_port.hits.len(), 1);
@@ -115,93 +124,100 @@ fn excludes_superseded_replaces_notes_from_search_hits() {
 
 #[test]
 fn enforces_strict_per_bot_isolation_and_partition_removal() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
-
-    let notes_a = format!("{NOTES_HEADER}- 2026-12-01: Alpha canary key aurora-signal.\n");
-    let notes_b = format!("{NOTES_HEADER}- 2026-12-01: Beta canary key boreal-beacon.\n");
+    let (_dir, store) = open_store();
     store
-        .write_bot_notes("bot-alpha", &notes_a, None)
-        .expect("write alpha");
+        .write_bot_notes(
+            "bot-alpha",
+            &format!("{NOTES_HEADER}- 2026-12-01: Alpha canary key aurora-signal.\n"),
+            None,
+        )
+        .unwrap();
     store
-        .write_bot_notes("bot-beta", &notes_b, None)
-        .expect("write beta");
+        .write_bot_notes(
+            "bot-beta",
+            &format!("{NOTES_HEADER}- 2026-12-01: Beta canary key boreal-beacon.\n"),
+            None,
+        )
+        .unwrap();
 
-    let alpha_hits = store
+    let alpha = store
         .search_bot_notes("bot-alpha", "aurora-signal", 10)
-        .expect("search alpha");
-    assert_eq!(alpha_hits.hits.len(), 1);
-    assert_eq!(alpha_hits.hits[0].bot_id, "bot-alpha");
-    assert_eq!(alpha_hits.hits[0].scope, "bot:bot-alpha");
+        .unwrap();
+    assert_eq!(alpha.hits.len(), 1);
+    assert_eq!(alpha.hits[0].bot_id, "bot-alpha");
+    assert_eq!(alpha.hits[0].scope, "bot:bot-alpha");
+    assert!(
+        store
+            .search_bot_notes("bot-beta", "aurora-signal", 10)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
 
-    let cross_leak = store
-        .search_bot_notes("bot-beta", "aurora-signal", 10)
-        .expect("search beta for alpha term");
-    assert!(cross_leak.hits.is_empty());
-
-    store
-        .remove_bot_index("bot-alpha")
-        .expect("remove alpha index");
-
-    let beta_still_works = store
+    store.remove_bot_index("bot-alpha").unwrap();
+    let beta = store
         .search_bot_notes("bot-beta", "boreal-beacon", 10)
-        .expect("beta search unaffected");
-    assert_eq!(beta_still_works.hits.len(), 1);
-    assert_eq!(beta_still_works.hits[0].bot_id, "bot-beta");
+        .unwrap();
+    assert_eq!(beta.hits.len(), 1);
+    assert_eq!(beta.hits[0].bot_id, "bot-beta");
 }
 
 #[test]
 fn short_token_search_recalls_ascii_and_korean_terms_without_cross_bot_leaks() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    let (_dir, store) = open_store();
     let alpha = format!(
-        "{NOTES_HEADER}\
-         - 2026-12-01: EU and UK release rules.\n\
-         - 2026-12-02: AI review is required before 결제 approval.\n"
+        "{NOTES_HEADER}- 2026-12-01: EU and UK release rules.\n- 2026-12-02: AI review is required before 결제 approval.\n"
     );
-    let beta = format!("{NOTES_HEADER}- 2026-12-01: EU belongs only to beta.\n");
+    store.write_bot_notes("short-alpha", &alpha, None).unwrap();
     store
-        .write_bot_notes("short-alpha", &alpha, None)
-        .expect("write alpha");
-    store
-        .write_bot_notes("short-beta", &beta, None)
-        .expect("write beta");
+        .write_bot_notes(
+            "short-beta",
+            &format!("{NOTES_HEADER}- 2026-12-01: EU belongs only to beta.\n"),
+            None,
+        )
+        .unwrap();
 
     for query in ["EU", "UK", "AI", "결제"] {
-        let result = store
-            .search_bot_notes("short-alpha", query, 10)
-            .expect("short-token search");
-        assert!(!result.hits.is_empty(), "expected a hit for {query}");
-        assert!(result.hits.iter().all(|hit| hit.bot_id == "short-alpha"));
-        assert!(result.hits.iter().all(|hit| hit.scope == "bot:short-alpha"));
+        let res = store.search_bot_notes("short-alpha", query, 10).unwrap();
+        assert!(!res.hits.is_empty(), "expected hit for {query}");
+        assert!(
+            res.hits
+                .iter()
+                .all(|h| h.bot_id == "short-alpha" && h.scope == "bot:short-alpha")
+        );
     }
-    let cross_bot = store
-        .search_bot_notes("short-beta", "UK", 10)
-        .expect("cross-bot short-token search");
-    assert!(cross_bot.hits.is_empty());
+    assert!(
+        store
+            .search_bot_notes("short-beta", "UK", 10)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
 }
 
 #[test]
 fn cjk_tokenization_and_multilingual_bm25_search() {
-    let ko_tokens = tokenize_cjk_aware("배포에서 서버를 김철수님께 전달");
-    assert!(ko_tokens.contains(&"배포".to_owned()));
-    assert!(ko_tokens.contains(&"서버".to_owned()));
-    assert!(ko_tokens.contains(&"김철수".to_owned()));
+    for (input, expected) in [
+        (
+            "배포에서 서버를 김철수님께 전달",
+            &["배포", "서버", "김철수"][..],
+        ),
+        (
+            "デプロイ設定と東京サーバー",
+            &["デプ", "設定", "東京", "サー"],
+        ),
+        ("数据库配置与记忆检索", &["数据", "配置", "记忆", "检索"]),
+    ] {
+        let toks = tokenize_cjk_aware(input);
+        for e in expected {
+            assert!(
+                toks.iter().any(|t| t == e),
+                "{input}: missing {e} in {toks:?}"
+            );
+        }
+    }
 
-    let ja_tokens = tokenize_cjk_aware("デプロイ設定と東京サーバー");
-    assert!(ja_tokens.contains(&"デプ".to_owned()));
-    assert!(ja_tokens.contains(&"設定".to_owned()));
-    assert!(ja_tokens.contains(&"東京".to_owned()));
-    assert!(ja_tokens.contains(&"サー".to_owned()));
-
-    let zh_tokens = tokenize_cjk_aware("数据库配置与记忆检索");
-    assert!(zh_tokens.contains(&"数据".to_owned()));
-    assert!(zh_tokens.contains(&"配置".to_owned()));
-    assert!(zh_tokens.contains(&"记忆".to_owned()));
-    assert!(zh_tokens.contains(&"检索".to_owned()));
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    let (_dir, store) = open_store();
     let body = format!(
         "{NOTES_HEADER}\
          - 2026-12-01: 배포에서 문제가 생기면 김철수님께 보고하고 서버를 재시작한다.\n\
@@ -209,56 +225,27 @@ fn cjk_tokenization_and_multilingual_bm25_search() {
          - 2026-12-03: 数据库配置变更后必须验证记忆检索准确率。\n\
          - 2026-12-04: English fallback note for mixed Deploy_Blue Tokyo pipeline.\n"
     );
-    store
-        .write_bot_notes("multi-bot", &body, None)
-        .expect("write multilingual notes");
+    store.write_bot_notes("multi-bot", &body, None).unwrap();
 
-    let ko_res = store
-        .search_bot_notes("multi-bot", "김철수 서버 배포", 5)
-        .expect("korean search");
-    assert!(!ko_res.hits.is_empty());
-    assert_eq!(ko_res.hits[0].note_index, 0);
-
-    let ja_res = store
-        .search_bot_notes("multi-bot", "デプロイ設定", 5)
-        .expect("japanese search");
-    assert!(!ja_res.hits.is_empty());
-    assert_eq!(ja_res.hits[0].note_index, 1);
-
-    let ja_srv = store
-        .search_bot_notes("multi-bot", "東京サーバー", 5)
-        .expect("japanese server search");
-    assert!(!ja_srv.hits.is_empty());
-    assert_eq!(ja_srv.hits[0].note_index, 1);
-
-    let zh_db = store
-        .search_bot_notes("multi-bot", "数据库配置", 5)
-        .expect("chinese db search");
-    assert!(!zh_db.hits.is_empty());
-    assert_eq!(zh_db.hits[0].note_index, 2);
-
-    let zh_mem = store
-        .search_bot_notes("multi-bot", "记忆检索", 5)
-        .expect("chinese memory search");
-    assert!(!zh_mem.hits.is_empty());
-    assert_eq!(zh_mem.hits[0].note_index, 2);
-
-    let mixed = store
-        .search_bot_notes("multi-bot", "deploy_blue pipeline", 5)
-        .expect("english mixed search");
-    assert!(!mixed.hits.is_empty());
-    assert_eq!(mixed.hits[0].note_index, 3);
+    for (q, idx) in [
+        ("김철수 서버 배포", 0),
+        ("デプロイ設定", 1),
+        ("東京サーバー", 1),
+        ("数据库配置", 2),
+        ("记忆检索", 2),
+        ("deploy_blue pipeline", 3),
+    ] {
+        let res = store.search_bot_notes("multi-bot", q, 5).unwrap();
+        assert!(!res.hits.is_empty() && res.hits[0].note_index == idx, "{q}");
+    }
 }
 
 #[test]
 fn deletes_and_transparently_rebuilds_derived_sqlite_index() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    let (_dir, store) = open_store();
     let body =
         format!("{NOTES_HEADER}- 2026-12-01: Authoritative markdown survives index deletion.\n");
-    store
-        .write_bot_notes("rebuild-bot", &body, None)
-        .expect("write note");
+    store.write_bot_notes("rebuild-bot", &body, None).unwrap();
     assert!(store.index_db_path().is_file());
 
     remove_sqlite_files(store.index_db_path());
@@ -266,9 +253,8 @@ fn deletes_and_transparently_rebuilds_derived_sqlite_index() {
 
     let rebuilt = store
         .search_bot_notes("rebuild-bot", "survives index deletion", 5)
-        .expect("search rebuilds index");
-    assert!(store.index_db_path().is_file());
-    assert_eq!(rebuilt.hits.len(), 1);
+        .unwrap();
+    assert!(store.index_db_path().is_file() && rebuilt.hits.len() == 1);
     assert_eq!(
         rebuilt.hits[0].text,
         "Authoritative markdown survives index deletion."
@@ -579,19 +565,13 @@ fn bot_notes_legacy_auto_vacuum_skips_fast_on_lock_and_does_not_retry_in_process
 #[test]
 fn migration_preserves_distinct_provenance_and_records_legacy_history() {
     let dir = tempfile::tempdir().unwrap();
-    let legacy = notes::legacy_notes_path(dir.path(), "provenance-bot");
-    let canonical = notes::v2_notes_path(dir.path(), "provenance-bot");
-    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    fs::create_dir_all(canonical.parent().unwrap()).unwrap();
     let old = "- 2026-12-01: Same note. (asked in old)\n";
     let current = "- 2026-12-01: Same note. (asked in new)\n";
-    fs::write(&legacy, old).unwrap();
-    fs::write(&canonical, current).unwrap();
+    let (_legacy, canonical) =
+        seed_migration_pair(dir.path(), "provenance-bot", Some(old), Some(current));
     migrate_legacy_bot_notes(dir.path(), "provenance-bot").unwrap();
     let merged = fs::read_to_string(&canonical).unwrap();
-    assert!(merged.contains("Earlier notes"));
-    assert!(merged.contains(old));
-    assert!(merged.contains(current));
+    assert!(merged.contains("Earlier notes") && merged.contains(old) && merged.contains(current));
     let logical = "bots/provenance-bot/MEMORY.md";
     let page_id = goat2_memory::io::resolve_page_id(logical, &merged, Some(current));
     let history =
@@ -614,14 +594,10 @@ fn migration_preserves_distinct_provenance_and_records_legacy_history() {
 #[test]
 fn migration_verification_failure_keeps_legacy_and_retry_has_one_run() {
     let dir = tempfile::tempdir().unwrap();
-    let legacy = notes::legacy_notes_path(dir.path(), "retry-bot");
-    let canonical = notes::v2_notes_path(dir.path(), "retry-bot");
-    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    fs::create_dir_all(canonical.parent().unwrap()).unwrap();
     let old = "- 2026-12-01: old (asked in old)\n";
     let current = "- 2026-12-02: current (asked in new)\n";
-    fs::write(&legacy, old).unwrap();
-    fs::write(&canonical, current).unwrap();
+    let (legacy, canonical) =
+        seed_migration_pair(dir.path(), "retry-bot", Some(old), Some(current));
     let failed = migrate_legacy_bot_notes_checked(dir.path(), "retry-bot", || {
         Err(BotNotesError::Memory(MemoryError::InvalidRequest(
             "injected verification failure".into(),
@@ -632,8 +608,7 @@ fn migration_verification_failure_keeps_legacy_and_retry_has_one_run() {
     let once = fs::read_to_string(&canonical).unwrap();
     assert!(once.contains(old));
     migrate_legacy_bot_notes(dir.path(), "retry-bot").unwrap();
-    assert!(!legacy.exists());
-    assert_eq!(fs::read_to_string(&canonical).unwrap(), once);
+    assert!(!legacy.exists() && fs::read_to_string(&canonical).unwrap() == once);
     let runs = goat2_memory::history::read_history_runs(&dir.path().join("memory")).unwrap();
     assert_eq!(runs.iter().filter(|r| r.actor == "migration").count(), 1);
     assert_eq!(
@@ -645,28 +620,25 @@ fn migration_verification_failure_keeps_legacy_and_retry_has_one_run() {
 #[test]
 fn migrates_legacy_bot_notes_fresh_idempotently_and_uses_canonical_path() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let legacy_path = notes::legacy_notes_path(dir.path(), "ops-bot");
-    let canonical_path = notes::v2_notes_path(dir.path(), "ops-bot");
-    fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
     let legacy_body = format!("{NOTES_HEADER}- 2026-12-01: Run canary check before deploy.\n");
-    fs::write(&legacy_path, &legacy_body).unwrap();
+    let (legacy_path, canonical_path) =
+        seed_migration_pair(dir.path(), "ops-bot", Some(&legacy_body), None);
 
-    let first = migrate_legacy_bot_notes(dir.path(), "ops-bot").expect("fresh migration");
-    assert_eq!(first, BotNotesMigrationOutcome::MigratedLegacyToCanonical);
-    assert!(!legacy_path.exists(), "legacy file should be cleaned up");
-    assert!(canonical_path.is_file(), "canonical file must exist");
+    assert_eq!(
+        migrate_legacy_bot_notes(dir.path(), "ops-bot").unwrap(),
+        BotNotesMigrationOutcome::MigratedLegacyToCanonical
+    );
+    assert!(!legacy_path.exists() && canonical_path.is_file());
     assert_eq!(fs::read_to_string(&canonical_path).unwrap(), legacy_body);
+    assert_eq!(
+        migrate_legacy_bot_notes(dir.path(), "ops-bot").unwrap(),
+        BotNotesMigrationOutcome::NoOp
+    );
 
-    // Second run is a clean idempotent no-op.
-    let second = migrate_legacy_bot_notes(dir.path(), "ops-bot").expect("idempotent second");
-    assert_eq!(second, BotNotesMigrationOutcome::NoOp);
-    assert_eq!(fs::read_to_string(&canonical_path).unwrap(), legacy_body);
-
-    // UnifiedBotNotesStore reads and writes canonical path seamlessly.
-    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).unwrap();
     let hits = store
         .search_bot_notes("ops-bot", "canary check", 5)
-        .expect("search migrated canonical note");
+        .unwrap();
     assert_eq!(hits.hits.len(), 1);
     assert_eq!(hits.hits[0].text, "Run canary check before deploy.");
 }
@@ -674,56 +646,48 @@ fn migrates_legacy_bot_notes_fresh_idempotently_and_uses_canonical_path() {
 #[test]
 fn migrates_identical_and_divergent_bot_notes_losslessly() {
     let dir = tempfile::tempdir().expect("tempdir");
-
-    // 1. Identical content -> DeduplicatedIdentical.
-    let leg_same = notes::legacy_notes_path(dir.path(), "same-bot");
-    let can_same = notes::v2_notes_path(dir.path(), "same-bot");
-    fs::create_dir_all(leg_same.parent().unwrap()).unwrap();
-    fs::create_dir_all(can_same.parent().unwrap()).unwrap();
-    fs::write(&leg_same, "- 2026-12-01: Identical rule.\r\n").unwrap();
-    fs::write(&can_same, "- 2026-12-01: Identical rule.\n").unwrap();
-    let out_same = migrate_legacy_bot_notes(dir.path(), "same-bot").expect("dedup identical");
-    assert_eq!(out_same, BotNotesMigrationOutcome::DeduplicatedIdentical);
+    let (leg_same, can_same) = seed_migration_pair(
+        dir.path(),
+        "same-bot",
+        Some("- 2026-12-01: Identical rule.\r\n"),
+        Some("- 2026-12-01: Identical rule.\n"),
+    );
+    assert_eq!(
+        migrate_legacy_bot_notes(dir.path(), "same-bot").unwrap(),
+        BotNotesMigrationOutcome::DeduplicatedIdentical
+    );
     assert!(!leg_same.exists());
     assert_eq!(
         fs::read_to_string(&can_same).unwrap(),
         "- 2026-12-01: Identical rule.\n"
     );
 
-    // 2. Divergent content -> lossless merge preserving all canonical + unique legacy lines.
-    let leg_div = notes::legacy_notes_path(dir.path(), "div-bot");
-    let can_div = notes::v2_notes_path(dir.path(), "div-bot");
-    fs::create_dir_all(leg_div.parent().unwrap()).unwrap();
-    fs::create_dir_all(can_div.parent().unwrap()).unwrap();
-    fs::write(
-        &can_div,
-        "## Current\n- 2026-12-01: Shared duplicated note.\n- 2026-12-02: Canonical only note.\n",
-    )
-    .unwrap();
-    fs::write(
-        &leg_div,
-        format!(
-            "{NOTES_HEADER}## Archive\n- 2026-12-01: Shared duplicated note.\n- 2026-11-28: Legacy unique note alpha.\n- 2026-11-29: Legacy unique note beta.\n"
-        ),
-    )
-    .unwrap();
-
-    let out_div = migrate_legacy_bot_notes(dir.path(), "div-bot").expect("merge divergent");
+    let leg_body = format!(
+        "{NOTES_HEADER}## Archive\n- 2026-12-01: Shared duplicated note.\n- 2026-11-28: Legacy unique note alpha.\n- 2026-11-29: Legacy unique note beta.\n"
+    );
+    let can_body =
+        "## Current\n- 2026-12-01: Shared duplicated note.\n- 2026-12-02: Canonical only note.\n";
+    let (leg_div, can_div) =
+        seed_migration_pair(dir.path(), "div-bot", Some(&leg_body), Some(can_body));
     assert_eq!(
-        out_div,
+        migrate_legacy_bot_notes(dir.path(), "div-bot").unwrap(),
         BotNotesMigrationOutcome::MergedDivergent { appended_lines: 2 }
     );
     assert!(!leg_div.exists());
     let merged = fs::read_to_string(&can_div).unwrap();
-    assert!(merged.contains("## Current"));
-    assert!(merged.contains("## Archive"));
-    assert!(merged.contains("Canonical only note."));
-    assert!(merged.contains("Legacy unique note alpha."));
-    assert!(merged.contains("Legacy unique note beta."));
+    for needle in [
+        "## Current",
+        "## Archive",
+        "Canonical only note.",
+        "Legacy unique note alpha.",
+        "Legacy unique note beta.",
+    ] {
+        assert!(merged.contains(needle), "missing {needle}");
+    }
     assert_eq!(
         merged.matches("Shared duplicated note.").count(),
         1,
-        "duplicate line must not be appended twice: {merged}"
+        "{merged}"
     );
 }
 

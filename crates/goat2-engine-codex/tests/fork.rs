@@ -1,5 +1,5 @@
 //! Native fork (EngineFactory::fork) against goat2-fake-codex: one short-lived app-server answers
-//! thread/fork (pinned codex 0.167.0 ThreadForkParams) and nothing else is sent.
+//! thread/fork and nothing else is sent.
 
 mod support;
 
@@ -9,30 +9,23 @@ use goat2_contracts::{
     EngineConfig, EngineDriver, EngineRef, EngineTurnRef, ModelSelection, ProviderInstanceId,
     RuntimeMode, ThreadId,
 };
-use goat2_engine_api::{EngineError, EngineFactory, NativeForkSpec, ProviderTarget};
+use goat2_engine_api::{EngineError, EngineFactory, NativeForkSpec};
 use goat2_engine_codex::transcript::{Entry, Transcript};
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::{Value, json};
-use support::fake::{load, transcript, write_temp};
+use support::fake::{
+    DEFAULT_MODEL as MODEL, basic_handshake, default_target, emit, expect_wild, fake_options, load,
+    synthetic,
+};
 use support::schema::SchemaBook;
 
-const MODEL: &str = "gpt-6-luna";
-
-/// The recorded initialize handshake (request, answer, initialized) of the basic recording.
-fn handshake() -> Vec<Entry> {
-    load("codex-0.167.0/basic.json").entries[..3].to_vec()
-}
-
-fn with_handshake(scenario: &str, rest: Vec<Value>) -> Transcript {
-    let mut t = transcript(scenario, rest);
-    let mut entries = handshake();
-    entries.append(&mut t.entries);
-    t.entries = entries;
-    t
+fn with_handshake(scenario: &str, rest: Vec<Entry>) -> Transcript {
+    let mut entries = basic_handshake();
+    entries.extend(rest);
+    synthetic(scenario, entries)
 }
 
 fn fork_response(id: &str) -> Value {
-    // A real Thread: the recorded thread/started of the basic recording, renamed.
     let recorded = load("codex-0.167.0/basic.json");
     let mut thread = recorded
         .entries
@@ -47,47 +40,34 @@ fn fork_response(id: &str) -> Value {
     thread["id"] = json!(id);
     thread["turns"] = json!([]);
     json!({
-        "activePermissionProfile": null,
-        "approvalPolicy": "never",
-        "approvalsReviewer": "user",
-        "cwd": "/redacted/1",
-        "disabledPluginIds": [],
-        "instructionSources": [],
-        "model": MODEL,
-        "modelProvider": "test-provider",
-        "runtimeWorkspaceRoots": [],
-        "sandbox": {"type": "dangerFullAccess"},
-        "serviceTier": null,
-        "thread": thread
+        "activePermissionProfile": null, "approvalPolicy": "never", "approvalsReviewer": "user",
+        "cwd": "/redacted/1", "disabledPluginIds": [], "instructionSources": [],
+        "model": MODEL, "modelProvider": "test-provider", "runtimeWorkspaceRoots": [],
+        "sandbox": {"type": "dangerFullAccess"}, "serviceTier": null, "thread": thread
     })
 }
 
-fn expect_fork(params: Value) -> Value {
-    json!({
-        "type": "expect_outbound",
-        "frame": {"id": 2, "method": "thread/fork", "params": params},
-        "wildcards": ["/params/cwd"]
-    })
+fn expect_fork_for(source: &str, turn: Option<&str>) -> Entry {
+    let mut params =
+        json!({"threadId": source, "cwd": "/redacted/1", "model": MODEL, "excludeTurns": true});
+    if let Some(t) = turn {
+        params["lastTurnId"] = json!(t);
+    }
+    expect_wild(
+        json!({"id": 2, "method": "thread/fork", "params": params}),
+        &["/params/cwd"],
+    )
 }
 
 fn options(t: &Transcript) -> (CodexEngineOptions, std::path::PathBuf) {
-    let path = write_temp(t);
-    let log = path.with_extension("stdin.log");
+    let mut opts = fake_options(t);
+    let log = std::path::PathBuf::from(&opts.env_set[0].1).with_extension("stdin.log");
     let _ = std::fs::remove_file(&log);
-    let options = CodexEngineOptions {
-        program: env!("CARGO_BIN_EXE_goat2-fake-codex").into(),
-        env_set: vec![
-            ("GOAT2_FAKE_CODEX_TRANSCRIPT".into(), path.into_os_string()),
-            (
-                "GOAT2_FAKE_CODEX_STDIN_LOG".into(),
-                log.clone().into_os_string(),
-            ),
-        ],
-        kill_grace: Duration::from_millis(500),
-        client_version: "0.0.0".into(),
-        ..CodexEngineOptions::default()
-    };
-    (options, log)
+    opts.env_set.push((
+        "GOAT2_FAKE_CODEX_STDIN_LOG".into(),
+        log.clone().into_os_string(),
+    ));
+    (opts, log)
 }
 
 fn fork_spec(source: &str, turn: Option<&str>) -> NativeForkSpec {
@@ -114,27 +94,19 @@ fn fork_spec(source: &str, turn: Option<&str>) -> NativeForkSpec {
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        target_instance: ProviderTarget {
-            instance_id: ProviderInstanceId::new("codex"),
-            launch: None,
-            home: None,
-            shared_home: None,
-            server_url: None,
-            server_password: None,
-        },
+        target_instance: default_target("codex"),
     }
 }
 
 async fn fork(t: &Transcript, spec: NativeForkSpec) -> (Result<EngineRef, EngineError>, String) {
-    let (options, log) = options(t);
+    let (opts, log) = options(t);
     let result = tokio::time::timeout(
         Duration::from_secs(30),
-        CodexEngineFactory::new(options).fork(spec),
+        CodexEngineFactory::new(opts).fork(spec),
     )
     .await
     .expect("fork answers in time");
-    let sent = std::fs::read_to_string(&log).unwrap_or_default();
-    (result, sent)
+    (result, std::fs::read_to_string(&log).unwrap_or_default())
 }
 
 fn sent_frames(sent: &str) -> Vec<Value> {
@@ -144,17 +116,12 @@ fn sent_frames(sent: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn head_fork_sends_thread_fork_without_a_turn_and_returns_the_new_thread() {
+async fn head_and_turn_forks_validate_and_return_new_thread() {
     let t = with_handshake(
         "fork-head",
         vec![
-            expect_fork(json!({
-                "threadId": "codex-source-thread",
-                "cwd": "/redacted/1",
-                "model": MODEL,
-                "excludeTurns": true
-            })),
-            json!({"type": "emit_inbound", "frame": {"id": 2, "result": fork_response("codex-fork-thread")}}),
+            expect_fork_for("codex-source-thread", None),
+            emit(json!({"id": 2, "result": fork_response("codex-fork-thread")})),
         ],
     );
     let (result, sent) = fork(&t, fork_spec("codex-source-thread", None)).await;
@@ -166,134 +133,91 @@ async fn head_fork_sends_thread_fork_without_a_turn_and_returns_the_new_thread()
         }
     );
     let frames = sent_frames(&sent);
-    let methods: Vec<&str> = frames.iter().filter_map(|f| f["method"].as_str()).collect();
-    assert_eq!(methods, ["initialize", "initialized", "thread/fork"]);
-    // The frame GOAT wrote and the answer it read fit the pinned schema.
+    assert_eq!(
+        frames
+            .iter()
+            .filter_map(|f| f["method"].as_str())
+            .collect::<Vec<_>>(),
+        ["initialize", "initialized", "thread/fork"]
+    );
     let mut book = SchemaBook::load();
     book.validate("ClientRequest", &frames[2])
-        .expect("thread/fork request fits the pinned schema");
+        .expect("thread/fork request schema-valid");
     book.validate("v2/ThreadForkResponse", &fork_response("codex-fork-thread"))
-        .expect("thread/fork answer fits the pinned schema");
-}
+        .expect("thread/fork response schema-valid");
 
-#[tokio::test]
-async fn turn_fork_sends_last_turn_id() {
     let t = with_handshake(
         "fork-turn",
         vec![
-            expect_fork(json!({
-                "threadId": "codex-source-thread",
-                "lastTurnId": "codex-turn-2",
-                "cwd": "/redacted/1",
-                "model": MODEL,
-                "excludeTurns": true
-            })),
-            json!({"type": "emit_inbound", "frame": {"id": 2, "result": fork_response("codex-fork-turn")}}),
+            expect_fork_for("codex-source-thread", Some("codex-turn-2")),
+            emit(json!({"id": 2, "result": fork_response("codex-fork-turn")})),
         ],
     );
-    let (result, _) = fork(&t, fork_spec("codex-source-thread", Some("codex-turn-2"))).await;
-    assert_eq!(result.expect("native fork succeeds").id, "codex-fork-turn");
+    assert_eq!(
+        fork(&t, fork_spec("codex-source-thread", Some("codex-turn-2")))
+            .await
+            .0
+            .unwrap()
+            .id,
+        "codex-fork-turn"
+    );
 }
 
 #[tokio::test]
-async fn a_codex_without_thread_fork_is_unsupported() {
+async fn fork_error_classification_and_local_validation() {
+    // -32601 -> Unsupported.
     let t = with_handshake(
         "fork-method-not-found",
         vec![
-            expect_fork(json!({
-                "threadId": "codex-source-thread",
-                "cwd": "/redacted/1",
-                "model": MODEL,
-                "excludeTurns": true
-            })),
-            json!({"type": "emit_inbound", "frame": {"id": 2, "error": {"code": -32601, "message": "Method not found"}}}),
+            expect_fork_for("codex-source-thread", None),
+            emit(json!({"id": 2, "error": {"code": -32601, "message": "Method not found"}})),
         ],
     );
-    let (result, _) = fork(&t, fork_spec("codex-source-thread", None)).await;
-    assert!(
-        matches!(result, Err(EngineError::Unsupported(_))),
-        "method-not-found means no thread was created: {result:?}"
-    );
-}
+    assert!(matches!(
+        fork(&t, fork_spec("codex-source-thread", None)).await.0,
+        Err(EngineError::Unsupported(_))
+    ));
 
-#[tokio::test]
-async fn an_error_answer_to_thread_fork_is_never_unsupported() {
-    let t = with_handshake(
-        "fork-error",
-        vec![
-            expect_fork(json!({
-                "threadId": "codex-source-thread",
-                "lastTurnId": "codex-turn-running",
-                "cwd": "/redacted/1",
-                "model": MODEL,
-                "excludeTurns": true
-            })),
-            json!({"type": "emit_inbound", "frame": {"id": 2, "error": {"code": -32600, "message": "turn is in progress"}}}),
-        ],
-    );
-    let (result, _) = fork(
-        &t,
-        fork_spec("codex-source-thread", Some("codex-turn-running")),
-    )
-    .await;
-    assert!(
-        matches!(result, Err(ref e) if !matches!(e, EngineError::Unsupported(_))),
-        "an answered error leaves the outcome to the host, never a silent fallback: {result:?}"
-    );
-}
+    // Other RPC error or lost connection -> never Unsupported.
+    for (name, turn, tail) in [
+        (
+            "fork-error",
+            Some("codex-turn-running"),
+            emit(json!({"id": 2, "error": {"code": -32600, "message": "turn is in progress"}})),
+        ),
+        (
+            "fork-lost",
+            None,
+            Entry::RuntimeExit {
+                status: goat2_engine_codex::transcript::ExitKind::Error,
+                error: None,
+            },
+        ),
+    ] {
+        let t = with_handshake(
+            name,
+            vec![expect_fork_for("codex-source-thread", turn), tail],
+        );
+        assert!(
+            matches!(fork(&t, fork_spec("codex-source-thread", turn)).await.0, Err(ref e) if !matches!(e, EngineError::Unsupported(_))),
+            "{name}"
+        );
+    }
 
-#[tokio::test]
-async fn a_connection_lost_after_thread_fork_is_never_unsupported() {
-    let t = with_handshake(
-        "fork-lost",
-        vec![
-            expect_fork(json!({
-                "threadId": "codex-source-thread",
-                "cwd": "/redacted/1",
-                "model": MODEL,
-                "excludeTurns": true
-            })),
-            json!({"type": "runtime_exit", "status": "error"}),
-        ],
-    );
-    let (result, _) = fork(&t, fork_spec("codex-source-thread", None)).await;
-    assert!(
-        matches!(result, Err(ref e) if !matches!(e, EngineError::Unsupported(_))),
-        "a fork may exist when the answer is lost: {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_foreign_or_empty_source_is_unsupported_without_starting_codex() {
-    let t = with_handshake("fork-foreign", Vec::new());
+    // Foreign or empty source/turn -> Unsupported without spawning Codex.
+    let empty = with_handshake("fork-foreign", Vec::new());
     let mut foreign = fork_spec("other-thread", None);
     foreign.source.driver = EngineDriver::AcpRegistry {
         agent_id: "other-agent".into(),
     };
-    let (result, sent) = fork(&t, foreign).await;
-    assert!(
-        matches!(result, Err(EngineError::Unsupported(_))),
-        "{result:?}"
-    );
-    assert!(sent.is_empty(), "nothing reached Codex: {sent}");
-
-    let (result, sent) = fork(&t, fork_spec("  ", None)).await;
-    assert!(
-        matches!(result, Err(EngineError::Unsupported(_))),
-        "{result:?}"
-    );
-    assert!(sent.is_empty(), "nothing reached Codex: {sent}");
-
     let mut foreign_turn = fork_spec("codex-source-thread", Some("turn"));
     foreign_turn.source_turn.as_mut().unwrap().driver = EngineDriver::AcpRegistry {
         agent_id: "other-agent".into(),
     };
-    let (result, sent) = fork(&t, foreign_turn).await;
-    assert!(
-        matches!(result, Err(EngineError::Unsupported(_))),
-        "{result:?}"
-    );
-    assert!(sent.is_empty(), "nothing reached Codex: {sent}");
+    for spec in [foreign, fork_spec("  ", None), foreign_turn] {
+        let (result, sent) = fork(&empty, spec).await;
+        assert!(matches!(result, Err(EngineError::Unsupported(_))) && sent.is_empty());
+    }
 }
 
 #[cfg(unix)]
@@ -303,15 +227,13 @@ async fn cli_path_fork_retries_only_before_initialize() {
     let t = with_handshake(
         "fork-path",
         vec![
-            expect_fork(
-                json!({"threadId":"source", "cwd":"/redacted/1", "model":MODEL, "excludeTurns":true}),
-            ),
-            json!({"type":"emit_inbound","frame":{"id":2,"result":fork_response("forked")}}),
+            expect_fork_for("source", None),
+            emit(json!({"id": 2, "result": fork_response("forked")})),
         ],
     );
     let (mut opts, log) = options(&t);
-    let root = log.with_extension("path");
-    let dirs = ["first", "second"].map(|name| root.join(name));
+    let root = tempfile::tempdir().unwrap();
+    let dirs = ["first", "second"].map(|name| root.path().join(name));
     for dir in &dirs {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -320,16 +242,19 @@ async fn cli_path_fork_retries_only_before_initialize() {
     opts.program = "codex".into();
     opts.env_set
         .push(("PATH".into(), std::env::join_paths(dirs).unwrap()));
-    let result = CodexEngineFactory::new(opts)
-        .fork(fork_spec("source", None))
-        .await;
-    std::fs::remove_dir_all(root).unwrap();
-    assert_eq!(result.unwrap().id, "forked");
+    assert_eq!(
+        CodexEngineFactory::new(opts)
+            .fork(fork_spec("source", None))
+            .await
+            .unwrap()
+            .id,
+        "forked"
+    );
     let sent = std::fs::read_to_string(log).unwrap();
     assert_eq!(
         sent_frames(&sent)
             .iter()
-            .filter(|frame| frame["method"] == "thread/fork")
+            .filter(|f| f["method"] == "thread/fork")
             .count(),
         1
     );

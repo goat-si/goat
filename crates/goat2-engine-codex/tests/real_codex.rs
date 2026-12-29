@@ -5,17 +5,18 @@
 //! cargo test -p goat2-engine-codex --test real_codex -- --ignored --nocapture
 //! (GOAT2_SMOKE_MODEL overrides the model, default gpt-6-luna.)
 
+mod support;
+
 use std::time::Duration;
 
-use goat2_contracts::{
-    EngineConfig, InputId, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadId, TurnItemBody,
-};
+use goat2_contracts::{RuntimeMode, TurnItemBody};
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, SessionSpec, SteerResult,
-    TurnOutcome, TurnSettings, TurnStartResult,
+    EngineEvent, EngineFactory, EngineHandle, SteerResult, TurnOutcome, TurnSettings,
+    TurnStartResult,
 };
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
 use serde_json::json;
+use support::fake::{default_target, text_input};
 
 const WAIT: Duration = Duration::from_secs(180);
 
@@ -23,7 +24,7 @@ fn model() -> String {
     std::env::var("GOAT2_SMOKE_MODEL").unwrap_or_else(|_| "gpt-6-luna".into())
 }
 
-fn selection() -> ModelSelection {
+fn selection() -> goat2_contracts::ModelSelection {
     serde_json::from_value(json!({
         "instanceId": "codex",
         "model": model(),
@@ -32,55 +33,30 @@ fn selection() -> ModelSelection {
     .expect("model selection")
 }
 
-fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> SessionSpec {
-    SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::new("goat-smoke-thread"),
-        engine: EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            model_selection: selection(),
-            runtime_mode: RuntimeMode::AutoAcceptEdits,
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-        resume,
-        // Nothing listens here; Codex reports the GOAT MCP server as failed, the turn still runs.
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "smoketoken0123456789".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        prompt_suggestions: false,
-        vault_fence: None,
-        skills: Default::default(),
-    }
+fn spec(
+    cwd: &std::path::Path,
+    resume: Option<goat2_contracts::EngineRef>,
+) -> goat2_engine_api::SessionSpec {
+    let mut s = support::fake::basic_spec(RuntimeMode::AutoAcceptEdits, None);
+    s.thread_id = goat2_contracts::ThreadId::new("goat-smoke-thread");
+    s.engine.model_selection = selection();
+    s.engine.cwd = cwd.to_string_lossy().into_owned();
+    s.resume = resume;
+    s.mcp.url = "http://127.0.0.1:9/mcp".into();
+    s.mcp.bearer_token = "smoketoken0123456789".into();
+    s
 }
 
 fn settings() -> TurnSettings {
     TurnSettings::new(selection(), RuntimeMode::AutoAcceptEdits)
 }
 
-fn input(id: &str, text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: InputId::new(id),
-        text: text.into(),
-        attachments: Vec::new(),
-    }]
-}
-
 async fn turn(h: &EngineHandle, id: &str, text: &str) -> String {
-    match h.session.start_turn(input(id, text), &settings()).await {
+    match h
+        .session
+        .start_turn(text_input(id, text), &settings())
+        .await
+    {
         TurnStartResult::Accepted { turn_id } => turn_id,
         other => panic!("turn not accepted: {other:?}"),
     }
@@ -194,7 +170,7 @@ async fn real_codex_smoke() {
         .session
         .steer(
             &t2,
-            input("smoke-3", "After that, reply with exactly: DONE STEERED"),
+            text_input("smoke-3", "After that, reply with exactly: DONE STEERED"),
         )
         .await;
     assert_eq!(steered, SteerResult::Accepted);
@@ -318,12 +294,9 @@ async fn real_codex_instance_probe_in_an_empty_overlay() {
     std::fs::create_dir_all(root.join("shared")).unwrap();
     std::fs::create_dir_all(root.join("instance")).unwrap();
     let target = goat2_engine_api::ProviderTarget {
-        instance_id: goat2_contracts::ProviderInstanceId::new("codex_2"),
-        launch: None,
         home: Some(root.join("instance")),
         shared_home: Some(root.join("shared")),
-        server_url: None,
-        server_password: None,
+        ..default_target("codex_2")
     };
     let probe = CodexEngineFactory::new(CodexEngineOptions::default())
         .probe_instance(&target)
@@ -363,12 +336,9 @@ async fn real_codex_runs_a_second_account_on_windows() {
     let root = tempfile::tempdir().unwrap();
     let (shared, second) = (root.path().join("shared"), root.path().join("second"));
     let account = |id: &str, home: Option<&std::path::Path>| goat2_engine_api::ProviderTarget {
-        instance_id: ProviderInstanceId::new(id),
-        launch: None,
         home: home.map(std::path::Path::to_path_buf),
         shared_home: Some(shared.clone()),
-        server_url: None,
-        server_password: None,
+        ..default_target(id)
     };
     let (first, other) = (account("codex", None), account("codex_2", Some(&second)));
     let factory = CodexEngineFactory::new(CodexEngineOptions::default());
@@ -439,12 +409,9 @@ async fn real_codex_sign_in_starts_and_cancels() {
     std::fs::create_dir_all(root.join("shared")).unwrap();
     std::fs::create_dir_all(root.join("instance")).unwrap();
     let target = goat2_engine_api::ProviderTarget {
-        instance_id: goat2_contracts::ProviderInstanceId::new("codex_2"),
-        launch: None,
         home: Some(root.join("instance")),
         shared_home: Some(root.join("shared")),
-        server_url: None,
-        server_password: None,
+        ..default_target("codex_2")
     };
     let factory = CodexEngineFactory::new(CodexEngineOptions::default());
     for method in ["chatgpt", "chatgpt-device-code"] {

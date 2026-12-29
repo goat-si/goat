@@ -1,7 +1,7 @@
 //! Session durability, live settings, approval fidelity and Codex's review and operational notices.
 
 use super::*;
-use goat2_contracts::{AutoReviewDecision, NoticeSeverity};
+use goat2_contracts::{AutoReviewDecision, ModelSelection, NoticeSeverity};
 #[cfg(unix)]
 use goat2_engine_api::ProgramStatus;
 
@@ -20,11 +20,13 @@ fn settings_with(model: &str, effort: Option<&str>, mode: RuntimeMode) -> TurnSe
 
 /// A thread with "turn-60" running.
 fn running_turn() -> (Vec<Entry>, String) {
-    let t = load("codex-0.167.0/basic.json");
-    let thread = recorded_thread(&t);
-    let template = basic_turn_start_template(&thread);
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
-    entries.extend(later_turn(&template, 60, &thread, "turn-60"));
+    let (mut entries, thread, _) = basic_prefix("thread/started");
+    entries.extend(later_turn(
+        &basic_turn_start_template(&thread),
+        60,
+        &thread,
+        "turn-60",
+    ));
     (entries, thread)
 }
 
@@ -55,14 +57,6 @@ fn command_request(id: u64, thread: &str, turn: &str, item: &str) -> Entry {
     )
 }
 
-fn answer(outcome: RequestOutcome) -> RequestAnswer {
-    RequestAnswer {
-        outcome,
-        text: None,
-        answers: None,
-    }
-}
-
 fn notices(events: &[EngineEvent]) -> Vec<(String, Option<NoticeSeverity>)> {
     events
         .iter()
@@ -83,15 +77,17 @@ fn notices(events: &[EngineEvent]) -> Vec<(String, Option<NoticeSeverity>)> {
 #[tokio::test]
 async fn a_settings_change_codex_applies_to_the_turn_lets_the_next_steer_in() {
     let (mut entries, thread) = running_turn();
-    entries.push(settings_update(
-        70,
-        &thread,
-        json!({"model": "gpt-6.1-terra", "effort": "high", "serviceTier": null, "approvalsReviewer": "user"}),
-    ));
-    entries.push(emit(json!({"id": 70, "result": {"status": "applied"}})));
-    entries.push(adopting_steer(71, &thread, "turn-60", "goat-input-2"));
-    entries.push(steer_taken(71, "turn-60"));
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.extend([
+        settings_update(
+            70,
+            &thread,
+            json!({"model": "gpt-6.1-terra", "effort": "high", "serviceTier": null, "approvalsReviewer": "user"}),
+        ),
+        ok(70, json!({"status": "applied"})),
+        adopting_steer(71, &thread, "turn-60", "goat-input-2"),
+        steer_taken(71, "turn-60"),
+        turn_completed(&thread, "turn-60", "completed"),
+    ]);
     let mode = RuntimeMode::ApprovalRequired;
     let mut h = start_running("live-settings-applied", entries, mode.clone()).await;
     h.session
@@ -111,37 +107,36 @@ async fn a_settings_change_codex_applies_to_the_turn_lets_the_next_steer_in() {
 #[tokio::test]
 async fn a_settings_change_codex_does_not_apply_queues_the_next_steer() {
     for (name, reply) in [
-        (
-            "unsupported",
-            json!({"id": 70, "error": {"code": -32601, "message": "method not found"}}),
-        ),
+        ("unsupported", err(70, -32601, "method not found")),
         // As codex 0.180.0 answers a feature that is off, and a method it does not know.
         (
             "off",
-            json!({"id": 70, "error": {"code": -32600,
-                "message": "turn settings updates require the step_model_switching feature"}}),
+            err(
+                70,
+                -32600,
+                "turn settings updates require the step_model_switching feature",
+            ),
         ),
         (
             "unknown",
-            json!({"id": 70, "error": {"code": -32600,
-                "message": "Invalid request: unknown variant `turn/settings/update`"}}),
+            err(
+                70,
+                -32600,
+                "Invalid request: unknown variant `turn/settings/update`",
+            ),
         ),
-        (
-            "refused",
-            json!({"id": 70, "error": {"code": -32600, "message": "unknown model"}}),
-        ),
-        (
-            "gone",
-            json!({"id": 70, "result": {"status": "targetUnavailable"}}),
-        ),
+        ("refused", err(70, -32600, "unknown model")),
+        ("gone", ok(70, json!({"status": "targetUnavailable"}))),
     ] {
         let (mut entries, thread) = running_turn();
-        entries.push(settings_update(
-            70,
-            &thread,
-            json!({"model": "gpt-6.1-terra", "effort": "high", "serviceTier": null, "approvalsReviewer": "user"}),
-        ));
-        entries.push(emit(reply));
+        entries.extend([
+            settings_update(
+                70,
+                &thread,
+                json!({"model": "gpt-6.1-terra", "effort": "high", "serviceTier": null, "approvalsReviewer": "user"}),
+            ),
+            reply,
+        ]);
         let mode = RuntimeMode::ApprovalRequired;
         let h = start_running(&format!("live-settings-{name}"), entries, mode.clone()).await;
         h.session
@@ -158,9 +153,12 @@ async fn a_settings_change_codex_does_not_apply_queues_the_next_steer() {
         );
         if ["unsupported", "off", "unknown"].contains(&name) {
             // Not asked again: the fake ends the process on a frame it does not expect.
-            let mode = RuntimeMode::ApprovalRequired;
             h.session
-                .set_config(&settings_with("gpt-6-sol", Some("low"), mode))
+                .set_config(&settings_with(
+                    "gpt-6-sol",
+                    Some("low"),
+                    RuntimeMode::ApprovalRequired,
+                ))
                 .await
                 .unwrap();
         }
@@ -185,12 +183,14 @@ async fn an_unanswered_settings_change_leaves_the_turns_settings_unknown() {
             json!({"model": "gpt-6-sol", "effort": effort, "serviceTier": null, "approvalsReviewer": "user"}),
         ));
         if let Some(status) = status {
-            entries.push(emit(json!({"id": rpc, "result": {"status": status}})));
+            entries.push(ok(rpc, json!({"status": status})));
         }
     }
-    entries.push(adopting_steer(74, &thread, "turn-60", "goat-input-3"));
-    entries.push(steer_taken(74, "turn-60"));
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.extend([
+        adopting_steer(74, &thread, "turn-60", "goat-input-3"),
+        steer_taken(74, "turn-60"),
+        turn_completed(&thread, "turn-60", "completed"),
+    ]);
     let mode = RuntimeMode::ApprovalRequired;
     let mut h = start_running("live-settings-unanswered", entries, mode.clone()).await;
     h.session
@@ -212,11 +212,12 @@ async fn an_unanswered_settings_change_leaves_the_turns_settings_unknown() {
         .set_config(&settings_with("gpt-6-sol", Some("low"), mode))
         .await
         .unwrap();
-    let steer = h
-        .session
-        .steer("turn-60", input("goat-input-3", "hi"))
-        .await;
-    assert_eq!(steer, SteerResult::Accepted);
+    assert_eq!(
+        h.session
+            .steer("turn-60", input("goat-input-3", "hi"))
+            .await,
+        SteerResult::Accepted
+    );
     until(&mut h, is_finished).await;
     finish(h).await;
 }
@@ -233,7 +234,7 @@ async fn a_steer_waits_while_a_settings_change_is_unanswered() {
             json!({"model": "gpt-6-sol", "effort": effort, "serviceTier": null, "approvalsReviewer": "user"}),
         ));
         if rpc == 70 {
-            entries.push(emit(json!({"id": 70, "result": {"status": "applied"}})));
+            entries.push(ok(70, json!({"status": "applied"})));
         }
     }
     let mode = RuntimeMode::ApprovalRequired;
@@ -275,31 +276,25 @@ async fn a_change_to_the_default_effort_is_not_claimed_as_applied() {
 #[tokio::test]
 async fn a_mode_change_takes_effect_in_the_running_turn_and_ends_session_allowances() {
     let (mut entries, thread) = running_turn();
-    entries.push(command_request(9, &thread, "turn-60", "c-9"));
-    entries.push(expect(
-        json!({"id": 9, "result": {"decision": "acceptForSession"}}),
-    ));
-    entries.push(adopting_steer(71, &thread, "turn-60", "goat-input-2"));
-    entries.push(steer_taken(71, "turn-60"));
-    // Full access now: answered without a card, and not by the old session allowance.
-    entries.push(command_request(10, &thread, "turn-60", "c-10"));
-    entries.push(expect(json!({"id": 10, "result": {"decision": "accept"}})));
-    entries.push(marker(3));
-    entries.push(adopting_steer(72, &thread, "turn-60", "goat-input-3"));
-    entries.push(steer_taken(72, "turn-60"));
-    entries.push(command_request(11, &thread, "turn-60", "c-11"));
-    entries.push(expect(json!({"id": 11, "result": {"decision": "decline"}})));
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.extend([
+        command_request(9, &thread, "turn-60", "c-9"),
+        expect(json!({"id": 9, "result": {"decision": "acceptForSession"}})),
+        adopting_steer(71, &thread, "turn-60", "goat-input-2"),
+        steer_taken(71, "turn-60"),
+        // Full access now: answered without a card, and not by the old session allowance.
+        command_request(10, &thread, "turn-60", "c-10"),
+        expect(json!({"id": 10, "result": {"decision": "accept"}})),
+        marker(3),
+        adopting_steer(72, &thread, "turn-60", "goat-input-3"),
+        steer_taken(72, "turn-60"),
+        command_request(11, &thread, "turn-60", "c-11"),
+        expect(json!({"id": 11, "result": {"decision": "decline"}})),
+        turn_completed(&thread, "turn-60", "completed"),
+    ]);
     let mode = RuntimeMode::ApprovalRequired;
     let mut h = start_running("live-mode", entries, mode.clone()).await;
-    let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
-    let Some(EngineEvent::RequestOpened { key, .. }) = opened.last() else {
-        unreachable!()
-    };
-    h.session
-        .answer_request(key, answer(RequestOutcome::AcceptForSession))
-        .await
-        .unwrap();
+    let (_, key, ..) = next_request(&mut h).await;
+    answer_req(&h, &key, RequestOutcome::AcceptForSession).await;
     h.session
         .set_config(&settings(RuntimeMode::FullAccess))
         .await
@@ -318,41 +313,29 @@ async fn a_mode_change_takes_effect_in_the_running_turn_and_ends_session_allowan
     };
     let (third, ()) = tokio::join!(third, back);
     assert_eq!(third, SteerResult::Accepted);
-    let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
-    let Some(EngineEvent::RequestOpened { key, .. }) = opened.last() else {
-        unreachable!()
-    };
+    let (_, key, ..) = next_request(&mut h).await;
     assert!(key.ends_with(":11"), "{key}");
-    h.session
-        .answer_request(key, answer(RequestOutcome::Decline))
-        .await
-        .unwrap();
+    answer_req(&h, &key, RequestOutcome::Decline).await;
     until(&mut h, is_finished).await;
     finish(h).await;
 }
 
 #[tokio::test]
 async fn an_idle_settings_change_reaches_the_thread_and_a_refusal_is_harmless() {
-    let t = load("codex-0.167.0/basic.json");
-    let thread = recorded_thread(&t);
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
-    entries.push(expect(
-        json!({"id": 70, "method": "thread/settings/update", "params": {
+    let (mut entries, thread, _) = basic_prefix("thread/started");
+    entries.extend(rpc_err(
+        70,
+        "thread/settings/update",
+        json!({
             "threadId": thread, "model": "gpt-6.1-terra", "effort": "high", "serviceTier": null,
             "approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
-            "sandboxPolicy": {"type": "workspaceWrite"}}}),
-    ));
-    entries.push(emit(
-        json!({"id": 70, "error": {"code": -32601, "message": "method not found"}}),
+            "sandboxPolicy": {"type": "workspaceWrite"}
+        }),
+        -32601,
+        "method not found",
     ));
     entries.push(marker(3));
-    let mut h = start(
-        &synthetic("idle-settings", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
+    let mut h = start_syn("idle-settings", entries).await;
     h.session
         .set_config(&settings_with(
             "gpt-6.1-terra",
@@ -375,21 +358,22 @@ async fn an_idle_settings_change_reaches_the_thread_and_a_refusal_is_harmless() 
 async fn an_idle_change_taken_back_reaches_the_thread_too() {
     let (mut entries, thread) = running_turn();
     entries.push(turn_completed(&thread, "turn-60", "completed"));
-    let update = |rpc: u64, policy: &str, sandbox: Value| {
-        expect(
-            json!({"id": rpc, "method": "thread/settings/update", "params": {
-                "threadId": thread, "model": MODEL, "effort": "low", "serviceTier": null,
-                "approvalPolicy": policy, "approvalsReviewer": "user", "sandboxPolicy": sandbox}}),
-        )
-    };
-    entries.push(update(70, "on-request", json!({"type": "workspaceWrite"})));
-    entries.push(emit(json!({"id": 70, "result": {}})));
-    entries.push(update(71, "untrusted", json!({"type": "readOnly"})));
-    entries.push(emit(json!({"id": 71, "result": {}})));
-    entries.push(settings_update_model(72, &thread, "gpt-6-sol"));
-    entries.push(emit(json!({"id": 72, "result": {}})));
-    entries.push(settings_update_model(73, &thread, MODEL));
-    entries.push(emit(json!({"id": 73, "result": {}})));
+    for (id, model, policy, sandbox) in [
+        (70, MODEL, "on-request", json!({"type": "workspaceWrite"})),
+        (71, MODEL, "untrusted", json!({"type": "readOnly"})),
+        (72, "gpt-6-sol", "untrusted", json!({"type": "readOnly"})),
+        (73, MODEL, "untrusted", json!({"type": "readOnly"})),
+    ] {
+        entries.extend(rpc(
+            id,
+            "thread/settings/update",
+            json!({
+                "threadId": thread, "model": model, "effort": "low", "serviceTier": null,
+                "approvalPolicy": policy, "approvalsReviewer": "user", "sandboxPolicy": sandbox
+            }),
+            json!({}),
+        ));
+    }
     entries.push(marker(3));
     let mode = RuntimeMode::ApprovalRequired;
     let mut h = start_running("idle-back", entries, mode.clone()).await;
@@ -406,40 +390,37 @@ async fn an_idle_change_taken_back_reaches_the_thread_too() {
     finish(h).await;
 }
 
-fn settings_update_model(rpc: u64, thread: &str, model: &str) -> Entry {
-    expect(
-        json!({"id": rpc, "method": "thread/settings/update", "params": {
-            "threadId": thread, "model": model, "effort": "low", "serviceTier": null,
-            "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-            "sandboxPolicy": {"type": "readOnly"}}}),
-    )
-}
-
 /// A goal resumed directly runs with the settings of the last turn: changed ones do not get into it
 /// with a steer.
 #[tokio::test]
 async fn a_steer_into_a_resumed_goal_turn_waits_for_changed_settings() {
     let (mut entries, thread) = running_turn();
     entries.push(turn_completed(&thread, "turn-60", "completed"));
-    entries.push(expect(
-        json!({"id": 80, "method": "thread/goal/set", "params": {
-            "threadId": thread, "origin": "user", "status": "active"}}),
+    entries.extend(rpc(
+        80,
+        "thread/goal/set",
+        json!({"threadId": thread, "origin": "user", "status": "active"}),
+        json!({"goal": {
+            "threadId": thread, "objective": "keep going", "status": "active", "tokenBudget": null,
+            "tokensUsed": 1, "timeUsedSeconds": 1, "createdAt": 1, "updatedAt": 2
+        }}),
     ));
-    entries.push(emit(json!({"id": 80, "result": {"goal": {
-        "threadId": thread, "objective": "keep going", "status": "active", "tokenBudget": null,
-        "tokensUsed": 1, "timeUsedSeconds": 1, "createdAt": 1, "updatedAt": 2}}})));
-    entries.push(goal_updated(&thread, "active"));
-    entries.push(emit(
-        json!({"method": "turn/started", "params": {"threadId": thread, "turn": {
+    entries.extend([
+        goal_updated(&thread, "active"),
+        emit(
+            json!({"method": "turn/started", "params": {"threadId": thread, "turn": {
             "id": "goal-turn", "items": [], "status": "inProgress", "error": null}}}),
-    ));
-    entries.push(expect(
-        json!({"id": 81, "method": "turn/settings/update", "params": {
+        ),
+    ]);
+    entries.extend(rpc_err(
+        81,
+        "turn/settings/update",
+        json!({
             "threadId": thread, "turnId": "goal-turn", "model": "gpt-6-sol", "effort": "low",
-            "serviceTier": null, "approvalsReviewer": "user"}}),
-    ));
-    entries.push(emit(
-        json!({"id": 81, "error": {"code": -32600, "message": "unknown model"}}),
+            "serviceTier": null, "approvalsReviewer": "user"
+        }),
+        -32600,
+        "unknown model",
     ));
     let mode = RuntimeMode::ApprovalRequired;
     let mut h = start_running("goal-resume-settings", entries, mode.clone()).await;
@@ -469,29 +450,18 @@ async fn a_steer_into_a_resumed_goal_turn_waits_for_changed_settings() {
 // ---- lifecycle ----
 
 #[tokio::test]
-async fn a_shut_down_session_reports_itself_exited() {
-    let t = load("codex-0.167.0/basic.json");
-    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+async fn a_stopped_or_crashed_session_reports_itself_exited() {
+    let h = start_ok(&load("codex-0.167.0/basic.json")).await;
     assert!(!h.session.is_exited());
     h.session.shutdown().await;
     assert!(h.session.is_exited());
-}
 
-#[tokio::test]
-async fn a_session_whose_process_died_reports_itself_exited() {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    let (mut entries, _, _) = basic_prefix("thread/started");
     entries.push(Entry::RuntimeExit {
         status: goat2_engine_codex::transcript::ExitKind::Error,
         error: None,
     });
-    let mut h = start(
-        &synthetic("dies", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
+    let mut h = start_syn("dies", entries).await;
     until(&mut h, |e| matches!(e, EngineEvent::Exited { .. })).await;
     assert!(h.session.is_exited());
 }
@@ -697,23 +667,13 @@ async fn a_subagents_file_change_approval_names_its_own_files() {
     }
     let mut h = start_running("child-file-change", entries, RuntimeMode::ApprovalRequired).await;
     for wanted in ["update /w/child.rs", "update /w/parent.rs"] {
-        let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
-        let Some(EngineEvent::RequestOpened {
-            key,
-            item: Some(item),
-            ..
-        }) = opened.last()
-        else {
-            unreachable!()
-        };
+        let (_, key, _, _, item) = next_request(&mut h).await;
+        let item = item.unwrap();
         let TurnItemBody::ApprovalRequest { prompt, .. } = &item.body else {
             panic!("{item:?}")
         };
         assert_eq!(prompt.as_deref(), Some(wanted));
-        h.session
-            .answer_request(key, answer(RequestOutcome::Accept))
-            .await
-            .unwrap();
+        answer_req(&h, &key, RequestOutcome::Accept).await;
     }
     h.session.shutdown().await;
 }
@@ -724,25 +684,21 @@ async fn an_always_allowed_rule_is_not_a_session_allowance_for_all_commands() {
     let (mut entries, thread) = running_turn();
     let decision =
         json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["npm", "test"]}});
-    entries.push(emit(
-        json!({"id": 9, "method": "item/commandExecution/requestApproval", "params": {
-            "threadId": thread, "turnId": "turn-60", "itemId": "c-9", "startedAtMs": 1,
-            "command": "npm test",
-            "availableDecisions": ["accept", "acceptForSession", decision, "cancel"]}}),
-    ));
-    entries.push(expect(json!({"id": 9, "result": {"decision": decision}})));
-    entries.push(command_request(10, &thread, "turn-60", "c-10"));
-    entries.push(expect(json!({"id": 10, "result": {"decision": "decline"}})));
+    entries.extend([
+        emit(
+            json!({"id": 9, "method": "item/commandExecution/requestApproval", "params": {
+                "threadId": thread, "turnId": "turn-60", "itemId": "c-9", "startedAtMs": 1,
+                "command": "npm test",
+                "availableDecisions": ["accept", "acceptForSession", decision, "cancel"]}}),
+        ),
+        expect(json!({"id": 9, "result": {"decision": decision}})),
+        command_request(10, &thread, "turn-60", "c-10"),
+        expect(json!({"id": 10, "result": {"decision": "decline"}})),
+    ]);
     let mut h = start_running("always-rule", entries, RuntimeMode::ApprovalRequired).await;
     for outcome in [RequestOutcome::AcceptAlways, RequestOutcome::Decline] {
-        let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
-        let Some(EngineEvent::RequestOpened { key, .. }) = opened.last() else {
-            unreachable!()
-        };
-        h.session
-            .answer_request(key, answer(outcome))
-            .await
-            .unwrap();
+        let (_, key, ..) = next_request(&mut h).await;
+        answer_req(&h, &key, outcome).await;
     }
     h.session.shutdown().await;
 }
@@ -751,38 +707,37 @@ async fn an_always_allowed_rule_is_not_a_session_allowance_for_all_commands() {
 async fn a_secret_answer_reaches_codex_and_never_comes_back_in_an_event() {
     const SECRET: &str = "hunter2";
     let (mut entries, thread) = running_turn();
-    entries.push(emit(
-        json!({"id": 9, "method": "item/tool/requestUserInput", "params": {
-            "threadId": thread, "turnId": "turn-60", "itemId": "q-9",
-            "questions": [{"id": "pw", "header": "Password", "question": "Which password?",
-                "isSecret": true, "options": null}]}}),
-    ));
-    entries.push(expect(
-        json!({"id": 9, "result": {"answers": {"pw": {"answers": [SECRET]}}}}),
-    ));
+    entries.extend([
+        emit(
+            json!({"id": 9, "method": "item/tool/requestUserInput", "params": {
+                "threadId": thread, "turnId": "turn-60", "itemId": "q-9",
+                "questions": [{"id": "pw", "header": "Password", "question": "Which password?",
+                    "isSecret": true, "options": null}]}}),
+        ),
+        expect(json!({"id": 9, "result": {"answers": {"pw": {"answers": [SECRET]}}}})),
+    ]);
     for delta in ["use hun", "ter2 now", " and hunt"] {
         entries.push(emit(
             json!({"method": "item/agentMessage/delta", "params": {
             "threadId": thread, "turnId": "turn-60", "itemId": "m-1", "delta": delta}}),
         ));
     }
-    entries.push(item_event(
-        "item/completed",
-        &thread,
-        "turn-60",
-        json!({"type": "commandExecution", "id": "c-1", "command": format!("login {SECRET}"),
-            "commandActions": [], "status": "completed", "exitCode": 0,
-            "aggregatedOutput": format!("used {SECRET}")}),
-    ));
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.extend([
+        item_event(
+            "item/completed",
+            &thread,
+            "turn-60",
+            json!({"type": "commandExecution", "id": "c-1", "command": format!("login {SECRET}"),
+                "commandActions": [], "status": "completed", "exitCode": 0,
+                "aggregatedOutput": format!("used {SECRET}")}),
+        ),
+        turn_completed(&thread, "turn-60", "completed"),
+    ]);
     let mut h = start_running("secret-answer", entries, RuntimeMode::ApprovalRequired).await;
-    let opened = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
-    let Some(EngineEvent::RequestOpened { key, .. }) = opened.last() else {
-        unreachable!()
-    };
+    let (_, key, ..) = next_request(&mut h).await;
     h.session
         .answer_request(
-            key,
+            &key,
             RequestAnswer {
                 outcome: RequestOutcome::Answered,
                 text: None,
@@ -894,21 +849,19 @@ async fn automatic_reviews_mark_their_items_and_a_denial_is_told_once() {
 /// Codex can send everything of a short turn before GOAT has read the turn/start answer.
 #[tokio::test]
 async fn a_warning_does_not_overtake_the_denial_it_follows() {
-    let t = load("codex-0.167.0/basic.json");
-    let thread = recorded_thread(&t);
-    let template = basic_turn_start_template(&thread);
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
-    let mut turn = later_turn(&template, 60, &thread, "turn-60");
+    let (mut entries, thread, _) = basic_prefix("thread/started");
+    let mut turn = later_turn(&basic_turn_start_template(&thread), 60, &thread, "turn-60");
     let started = turn.pop().unwrap();
     let start_answer = turn.pop().unwrap();
     entries.extend(turn);
-    entries.push(started);
-    let denied = json!({"status": "denied"});
-    entries.push(review(&thread, "turn-60", "r-1", None, denied));
-    entries.push(emit(json!({"method": "guardianWarning", "params": {
-        "threadId": thread, "message": "Reviews are paused"}})));
-    entries.push(start_answer);
-    entries.push(turn_completed(&thread, "turn-60", "completed"));
+    entries.extend([
+        started,
+        review(&thread, "turn-60", "r-1", None, json!({"status": "denied"})),
+        emit(json!({"method": "guardianWarning", "params": {
+            "threadId": thread, "message": "Reviews are paused"}})),
+        start_answer,
+        turn_completed(&thread, "turn-60", "completed"),
+    ]);
     let mut h = start(
         &synthetic("warning-order", entries),
         RuntimeMode::Auto,
@@ -930,10 +883,7 @@ async fn a_warning_does_not_overtake_the_denial_it_follows() {
 
 #[tokio::test]
 async fn a_reroute_and_a_server_that_did_not_start_are_told_in_the_turn() {
-    let t = load("codex-0.167.0/basic.json");
-    let thread = recorded_thread(&t);
-    let template = basic_turn_start_template(&thread);
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    let (mut entries, thread, _) = basic_prefix("thread/started");
     let status = |name: &str, status: &str, error: Value| {
         emit(
             json!({"method": "mcpServer/startupStatus/updated", "params": {
@@ -941,15 +891,22 @@ async fn a_reroute_and_a_server_that_did_not_start_are_told_in_the_turn() {
         )
     };
     // Before any turn: kept for the first one, unless the server comes up meanwhile.
-    entries.push(status(
-        "docs",
-        "failed",
-        json!("exit 1, key sk-proj-0123456789abcdefghijklmnop"),
+    entries.extend([
+        status(
+            "docs",
+            "failed",
+            json!("exit 1, key sk-proj-0123456789abcdefghijklmnop"),
+        ),
+        status("late", "failed", json!("timed out")),
+        status("late", "ready", Value::Null),
+        status("fine", "ready", Value::Null),
+    ]);
+    entries.extend(later_turn(
+        &basic_turn_start_template(&thread),
+        60,
+        &thread,
+        "turn-60",
     ));
-    entries.push(status("late", "failed", json!("timed out")));
-    entries.push(status("late", "ready", Value::Null));
-    entries.push(status("fine", "ready", Value::Null));
-    entries.extend(later_turn(&template, 60, &thread, "turn-60"));
     for _ in 0..2 {
         entries.push(emit(
             json!({"method": "model/rerouted", "params": {"threadId": thread,
@@ -958,21 +915,8 @@ async fn a_reroute_and_a_server_that_did_not_start_are_told_in_the_turn() {
         ));
     }
     entries.push(turn_completed(&thread, "turn-60", "completed"));
-    let mut h = start(
-        &synthetic("operational-notices", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |_| {},
-    )
-    .await;
-    accepted(
-        h.session
-            .start_turn(
-                input("goat-input-1", "hi"),
-                &settings(RuntimeMode::ApprovalRequired),
-            )
-            .await,
-    );
+    let mut h = start_syn("operational-notices", entries).await;
+    accepted(start_msg(&h, "goat-input-1", "hi").await);
     let events = until(&mut h, is_finished).await;
     let notices = notices(&events);
     assert_eq!(notices.len(), 2, "{notices:#?}");

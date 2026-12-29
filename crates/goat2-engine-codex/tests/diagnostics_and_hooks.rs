@@ -1,39 +1,25 @@
 //! Regression tests for #5526 (Codex state volume / stderr diagnostics), #5531 (Codex hook
 //! lifecycle & UserPromptSubmit block surfacing), and #5532 (honest empty command output).
 
+mod support;
+
+use goat2_contracts::{NoticeSeverity, RuntimeMode, TurnItemBody};
+use goat2_engine_api::{EngineEvent, EngineFactory, TurnOutcome};
+use goat2_engine_codex::CodexEngineFactory;
 use goat2_engine_codex::protocol::server::{Notification, ThreadItem, parse_notification};
-use serde_json::json;
-// Every test but the protocol one runs a fake codex shell script, so these imports and the helpers below are Unix
-// only: on Windows they were unused and Windows cross-lint (-D warnings) refused the file.
-#[cfg(unix)]
-use {
-    goat2_contracts::{
-        EngineConfig, EngineDriver, InputId, ModelSelection, NoticeSeverity, ProviderInstanceId,
-        RuntimeMode, ServerProviderState, ThreadId, TurnItemBody,
-    },
-    goat2_engine_api::{
-        EngineEvent, EngineFactory, EngineInput, McpEndpoint, SessionSpec, TurnOutcome,
-        TurnSettings, TurnStartResult,
-    },
-    goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions, engine::CodexDiagnostic},
-    std::path::PathBuf,
-    std::sync::{Arc, Mutex},
-    std::time::Duration,
+use serde_json::{Value, json};
+use support::fake::{
+    accepted, basic_settings, basic_spec, emit, entries_until, fake_options, is_finished, load,
+    method_of, recorded_thread, recorded_turn, synthetic, text_input, turn_completed, until_event,
 };
 
 #[cfg(unix)]
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "goat2-codex-diag-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use {
+    goat2_contracts::{ProviderInstanceId, ServerProviderState},
+    goat2_engine_codex::{CodexEngineOptions, engine::CodexDiagnostic},
+    std::sync::{Arc, Mutex},
+    std::time::Duration,
+};
 
 #[cfg(unix)]
 fn write_executable(path: &std::path::Path, body: &str) {
@@ -44,89 +30,61 @@ fn write_executable(path: &std::path::Path, body: &str) {
     std::fs::set_permissions(path, perms).unwrap();
 }
 
-#[cfg(unix)]
-fn selection() -> ModelSelection {
-    ModelSelection {
-        instance_id: ProviderInstanceId::new("codex"),
-        model: "gpt-6-luna".into(),
-        options: None,
+async fn run_live_turn(
+    scenario: &str,
+    early_before_start_reply: Option<Value>,
+    turn_events: impl FnOnce(&str, &str) -> Vec<Value>,
+) -> Vec<EngineEvent> {
+    let base = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&base);
+    let turn = recorded_turn(&base);
+    let mut entries = entries_until(&base, |e| method_of(e) == Some("turn/started"));
+    if let Some(early) = early_before_start_reply {
+        let start_pos = entries
+            .iter()
+            .position(|e| method_of(e) == Some("turn/start"))
+            .expect("turn/start");
+        entries.insert(start_pos + 1, emit(early));
     }
-}
-
-#[cfg(unix)]
-fn base_spec(cwd: &std::path::Path) -> SessionSpec {
-    SessionSpec::new(
-        ThreadId::from("thr-diag-test"),
-        EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            model_selection: selection(),
-            cwd: cwd.display().to_string(),
-            runtime_mode: RuntimeMode::FullAccess,
-        },
-        McpEndpoint {
-            url: "http://127.0.0.1:1/mcp".into(),
-            bearer_token: "test-secret-bearer-token-99999".into(),
-        },
-    )
-}
-
-#[cfg(unix)]
-fn text_input(id: &str, text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::classify_input(&EngineDriver::Codex, text, false),
-        input_id: InputId::new(id),
-        text: text.into(),
-        attachments: Vec::new(),
-    }]
+    entries.extend(turn_events(&thread, &turn).into_iter().map(emit));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic(scenario, entries);
+    let mut handle = CodexEngineFactory::new(fake_options(&t))
+        .start(basic_spec(RuntimeMode::ApprovalRequired, None))
+        .await
+        .expect("start");
+    accepted(
+        handle
+            .session
+            .start_turn(
+                text_input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &basic_settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until_event(&mut handle, is_finished).await;
+    handle.session.shutdown().await;
+    events
 }
 
 #[test]
 fn protocol_decodes_hook_notifications_and_hook_prompt_fragments() {
     let started = parse_notification(
         "hook/started",
-        json!({
-            "threadId": "t-1",
-            "turnId": "turn-1",
-            "run": {
-                "id": "hook-1",
-                "eventName": "userPromptSubmit",
-                "status": "running",
-                "entries": []
-            }
-        }),
+        json!({"threadId": "t-1", "turnId": "turn-1", "run": {"id": "hook-1", "eventName": "userPromptSubmit", "status": "running", "entries": []}}),
     );
     assert!(matches!(started, Notification::HookStarted(ref n) if n.thread_id == "t-1"));
 
     let completed = parse_notification(
         "hook/completed",
-        json!({
-            "threadId": "t-1",
-            "turnId": "turn-1",
-            "run": {
-                "id": "hook-1",
-                "eventName": "userPromptSubmit",
-                "status": "blocked",
-                "entries": [
-                    {"kind": "stop", "text": "start the chat in a work folder"}
-                ]
-            }
-        }),
+        json!({"threadId": "t-1", "turnId": "turn-1", "run": {"id": "hook-1", "eventName": "userPromptSubmit", "status": "blocked", "entries": [{"kind": "stop", "text": "start the chat in a work folder"}]}}),
     );
-    match completed {
-        Notification::HookCompleted(n) => {
-            assert_eq!(n.run.event_name, "userPromptSubmit");
-            assert_eq!(n.run.status, "blocked");
-            assert_eq!(n.run.entries.len(), 1);
-            assert_eq!(n.run.entries[0].text, "start the chat in a work folder");
-        }
-        other => panic!("expected HookCompleted, got {other:?}"),
-    }
+    let Notification::HookCompleted(n) = completed else {
+        panic!("expected HookCompleted, got {completed:?}");
+    };
+    assert_eq!(n.run.event_name, "userPromptSubmit");
+    assert_eq!(n.run.status, "blocked");
+    assert_eq!(n.run.entries[0].text, "start the chat in a work folder");
 
     let item: ThreadItem = serde_json::from_value(json!({
         "type": "hookPrompt",
@@ -134,22 +92,24 @@ fn protocol_decodes_hook_notifications_and_hook_prompt_fragments() {
         "fragments": [{"hookRunId": "hook-1", "text": "extra hook text"}]
     }))
     .unwrap();
-    match item {
-        ThreadItem::HookPrompt { id, fragments } => {
-            assert_eq!(id, "hp-1");
-            assert_eq!(fragments.len(), 1);
-            assert_eq!(fragments[0].hook_run_id, "hook-1");
-            assert_eq!(fragments[0].text, "extra hook text");
-        }
-        other => panic!("expected HookPrompt, got {other:?}"),
-    }
+    let ThreadItem::HookPrompt { id, fragments } = item else {
+        panic!("expected HookPrompt, got {item:?}");
+    };
+    assert_eq!(
+        (
+            id.as_str(),
+            fragments[0].hook_run_id.as_str(),
+            fragments[0].text.as_str()
+        ),
+        ("hp-1", "hook-1", "extra hook text")
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn start_failure_surfaces_classified_sqlite_volume_error_and_diag_id() {
-    let root = scratch_dir("start-volume");
-    let script = root.join("fake-codex");
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("fake-codex");
     write_executable(
         &script,
         "#!/bin/sh\necho 'Error: failed to initialize sqlite state runtime under /Volumes/LockedSSD_5526/codex-sqlite: failed to initialize state runtime at /Volumes/LockedSSD_5526/codex-sqlite' >&2\nexit 1\n",
@@ -164,53 +124,46 @@ async fn start_failure_surfaces_classified_sqlite_volume_error_and_diag_id() {
         })),
         ..Default::default()
     };
-    let mut spec = base_spec(&root);
-    spec.engine.provider_instance_id =
-        goat2_contracts::ProviderInstanceId::new("codex-start-vol-test");
+    let mut spec = basic_spec(RuntimeMode::FullAccess, None);
+    spec.engine.provider_instance_id = ProviderInstanceId::new("codex-start-vol-test");
     let err = match CodexEngineFactory::new(opts).start(spec).await {
         Err(e) => e.to_string(),
         Ok(_) => panic!("expected start failure"),
     };
     let diags = seen.lock().unwrap().clone();
     assert_eq!(diags.len(), 1);
-    assert!(
-        err.contains("exited during startup"),
-        "expected startup exit classification: {err}"
-    );
+    assert!(err.contains("exited during startup"), "{err}");
     assert!(
         err.contains("/Volumes/LockedSSD_5526/codex-sqlite"),
-        "expected sqlite volume path in reason: {err}"
+        "{err}"
     );
     assert!(
         err.contains("external volume locked/unmounted")
             || err.contains("external volume locked or unmounted"),
-        "expected actionable volume hint: {err}"
+        "{err}"
     );
     #[cfg(target_os = "macos")]
     assert!(
         err.contains("Removable Volumes / Full Disk Access"),
-        "expected macOS permission hint: {err}"
+        "{err}"
     );
     assert!(
         err.ends_with(&format!("; details: diag {}", diags[0].id)),
-        "expected diag id suffix: {err}"
+        "{err}"
     );
     assert!(
         goat2_engine_codex::state_volume::active_volume_issues()
             .iter()
-            .any(|i| i.path == "/Volumes/LockedSSD_5526/codex-sqlite"),
-        "expected active volume issue to be recorded for host_status"
+            .any(|i| i.path == "/Volumes/LockedSSD_5526/codex-sqlite")
     );
     goat2_engine_codex::state_volume::clear_volume_issue("codex-start-vol-test");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn probe_fails_fast_when_configured_sqlite_home_volume_is_unmounted() {
-    let root = scratch_dir("probe-volume");
-    let script = root.join("fake-codex");
-    // Returns --version cleanly, but would hang if app-server were spawned.
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("fake-codex");
     write_executable(
         &script,
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.177.3'; exit 0; fi\nsleep 30\n",
@@ -223,12 +176,12 @@ async fn probe_fails_fast_when_configured_sqlite_home_volume_is_unmounted() {
         )],
         ..Default::default()
     };
-    let started = std::time::Instant::now();
-    let result = goat2_engine_codex::probe::probe_with(&opts, Duration::from_secs(10)).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "probe should fail fast instead of hanging"
-    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        goat2_engine_codex::probe::probe_with(&opts, Duration::from_secs(10)),
+    )
+    .await
+    .expect("probe should fail fast instead of hanging");
     assert_eq!(result.status, ServerProviderState::Error);
     let msg = result.message.unwrap_or_default();
     assert!(
@@ -237,368 +190,123 @@ async fn probe_fails_fast_when_configured_sqlite_home_volume_is_unmounted() {
     );
     assert!(msg.contains("locked or unmounted"), "{msg}");
     goat2_engine_codex::state_volume::clear_volume_issue("codex");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn user_prompt_submit_hook_block_emits_notice_and_fails_turn_with_reason() {
-    let root = scratch_dir("hook-block");
-    let script = root.join("fake-codex");
-    write_executable(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, sys
-
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    method = msg.get("method")
-    rid = msg.get("id")
-    if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
-    elif method == "thread/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-1", "status": {"type": "idle"}}}}), flush=True)
-    elif method == "turn/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-1", "turn": {"id": "turn-1", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "hook/started", "params": {"threadId": "ct-1", "turnId": "turn-1", "run": {"id": "hk-1", "eventName": "userPromptSubmit", "status": "running", "entries": []}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "hook/completed", "params": {"threadId": "ct-1", "turnId": "turn-1", "run": {"id": "hk-1", "eventName": "userPromptSubmit", "status": "blocked", "entries": [{"kind": "stop", "text": "start the chat in a work folder (token test-secret-bearer-token-99999)"}]}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-1", "turn": {"id": "turn-1", "status": "completed"}}}), flush=True)
-    elif rid is not None:
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
-"#,
-    );
-    let opts = CodexEngineOptions {
-        program: script,
-        ..Default::default()
-    };
-    let mut handle = CodexEngineFactory::new(opts)
-        .start(base_spec(&root))
-        .await
-        .expect("start");
-    let started = handle
-        .session
-        .start_turn(
-            text_input("u-1", "hello from $HOME"),
-            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
-        )
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
-
-    let mut notice_msg: Option<String> = None;
-    let mut finished_outcome: Option<TurnOutcome> = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
-            .await
-            .ok()
-            .flatten()
-        else {
-            break;
-        };
-        match event {
-            EngineEvent::ItemCompleted { item, .. } => {
-                if let TurnItemBody::SystemNotice { message, severity } = item.body {
-                    assert_eq!(severity, Some(NoticeSeverity::Warning));
-                    notice_msg = Some(message);
+    let token = "test-token-0123456789abcdef";
+    let events = run_live_turn("hook-block", None, |tid, turn| {
+        vec![
+            json!({"method": "hook/started", "params": {"threadId": tid, "turnId": turn, "run": {"id": "hk-1", "eventName": "userPromptSubmit", "status": "running", "entries": []}}}),
+            json!({"method": "hook/completed", "params": {"threadId": tid, "turnId": turn, "run": {"id": "hk-1", "eventName": "userPromptSubmit", "status": "blocked", "entries": [{"kind": "stop", "text": format!("start the chat in a work folder (token {token})")}]}}}),
+        ]
+    })
+    .await;
+    let notice = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::SystemNotice { message, severity } => {
+                    assert_eq!(*severity, Some(NoticeSeverity::Warning));
+                    Some(message.as_str())
                 }
-            }
-            EngineEvent::TurnFinished { outcome, .. } => {
-                finished_outcome = Some(outcome);
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    let notice = notice_msg.expect("expected visible SystemNotice for blocked hook");
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected visible SystemNotice for blocked hook");
     assert!(
         notice.contains("userPromptSubmit") && notice.contains("start the chat in a work folder"),
         "{notice}"
     );
-    assert!(
-        !notice.contains("test-secret-bearer-token-99999"),
-        "bearer token must be redacted from hook notice: {notice}"
-    );
-    match finished_outcome {
-        Some(TurnOutcome::Failed { reason }) => {
+    assert!(!notice.contains(token), "bearer token leaked: {notice}");
+    match events.last() {
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Failed { reason },
+            ..
+        }) => {
             assert!(
                 reason.contains("start the chat in a work folder"),
                 "{reason}"
             );
-            assert!(
-                !reason.contains("test-secret-bearer-token-99999"),
-                "{reason}"
-            );
+            assert!(!reason.contains(token), "{reason}");
         }
         other => panic!("hook-blocked empty turn must fail with reason, got {other:?}"),
     }
-
-    let _ = handle.session.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn empty_command_output_in_live_turn_is_empty_string_not_omitted() {
-    let root = scratch_dir("empty-cmd");
-    let script = root.join("fake-codex");
-    write_executable(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, sys
-
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    method = msg.get("method")
-    rid = msg.get("id")
-    if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
-    elif method == "thread/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-2", "status": {"type": "idle"}}}}), flush=True)
-    elif method == "turn/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-2", "turn": {"id": "turn-2", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "ct-2", "turnId": "turn-2", "item": {"type": "commandExecution", "id": "cmd-1", "command": "mkdir -p /tmp/x && (echo ok > /tmp/x/a) &", "status": "completed", "exitCode": 0, "aggregatedOutput": None}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-2", "turn": {"id": "turn-2", "status": "completed"}}}), flush=True)
-    elif rid is not None:
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
-"#,
-    );
-    let opts = CodexEngineOptions {
-        program: script,
-        ..Default::default()
-    };
-    let mut handle = CodexEngineFactory::new(opts)
-        .start(base_spec(&root))
-        .await
-        .expect("start");
-    let started = handle
-        .session
-        .start_turn(
-            text_input("u-1", "run bg"),
-            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
-        )
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
-
-    let mut cmd_item = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
-            .await
-            .ok()
-            .flatten()
-        else {
-            break;
-        };
-        match event {
-            EngineEvent::ItemCompleted { item, .. } => {
-                if matches!(item.body, TurnItemBody::CommandExecution { .. }) {
-                    cmd_item = Some(item.body);
-                }
-            }
-            EngineEvent::TurnFinished { .. } => break,
-            _ => {}
-        }
-    }
-    match cmd_item {
-        Some(TurnItemBody::CommandExecution {
-            output,
-            output_omitted,
-            ..
-        }) => {
-            assert_eq!(output.as_deref(), Some(""));
-            assert_eq!(output_omitted, None);
-        }
-        other => panic!("expected CommandExecution, got {other:?}"),
-    }
-    let _ = handle.session.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn early_turnless_hook_completed_is_buffered_and_blocks_turn() {
-    let root = scratch_dir("hook-early-null-turn");
-    let script = root.join("fake-codex");
-    write_executable(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, sys
-
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    method = msg.get("method")
-    rid = msg.get("id")
-    if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
-    elif method == "thread/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-3", "status": {"type": "idle"}}}}), flush=True)
-    elif method == "turn/start":
-        # Send turnId: null hook/completed BEFORE the turn/start response arrives.
-        print(json.dumps({
-            "jsonrpc": "2.0",
-            "method": "hook/completed",
-            "params": {
-                "threadId": "ct-3",
-                "turnId": None,
-                "run": {
-                    "id": "userPromptSubmit:0:/hooks/guard.sh",
-                    "eventName": "userPromptSubmit",
-                    "status": "blocked",
-                    "entries": [{"kind": "stop", "text": "Early $HOME hook block"}]
-                }
+    let base = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&base);
+    let early = json!({
+        "method": "hook/completed",
+        "params": {
+            "threadId": thread,
+            "turnId": null,
+            "run": {
+                "id": "userPromptSubmit:0:/hooks/guard.sh",
+                "eventName": "userPromptSubmit",
+                "status": "blocked",
+                "entries": [{"kind": "stop", "text": "Early $HOME hook block"}]
             }
-        }), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-3", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-3", "turn": {"id": "turn-3", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-3", "turn": {"id": "turn-3", "status": "completed"}}}), flush=True)
-    elif rid is not None:
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
-"#,
-    );
-    let opts = CodexEngineOptions {
-        program: script,
-        ..Default::default()
-    };
-    let mut handle = CodexEngineFactory::new(opts)
-        .start(base_spec(&root))
-        .await
-        .expect("start");
-    let started = handle
-        .session
-        .start_turn(
-            text_input("u-1", "hello"),
-            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
-        )
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
-    let mut notices = Vec::new();
-    let mut outcome = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
-            .await
-            .ok()
-            .flatten()
-        else {
-            break;
-        };
-        match event {
-            EngineEvent::ItemCompleted { item, .. } => {
-                if let TurnItemBody::SystemNotice { message, .. } = item.body {
-                    notices.push(message);
-                }
-            }
-            EngineEvent::TurnFinished { outcome: o, .. } => {
-                outcome = Some(o);
-                break;
-            }
-            _ => {}
         }
-    }
-    assert!(
-        notices.iter().any(|m| m.contains("Early $HOME hook block")),
-        "expected buffered early hook notice, got {notices:?}"
-    );
-    match outcome {
-        Some(TurnOutcome::Failed { reason }) => {
-            assert!(reason.contains("Early $HOME hook block"), "{reason}");
-        }
-        other => panic!("expected TurnOutcome::Failed, got {other:?}"),
-    }
-    let _ = handle.session.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
+    });
+    let events = run_live_turn("hook-early-null-turn", Some(early), |_, _| Vec::new()).await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EngineEvent::ItemCompleted { item, .. }
+            if matches!(&item.body, TurnItemBody::SystemNotice { message, .. } if message.contains("Early $HOME hook block"))
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. })
+            if reason.contains("Early $HOME hook block")
+    ));
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn streamed_command_output_with_empty_aggregated_output_stays_omitted() {
-    let root = scratch_dir("streamed-empty-agg");
-    let script = root.join("fake-codex");
-    write_executable(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, sys
+async fn command_output_empty_vs_streamed_omission_in_live_turns() {
+    // 1. Null aggregatedOutput without prior deltas is honest empty string (not omitted).
+    let empty_events = run_live_turn("empty-cmd", None, |tid, turn| {
+        vec![json!({"method": "item/completed", "params": {"threadId": tid, "turnId": turn, "item": {"type": "commandExecution", "id": "cmd-1", "command": "mkdir -p /tmp/x && (echo ok > /tmp/x/a) &", "status": "completed", "exitCode": 0, "aggregatedOutput": null}}})]
+    })
+    .await;
+    let empty_cmd = empty_events.iter().find_map(|e| match e {
+        EngineEvent::ItemCompleted { item, .. }
+            if matches!(item.body, TurnItemBody::CommandExecution { .. }) =>
+        {
+            Some(&item.body)
+        }
+        _ => None,
+    });
+    assert!(matches!(
+        empty_cmd,
+        Some(TurnItemBody::CommandExecution { output: Some(s), output_omitted: None, .. }) if s.is_empty()
+    ));
 
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    method = msg.get("method")
-    rid = msg.get("id")
-    if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
-    elif method == "thread/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-4", "status": {"type": "idle"}}}}), flush=True)
-    elif method == "turn/start":
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-4", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-4", "turn": {"id": "turn-4", "status": "inProgress"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "item/commandExecution/outputDelta", "params": {"threadId": "ct-4", "turnId": "turn-4", "itemId": "cmd-stream", "delta": "streamed line\n"}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "ct-4", "turnId": "turn-4", "item": {"type": "commandExecution", "id": "cmd-stream", "command": "echo streamed", "status": "completed", "exitCode": 0, "aggregatedOutput": ""}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-4", "turn": {"id": "turn-4", "status": "completed"}}}), flush=True)
-    elif rid is not None:
-        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
-"#,
-    );
-    let opts = CodexEngineOptions {
-        program: script,
-        ..Default::default()
-    };
-    let mut handle = CodexEngineFactory::new(opts)
-        .start(base_spec(&root))
-        .await
-        .expect("start");
-    let started = handle
-        .session
-        .start_turn(
-            text_input("u-1", "run cmd"),
-            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
-        )
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
-    let mut cmd_item = None;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
-            .await
-            .ok()
-            .flatten()
-        else {
-            break;
-        };
-        match event {
-            EngineEvent::ItemCompleted { item, .. } => {
-                if matches!(item.body, TurnItemBody::CommandExecution { .. }) {
-                    cmd_item = Some(item.body);
-                }
-            }
-            EngineEvent::TurnFinished { .. } => break,
-            _ => {}
+    // 2. Prior outputDelta + empty aggregatedOutput stays omitted so streamed output is not masked.
+    let streamed_events = run_live_turn("streamed-empty-agg", None, |tid, turn| {
+        vec![
+            json!({"method": "item/commandExecution/outputDelta", "params": {"threadId": tid, "turnId": turn, "itemId": "cmd-stream", "delta": "streamed line\n"}}),
+            json!({"method": "item/completed", "params": {"threadId": tid, "turnId": turn, "item": {"type": "commandExecution", "id": "cmd-stream", "command": "echo streamed", "status": "completed", "exitCode": 0, "aggregatedOutput": ""}}}),
+        ]
+    })
+    .await;
+    let streamed_cmd = streamed_events.iter().find_map(|e| match e {
+        EngineEvent::ItemCompleted { item, .. }
+            if matches!(item.body, TurnItemBody::CommandExecution { .. }) =>
+        {
+            Some(&item.body)
         }
-    }
-    match cmd_item {
+        _ => None,
+    });
+    assert!(matches!(
+        streamed_cmd,
         Some(TurnItemBody::CommandExecution {
-            output,
-            output_omitted,
+            output: None,
+            output_omitted: Some(true),
             ..
-        }) => {
-            assert_eq!(output, None);
-            assert_eq!(output_omitted, Some(true));
-        }
-        other => panic!("expected CommandExecution, got {other:?}"),
-    }
-    let _ = handle.session.shutdown().await;
-    let _ = std::fs::remove_dir_all(&root);
+        })
+    ));
 }

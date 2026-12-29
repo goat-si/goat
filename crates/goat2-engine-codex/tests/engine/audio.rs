@@ -48,6 +48,15 @@ impl Clip {
         frames.splice(2..2, audio_catalog(slug));
         frames
     }
+    async fn start_audio(&self, name: &str, entries: Vec<Entry>) -> EngineHandle {
+        start(
+            &synthetic(name, entries),
+            RuntimeMode::ApprovalRequired,
+            None,
+            |o| self.tune(o),
+        )
+        .await
+    }
 }
 impl Drop for Clip {
     fn drop(&mut self) {
@@ -62,10 +71,7 @@ fn audio_catalog(slug: &str) -> [Entry; 2] {
     } else {
         json!(["text"])
     };
-    [
-        list(80, json!({})),
-        emit(json!({"id":80,"result":{"data":[entry]}})),
-    ]
+    rpc(80, "model/list", json!({}), json!({"data": [entry]}))
 }
 fn request(id: u64) -> Vec<EngineInput> {
     let mut inputs = input(&format!("goat-input-{id}"), "hi");
@@ -96,21 +102,15 @@ async fn audio_start_and_cache_only_steer_follow_the_live_model() {
         entries.extend(clip.frames(&thread, slug));
         entries.push(clip.steer(90, &thread, "turn-60", slug == ASTRA));
         entries.push(steer_taken(90, "turn-60"));
-        let mut h = start(
-            &synthetic("audio-start", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |o| clip.tune(o),
-        )
-        .await;
+        let mut h = clip.start_audio("audio-start", entries).await;
         assert_eq!(
             accepted(h.session.start_turn(request(1), &selection_for(slug)).await),
             "turn-60"
         );
-        assert!(matches!(
+        assert_eq!(
             h.session.steer("turn-60", request(90)).await,
             SteerResult::Accepted
-        ));
+        );
         until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
         finish(h).await;
     }
@@ -140,24 +140,20 @@ async fn audio_adoption_during_config_is_path_only_and_retry_attaches_once() {
         }
         entries.push(adopt);
         if refused {
-            entries.push(emit(
-                json!({"id":89,"error":{"code":-32600,"message":"turn is compacting"}}),
-            ));
-            entries.push(thread_idle(&thread));
-            entries.push(turn_completed(&thread, "foreign", "completed"));
+            entries.extend([
+                err(89, -32600, "turn is compacting"),
+                thread_idle(&thread),
+                turn_completed(&thread, "foreign", "completed"),
+            ]);
             entries.extend(clip.frames(&thread, ASTRA));
         } else {
-            entries.push(steer_taken(89, "foreign"));
-            entries.push(clip.steer(91, &thread, "foreign", false));
-            entries.push(steer_taken(91, "foreign"));
+            entries.extend([
+                steer_taken(89, "foreign"),
+                clip.steer(91, &thread, "foreign", false),
+                steer_taken(91, "foreign"),
+            ]);
         }
-        let mut h = start(
-            &synthetic("audio-adopt", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |o| clip.tune(o),
-        )
-        .await;
+        let mut h = clip.start_audio("audio-adopt", entries).await;
         assert_eq!(
             accepted(
                 h.session
@@ -167,10 +163,10 @@ async fn audio_adoption_during_config_is_path_only_and_retry_attaches_once() {
             if refused { "turn-60" } else { "foreign" }
         );
         if !refused {
-            assert!(matches!(
+            assert_eq!(
                 h.session.steer("foreign", request(91)).await,
                 SteerResult::Accepted
-            ));
+            );
         }
         until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
         finish(h).await;
@@ -184,22 +180,18 @@ async fn audio_cold_steer_is_immediate_and_warms_once() {
     entries.extend(start_frames(&thread, 60, "low"));
     // Do not answer the catalog until two path-only steers have arrived.
     let [lookup, reply] = audio_catalog(MODEL);
-    entries.push(clip.steer(90, &thread, "turn-60", false));
-    entries.push(lookup);
-    entries.push(steer_taken(90, "turn-60"));
-    entries.push(clip.steer(91, &thread, "turn-60", false));
-    entries.push(reply);
-    entries.push(steer_taken(91, "turn-60"));
-    entries.push(marker(2));
-    entries.push(clip.steer(92, &thread, "turn-60", true));
-    entries.push(steer_taken(92, "turn-60"));
-    let mut h = start(
-        &synthetic("audio-warm", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |o| clip.tune(o),
-    )
-    .await;
+    entries.extend([
+        clip.steer(90, &thread, "turn-60", false),
+        lookup,
+        steer_taken(90, "turn-60"),
+        clip.steer(91, &thread, "turn-60", false),
+        reply,
+        steer_taken(91, "turn-60"),
+        marker(2),
+        clip.steer(92, &thread, "turn-60", true),
+        steer_taken(92, "turn-60"),
+    ]);
+    let mut h = clip.start_audio("audio-warm", entries).await;
     assert_eq!(accepted(send(&h, None, "low").await), "turn-60");
     for id in [90, 91] {
         assert_eq!(
@@ -238,13 +230,7 @@ async fn audio_and_persistence_share_a_catalog_and_reject_duplicate_slugs() {
         }
         frames.splice(2..2, [lookup, reply]);
         entries.extend(frames);
-        let mut h = start(
-            &synthetic("audio-persist", entries),
-            RuntimeMode::ApprovalRequired,
-            None,
-            |o| clip.tune(o),
-        )
-        .await;
+        let mut h = clip.start_audio("audio-persist", entries).await;
         until(&mut h, |e| {
             matches!(e, EngineEvent::GoalUpdated { goal: None })
         })
@@ -255,7 +241,7 @@ async fn audio_and_persistence_share_a_catalog_and_reject_duplicate_slugs() {
             .await;
         if duplicate {
             assert!(
-                matches!(result,TurnStartResult::Declined{reason} if reason.contains("persistence mode"))
+                matches!(result, TurnStartResult::Declined { reason } if reason.contains("persistence mode"))
             );
         } else {
             assert_eq!(accepted(result), "turn-60");

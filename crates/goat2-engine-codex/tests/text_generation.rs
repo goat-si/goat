@@ -2,6 +2,8 @@
 //! `runCodexJson`), against a fake `codex` script that records what it was given.
 #![cfg(unix)]
 
+mod support;
+
 #[cfg(unix)]
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]
 mod test_script;
@@ -10,9 +12,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::ProviderInstanceId;
 use goat2_engine_api::{EngineError, EngineFactory, ProviderTarget, TextGenerationRequest};
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
+use support::fake::default_target;
 
 const SCRIPT: &str = r#"#!/bin/sh
 for a in "$@"; do
@@ -75,14 +77,7 @@ fn fake(mode: &str) -> (CodexEngineFactory, PathBuf) {
 }
 
 fn target() -> ProviderTarget {
-    ProviderTarget {
-        instance_id: ProviderInstanceId::new("codex"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    }
+    default_target("codex")
 }
 
 fn request(dir: &Path, timeout: Duration) -> TextGenerationRequest {

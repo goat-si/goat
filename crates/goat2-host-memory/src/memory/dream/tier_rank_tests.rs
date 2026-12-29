@@ -1,5 +1,7 @@
-//! Tier 1 `Auto` model ranking: non-chat filtering, context-window floor, input-cost ordering and
-//! the lightweight keyword fallback, with the fail-closed consent / isolation checks unchanged.
+//! Tier 1 `Auto` model ranking: non-chat filtering, context-window floor, input-cost ordering,
+//! lightweight keyword fallback, fail-closed consent/isolation checks, and live catalog settling.
+
+use goat2_contracts::{CatalogFreshness, ServerProviderAuthStatus, ServerProviderState};
 
 use super::*;
 
@@ -39,33 +41,12 @@ fn consent(ids: &[&str]) -> DreamModelConsentConfig {
     }
 }
 
-/// A ready, authenticated provider entry as the host's provider list reports it.
-fn entry_json(id: &str, driver: &str, models: &[&str]) -> serde_json::Value {
-    let capabilities: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
-        ))
-        .expect("capabilities fixture"),
-    )
-    .expect("capabilities json");
-    let models: Vec<serde_json::Value> = models
-        .iter()
-        .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "capabilities": null }))
-        .collect();
-    serde_json::json!({
-        "instanceId": id,
-        "driver": driver,
-        "enabled": true,
-        "capabilities": capabilities,
-        "probe": {
-            "installed": true, "version": "1.0.0", "status": "ready",
-            "auth": { "status": "authenticated" },
-            "models": models, "checkedAt": "2026-12-09T00:00:00Z"
-        },
-        "config": [],
-        "environment": []
-    })
+fn auto_resolve(
+    ids: &[&str],
+    pool: &[DreamProviderCandidate],
+    hint: Option<&DreamActiveProviderHint>,
+) -> DreamModelResolution {
+    resolve_dream_model(&DreamModelPolicy::Auto, &consent(ids), pool, hint)
 }
 
 fn chosen(res: &DreamModelResolution) -> (String, String, String) {
@@ -84,6 +65,56 @@ fn chosen(res: &DreamModelResolution) -> (String, String, String) {
     }
 }
 
+fn auto_pick(
+    ids: &[&str],
+    pool: &[DreamProviderCandidate],
+    hint: Option<&DreamActiveProviderHint>,
+) -> (String, String, String) {
+    chosen(&auto_resolve(ids, pool, hint))
+}
+
+fn entry_json(id: &str, driver: &str, models: &[&str]) -> serde_json::Value {
+    let caps: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
+        ))
+        .expect("capabilities fixture"),
+    )
+    .expect("capabilities json");
+    let models: Vec<_> = models
+        .iter()
+        .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "capabilities": null }))
+        .collect();
+    serde_json::json!({
+        "instanceId": id, "driver": driver, "enabled": true, "capabilities": caps,
+        "probe": {
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated" }, "models": models, "checkedAt": "2026-12-09T00:00:00Z"
+        },
+        "config": [], "environment": []
+    })
+}
+
+fn probe_entry(
+    id: &str,
+    driver: &str,
+    models: &[&str],
+    state: ServerProviderState,
+    freshness: Option<CatalogFreshness>,
+    now: Option<&str>,
+) -> goat2_contracts::ServerProviderEntry {
+    let mut e: goat2_contracts::ServerProviderEntry =
+        serde_json::from_value(entry_json(id, driver, models)).unwrap();
+    e.probe.status = state;
+    if let Some(ts) = now {
+        e.probe.checked_at = ts.to_owned();
+        e.probe.catalog_fetched_at = Some(ts.to_owned());
+    }
+    e.probe.catalog_freshness = freshness;
+    e
+}
+
 #[test]
 fn red_first_lightweight_keywords_match_whole_tokens_only() {
     for id in [
@@ -92,7 +123,7 @@ fn red_first_lightweight_keywords_match_whole_tokens_only() {
         "minimax-m2",
         "claude-sonnet-4-5",
     ] {
-        assert!(!is_lightweight_model_id(id), "{id} must not be lightweight");
+        assert!(!is_lightweight_model_id(id), "{id}");
     }
     for id in [
         "gpt-4o-mini",
@@ -103,68 +134,56 @@ fn red_first_lightweight_keywords_match_whole_tokens_only() {
         "model-highspeed",
         "o4-mini",
     ] {
-        assert!(is_lightweight_model_id(id), "{id} must be lightweight");
+        assert!(is_lightweight_model_id(id), "{id}");
     }
 }
 
 #[test]
-fn red_first_auto_skips_non_chat_model_ids() {
-    let pool = vec![provider(
-        "p1",
-        vec![
-            model("text-embedding-3-small"),
-            model("gpt-4o-mini-tts"),
-            model("whisper-1"),
-            model("whisperlarge-v3"),
-            model("gpt-4o-mini-transcribe"),
-            model("gpt-image-1"),
-            model("omni-moderation-latest"),
-            model("rerank-lite-1"),
-            model("gpt-4o-audio-preview"),
-            model("audioonly-mini"),
-            model("text-to-speech-fast"),
-            model("chat-large"),
-        ],
-    )];
-    let res = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&["p1"]), &pool, None);
-    assert_eq!(chosen(&res).1, "chat-large");
-}
+fn auto_filters_non_chat_models_and_keeps_chat_models_eligible() {
+    let non_chat = [
+        "text-embedding-3-small",
+        "gpt-4o-mini-tts",
+        "whisper-1",
+        "whisperlarge-v3",
+        "gpt-4o-mini-transcribe",
+        "gpt-image-1",
+        "omni-moderation-latest",
+        "rerank-lite-1",
+        "gpt-4o-audio-preview",
+        "audioonly-mini",
+        "text-to-speech-fast",
+        "chat-large",
+    ];
+    let pool = vec![provider("p1", non_chat.into_iter().map(model).collect())];
+    assert_eq!(auto_pick(&["p1"], &pool, None).1, "chat-large");
 
-#[test]
-fn red_first_auto_falls_back_to_tier0_when_only_non_chat_models_exist() {
-    let pool = vec![provider(
+    // Falls back to Tier 0 when only non-chat models exist.
+    let only_nc = vec![provider(
         "p1",
         vec![model("text-embedding-3-small"), model("whisper-1")],
     )];
-    let res = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&["p1"]), &pool, None);
+    let res = auto_resolve(&["p1"], &only_nc, None);
     assert_eq!(res.tier, DreamExecutionTier::Tier0Deterministic);
     assert_eq!(
         res.fallback_reason.as_deref(),
         Some("no_eligible_model_in_authorized_pool")
     );
-}
 
-#[test]
-fn red_first_active_non_chat_model_is_never_reused() {
-    let pool = vec![
-        provider("active", Vec::new()),
+    // Active non-chat model is never reused.
+    let active_pool = vec![
+        provider("active", vec![]),
         provider("other", vec![model("chat-pro")]),
     ];
     let hint = DreamActiveProviderHint {
-        provider_instance_id: "active".to_owned(),
-        model_id: Some("text-embedding-3-large".to_owned()),
+        provider_instance_id: "active".into(),
+        model_id: Some("text-embedding-3-large".into()),
     };
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["active", "other"]),
-        &pool,
-        Some(&hint),
+    assert_eq!(
+        auto_pick(&["active", "other"], &active_pool, Some(&hint)).0,
+        "other"
     );
-    assert_eq!(chosen(&res).0, "other");
-}
 
-#[test]
-fn chat_models_stay_eligible() {
+    // Chat models stay eligible.
     for id in [
         "gpt-4o",
         "gemini-2.5-flash",
@@ -176,68 +195,53 @@ fn chat_models_stay_eligible() {
         "deepseek-chat",
     ] {
         let pool = vec![provider("p1", vec![model(id)])];
-        let res = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&["p1"]), &pool, None);
-        assert_eq!(chosen(&res).1, id, "{id} must stay eligible");
+        assert_eq!(auto_pick(&["p1"], &pool, None).1, id);
     }
 }
 
 #[test]
 fn fail_closed_checks_still_win_over_cost_and_keywords() {
-    // The only lightweight chat model sits on an unauthorized provider and on a provider without
-    // tool isolation; neither may be chosen.
-    let mut not_isolated = provider("iso-off", vec![model("chat-mini")]);
-    not_isolated.supports_tool_disabled_isolation = false;
+    let mut not_iso = provider("iso-off", vec![model("chat-mini")]);
+    not_iso.supports_tool_disabled_isolation = false;
     let pool = vec![
         provider("unauthorized", vec![model("chat-mini")]),
-        not_isolated,
+        not_iso,
         provider("authorized", vec![model("chat-pro")]),
     ];
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["authorized", "iso-off"]),
-        &pool,
-        None,
+    assert_eq!(
+        auto_pick(&["authorized", "iso-off"], &pool, None).0,
+        "authorized"
     );
-    assert_eq!(chosen(&res).0, "authorized");
-    let none = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&[]), &pool, None);
-    assert_eq!(none.tier, DreamExecutionTier::Tier0Deterministic);
+    assert_eq!(
+        auto_resolve(&[], &pool, None).tier,
+        DreamExecutionTier::Tier0Deterministic
+    );
 }
 
 #[test]
 fn red_first_auto_requires_known_context_window_of_128k() {
-    let small = DreamModelDescriptor {
-        id: "chat-mini".to_owned(),
-        context_window_tokens: Some(32_768),
-        ..DreamModelDescriptor::default()
-    };
-    let big = DreamModelDescriptor {
-        id: "chat-pro".to_owned(),
-        context_window_tokens: Some(200_000),
-        ..DreamModelDescriptor::default()
-    };
-    let exact = DreamModelDescriptor {
-        id: "chat-edge".to_owned(),
-        context_window_tokens: Some(DREAM_TIER1_MIN_CONTEXT_TOKENS),
-        ..DreamModelDescriptor::default()
-    };
+    let mut small = model("chat-mini");
+    small.context_window_tokens = Some(32_768);
+    let mut big = model("chat-pro");
+    big.context_window_tokens = Some(200_000);
+    let mut exact = model("chat-edge");
+    exact.context_window_tokens = Some(DREAM_TIER1_MIN_CONTEXT_TOKENS);
+
     let pool = vec![provider("p1", vec![small.clone(), big])];
-    let res = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&["p1"]), &pool, None);
-    assert_eq!(chosen(&res).1, "chat-pro", "known 32k window is too small");
+    assert_eq!(auto_pick(&["p1"], &pool, None).1, "chat-pro");
     assert!(is_tier1_eligible_model(&exact));
     assert!(is_tier1_eligible_model(&model("unknown-window-chat")));
     let only_small = vec![provider("p1", vec![small])];
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["p1"]),
-        &only_small,
-        None,
+    assert_eq!(
+        auto_resolve(&["p1"], &only_small, None).tier,
+        DreamExecutionTier::Tier0Deterministic
     );
-    assert_eq!(res.tier, DreamExecutionTier::Tier0Deterministic);
 }
 
 #[test]
-fn red_first_auto_ranks_the_authorized_pool_by_lowest_input_cost() {
-    let pool = vec![
+fn auto_ranks_by_input_cost_keyword_fallback_active_provider_and_pinned() {
+    // Lowest input cost beats keywords and skips non-chat.
+    let cost_pool = vec![
         provider(
             "a",
             vec![priced("alpha-pro", 3_000_000, None), model("alpha-mini")],
@@ -245,43 +249,33 @@ fn red_first_auto_ranks_the_authorized_pool_by_lowest_input_cost() {
         provider("b", vec![priced("beta-large", 250_000, Some(400_000))]),
         provider("c", vec![priced("gamma-cheap-embedding", 10_000, None)]),
     ];
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["a", "b", "c"]),
-        &pool,
-        None,
-    );
+    let pick = auto_pick(&["a", "b", "c"], &cost_pool, None);
     assert_eq!(
-        chosen(&res),
+        pick,
         (
-            "b".to_owned(),
-            "beta-large".to_owned(),
-            "authorized_pool_lowest_cost".to_owned()
-        ),
-        "a known price beats keywords; non-chat models never win on price"
+            "b".into(),
+            "beta-large".into(),
+            "authorized_pool_lowest_cost".into()
+        )
     );
-}
 
-#[test]
-fn red_first_keyword_fallback_applies_when_no_price_is_known() {
-    let pool = vec![
+    // Keyword fallback when no price is known.
+    let kw_pool = vec![
         provider("a", vec![model("alpha-pro")]),
         provider("b", vec![model("beta-large"), model("beta-flash")]),
     ];
-    let res = resolve_dream_model(&DreamModelPolicy::Auto, &consent(&["a", "b"]), &pool, None);
+    let pick = auto_pick(&["a", "b"], &kw_pool, None);
     assert_eq!(
-        chosen(&res),
+        pick,
         (
-            "b".to_owned(),
-            "beta-flash".to_owned(),
-            "authorized_pool_lightweight".to_owned()
+            "b".into(),
+            "beta-flash".into(),
+            "authorized_pool_lightweight".into()
         )
     );
-}
 
-#[test]
-fn red_first_active_provider_prefers_its_cheapest_eligible_model() {
-    let pool = vec![
+    // Active provider prefers its cheapest eligible model.
+    let active_pool = vec![
         provider(
             "active",
             vec![
@@ -293,45 +287,34 @@ fn red_first_active_provider_prefers_its_cheapest_eligible_model() {
         provider("other", vec![priced("o-cheap", 50_000, None)]),
     ];
     let hint = DreamActiveProviderHint {
-        provider_instance_id: "active".to_owned(),
-        model_id: Some("a-max".to_owned()),
+        provider_instance_id: "active".into(),
+        model_id: Some("a-max".into()),
     };
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["active", "other"]),
-        &pool,
-        Some(&hint),
-    );
+    let pick = auto_pick(&["active", "other"], &active_pool, Some(&hint));
     assert_eq!(
-        chosen(&res),
+        pick,
         (
-            "active".to_owned(),
-            "a-plus".to_owned(),
-            "active_provider_lowest_cost".to_owned()
+            "active".into(),
+            "a-plus".into(),
+            "active_provider_lowest_cost".into()
         )
     );
-}
 
-#[test]
-fn pinned_policy_is_unchanged_by_ranking() {
-    let pool = vec![provider(
+    // Pinned policy is unchanged by ranking.
+    let pinned_pool = vec![provider(
         "p1",
         vec![priced("cheap-chat", 1, None), model("chosen-by-user")],
     )];
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Pinned {
-            provider_instance_id: "p1".to_owned(),
-            model_id: "chosen-by-user".to_owned(),
-        },
-        &consent(&["p1"]),
-        &pool,
-        None,
-    );
+    let policy = DreamModelPolicy::Pinned {
+        provider_instance_id: "p1".into(),
+        model_id: "chosen-by-user".into(),
+    };
+    let res = resolve_dream_model(&policy, &consent(&["p1"]), &pinned_pool, None);
     assert_eq!(
         res.tier,
         DreamExecutionTier::Tier2PinnedOverride {
-            provider_instance_id: "p1".to_owned(),
-            model_id: "chosen-by-user".to_owned(),
+            provider_instance_id: "p1".into(),
+            model_id: "chosen-by-user".into(),
         }
     );
 }
@@ -347,60 +330,62 @@ fn host_metadata_reaches_candidates_and_isolation_stays_driver_gated() {
             ),
             entry_json("codex-main", "codex", &["gpt-5-mini"]),
         ]))
-        .expect("provider entries parse");
-    let candidates = dream_candidates_with_metadata(&entries, |slug| match slug {
+        .unwrap();
+    let cands = dream_candidates_with_metadata(&entries, |slug| match slug {
         "claude-haiku-4-5" => (Some(1.0), Some(200_000)),
         "text-embedding-3-small" => (Some(f64::NAN), None),
         _ => (None, None),
     });
-    let claude = &candidates[0];
-    assert!(claude.supports_tool_disabled_isolation);
-    assert_eq!(claude.models[0].input_cost_micros_per_mtok, Some(1_000_000));
-    assert_eq!(claude.models[0].context_window_tokens, Some(200_000));
+    assert!(cands[0].supports_tool_disabled_isolation);
     assert_eq!(
-        claude.models[1].input_cost_micros_per_mtok, None,
-        "an invalid price is unknown"
+        cands[0].models[0].input_cost_micros_per_mtok,
+        Some(1_000_000)
     );
-    assert!(
-        !candidates[1].supports_tool_disabled_isolation,
-        "codex stays fail-closed"
+    assert_eq!(cands[0].models[0].context_window_tokens, Some(200_000));
+    assert_eq!(cands[0].models[1].input_cost_micros_per_mtok, None);
+    assert!(!cands[1].supports_tool_disabled_isolation);
+    assert_eq!(
+        auto_pick(&["claude-main", "codex-main"], &cands, None).1,
+        "claude-haiku-4-5"
     );
-    let res = resolve_dream_model(
-        &DreamModelPolicy::Auto,
-        &consent(&["claude-main", "codex-main"]),
-        &candidates,
-        None,
-    );
-    assert_eq!(chosen(&res).1, "claude-haiku-4-5");
 }
 
 #[tokio::test(start_paused = true)]
 async fn live_fallback_awaits_antigravity_publication_and_ignores_manifest_only_claude_models() {
-    use goat2_contracts::{CatalogFreshness, ServerProviderEntry, ServerProviderState};
-    let mut agy: ServerProviderEntry =
-        serde_json::from_value(entry_json("antigravity", "antigravity", &["account-model"]))
-            .unwrap();
-    agy.probe.status = ServerProviderState::Warning;
+    let now = Utc::now().to_rfc3339();
+    let mut agy = probe_entry(
+        "antigravity",
+        "antigravity",
+        &["account-model"],
+        ServerProviderState::Warning,
+        None,
+        None,
+    );
     let (tx, rx) = watch::channel(Some(vec![agy.clone()]));
     let mut pending = Box::pin(await_memory_inventory(rx));
     assert!(futures_util::poll!(&mut pending).is_pending());
-    agy.probe.status = ServerProviderState::Ready;
-    agy.probe.checked_at = Utc::now().to_rfc3339();
-    agy.probe.catalog_fetched_at = Some(agy.probe.checked_at.clone());
-    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
+    agy = probe_entry(
+        "antigravity",
+        "antigravity",
+        &["account-model"],
+        ServerProviderState::Ready,
+        Some(CatalogFreshness::Cached),
+        Some(&now),
+    );
     tx.send_replace(Some(vec![agy.clone()]));
     assert!(futures_util::poll!(&mut pending).is_pending());
     agy.probe.catalog_freshness = Some(CatalogFreshness::Live);
     tx.send_replace(Some(vec![agy]));
     assert!(futures_util::poll!(&mut pending).is_ready());
-    let mut claude: ServerProviderEntry = serde_json::from_value(entry_json(
+
+    let mut claude = probe_entry(
         "claudeAgent",
         "claudeAgent",
         &["claude-haiku-5-5", "live-chat"],
-    ))
-    .unwrap();
-    claude.probe.checked_at = Utc::now().to_rfc3339();
-    claude.probe.catalog_fetched_at = Some(claude.probe.checked_at.clone());
+        ServerProviderState::Ready,
+        None,
+        Some(&now),
+    );
     claude.probe.models[1].supports_text_generation = Some(true);
     let rows = memory_inventory(Some(vec![claude]));
     assert_eq!(rows[0].probe.models.len(), 1);
@@ -424,123 +409,80 @@ fn live_fallback_concurrent_append_rearms_third_stall() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn p1_2_pinned_antigravity_awaits_live_catalog_even_when_codex_already_fresh() {
-    use goat2_contracts::{CatalogFreshness, ServerProviderEntry, ServerProviderState};
-
+async fn p1_2_pinned_and_auto_inventory_settling_and_dynamic_5s_cap() {
     let now = Utc::now().to_rfc3339();
-    let mut codex: ServerProviderEntry =
-        serde_json::from_value(entry_json("codex", "codex", &["gpt-6-luna"])).unwrap();
-    codex.probe.status = ServerProviderState::Ready;
-    codex.probe.checked_at = now.clone();
-    codex.probe.catalog_fetched_at = Some(now.clone());
-    codex.probe.catalog_freshness = Some(CatalogFreshness::Live);
-
-    let mut agy: ServerProviderEntry = serde_json::from_value(entry_json(
-        "antigravity",
-        "antigravity",
-        &["gemini-4-hydrogen"],
-    ))
-    .unwrap();
-    agy.probe.status = ServerProviderState::Warning;
-
-    let (tx, rx) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
-    assert!(
-        !memory_probes_current(&[codex.clone(), agy.clone()]),
-        "memory_probes_current must be false while antigravity is still settling (Warning)"
+    let codex = probe_entry(
+        "codex",
+        "codex",
+        &["gpt-6-luna"],
+        ServerProviderState::Ready,
+        Some(CatalogFreshness::Live),
+        Some(&now),
     );
-    let mut pending = Box::pin(await_memory_inventory(rx));
-    assert!(
-        futures_util::poll!(&mut pending).is_pending(),
-        "await_memory_inventory must NOT short-circuit on codex while antigravity is still Warning"
-    );
-
-    agy.probe.status = ServerProviderState::Ready;
-    agy.probe.checked_at = now.clone();
-    agy.probe.catalog_fetched_at = Some(now);
-    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
-    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
-    assert!(
-        futures_util::poll!(&mut pending).is_pending(),
-        "await_memory_inventory must keep waiting while antigravity catalog is Cached"
-    );
-
-    agy.probe.catalog_freshness = Some(CatalogFreshness::Live);
-    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
-    assert!(
-        futures_util::poll!(&mut pending).is_ready(),
-        "await_memory_inventory must complete once antigravity publishes Live catalog"
-    );
-    assert!(memory_probes_current(&[codex, agy]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn p1_2_pinned_and_auto_inventory_edge_cases_error_unauth_and_dynamic_5s_cap() {
-    use goat2_contracts::{
-        CatalogFreshness, ServerProviderAuthStatus, ServerProviderEntry, ServerProviderState,
+    let agy_warn = || {
+        probe_entry(
+            "antigravity",
+            "antigravity",
+            &["gemini-4-hydrogen"],
+            ServerProviderState::Warning,
+            None,
+            None,
+        )
     };
 
-    let now = Utc::now().to_rfc3339();
-    let mut codex: ServerProviderEntry =
-        serde_json::from_value(entry_json("codex", "codex", &["gpt-6-luna"])).unwrap();
-    codex.probe.status = ServerProviderState::Ready;
-    codex.probe.checked_at = now.clone();
-    codex.probe.catalog_fetched_at = Some(now.clone());
-    codex.probe.catalog_freshness = Some(CatalogFreshness::Live);
-
-    // 1. Pinned antigravity waits for live catalog even while codex is fresh, and settles immediately
-    //    when antigravity transitions to Error (even with stale Cached freshness) or Unauthenticated.
-    let mut agy: ServerProviderEntry = serde_json::from_value(entry_json(
+    // 1. Waits for antigravity Live catalog even while codex is already fresh.
+    let mut agy = agy_warn();
+    let (tx, rx) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
+    assert!(!memory_probes_current(&[codex.clone(), agy.clone()]));
+    let mut pending = Box::pin(await_memory_inventory(rx));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    agy = probe_entry(
         "antigravity",
         "antigravity",
         &["gemini-4-hydrogen"],
-    ))
-    .unwrap();
-    agy.probe.status = ServerProviderState::Warning;
+        ServerProviderState::Ready,
+        Some(CatalogFreshness::Cached),
+        Some(&now),
+    );
+    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Live);
+    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
+    assert!(futures_util::poll!(&mut pending).is_ready());
+    assert!(memory_probes_current(&[codex.clone(), agy]));
+
+    // 2. Pinned antigravity settles on Error+Cached or Unauthenticated; pinned codex does not wait.
+    let mut agy2 = agy_warn();
     assert!(!memory_probes_current_for(
-        &[codex.clone(), agy.clone()],
+        &[codex.clone(), agy2.clone()],
         Some("antigravity")
     ));
-    assert!(
-        memory_probes_current_for(&[codex.clone(), agy.clone()], Some("codex")),
-        "pinning already-fresh codex must not wait on unrelated antigravity"
-    );
-    let (tx, rx) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
-    let mut pinned_wait = Box::pin(await_memory_inventory_for(rx, Some("antigravity")));
-    assert!(futures_util::poll!(&mut pinned_wait).is_pending());
-    agy.probe.status = ServerProviderState::Error;
-    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
-    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
-    assert!(
-        futures_util::poll!(&mut pinned_wait).is_ready(),
-        "Error + Cached must settle immediately and never stall"
-    );
+    assert!(memory_probes_current_for(
+        &[codex.clone(), agy2.clone()],
+        Some("codex")
+    ));
+    let (tx2, rx2) = watch::channel(Some(vec![codex.clone(), agy2.clone()]));
+    let mut pinned = Box::pin(await_memory_inventory_for(rx2, Some("antigravity")));
+    assert!(futures_util::poll!(&mut pinned).is_pending());
+    agy2.probe.status = ServerProviderState::Error;
+    agy2.probe.catalog_freshness = Some(CatalogFreshness::Cached);
+    tx2.send_replace(Some(vec![codex.clone(), agy2.clone()]));
+    assert!(futures_util::poll!(&mut pinned).is_ready());
 
-    // 2. Unauthenticated antigravity settles immediately.
-    agy.probe.status = ServerProviderState::Warning;
-    agy.probe.auth.status = ServerProviderAuthStatus::Unauthenticated;
-    let (_tx2, rx2) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
-    let mut unauth_wait = Box::pin(await_memory_inventory_for(rx2, Some("antigravity")));
-    assert!(futures_util::poll!(&mut unauth_wait).is_ready());
+    agy2.probe.status = ServerProviderState::Warning;
+    agy2.probe.auth.status = ServerProviderAuthStatus::Unauthenticated;
+    let (_tx3, rx3) = watch::channel(Some(vec![codex.clone(), agy2]));
+    let mut unauth = Box::pin(await_memory_inventory_for(rx3, Some("antigravity")));
+    assert!(futures_util::poll!(&mut unauth).is_ready());
 
-    // 3. Auto mode (pinned = None): if codex publishes fresh mid-wait while antigravity remains
-    //    stuck in Warning, Auto mode dynamically caps the remaining wait to 5s (not 20s).
-    let mut agy_warn: ServerProviderEntry = serde_json::from_value(entry_json(
-        "antigravity",
-        "antigravity",
-        &["gemini-4-hydrogen"],
-    ))
-    .unwrap();
-    agy_warn.probe.status = ServerProviderState::Warning;
-    let (tx3, rx3) = watch::channel(Some(vec![agy_warn.clone()]));
-    let mut auto_wait = Box::pin(await_memory_inventory_for(rx3, None));
+    // 3. Auto mode caps remaining wait to 5s once another provider publishes fresh.
+    let agy_stuck = agy_warn();
+    let (tx4, rx4) = watch::channel(Some(vec![agy_stuck.clone()]));
+    let mut auto_wait = Box::pin(await_memory_inventory_for(rx4, None));
     assert!(futures_util::poll!(&mut auto_wait).is_pending());
-    // Codex arrives fresh after 1s -> remaining wait capped to 5s from now (total 6s < 20s).
     tokio::time::advance(Duration::from_secs(1)).await;
-    tx3.send_replace(Some(vec![codex, agy_warn]));
+    tx4.send_replace(Some(vec![codex, agy_stuck]));
     assert!(futures_util::poll!(&mut auto_wait).is_pending());
     tokio::time::advance(Duration::from_secs(5)).await;
-    assert!(
-        futures_util::poll!(&mut auto_wait).is_ready(),
-        "Auto mode must cap remaining wait to 5s once another provider publishes fresh"
-    );
+    assert!(futures_util::poll!(&mut auto_wait).is_ready());
 }

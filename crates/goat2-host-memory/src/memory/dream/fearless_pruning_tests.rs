@@ -1,33 +1,22 @@
-//! End-to-end regression suite for Fearless Dreaming Pruning & Compaction ("Aside 이상급"):
-//! 1. Heavy compression (16 KB -> ~2.5 KB, 80%+ shrink) + accurate `factsRemoved` & 1-click revert.
-//! 2. L1 diet (`MEMORY.md` 7.9 KB -> <= 2,500 chars) on non-pinned lines (approval on & off),
-//!    preserving `<!-- dream:pin -->`, `[pinned]`, duplicate pins, non-bullet pins, secrets,
-//!    tombstones, and catastrophic blanking guard.
-//! 3. `remove_lines` partial patch pruning (cleans attached comments/continuations; refuses pins
-//!    and ambiguous matches).
-//! 4. Automatic `## History` capping at newest 10 non-pinned entries + lossless `.archive/<path>`
-//!    archival + dot-dir isolation + permanent `forget` scrub of `.archive/`.
-//! 5. Compaction Radar (`<compaction_targets>`), part-family retirement, parent `Continued in:`
-//!    cleanup, and single-run atomic 1-click revert restoring retired parts.
-//! 6. Crash-recovery whole-group validation, pin enforcement, and crash-durable revertible run
-//!    publication.
+//! End-to-end regression suite for Fearless Dreaming Pruning & Compaction.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::Utc;
 use goat2_contracts::{MemoryHistoryRunKind, MemoryScope};
-use goat2_memory::{EditRequest, ForgetRequest};
+use goat2_memory::ForgetRequest;
 
+use super::tests::{read_doc, write_doc};
 use super::*;
 
-type ScriptedFuture = std::pin::Pin<
+pub(super) type ScriptedFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<AgenticDreamOutput, DreamSemanticError>> + Send>,
 >;
-type ScriptedHandler = Arc<dyn Fn(AgenticDreamRequest) -> ScriptedFuture + Send + Sync>;
+pub(super) type ScriptedHandler = Arc<dyn Fn(AgenticDreamRequest) -> ScriptedFuture + Send + Sync>;
 
-struct ScriptedAgenticRunner {
-    handler: ScriptedHandler,
+pub(super) struct ScriptedAgenticRunner {
+    pub(super) handler: ScriptedHandler,
 }
 
 #[async_trait]
@@ -35,7 +24,6 @@ impl DreamAgenticRunner for ScriptedAgenticRunner {
     fn is_configured(&self) -> bool {
         true
     }
-
     async fn run_agentic_dream(
         &self,
         req: AgenticDreamRequest,
@@ -65,7 +53,13 @@ impl DreamProviderPool for ReadyTestPool {
     }
 }
 
-fn enable_agentic_pool(svc: &MemoryService, runner: ScriptedAgenticRunner) {
+pub(super) fn open_home() -> (tempfile::TempDir, Arc<MemoryService>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
+    (tmp, svc)
+}
+
+pub(super) fn enable_agentic_pool(svc: &MemoryService, runner: ScriptedAgenticRunner) {
     let engine = svc.dream_engine();
     engine.set_provider_pool(Arc::new(ReadyTestPool));
     engine.set_agentic_runner(Arc::new(runner));
@@ -76,10 +70,10 @@ fn enable_agentic_pool(svc: &MemoryService, runner: ScriptedAgenticRunner) {
     cfg.authorized_providers.insert("codex".to_owned());
     DreamModelConsentStore::new(svc.memory_root().to_path_buf())
         .save(&cfg)
-        .expect("save dream consent");
+        .unwrap();
 }
 
-fn seed_episodic_note(
+pub(super) fn seed_episodic_note(
     svc: &MemoryService,
     id: &str,
     scope: &str,
@@ -91,22 +85,58 @@ fn seed_episodic_note(
     let proj_tag = project
         .map(|p| format!(" · project:{p}"))
         .unwrap_or_default();
-    let block = format!(
-        "## 09:00 UTC · thread:t-fearless{proj_tag}\n\
-         <!-- e:{id} src:user observed:2026-12-22 scope:{scope} -->\n\
-         - {bullet}\n\n"
-    );
     let mut existing = fs::read_to_string(&shard).unwrap_or_default();
-    existing.push_str(&block);
+    existing.push_str(&format!(
+        "## 09:00 UTC · thread:t-fearless{proj_tag}\n<!-- e:{id} src:user observed:2026-12-22 scope:{scope} -->\n- {bullet}\n\n"
+    ));
     fs::write(shard, existing).unwrap();
+}
+
+pub(super) fn candidate_plan(
+    path: &str,
+    base: &str,
+    base_revision: Option<String>,
+    new_content: &str,
+    family: Option<&str>,
+    family_order: u32,
+    retire: bool,
+) -> CandidateFilePlan {
+    CandidateFilePlan {
+        path: path.to_owned(),
+        is_l1: false,
+        base_content: base.to_owned(),
+        base_revision,
+        base_sha256: sha256_str_hex(base),
+        new_content: new_content.to_owned(),
+        facts_added: u32::from(!retire),
+        facts_moved_to_history: 0,
+        facts_removed: u32::from(retire),
+        family: family.map(str::to_owned),
+        family_order,
+        gate: None,
+        allow_shrink: true,
+        archived_demoted_keys: BTreeSet::new(),
+        archive_deps: BTreeSet::new(),
+        archive_entries: Vec::new(),
+        retire,
+    }
+}
+
+pub(super) fn ok_output(sandbox: &DreamMemorySandbox, summary: &str) -> AgenticDreamOutput {
+    AgenticDreamOutput {
+        staged_edits: sandbox.snapshot_staged_edits(),
+        turns: 1,
+        tool_calls: sandbox.tool_call_count(),
+        duration_ms: 80,
+        input_tokens: Some(500),
+        output_tokens: Some(150),
+        summary: Some(summary.to_owned()),
+    }
 }
 
 #[tokio::test]
 async fn bloated_16kb_topic_page_compresses_over_80_percent_with_facts_removed_and_revert() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
-    // Seed a 16+ KB bloated topic page full of completed one-off logs and rambling bullets.
+    let (_tmp, svc) = open_home();
     let mut bloated =
         String::from("---\ntitle: Build Pipeline\n---\n# Build Pipeline\n\n## Current\n");
     for i in 0..115 {
@@ -117,28 +147,10 @@ async fn bloated_16kb_topic_page_compresses_over_80_percent_with_facts_removed_a
         ));
     }
     bloated.push_str(
-        "<!-- dream:pin -->\n\
-         - Always cap local Rust builds at CARGO_BUILD_JOBS=6 on MacBook Pro.\n\n\
-         ## History\n\
-         - [2026-11-01] Switched from npm to pnpm.\n",
+        "<!-- dream:pin -->\n- Always cap local Rust builds at CARGO_BUILD_JOBS=6 on MacBook Pro.\n\n## History\n- [2026-11-01] Switched from npm to pnpm.\n",
     );
-    assert!(
-        bloated.len() > 16 * 1024,
-        "seed must exceed 16 KB, got {}",
-        bloated.len()
-    );
-    svc.write_file(EditRequest {
-        path: "concepts/build-pipeline.md".to_owned(),
-        content: bloated.clone(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
+    assert!(bloated.len() > 16 * 1024);
+    write_doc(&svc, "concepts/build-pipeline.md", &bloated).await;
     seed_episodic_note(
         &svc,
         "e001",
@@ -148,54 +160,37 @@ async fn bloated_16kb_topic_page_compresses_over_80_percent_with_facts_removed_a
     );
 
     let compressed = "---\ntitle: Build Pipeline\n---\n# Build Pipeline\n\n## Current\n\
-        <!-- dream:pin -->\n\
-        - Always cap local Rust builds at CARGO_BUILD_JOBS=6 on MacBook Pro.\n\
+        <!-- dream:pin -->\n- Always cap local Rust builds at CARGO_BUILD_JOBS=6 on MacBook Pro.\n\
         - Build pipeline uses kache 2.4.0 with debug=false in dev profile (2026-12-22, thread:t-fearless).\n\
-        - Transient CI flake retries are pruned once resolved.\n\n\
-        ## History\n\
-        - [2026-11-01] Switched from npm to pnpm.\n"
+        - Transient CI flake retries are pruned once resolved.\n\n## History\n- [2026-11-01] Switched from npm to pnpm.\n"
         .to_owned();
-    assert!(
-        compressed.len() * 5 < bloated.len(),
-        "compression must be >80% shrink"
-    );
+    assert!(compressed.len() * 5 < bloated.len());
 
-    let compressed_for_runner = compressed.clone();
+    let compressed_ref = compressed.clone();
     enable_agentic_pool(
         &svc,
         ScriptedAgenticRunner {
             handler: Arc::new(move |req| {
-                let target_body = compressed_for_runner.clone();
+                let body = compressed_ref.clone();
                 Box::pin(async move {
-                    // Verify compaction radar surfaced the bloated page!
                     assert!(
                         req.compaction_targets
                             .bloated_pages
                             .iter()
-                            .any(|(p, _)| p == "concepts/build-pipeline.md"),
-                        "compaction radar must flag bloated page: {:?}",
-                        req.compaction_targets
+                            .any(|(p, _)| p == "concepts/build-pipeline.md")
                     );
                     req.sandbox
                         .propose_edit(
                             "concepts/build-pipeline.md".to_owned(),
-                            target_body,
-                            Some(
-                                "Compressed 75 one-off CI logs into 2 dense evergreen bullets"
-                                    .to_owned(),
-                            ),
+                            body,
+                            Some("Compressed".to_owned()),
                         )
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
-                    Ok(AgenticDreamOutput {
-                        staged_edits: req.sandbox.snapshot_staged_edits(),
-                        turns: 2,
-                        tool_calls: req.sandbox.tool_call_count(),
-                        duration_ms: 150,
-                        input_tokens: Some(1200),
-                        output_tokens: Some(300),
-                        summary: Some("Compressed build-pipeline.md by >80%".to_owned()),
-                    })
+                    Ok(ok_output(
+                        &req.sandbox,
+                        "Compressed build-pipeline.md by >80%",
+                    ))
                 })
             }),
         },
@@ -207,67 +202,38 @@ async fn bloated_16kb_topic_page_compresses_over_80_percent_with_facts_removed_a
             ..Default::default()
         })
         .await
-        .expect("fearless compression dream must succeed");
-
-    assert_eq!(outcome.file_changes.len(), 1);
-    assert!(
-        outcome.file_changes[0].facts_removed >= 70,
-        "expected >=70 removed facts, got {}",
-        outcome.file_changes[0].facts_removed
-    );
-    let summary = format_dream_history_summary(&outcome);
-    assert!(
-        !summary.contains("0 removed"),
-        "summary must report non-zero removed count, got: {summary}"
-    );
-    assert!(
-        summary.contains("removed"),
-        "summary must mention removed count: {summary}"
-    );
-
-    let on_disk = svc
-        .read_file("concepts/build-pipeline.md".to_owned(), false)
-        .await
         .unwrap();
-    assert!(on_disk.content.len() < 1024);
-    assert!(on_disk.content.contains("<!-- dream:pin -->"));
+    assert_eq!(outcome.file_changes.len(), 1);
+    assert!(outcome.file_changes[0].facts_removed >= 70);
+    let summary = format_dream_history_summary(&outcome);
+    assert!(!summary.contains("0 removed") && summary.contains("removed"));
 
-    // 1-click revert restores the full 16 KB pre-image cleanly!
+    let on_disk = read_doc(&svc, "concepts/build-pipeline.md").await;
+    assert!(on_disk.len() < 1024 && on_disk.contains("<!-- dream:pin -->"));
+
     let runs = svc
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
         .unwrap();
-    assert!(!runs.is_empty());
-    assert!(runs[0].revertible);
-    assert!(runs[0].files[0].facts_removed >= 70);
+    assert!(runs[0].revertible && runs[0].files[0].facts_removed >= 70);
     let revert = svc.revert_run(runs[0].run_id.clone(), None).await.unwrap();
     assert!(
         revert
             .restored_files
             .contains(&"concepts/build-pipeline.md".to_owned())
     );
-    let restored = svc
-        .read_file("concepts/build-pipeline.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert_eq!(restored.content, bloated);
+    assert_eq!(read_doc(&svc, "concepts/build-pipeline.md").await, bloated);
 }
 
 #[tokio::test]
 async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombstones_and_blanking()
 {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
-    // Seed an oversized ~8 KB MEMORY.md with hand-written bullets, dream:pin, [pinned],
-    // non-bullet pin, and duplicate pins.
+    let (_tmp, svc) = open_home();
     let mut mem = String::from(
         "# Global Operating Rules\n\n\
-         <!-- dream:pin -->\n\
-         - Never touch production relay clisu-oracle.\n\
+         <!-- dream:pin -->\n- Never touch production relay clisu-oracle.\n\
          - [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n\
-         <!-- dream:pin -->\n\
-         Core pinned prose: keep crates/goat2-host-core net +0L.\n\
+         <!-- dream:pin -->\nCore pinned prose: keep crates/goat2-host-core net +0L.\n\
          - [pinned] Duplicate pinned invariant.\n\
          - [pinned] Duplicate pinned invariant.\n",
     );
@@ -277,27 +243,13 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
             day = (i % 28) + 1
         ));
     }
-    assert!(mem.len() > 7_500, "seed must mimic 7.9 KB MEMORY.md bloat");
-    svc.write_file(EditRequest {
-        path: "MEMORY.md".to_owned(),
-        content: mem.clone(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
+    assert!(mem.len() > 7_500);
+    write_doc(&svc, "MEMORY.md", &mem).await;
 
-    // Record a forget tombstone to verify anti-resurrection still holds.
     svc.forget(ForgetRequest {
-        path: None,
-        memory_id: None,
-        source_id: None,
         sentence: Some("FORBIDDEN_RESURRECTION_PHRASE_XYZ".to_owned()),
         actor: "user".to_owned(),
-        caller_thread_id: None,
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -306,79 +258,43 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
     let sandbox =
         DreamMemorySandbox::new(Arc::clone(&svc), tombstones, &AgenticDreamBounds::default());
 
-    // 1. Deleting `<!-- dream:pin -->` bullet MUST fail!
-    let drop_dream_pin = "# Global Operating Rules\n\n\
-        - [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n\
-        <!-- dream:pin -->\n\
-        Core pinned prose: keep crates/goat2-host-core net +0L.\n\
-        - [pinned] Duplicate pinned invariant.\n\
-        - [pinned] Duplicate pinned invariant.\n";
-    let err = sandbox
-        .propose_edit("MEMORY.md".to_owned(), drop_dream_pin.to_owned(), None)
-        .await
-        .unwrap_err();
-    assert!(err.contains("PinnedContentDeleted"), "got: {err}");
+    let drop_dream_pin = "# Global Operating Rules\n\n- [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n<!-- dream:pin -->\nCore pinned prose: keep crates/goat2-host-core net +0L.\n- [pinned] Duplicate pinned invariant.\n- [pinned] Duplicate pinned invariant.\n";
+    let drop_dup_pin = "# Global Operating Rules\n\n<!-- dream:pin -->\n- Never touch production relay clisu-oracle.\n- [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n<!-- dream:pin -->\nCore pinned prose: keep crates/goat2-host-core net +0L.\n- [pinned] Duplicate pinned invariant.\n";
+    let drop_prose_pin = "# Global Operating Rules\n\n<!-- dream:pin -->\n- Never touch production relay clisu-oracle.\n- [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n- [pinned] Duplicate pinned invariant.\n- [pinned] Duplicate pinned invariant.\n";
+    for bad in [drop_dream_pin, drop_dup_pin, drop_prose_pin] {
+        let err = sandbox
+            .propose_edit("MEMORY.md".to_owned(), bad.to_owned(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("PinnedContentDeleted"), "got: {err}");
+    }
 
-    // 2. Dropping one copy of a duplicate pinned bullet MUST fail!
-    let drop_dup_pin = "# Global Operating Rules\n\n\
-        <!-- dream:pin -->\n\
-        - Never touch production relay clisu-oracle.\n\
-        - [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n\
-        <!-- dream:pin -->\n\
-        Core pinned prose: keep crates/goat2-host-core net +0L.\n\
-        - [pinned] Duplicate pinned invariant.\n";
-    let err_dup = sandbox
-        .propose_edit("MEMORY.md".to_owned(), drop_dup_pin.to_owned(), None)
-        .await
-        .unwrap_err();
-    assert!(err_dup.contains("PinnedContentDeleted"), "got: {err_dup}");
-
-    // 3. Dropping non-bullet pinned prose MUST fail!
-    let drop_prose_pin = "# Global Operating Rules\n\n\
-        <!-- dream:pin -->\n\
-        - Never touch production relay clisu-oracle.\n\
-        - [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n\
-        - [pinned] Duplicate pinned invariant.\n\
-        - [pinned] Duplicate pinned invariant.\n";
-    let err_prose = sandbox
-        .propose_edit("MEMORY.md".to_owned(), drop_prose_pin.to_owned(), None)
-        .await
-        .unwrap_err();
+    let with_secret =
+        format!("{drop_prose_pin}\n- Key: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\n");
     assert!(
-        err_prose.contains("PinnedContentDeleted"),
-        "got: {err_prose}"
+        sandbox
+            .propose_edit("MEMORY.md".to_owned(), with_secret, None)
+            .await
+            .unwrap_err()
+            .contains("secret or PII")
     );
 
-    // 4. Secret injection MUST fail!
-    let with_secret = format!(
-        "{}\n- Key: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\n",
-        drop_prose_pin
-    );
-    let err_sec = sandbox
-        .propose_edit("MEMORY.md".to_owned(), with_secret, None)
-        .await
-        .unwrap_err();
-    assert!(err_sec.contains("secret or PII"), "got: {err_sec}");
-
-    // 5. Resurrecting tombstoned line MUST fail!
     let compacted_base = "# Global Operating Rules\n\n\
-        <!-- dream:pin -->\n\
-        - Never touch production relay clisu-oracle.\n\
+        <!-- dream:pin -->\n- Never touch production relay clisu-oracle.\n\
         - [pinned] Always sign commits with JUN <jun@lidgeai.com>.\n\
-        <!-- dream:pin -->\n\
-        Core pinned prose: keep crates/goat2-host-core net +0L.\n\
-        - [pinned] Duplicate pinned invariant.\n\
-        - [pinned] Duplicate pinned invariant.\n\
+        <!-- dream:pin -->\nCore pinned prose: keep crates/goat2-host-core net +0L.\n\
+        - [pinned] Duplicate pinned invariant.\n- [pinned] Duplicate pinned invariant.\n\
         - Keep active memory lean and deduplicated.\n";
     let with_tombstone = format!("{compacted_base}- FORBIDDEN_RESURRECTION_PHRASE_XYZ\n");
-    let err_ts = sandbox
-        .propose_edit("MEMORY.md".to_owned(), with_tombstone, None)
-        .await
-        .unwrap_err();
-    assert!(err_ts.contains("forgotten tombstone"), "got: {err_ts}");
+    assert!(
+        sandbox
+            .propose_edit("MEMORY.md".to_owned(), with_tombstone, None)
+            .await
+            .unwrap_err()
+            .contains("forgotten tombstone")
+    );
 
-    // 6. Catastrophic empty/heading-only blanking on active L1 & active main pages MUST fail!
-    let err_blank_l1 = sandbox
+    let err_blank = sandbox
         .propose_edit(
             "MEMORY.md".to_owned(),
             "# Global Operating Rules\n".to_owned(),
@@ -386,22 +302,15 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
         )
         .await
         .unwrap_err();
-    assert!(
-        err_blank_l1.contains("PinnedContentDeleted") || err_blank_l1.contains("anti-wipeout"),
-        "got: {err_blank_l1}"
-    );
-    svc.write_file(EditRequest {
-        path: "concepts/unpinned-active.md".to_owned(),
-        content: "# Active\n\n## Current\n- Important unpinned rule one.\n- Important unpinned rule two.\n".to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-    let err_blank_main = sandbox
+    assert!(err_blank.contains("PinnedContentDeleted") || err_blank.contains("anti-wipeout"));
+
+    write_doc(
+        &svc,
+        "concepts/unpinned-active.md",
+        "# Active\n\n## Current\n- Important unpinned rule one.\n- Important unpinned rule two.\n",
+    )
+    .await;
+    let err_main = sandbox
         .propose_edit(
             "concepts/unpinned-active.md".to_owned(),
             "# Active\n\n## Current\n".to_owned(),
@@ -409,13 +318,8 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
         )
         .await
         .unwrap_err();
-    assert!(
-        err_blank_main.contains("EmptyOrHeadingOnlyReplacement"),
-        "got: {err_blank_main}"
-    );
+    assert!(err_main.contains("EmptyOrHeadingOnlyReplacement"));
 
-    // 7. Legitimate diet of 7.9 KB -> ~420 chars keeping all pinned items SUCCEEDS!
-    //    Test through full transactional dream WITH `require_l1_approval = true` AND approval commit!
     seed_episodic_note(
         &svc,
         "e002",
@@ -423,37 +327,28 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
         None,
         "Keep active memory lean and deduplicated.",
     );
-    let compacted_for_runner = compacted_base.to_owned();
+    let compacted_ref = compacted_base.to_owned();
     enable_agentic_pool(
         &svc,
         ScriptedAgenticRunner {
             handler: Arc::new(move |req| {
-                let body = compacted_for_runner.clone();
+                let body = compacted_ref.clone();
                 Box::pin(async move {
                     assert!(
                         req.compaction_targets
                             .oversized_l1
                             .iter()
-                            .any(|(p, _, _)| p == "MEMORY.md"),
-                        "compaction radar must report oversized MEMORY.md"
+                            .any(|(p, _, _)| p == "MEMORY.md")
                     );
                     req.sandbox
                         .propose_edit(
                             "MEMORY.md".to_owned(),
                             body,
-                            Some("Dieted MEMORY.md from 8 KB to < 500 chars".to_owned()),
+                            Some("Dieted MEMORY.md".to_owned()),
                         )
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
-                    Ok(AgenticDreamOutput {
-                        staged_edits: req.sandbox.snapshot_staged_edits(),
-                        turns: 1,
-                        tool_calls: req.sandbox.tool_call_count(),
-                        duration_ms: 80,
-                        input_tokens: Some(500),
-                        output_tokens: Some(150),
-                        summary: Some("Compacted MEMORY.md".to_owned()),
-                    })
+                    Ok(ok_output(&req.sandbox, "Compacted MEMORY.md"))
                 })
             }),
         },
@@ -466,123 +361,86 @@ async fn l1_7900_bytes_diets_to_under_budget_while_enforcing_pins_secrets_tombst
             ..Default::default()
         })
         .await
-        .expect("staged compacted MEMORY.md approval must succeed");
+        .unwrap();
     assert_eq!(res.pending_l1_approvals.len(), 1);
-    let run_id = res.pending_l1_approvals[0].run_id.clone();
+    assert!(
+        svc.approve_pending_l1_approval(Some(res.pending_l1_approvals[0].run_id.clone()))
+            .await
+            .unwrap()
+            .applied
+    );
 
-    // Approving commits with `allow_shrink: true` and shrinks on-disk MEMORY.md cleanly!
-    let approved = svc
-        .approve_pending_l1_approval(Some(run_id))
-        .await
-        .expect("approving compacted MEMORY.md must succeed without ShrinkGateRefused");
-    assert!(approved.applied);
-
-    let after_l1 = svc.read_file("MEMORY.md".to_owned(), false).await.unwrap();
-    assert!(after_l1.content.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
-    assert!(
-        after_l1
-            .content
-            .contains("Never touch production relay clisu-oracle.")
-    );
-    assert!(
-        after_l1
-            .content
-            .contains("Core pinned prose: keep crates/goat2-host-core net +0L.")
-    );
-    assert!(
-        !after_l1
-            .content
-            .contains("Obsolete hand-written one-off sprint note")
-    );
+    let after = read_doc(&svc, "MEMORY.md").await;
+    assert!(after.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
+    assert!(after.contains("Never touch production relay clisu-oracle."));
+    assert!(after.contains("Core pinned prose: keep crates/goat2-host-core net +0L."));
+    assert!(!after.contains("Obsolete hand-written one-off sprint note"));
 }
 
 #[tokio::test]
 async fn remove_lines_patch_prunes_metadata_and_continuations_while_refusing_pins_and_duplicates() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
+    let (_tmp, svc) = open_home();
     let seed = concat!(
-        "# Ops\n\n## Current\n",
-        "<!-- dream:pin -->\n",
-        "- Keep relay stable.\n",
-        "<!-- fact:old01 observed:2026-11-01 -->\n",
-        "- Transient deploy note.\n",
-        "  continued detail line.\n",
-        "- Duplicate status line.\n",
-        "- Duplicate status line.\n",
-        "- Evergreen rule.\n\n",
-        "## History\n",
-        "- [2026-11-01] Historic decision.\n",
+        "# Ops\n\n## Current\n<!-- dream:pin -->\n- Keep relay stable.\n",
+        "<!-- fact:old01 observed:2026-11-01 -->\n- Transient deploy note.\n  continued detail line.\n",
+        "- Duplicate status line.\n- Duplicate status line.\n- Evergreen rule.\n\n",
+        "## History\n- [2026-11-01] Historic decision.\n",
     );
-    svc.write_file(EditRequest {
-        path: "concepts/ops.md".to_owned(),
-        content: seed.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
+    write_doc(&svc, "concepts/ops.md", seed).await;
     let sandbox =
         DreamMemorySandbox::new(Arc::clone(&svc), Vec::new(), &AgenticDreamBounds::default());
+    let rm = |line: &str| MemoryPatchRequest {
+        remove_lines: vec![line.to_owned()],
+        ..Default::default()
+    };
 
-    // 1. Removing a pinned bullet is refused.
-    let pin_err = sandbox
-        .propose_patch(
-            "concepts/ops.md".to_owned(),
-            MemoryPatchRequest {
-                remove_lines: vec!["- Keep relay stable.".to_owned()],
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert!(pin_err.contains("pinned"), "got: {pin_err}");
-
-    // 2. Ambiguous duplicate match is refused.
-    let amb_err = sandbox
-        .propose_patch(
-            "concepts/ops.md".to_owned(),
-            MemoryPatchRequest {
-                remove_lines: vec!["- Duplicate status line.".to_owned()],
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert!(amb_err.contains("matched 2 places"), "got: {amb_err}");
-
-    // 3. Unique non-pinned bullet removes its attached `<!-- fact:... -->` and continuation cleanly.
+    assert!(
+        sandbox
+            .propose_patch(
+                "concepts/ops.md".to_owned(),
+                rm("- Keep relay stable."),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("pinned")
+    );
+    assert!(
+        sandbox
+            .propose_patch(
+                "concepts/ops.md".to_owned(),
+                rm("- Duplicate status line."),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("matched 2 places")
+    );
     sandbox
         .propose_patch(
             "concepts/ops.md".to_owned(),
-            MemoryPatchRequest {
-                remove_lines: vec!["- Transient deploy note.".to_owned()],
-                ..Default::default()
-            },
-            Some("prune transient deploy note".to_owned()),
+            rm("- Transient deploy note."),
+            Some("prune".to_owned()),
         )
         .await
-        .expect("unique remove_lines must succeed");
+        .unwrap();
 
     let staged = &sandbox.snapshot_staged_edits()[0].new_content;
-    assert!(!staged.contains("Transient deploy note"));
-    assert!(!staged.contains("continued detail line"));
-    assert!(!staged.contains("<!-- fact:old01"));
-    assert!(staged.contains("<!-- dream:pin -->"));
-    assert!(staged.contains("- Keep relay stable."));
-    assert!(staged.contains("- Evergreen rule."));
+    assert!(
+        !staged.contains("Transient deploy note")
+            && !staged.contains("continued detail line")
+            && !staged.contains("<!-- fact:old01")
+    );
+    assert!(
+        staged.contains("<!-- dream:pin -->")
+            && staged.contains("- Keep relay stable.")
+            && staged.contains("- Evergreen rule.")
+    );
 }
 
 #[tokio::test]
 async fn history_caps_at_newest_10_archives_to_dot_archive_and_forgets_cleanly() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
+    let (_tmp, svc) = open_home();
     let mut page = String::from("# X Playbook\n\n## Current\n- Active X rule.\n\n## History\n");
     for i in 1..=16 {
         if i == 2 {
@@ -594,53 +452,46 @@ async fn history_caps_at_newest_10_archives_to_dot_archive_and_forgets_cleanly()
             page.push_str(&format!("- [2026-11-{i:02}] Archived milestone #{i}.\n"));
         }
     }
-    svc.write_file(EditRequest {
-        path: "playbooks/x.com.md".to_owned(),
-        content: page,
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
+    write_doc(&svc, "playbooks/x.com.md", &page).await;
 
     let sweep = run_compaction_and_archive_sweep(&svc, false, 16)
         .await
-        .expect("compaction sweep must succeed");
-    assert_eq!(sweep.archived_history_entries, 5); // 16 total: 1 pinned (#2) + 15 non-pinned -> 5 overflow (#1, #3, #4, #5, #6)
-    let sweep_runs = svc
+        .unwrap();
+    assert_eq!(sweep.archived_history_entries, 5);
+    let runs = svc
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
         .unwrap();
     assert!(
-        sweep_runs
-            .iter()
-            .any(|r| r.run_id.starts_with("dream-sweep-") && r.revertible),
-        "compaction sweep must publish a crash-durable revertible Dreaming run"
+        runs.iter()
+            .any(|r| r.run_id.starts_with("dream-sweep-") && r.revertible)
     );
 
-    let active = svc
-        .read_file("playbooks/x.com.md".to_owned(), false)
-        .await
-        .unwrap();
-    assert!(active.content.contains("Archived milestone #2."));
-    assert!(active.content.contains("Archived milestone #7."));
-    assert!(active.content.contains("Archived milestone #16."));
-    assert!(!active.content.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE."));
-    assert!(!active.content.contains("Archived milestone #6."));
+    let active = read_doc(&svc, "playbooks/x.com.md").await;
+    assert!(
+        active.contains("Archived milestone #2.")
+            && active.contains("Archived milestone #7.")
+            && active.contains("Archived milestone #16.")
+    );
+    assert!(
+        !active.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE.")
+            && !active.contains("Archived milestone #6.")
+    );
 
-    // Archived entries live in device-local `.archive/playbooks/x.com.md`.
     let archive_path = svc.memory_root().join(".archive/playbooks/x.com.md");
-    assert!(archive_path.is_file());
     let archive_body = fs::read_to_string(&archive_path).unwrap();
-    assert!(archive_body.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE."));
-    assert!(archive_body.contains("Archived milestone #6."));
+    assert!(
+        archive_body.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE.")
+            && archive_body.contains("Archived milestone #6.")
+    );
 
-    // `.archive/` is excluded from user-visible `list_files` and `search`.
-    let listed = svc.list_files(None, true).await.unwrap();
-    assert!(listed.iter().all(|e| !e.path.starts_with(".archive")));
+    assert!(
+        svc.list_files(None, true)
+            .await
+            .unwrap()
+            .iter()
+            .all(|e| !e.path.starts_with(".archive"))
+    );
     let found = svc
         .search(goat2_memory::SearchRequest {
             query: "UNIQUE_OLD_MILESTONE_ALPHA_ONE".to_owned(),
@@ -655,57 +506,45 @@ async fn history_caps_at_newest_10_archives_to_dot_archive_and_forgets_cleanly()
         .unwrap();
     assert!(found.hits.is_empty());
 
-    // Permanent `forget` scrubs `.archive/playbooks/x.com.md` as well!
     svc.forget(ForgetRequest {
         path: Some("playbooks/x.com.md".to_owned()),
-        memory_id: None,
-        source_id: None,
         sentence: Some("UNIQUE_OLD_MILESTONE_ALPHA_ONE".to_owned()),
         actor: "user".to_owned(),
-        caller_thread_id: None,
+        ..Default::default()
     })
     .await
     .unwrap();
-    let archive_after_forget = fs::read_to_string(&archive_path).unwrap();
-    assert!(!archive_after_forget.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE."));
-    assert!(archive_after_forget.contains("Archived milestone #6."));
+    let after = fs::read_to_string(&archive_path).unwrap();
+    assert!(
+        !after.contains("UNIQUE_OLD_MILESTONE_ALPHA_ONE.")
+            && after.contains("Archived milestone #6.")
+    );
 }
 
 #[tokio::test]
 async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts_atomically() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
-
-    let main_seed = "---\nkind: projects\ntitle: Alpha\n---\n# Alpha\n\n## Current\n\
-        - Core architecture bullet.\n\n\
-        Continued in: [part 2](alpha/part-2.md), [part 3](alpha/part-3.md), [part 4](alpha/part-4.md)\n";
-    let p2_seed = "---\nkind: projects\ntitle: Alpha (part 2)\nparent: projects/alpha.md\n---\n\n\
-        Continued from: [Alpha](../alpha.md)\n\n## Current\n- Active part 2 fact.\n";
-    let p3_seed = "---\nkind: projects\ntitle: Alpha (part 3)\nparent: projects/alpha.md\n---\n\n\
-        Continued from: [Alpha](../alpha.md)\n\n## Current\n- Completed sprint 3 one-off log.\n";
-    let p4_seed = "---\nkind: projects\ntitle: Alpha (part 4)\nparent: projects/alpha.md\n---\n\n\
-        Continued from: [Alpha](../alpha.md)\n\n## Current\n- Completed sprint 4 one-off log.\n\n\
-        ## History\n- [2026-11-15] Old sprint 4 decision.\n";
-
-    for (path, body) in [
-        ("projects/alpha.md", main_seed),
-        ("projects/alpha/part-2.md", p2_seed),
-        ("projects/alpha/part-3.md", p3_seed),
-        ("projects/alpha/part-4.md", p4_seed),
-    ] {
-        svc.write_file(EditRequest {
-            path: path.to_owned(),
-            content: body.to_owned(),
-            base_revision: None,
-            require_base_if_exists: false,
-            allow_shrink: true,
-            actor: "user".to_owned(),
-            source: None,
-        })
-        .await
-        .unwrap();
+    let (_tmp, svc) = open_home();
+    let seeds = [
+        (
+            "projects/alpha.md",
+            "---\nkind: projects\ntitle: Alpha\n---\n# Alpha\n\n## Current\n- Core architecture bullet.\n\nContinued in: [part 2](alpha/part-2.md), [part 3](alpha/part-3.md), [part 4](alpha/part-4.md)\n",
+        ),
+        (
+            "projects/alpha/part-2.md",
+            "---\nkind: projects\ntitle: Alpha (part 2)\nparent: projects/alpha.md\n---\n\nContinued from: [Alpha](../alpha.md)\n\n## Current\n- Active part 2 fact.\n",
+        ),
+        (
+            "projects/alpha/part-3.md",
+            "---\nkind: projects\ntitle: Alpha (part 3)\nparent: projects/alpha.md\n---\n\nContinued from: [Alpha](../alpha.md)\n\n## Current\n- Completed sprint 3 one-off log.\n",
+        ),
+        (
+            "projects/alpha/part-4.md",
+            "---\nkind: projects\ntitle: Alpha (part 4)\nparent: projects/alpha.md\n---\n\nContinued from: [Alpha](../alpha.md)\n\n## Current\n- Completed sprint 4 one-off log.\n\n## History\n- [2026-11-15] Old sprint 4 decision.\n",
+        ),
+    ];
+    for (path, body) in seeds {
+        write_doc(&svc, path, body).await;
     }
-
     seed_episodic_note(
         &svc,
         "ep-proj-1",
@@ -719,28 +558,18 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
         ScriptedAgenticRunner {
             handler: Arc::new(move |req| {
                 Box::pin(async move {
-                    // Compaction radar must detect sprawling 3-part project family.
                     assert!(
                         req.compaction_targets
                             .sprawling_families
                             .iter()
-                            .any(|(m, n)| m == "projects/alpha.md" && *n == 3),
-                        "expected sprawling_families radar for projects/alpha.md, got {:?}",
-                        req.compaction_targets
+                            .any(|(m, n)| m == "projects/alpha.md" && *n == 3)
                     );
-                    let turn_prompt = build_agentic_dream_turn_prompt(&req);
-                    assert!(turn_prompt.contains("<compaction_targets>"));
-
-                    // Update main page + empty part-3 and part-4 so they retire cleanly.
+                    assert!(build_agentic_dream_turn_prompt(&req).contains("<compaction_targets>"));
                     req.sandbox
                         .propose_edit(
                             "projects/alpha.md".to_owned(),
-                            "---\nkind: projects\ntitle: Alpha\n---\n# Alpha\n\n## Current\n\
-                             - Core architecture bullet.\n\
-                             - Consolidated alpha sprint 3 and 4 (2026-12-22, thread:t-fearless).\n\n\
-                             Continued in: [part 2](alpha/part-2.md)\n"
-                                .to_owned(),
-                            Some("Consolidated alpha main page".to_owned()),
+                            "---\nkind: projects\ntitle: Alpha\n---\n# Alpha\n\n## Current\n- Core architecture bullet.\n- Consolidated alpha sprint 3 and 4 (2026-12-22, thread:t-fearless).\n\nContinued in: [part 2](alpha/part-2.md)\n".to_owned(),
+                            Some("Consolidated alpha".to_owned()),
                         )
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
@@ -748,30 +577,19 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
                         .propose_edit(
                             "projects/alpha/part-3.md".to_owned(),
                             String::new(),
-                            Some("Retire emptied part 3".to_owned()),
+                            Some("Retire part 3".to_owned()),
                         )
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
                     req.sandbox
                         .propose_edit(
                             "projects/alpha/part-4.md".to_owned(),
-                            "---\nkind: projects\ntitle: Alpha (part 4)\nparent: projects/alpha.md\n---\n\n\
-                             Continued from: [Alpha](../alpha.md)\n\n## Current\n"
-                                .to_owned(),
-                            Some("Retire emptied part 4".to_owned()),
+                            "---\nkind: projects\ntitle: Alpha (part 4)\nparent: projects/alpha.md\n---\n\nContinued from: [Alpha](../alpha.md)\n\n## Current\n".to_owned(),
+                            Some("Retire part 4".to_owned()),
                         )
                         .await
                         .map_err(|reason| DreamSemanticError::ModelFailure { reason })?;
-
-                    Ok(AgenticDreamOutput {
-                        staged_edits: req.sandbox.snapshot_staged_edits(),
-                        turns: 2,
-                        tool_calls: req.sandbox.tool_call_count(),
-                        duration_ms: 120,
-                        input_tokens: Some(800),
-                        output_tokens: Some(200),
-                        summary: Some("Retired part-3 and part-4 after compaction".to_owned()),
-                    })
+                    Ok(ok_output(&req.sandbox, "Retired part-3 and part-4"))
                 })
             }),
         },
@@ -783,41 +601,28 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
             ..Default::default()
         })
         .await
-        .expect("part-family compaction dream must succeed");
-
+        .unwrap();
     assert_eq!(
         outcome.report.status,
-        goat2_contracts::MemoryDreamStatus::Completed,
-        "outcome={:?}",
-        outcome.note
+        goat2_contracts::MemoryDreamStatus::Completed
     );
-    // part-3 and part-4 were retired atomically; part-2 remains intact.
-    assert!(
-        !svc.memory_root().join("projects/alpha/part-3.md").exists(),
-        "part-3 not retired! file_changes={:?} conflicts={:?} note={:?}",
-        outcome.file_changes.len(),
-        outcome.report.conflicts,
-        outcome.note
-    );
+    assert!(!svc.memory_root().join("projects/alpha/part-3.md").exists());
     assert!(!svc.memory_root().join("projects/alpha/part-4.md").exists());
     assert!(svc.memory_root().join("projects/alpha/part-2.md").exists());
-
-    // part-4's old History entry was durably archived before retirement.
-    let p4_arch = svc.memory_root().join(".archive/projects/alpha/part-4.md");
-    assert!(p4_arch.is_file());
     assert!(
-        fs::read_to_string(p4_arch)
+        fs::read_to_string(svc.memory_root().join(".archive/projects/alpha/part-4.md"))
             .unwrap()
             .contains("Old sprint 4 decision")
     );
-
-    let total_removed: u32 = outcome.file_changes.iter().map(|f| f.facts_removed).sum();
     assert!(
-        total_removed >= 2,
-        "expected removed facts from retired parts"
+        outcome
+            .file_changes
+            .iter()
+            .map(|f| f.facts_removed)
+            .sum::<u32>()
+            >= 2
     );
 
-    // Single 1-click revert restores BOTH retired parts AND previous main page!
     let runs = svc
         .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
         .await
@@ -825,7 +630,7 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
     let dream_run = runs
         .iter()
         .find(|r| r.run_id == outcome.report.run_id)
-        .expect("dream run recorded in runs.jsonl");
+        .unwrap();
     assert!(dream_run.revertible);
     assert!(
         dream_run
@@ -833,10 +638,11 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
             .iter()
             .any(|f| f.path == "projects/alpha/part-3.md" && f.after_revision.is_none())
     );
+
     let revert = svc
         .revert_run(dream_run.run_id.clone(), None)
         .await
-        .expect("atomic 1-click revert must restore retired parts");
+        .unwrap();
     assert!(
         revert
             .restored_files
@@ -853,123 +659,64 @@ async fn part_family_compaction_retires_emptied_parts_updates_parent_and_reverts
 
 #[tokio::test]
 async fn recovery_validates_whole_group_and_publishes_crash_durable_revertible_run() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = MemoryService::open(tmp.path().to_path_buf(), "home", true, false).unwrap();
+    let (_tmp, svc) = open_home();
+    let main_base = "---\nkind: concepts\ntitle: Rec\n---\n# Rec\n\n## Current\n<!-- dream:pin -->\n- Pinned recovery rule.\n\nContinued in: [part 2](rec/part-2.md)\n";
+    let p2_base = "---\nkind: concepts\ntitle: Rec (part 2)\nparent: concepts/rec.md\n---\n\nContinued from: [Rec](../rec.md)\n\n## Current\n- Temporary note.\n\n## History\n- [2026-11-01] Part 2 old history.\n";
+    write_doc(&svc, "concepts/rec.md", main_base).await;
+    write_doc(&svc, "concepts/rec/part-2.md", p2_base).await;
 
-    let main_base = "---\nkind: concepts\ntitle: Rec\n---\n# Rec\n\n## Current\n\
-        <!-- dream:pin -->\n\
-        - Pinned recovery rule.\n\n\
-        Continued in: [part 2](rec/part-2.md)\n";
-    let p2_base = "---\nkind: concepts\ntitle: Rec (part 2)\nparent: concepts/rec.md\n---\n\n\
-        Continued from: [Rec](../rec.md)\n\n## Current\n- Temporary note.\n\n\
-        ## History\n- [2026-11-01] Part 2 old history.\n";
-    svc.write_file(EditRequest {
-        path: "concepts/rec.md".to_owned(),
-        content: main_base.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-    svc.write_file(EditRequest {
-        path: "concepts/rec/part-2.md".to_owned(),
-        content: p2_base.to_owned(),
-        base_revision: None,
-        require_base_if_exists: false,
-        allow_shrink: true,
-        actor: "user".to_owned(),
-        source: None,
-    })
-    .await
-    .unwrap();
-
-    // Case A: A family manifest where member #2's staged file is missing MUST NOT apply member #1!
-    let main_updated = "---\nkind: concepts\ntitle: Rec\n---\n# Rec\n\n## Current\n\
-        <!-- dream:pin -->\n\
-        - Pinned recovery rule.\n\
-        - Merged note.\n";
-    let plans_a = vec![
-        CandidateFilePlan {
-            path: "concepts/rec.md".to_owned(),
-            is_l1: false,
-            base_content: main_base.to_owned(),
-            base_revision: None,
-            base_sha256: sha256_str_hex(main_base),
-            new_content: main_updated.to_owned(),
-            facts_added: 1,
-            facts_moved_to_history: 0,
-            facts_removed: 0,
-            family: Some("concepts/rec.md".to_owned()),
-            family_order: 1,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: Vec::new(),
-            retire: false,
-        },
-        CandidateFilePlan {
-            path: "concepts/rec/part-2.md".to_owned(),
-            is_l1: false,
-            base_content: p2_base.to_owned(),
-            base_revision: None,
-            base_sha256: sha256_str_hex(p2_base),
-            new_content: String::new(),
-            facts_added: 0,
-            facts_moved_to_history: 0,
-            facts_removed: 1,
-            family: Some("concepts/rec.md".to_owned()),
-            family_order: 2,
-            gate: None,
-            allow_shrink: true,
-            archived_demoted_keys: BTreeSet::new(),
-            archive_deps: BTreeSet::new(),
-            archive_entries: vec![vec!["- [2026-11-01] Part 2 old history.".to_owned()]],
-            retire: true,
-        },
+    let main_updated = "---\nkind: concepts\ntitle: Rec\n---\n# Rec\n\n## Current\n<!-- dream:pin -->\n- Pinned recovery rule.\n- Merged note.\n";
+    let mut p2_plan = candidate_plan(
+        "concepts/rec/part-2.md",
+        p2_base,
+        None,
+        "",
+        Some("concepts/rec.md"),
+        2,
+        true,
+    );
+    p2_plan.archive_entries = vec![vec!["- [2026-11-01] Part 2 old history.".to_owned()]];
+    let plans = vec![
+        candidate_plan(
+            "concepts/rec.md",
+            main_base,
+            None,
+            main_updated,
+            Some("concepts/rec.md"),
+            1,
+            false,
+        ),
+        p2_plan,
     ];
+
+    // Case A: Missing member #2 staged file blocks entire family.
     let mut sess_a = DiskStagingSession::materialize_to_disk(
         svc.memory_root(),
         "dream-crash-missing",
         10,
         &format_rfc3339(Utc::now()),
-        &plans_a,
+        &plans,
     )
     .unwrap();
     sess_a.mark_committing().unwrap();
-    // Corrupt member #2 staged file before recovery runs.
-    let manifest_raw = fs::read_to_string(sess_a.staging_dir().join("manifest.json")).unwrap();
-    let manifest_parsed: DreamStagingManifest = serde_json::from_str(&manifest_raw).unwrap();
-    fs::remove_file(
-        sess_a
-            .staging_dir()
-            .join(&manifest_parsed.entries[1].staged_rel),
+    let manifest: DreamStagingManifest = serde_json::from_str(
+        &fs::read_to_string(sess_a.staging_dir().join("manifest.json")).unwrap(),
     )
     .unwrap();
+    fs::remove_file(sess_a.staging_dir().join(&manifest.entries[1].staged_rel)).unwrap();
     drop(sess_a);
 
     svc.recover_incomplete_dreams().await.unwrap();
-    // Neither member #1 nor member #2 should have mutated!
-    assert_eq!(
-        svc.read_file("concepts/rec.md".to_owned(), false)
-            .await
-            .unwrap()
-            .content,
-        main_base
-    );
+    assert_eq!(read_doc(&svc, "concepts/rec.md").await, main_base);
     assert!(svc.memory_root().join("concepts/rec/part-2.md").exists());
 
-    // Case B: Valid Committing manifest rolls forward archive + write + retire AND publishes a
-    // crash-durable revertible run into `.history/runs.jsonl`!
+    // Case B: Valid Committing manifest rolls forward archive + write + retire and records revertible run.
     let mut sess_b = DiskStagingSession::materialize_to_disk(
         svc.memory_root(),
         "dream-crash-valid",
         11,
         &format_rfc3339(Utc::now()),
-        &plans_a,
+        &plans,
     )
     .unwrap();
     sess_b.mark_committing().unwrap();
@@ -994,7 +741,6 @@ async fn recovery_validates_whole_group_and_publishes_crash_durable_revertible_r
     let rec_run = runs
         .iter()
         .find(|r| r.run_id == "dream-crash-valid")
-        .expect("crash recovery must publish revertible run in runs.jsonl");
-    assert!(rec_run.revertible);
-    assert_eq!(rec_run.files.len(), 2);
+        .unwrap();
+    assert!(rec_run.revertible && rec_run.files.len() == 2);
 }

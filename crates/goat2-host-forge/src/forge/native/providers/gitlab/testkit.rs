@@ -46,6 +46,41 @@ pub(crate) struct Exchange {
     stall: bool,
 }
 
+impl Exchange {
+    pub(crate) fn get_json(path: impl Into<String>, status: u16, json: Value) -> Self {
+        Self {
+            method: "GET".into(),
+            path: path.into(),
+            json: None,
+            status,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json).expect("json body"),
+            content_type: Some("application/json"),
+            optional: false,
+            stall: false,
+        }
+    }
+
+    pub(crate) fn post_json(
+        path: impl Into<String>,
+        req_json: Value,
+        status: u16,
+        resp_json: Value,
+    ) -> Self {
+        Self {
+            method: "POST".into(),
+            path: path.into(),
+            json: Some(req_json),
+            status,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&resp_json).expect("json body"),
+            content_type: Some("application/json"),
+            optional: false,
+            stall: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Fixture {
     pub name: String,
@@ -91,6 +126,24 @@ fn fill(value: &Value, origin: &str, host: &str) -> Value {
 }
 
 impl Fixture {
+    pub(crate) fn new(
+        name: &str,
+        method: &str,
+        params: Value,
+        result: Option<Value>,
+        error: Option<&str>,
+        exchanges: Vec<Exchange>,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            method: method.to_owned(),
+            params,
+            result,
+            error: error.map(str::to_owned),
+            exchanges,
+        }
+    }
+
     pub(crate) fn load(name: &str) -> Self {
         let text = std::fs::read_to_string(fixtures_dir().join(format!("{name}.json")))
             .unwrap_or_else(|_| panic!("fixture {name}"));
@@ -487,8 +540,16 @@ fn read_op(method: &str, params: &Map<String, Value>) -> Option<ReadOp> {
 
 /// Replay one fixture against the native backend built with `glab`.
 pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
-    let fixture = Fixture::load(name);
-    let server = Server::start_fixture(&fixture).await;
+    run_fixture_with(&Fixture::load(name), glab).await
+}
+
+/// Replay a programmatic fixture with no glab on hand.
+pub(crate) async fn run_fixture(fixture: &Fixture) -> Result<(), String> {
+    run_fixture_with(fixture, Glab::at(PathBuf::from("/nonexistent/glab"))).await
+}
+
+async fn run_fixture_with(fixture: &Fixture, glab: Glab) -> Result<(), String> {
+    let server = Server::start_fixture(fixture).await;
     let backend = GitLabBackend::for_tests(glab);
     let params = fill(&fixture.params, &server.origin, &server.host);
     let params = params.as_object().cloned().unwrap_or_default();

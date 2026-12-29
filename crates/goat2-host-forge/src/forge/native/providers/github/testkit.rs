@@ -119,7 +119,19 @@ pub(crate) async fn replay_with(
     account: &str,
     gh_version: Option<&'static str>,
 ) -> Vec<ReceivedRequest> {
-    let mut fixture = ContractFixture::load(&format!("github/{relative}"));
+    let fixture = ContractFixture::load(&format!("github/{relative}"));
+    replay_fixture_with(fixture, account, gh_version).await
+}
+
+pub(crate) async fn replay_fixture(fixture: ContractFixture) -> Vec<ReceivedRequest> {
+    replay_fixture_with(fixture, "octocat", Some(GH_VERSION)).await
+}
+
+async fn replay_fixture_with(
+    mut fixture: ContractFixture,
+    account: &str,
+    gh_version: Option<&'static str>,
+) -> Vec<ReceivedRequest> {
     if fixture.rpc.method == "forge.providers"
         && let Some(Value::Array(entries)) = &mut fixture.rpc.result
     {
@@ -128,7 +140,7 @@ pub(crate) async fn replay_with(
     let method = super::rpc::METHODS
         .into_iter()
         .find(|m| *m == fixture.rpc.method)
-        .unwrap_or_else(|| panic!("{relative}: unknown method {}", fixture.rpc.method));
+        .unwrap_or_else(|| panic!("{}: unknown method {}", fixture.name, fixture.rpc.method));
     let account = account.to_owned();
     let result = run_contract(&fixture, TOKEN, |target| async move {
         let host = target
@@ -150,6 +162,16 @@ pub(crate) async fn replay_with(
     })
     .await;
     result.unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+/// A GitHub REST GET exchange expecting standard auth/version headers and no `If-None-Match`.
+pub(crate) fn rest_get(path: &str, body: Value) -> Exchange {
+    Exchange::new("GET", path, 200)
+        .expect_header("authorization", "Bearer {{token}}")
+        .expect_header("accept", "application/vnd.github+json")
+        .expect_header("x-github-api-version", "2022-11-28")
+        .expect_absent("if-none-match")
+        .json(body)
 }
 
 /// Every fixture file under `github/<folder>` (sorted), for table-driven replays.
