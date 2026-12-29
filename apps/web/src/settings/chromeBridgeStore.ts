@@ -7,6 +7,7 @@ import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp } from "../hosted/hostedHttp.ts";
 import "../i18n/groups/providerSetup.ts";
 import { webT } from "../i18n/index.ts";
+import { createScopedStore } from "../lib/scopedStore.ts";
 
 export interface ChromeBridgeBrowserItem {
   readonly browserId: string;
@@ -76,14 +77,10 @@ const INITIAL_SNAPSHOT: ChromeBridgeScopeSnapshot = {
   conflictBrowsers: null,
 };
 
-interface ScopeEntry {
-  snapshot: ChromeBridgeScopeSnapshot;
-  listeners: Set<() => void>;
-  controller: AbortController | null;
-  generation: number;
-}
-
-const entries = new Map<string, ScopeEntry>();
+const store = createScopedStore<ChromeBridgeScopeSnapshot>({
+  initialSnapshot: INITIAL_SNAPSHOT,
+});
+const { entries, emit, getOrCreateEntry, noopSnapshot, noopSubscribe } = store;
 
 export function chromeBridgeScopeKey(
   remoteMachineId: string | null,
@@ -94,27 +91,6 @@ export function chromeBridgeScopeKey(
 
 export function isValidChromeExtensionId(raw: string): boolean {
   return /^[a-p]{32}$/.test(raw.trim());
-}
-
-function getOrCreateEntry(key: string): ScopeEntry {
-  let entry = entries.get(key);
-  if (!entry) {
-    entry = {
-      snapshot: INITIAL_SNAPSHOT,
-      listeners: new Set(),
-      controller: null,
-      generation: 0,
-    };
-    entries.set(key, entry);
-  }
-  return entry;
-}
-
-function emit(entry: ScopeEntry, next: ChromeBridgeScopeSnapshot) {
-  entry.snapshot = next;
-  for (const listener of entry.listeners) {
-    listener();
-  }
 }
 
 interface ResolvedBridgeEndpoint {
@@ -402,75 +378,24 @@ export function clearChromeBridgeConflict(key: string): void {
   });
 }
 
-const noopSubscribe = () => () => undefined;
-const noopSnapshot = () => INITIAL_SNAPSHOT;
-const subscribeCache = new Map<string, (listener: () => void) => () => void>();
-const snapshotCache = new Map<string, () => ChromeBridgeScopeSnapshot>();
-
-function getStableSubscribe(
-  key: string,
-  remoteMachineId: string | null,
-): (listener: () => void) => () => void {
-  let fn = subscribeCache.get(key);
-  if (!fn) {
-    if (subscribeCache.size >= 64) {
-      for (const cachedKey of subscribeCache.keys()) {
-        if (!entries.has(cachedKey)) subscribeCache.delete(cachedKey);
-      }
-    }
-    const subscribe = (listener: () => void) => {
-      // Re-pin so React <StrictMode> mount -> cleanup -> remount keeps the exact same subscribe ref.
-      subscribeCache.set(key, subscribe);
-      const entry = getOrCreateEntry(key);
-      entry.listeners.add(listener);
-      if (entry.snapshot.status === "idle") {
-        void refreshChromeBridge(key, remoteMachineId);
-      }
-      const unsubEndpoint = subscribeDesktopHostEndpoint(() => {
-        if (entry.listeners.size > 0 && resolveBridgeEndpoint() !== null) {
-          void refreshChromeBridge(key, remoteMachineId);
-        }
-      });
-      return () => {
-        unsubEndpoint();
-        entry.listeners.delete(listener);
-        if (entry.listeners.size === 0) {
-          entry.controller?.abort();
-          entry.controller = null;
-          entries.delete(key);
-          if (subscribeCache.get(key) === subscribe) {
-            subscribeCache.delete(key);
-          }
-        }
-      };
-    };
-    fn = subscribe;
-    subscribeCache.set(key, fn);
-  }
-  return fn;
-}
-
-function getStableSnapshot(key: string): () => ChromeBridgeScopeSnapshot {
-  let fn = snapshotCache.get(key);
-  if (!fn) {
-    if (snapshotCache.size >= 64) {
-      for (const cachedKey of snapshotCache.keys()) {
-        if (!entries.has(cachedKey)) snapshotCache.delete(cachedKey);
-      }
-    }
-    fn = () => entries.get(key)?.snapshot ?? INITIAL_SNAPSHOT;
-    snapshotCache.set(key, fn);
-  }
-  return fn;
-}
-
 export function useChromeBridgeStatus(
   remoteMachineId: string | null,
   scopeGeneration: number,
   enabled: boolean,
 ): ChromeBridgeScopeSnapshot {
   const key = chromeBridgeScopeKey(remoteMachineId, scopeGeneration);
-  const subscribe = enabled ? getStableSubscribe(key, remoteMachineId) : noopSubscribe;
-  const getSnapshot = enabled ? getStableSnapshot(key) : noopSnapshot;
+  const subscribe = enabled
+    ? store.getStableSubscribe(key, undefined, (entry) => {
+        if (entry.snapshot.status === "idle") {
+          void refreshChromeBridge(key, remoteMachineId);
+        }
+        return subscribeDesktopHostEndpoint(() => {
+          if (entry.listeners.size > 0 && resolveBridgeEndpoint() !== null) {
+            void refreshChromeBridge(key, remoteMachineId);
+          }
+        });
+      })
+    : noopSubscribe;
+  const getSnapshot = enabled ? store.getStableSnapshot(key) : noopSnapshot;
   return useSyncExternalStore(subscribe, getSnapshot, noopSnapshot);
 }

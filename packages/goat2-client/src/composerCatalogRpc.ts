@@ -10,6 +10,7 @@ import type {
   GlobalSkillEntry,
   SkillSource,
 } from "@goat2/contracts-rs";
+import { isRecord, nonEmptyString } from "./shared/records.ts";
 
 // The composer catalog shapes.
 export type SkillSourceKind =
@@ -112,10 +113,6 @@ const VALID_SKILL_SOURCES: ReadonlySet<string> = new Set<SkillSourceKind>([
   "builtIn",
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** Null only when no source is named: a kind added by a newer host reads as `agents`, so its skills stay listed. */
 function normalizeSkillSource(value: unknown): SkillSourceKind | null {
   if (typeof value !== "string" || value.trim().length === 0) return null;
@@ -134,16 +131,12 @@ export function parseWireSkillSource(value: unknown): SkillSource | null {
   return source === null ? null : toWireSkillSource(source);
 }
 
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
 function parseNonEmptyStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of value) {
-    const str = nonEmptyString(item)?.trim();
+    const str = nonEmptyString(item);
     if (!str) continue;
     const key = str.toLowerCase();
     if (seen.has(key)) continue;
@@ -157,7 +150,7 @@ const MAX_HARNESS_ID_LENGTH = 64;
 const MAX_HARNESS_IDS = 32;
 
 export function parseHarnessId(value: unknown): string | undefined {
-  const id = nonEmptyString(value)?.trim();
+  const id = nonEmptyString(value);
   return id !== undefined && id.length <= MAX_HARNESS_ID_LENGTH ? id : undefined;
 }
 

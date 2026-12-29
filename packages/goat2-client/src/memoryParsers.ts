@@ -13,6 +13,9 @@ import type {
   MemoryStatusSnapshot,
   ModelSelection,
 } from "@goat2/contracts-rs";
+import { asRecord, isRecord } from "./shared/records.ts";
+
+export { isRecord };
 
 export const MEMORY_DEFAULT_SEMANTIC_MODEL_ID = "hotchpotch/bekko-embedding-v1-a8m";
 
@@ -55,10 +58,6 @@ const DREAM_MODEL_MODES: ReadonlySet<string> = new Set<MemoryDreamModelMode>([
   "auto", "pinned", "deterministic_only",
 ]);
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export function readString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
@@ -93,13 +92,13 @@ export function readInt(record: Record<string, unknown>, camel: string, snake?: 
 }
 
 export function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
-  const rec = isRecord(raw) ? raw : {};
+  const rec = asRecord(raw) ?? {};
   const rawState = readString(pickField(rec, "state"));
   const state: MemorySemanticState =
     rawState !== null && SEMANTIC_STATES.has(rawState) ? (rawState as MemorySemanticState) : "not_downloaded";
   const dlRaw = readNonNegativeNumber(pickField(rec, "downloadPercent", "download_percent"));
   const rawBuild = pickField(rec, "vectorBuild", "vector_build");
-  const build = isRecord(rawBuild) ? rawBuild : {};
+  const build = asRecord(rawBuild) ?? {};
   const reason = readNonEmptyString(pickField(build, "reason"));
   const provider = readNonEmptyString(pickField(build, "provider"));
   const outcome = readNonEmptyString(pickField(build, "outcome"));
@@ -155,7 +154,7 @@ function parseDreamModelConfig(raw: unknown): MemoryDreamModelConfig {
 }
 
 export function readMemoryStatusDetail(status: MemoryStatusSnapshot): MemoryStatusDetail {
-  const rec: Record<string, unknown> = isRecord(status) ? status : {};
+  const rec: Record<string, unknown> = asRecord(status) ?? {};
   const retRaw = readString(pickField(rec, "episodicRetention", "episodic_retention"));
 
   const hasV2Fields =

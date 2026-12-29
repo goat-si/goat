@@ -5,6 +5,7 @@
 import type { CommandError } from "@goat2/contracts-rs";
 import type { OpenCodexSyncResult } from "./openCodexSyncRpc.ts";
 import { knownProviderDisplayLabel } from "./providerManifest.ts";
+import { asRecord, isRecord, nonEmptyString } from "./shared/records.ts";
 
 export * from "./openCodexSyncRpc.ts";
 
@@ -187,14 +188,6 @@ export type SshHostPrepareAnswer =
   | { readonly ok: true; readonly value: SshHostPrepareResult }
   | { readonly ok: false; readonly unsupported: boolean; readonly error?: CommandError };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
 function nullableString(value: unknown): string | null | undefined {
   if (value === null) return null;
   if (typeof value === "string") return value;
@@ -338,13 +331,9 @@ export function parseFleetUpdateCheckResult(value: unknown): FleetUpdateCheckRes
   const container =
     Array.isArray(value["appAndServers"]) || Array.isArray(value["runtimes"])
       ? value
-      : isRecord(value["fleetUpdateCheck"])
-        ? value["fleetUpdateCheck"]
-        : isRecord(value["fleetUpdates"])
-          ? value["fleetUpdates"]
-          : isRecord(value["result"])
-            ? value["result"]
-            : null;
+      : (asRecord(value["fleetUpdateCheck"]) ??
+        asRecord(value["fleetUpdates"]) ??
+        asRecord(value["result"]));
   if (!container) return null;
   const hasAppAndServers = Array.isArray(container["appAndServers"]);
   const hasRuntimes = Array.isArray(container["runtimes"]);
@@ -473,15 +462,12 @@ function parseApplyWaiting(value: unknown): FleetUpdateApplyWaiting | undefined 
 
 export function parseFleetUpdateApplyResult(value: unknown): FleetUpdateApplyResult | null {
   if (!isRecord(value)) return null;
-  const container = Array.isArray(value["results"]) || Array.isArray(value["servers"])
-    ? value
-    : isRecord(value["fleetUpdateApply"])
-      ? value["fleetUpdateApply"]
-      : isRecord(value["applyResult"])
-        ? value["applyResult"]
-        : isRecord(value["result"])
-          ? value["result"]
-          : null;
+  const container =
+    Array.isArray(value["results"]) || Array.isArray(value["servers"])
+      ? value
+      : (asRecord(value["fleetUpdateApply"]) ??
+        asRecord(value["applyResult"]) ??
+        asRecord(value["result"]));
   if (!container) return null;
 
   const entries = Array.isArray(container["results"])
@@ -517,13 +503,9 @@ export function parseSshHostPrepareResult(value: unknown): SshHostPrepareResult 
   const container =
     nonEmptyString(value["host"]) !== undefined || typeof value["status"] === "string"
       ? value
-      : isRecord(value["sshHostPrepare"])
-        ? value["sshHostPrepare"]
-        : isRecord(value["prepareResult"])
-          ? value["prepareResult"]
-          : isRecord(value["result"])
-            ? value["result"]
-            : null;
+      : (asRecord(value["sshHostPrepare"]) ??
+        asRecord(value["prepareResult"]) ??
+        asRecord(value["result"]));
   if (!container) return null;
 
   const host = nonEmptyString(container["host"]) ?? nonEmptyString(container["hostId"]);

@@ -1,3 +1,5 @@
+import { isRecord } from "./records.ts";
+
 declare const URL: new (input: string, base?: string) => { protocol: string };
 
 export interface ThirdPartyLicenseEntry {
@@ -13,10 +15,6 @@ export interface ThirdPartyLicenseEntry {
 export interface ThirdPartyLicenseManifest {
   readonly schemaVersion: 1;
   readonly entries: ReadonlyArray<ThirdPartyLicenseEntry>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isStringArray(value: unknown): value is ReadonlyArray<string> {

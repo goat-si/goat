@@ -4,8 +4,8 @@
 // embedded credential denial, C0/DEL control character denial, and a 32 KiB UTF-8 byte ceiling.
 
 import { trimEdgeChars } from "./linearText.ts";
+import { utf8ByteLength } from "../utf8.ts";
 
-declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 declare const URL: new (input: string) => {
   readonly href: string;
   readonly origin: string;
@@ -26,8 +26,6 @@ const ASCII_TAB_OR_NEWLINE_RE = /[\t\n\r]/g;
 const C0_OR_DEL_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const ABSOLUTE_HTTP_AUTHORITY_RE = /^https?:\/\/[^/\\]/i;
 
-const linkUtf8Encoder = new TextEncoder();
-
 export interface GoatVizOpenLinkMessage {
   readonly type: typeof GOAT_VIZ_OPEN_LINK_TYPE;
   readonly href: string;
@@ -38,10 +36,6 @@ export interface GoatVizOpenLinkMessage {
 export interface HtmlRenderLinkValidationOptions {
   readonly currentOrigin?: string | null | undefined;
   readonly blockedOrigins?: ReadonlyArray<string> | undefined;
-}
-
-function utf8ByteLength(value: string): number {
-  return linkUtf8Encoder.encode(value).byteLength;
 }
 
 function normalizeOrigin(rawOrigin: string | null | undefined): string | undefined {
@@ -101,7 +95,10 @@ export function normalizeSafeExternalHttpUrl(
   options?: HtmlRenderLinkValidationOptions,
 ): string | undefined {
   if (typeof raw !== "string" || raw.length === 0) return undefined;
-  if (raw.length > HTML_RENDER_MAX_LINK_BYTES || utf8ByteLength(raw) > HTML_RENDER_MAX_LINK_BYTES) {
+  if (
+    raw.length > HTML_RENDER_MAX_LINK_BYTES ||
+    utf8ByteLength(raw, HTML_RENDER_MAX_LINK_BYTES) > HTML_RENDER_MAX_LINK_BYTES
+  ) {
     return undefined;
   }
   if (C0_OR_DEL_CONTROL_RE.test(raw)) return undefined;
@@ -125,7 +122,7 @@ export function normalizeSafeExternalHttpUrl(
   if (parsed.origin === "null") return undefined;
   if (
     parsed.href.length > HTML_RENDER_MAX_LINK_BYTES ||
-    utf8ByteLength(parsed.href) > HTML_RENDER_MAX_LINK_BYTES ||
+    utf8ByteLength(parsed.href, HTML_RENDER_MAX_LINK_BYTES) > HTML_RENDER_MAX_LINK_BYTES ||
     C0_OR_DEL_CONTROL_RE.test(parsed.href)
   ) {
     return undefined;

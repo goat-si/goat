@@ -6,6 +6,7 @@
 // A malformed reply goes to the caller's `report` (Web logs it on the console) before the call throws.
 import type { CommandError, ComputerUseApp, ComputerUseApps, ThreadId } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "./wire.ts";
+import { isRecord } from "./shared/records.ts";
 
 export type { ComputerUseApp, ComputerUseApps };
 
@@ -53,10 +54,6 @@ export function isRetryableComputerUseAppsError(err: unknown): boolean {
 const MAX_COMPUTER_USE_APPS = 256;
 const MAX_APP_NAME_UTF16 = 256;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isValidAppName(value: unknown): value is string {
   return (

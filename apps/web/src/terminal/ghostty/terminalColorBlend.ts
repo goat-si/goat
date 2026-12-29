@@ -1,4 +1,11 @@
+import {
+  contrastRatio,
+  relativeLuminance,
+  relativeLuminanceUnit,
+} from "../../lib/colorLuminance";
 import type { GhosttyColor } from "./core";
+
+export { contrastRatio, relativeLuminance, relativeLuminanceUnit };
 
 export function blend(foreground: GhosttyColor, background: GhosttyColor): GhosttyColor {
   const channel = (front: number, back: number) => Math.floor((front * 155 + back * 100) / 255);
@@ -42,20 +49,6 @@ export function parseCssColor(css: string): TranslucentColor | null {
 export function compositeOver(top: TranslucentColor, bottom: GhosttyColor): GhosttyColor {
   const channel = (over: number, under: number) => Math.round(over * top.a + under * (1 - top.a));
   return { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b) };
-}
-
-/** WCAG 2.2 relative luminance of an sRGB color. */
-export function relativeLuminance(color: GhosttyColor): number {
-  const linear = (value: number) => {
-    const channel = value / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
-}
-
-export function contrastRatio(a: GhosttyColor, b: GhosttyColor): number {
-  const [low, high] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => x - y) as [number, number];
-  return (high + 0.05) / (low + 0.05);
 }
 
 /**

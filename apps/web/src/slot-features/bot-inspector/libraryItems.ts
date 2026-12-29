@@ -2,6 +2,7 @@
 // this client has loaded (ThreadView.lines). Nothing here reads the file system or asks the host for more history, so
 // the list is exactly what the loaded part of the chat holds; the tab says so when older lines exist (hasOlder).
 import type { ChatAttachment, LogLine } from "@goat2/contracts-rs";
+import { formatBytes as formatSharedBytes } from "../../lib/formatBytes.ts";
 
 export type LibraryFilter = "all" | "media" | "files";
 export type LibraryGroup = "today" | "week" | "older";
@@ -75,8 +76,9 @@ export function groupLibrary(items: readonly LibraryItem[], now: Date): Array<{ 
 }
 
 export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "";
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0) + " KB";
-  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  return formatSharedBytes(bytes, {
+    locale: "en",
+    maxUnit: "MB",
+    scaledDigits: (scaled, unit) => (unit === "MB" || scaled < 10 ? 1 : 0),
+  });
 }

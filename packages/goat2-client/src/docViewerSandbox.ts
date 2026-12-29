@@ -9,6 +9,8 @@
  * the count and link clicks to the app.
  */
 
+import { isRecord } from "./shared/records.ts";
+
 /** The bootstrap that runs inside the opaque-origin viewer before any document content exists. */
 export const DOC_VIEWER_BOOTSTRAP_SCRIPT = [
   '(function(){"use strict";',
@@ -193,10 +195,6 @@ export type DocViewerReport =
 
 const MAX_HREF_LENGTH = 8192;
 const NONCE_PATTERN = /^[0-9a-f]{32}$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function readCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;

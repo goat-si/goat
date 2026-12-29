@@ -4,6 +4,9 @@ import { injectMcpAppCsp, type McpAppCsp } from "@goat2/client/mcp-app";
 import { injectSandboxEgressLockdown } from "@goat2/client/sandbox-lockdown";
 import type { CommandResult, LogLine } from "../../host/wire.ts";
 import { currentHostOrigin } from "../../lib/liveVisual/liveVisualLinkGuard.ts";
+import { isRecord } from "../../lib/records.ts";
+
+export { isRecord };
 
 export interface McpAppToolResultPayload {
   readonly content: ReadonlyArray<unknown>;
@@ -54,10 +57,6 @@ export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null
   } catch {
     return null;
   }
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isJsonRpcId(value: unknown): value is string | number {

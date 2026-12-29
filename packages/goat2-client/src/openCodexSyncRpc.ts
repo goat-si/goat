@@ -2,15 +2,7 @@
 // this time (deferredHosts) and those whose answer never came (unknownHosts). Pure; shared by Web and the phone (moved from
 // apps/web/src/host/openCodexSyncRpc.ts, Part 3 slice 5C).
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
+import { asRecord, isRecord, nonEmptyString } from "./shared/records.ts";
 
 export interface OpenCodexSyncInput {
   readonly dryRun?: boolean;
@@ -85,16 +77,11 @@ export function parseOpenCodexSyncResult(value: unknown): OpenCodexSyncResult | 
     Array.isArray(value["syncedHosts"]) ||
     Array.isArray(value["failedHosts"])
       ? value
-      : isRecord(value["opencodexSync"])
-        ? // The host's CommandValue field (goat2-contracts CommandValue.opencodex_sync).
-          value["opencodexSync"]
-        : isRecord(value["openCodexSync"])
-        ? value["openCodexSync"]
-        : isRecord(value["syncResult"])
-          ? value["syncResult"]
-          : isRecord(value["result"])
-            ? value["result"]
-            : null;
+      : // `opencodexSync` is the host's CommandValue field (goat2-contracts CommandValue.opencodex_sync).
+        (asRecord(value["opencodexSync"]) ??
+        asRecord(value["openCodexSync"]) ??
+        asRecord(value["syncResult"]) ??
+        asRecord(value["result"]));
   if (!container) return null;
   if (
     typeof container["homeHost"] !== "string" &&

@@ -3,6 +3,7 @@ import { sha256 } from "~/npm-shims/noble-hashes-sha2.ts";
 import type JSZip from "jszip";
 import { parse, type ParseError } from "jsonc-parser";
 
+import { isRecord } from "./lib/records.ts";
 import type { ThemeDefinition } from "./themePalette";
 import {
   isVsCodeThemeFile,
@@ -110,10 +111,6 @@ export type OpenVsxThemeSearchOptions = {
 };
 
 type ThemeContribution = { label?: unknown; uiTheme?: unknown; path?: unknown };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function shortHash(value: string): string {
   return [...sha256(new TextEncoder().encode(value))]
