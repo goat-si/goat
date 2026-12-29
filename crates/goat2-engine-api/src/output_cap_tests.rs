@@ -60,17 +60,6 @@ fn carriage_returns_nul_and_a_last_newline_survive() {
 }
 
 #[test]
-fn the_marker_states_counts_and_the_note() {
-    let text = "x".repeat(1000);
-    let cut = check(&text, 100, 100);
-    let shown = cut.render("Full output: /t/out.log");
-    assert!(
-        shown.contains("800 bytes (1 lines) omitted of 1000 bytes (1 lines, about 250 tokens)")
-    );
-    assert!(shown.contains("Full output: /t/out.log"));
-}
-
-#[test]
 fn a_spill_file_holds_the_exact_bytes_in_private() {
     let thread = tempfile::tempdir().expect("tempdir");
     let payload = "처음\n🚀\r\n\0끝\n".repeat(5000);

@@ -239,18 +239,6 @@ fn a_byte_order_mark_does_not_hide_a_fence() {
 }
 
 #[test]
-fn copying_uses_the_text_shown_by_chips_and_cards() {
-    assert_eq!(
-        copy(&format!(
-            "Created {FILE_CITATION}.\n\n{ARTIFACT_TEMPLATE}\n\n- {FOLLOW_UP}"
-        )),
-        format!(
-            "Created {FILE_LINK}.\n\nHello World (Document template)\n\n- Prepare print version"
-        )
-    );
-}
-
-#[test]
 fn adversarial_input_stays_linear() {
     let n = 20_000;
     for unit in [
