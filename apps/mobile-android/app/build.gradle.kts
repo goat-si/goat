@@ -1020,6 +1020,8 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.AndroidHitboxSafetyTest",
     "si.goat.mobile.features.threads.attach.ComposerAttachmentTapTargetsTest",
     "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
+    "si.goat.mobile.features.threads.detail.ThreadSideChatsLineTest",
+    "si.goat.mobile.features.threads.detail.ThreadSideChatsScreenTest",
 )
 val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
     req.args.any { it == "--tests" || it.startsWith("--tests=") }

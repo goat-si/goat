@@ -216,7 +216,10 @@ internal fun ThreadStatusLine(
                 }
                 LineText(texts, Modifier.weight(1f))
             }
-            if (sideChats.chats.isNotEmpty()) ThreadSideChatsSegment(sideChats, isAlone = false, onOpen = onOpenSideChats)
+            // With the largest text an urgent stop needs the room. The menu still opens the side chat.
+            val isUrgent = activity.forceStop != ThreadForceStop.NONE || computerUse is ThreadComputerUse.Active
+            val hasRoom = !isUrgent || LocalDensity.current.fontScale < TWO_ROWS_FROM_FONT_SCALE
+            if (sideChats.chats.isNotEmpty() && hasRoom) ThreadSideChatsSegment(sideChats, isAlone = false, onOpen = onOpenSideChats)
             if (activity.forceStop != ThreadForceStop.NONE) {
                 val forcing = activity.forceStop == ThreadForceStop.STOPPING
                 PillAction(

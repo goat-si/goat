@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -401,6 +402,36 @@ final class SideChatResumeTests: XCTestCase {
         XCTAssertEqual(en.line(chats(3, .working)), "Side chats: 3 · Working")
         XCTAssertEqual(ko.line(chats(1, .newAnswer)), "사이드 채팅 · 새 답변")
         XCTAssertEqual(ko.line(chats(2, .needsYou)), "사이드 채팅: 2 · 확인 필요")
+        let answered = ThreadSummary(id: "s", title: "Side", projectName: "", machineName: "", previewText: "The **Online** chip\n\nMore", runState: .idle, unreadCount: 0, isPinned: false)
+        XCTAssertEqual(ThreadSideChatsSheet.answer(of: answered), "The Online chip More")
+    }
+
+    /// Beside other work the side chats share its row. SIDE_CHAT_RENDER_DIR=<folder> writes it as PNGs.
+    func testBesideOtherWorkTheLineStaysOneRow() throws {
+        let goal = ThreadProviderGoalSnapshot(objective: "Ship it", status: "active", tokensUsed: 433_000, timeUsedSeconds: 2_160, checks: 2)
+        let line = try XCTUnwrap(ThreadStatusLine.resolve(.init(goal: goal, isWorking: true, agents: .init(live: 2, total: 2), stop: .agents), locale: Locale(identifier: "en")))
+        let chats = ThreadSideChats(threads: ["a", "b"].map {
+            ThreadSummary(id: $0, title: $0, projectName: "", machineName: "", previewText: "", runState: .idle, unreadCount: 1, isPinned: false)
+        }, state: .newAnswer)
+        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            let palette: GoatColorPalette = scheme == .dark ? .dark : .light
+            func height(_ sideChats: ThreadSideChats) throws -> CGFloat {
+                let view = ThreadStatusLineView(line: line, onOpen: {}, onStop: {}, sideChats: sideChats)
+                    .padding(.vertical, 12).frame(width: 402).background(palette.screen.color)
+                    .environment(\.goatPalette, palette).environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: "en"))
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 3
+                let image = try XCTUnwrap(renderer.cgImage)
+                if !sideChats.threads.isEmpty, let folder = ProcessInfo.processInfo.environment["SIDE_CHAT_RENDER_DIR"] {
+                    let file = URL(fileURLWithPath: folder).appendingPathComponent("ios-busy-\(name).png")
+                    let out = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil))
+                    CGImageDestinationAddImage(out, image, nil)
+                    XCTAssertTrue(CGImageDestinationFinalize(out))
+                }
+                return CGFloat(image.height) / 3
+            }
+            XCTAssertEqual(try height(chats), try height(ThreadSideChats()), accuracy: 0.5)
+        }
     }
 
     private static func card(_ card: [String: Any]) -> FfiSideChatCard {

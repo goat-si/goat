@@ -61,7 +61,8 @@ struct ThreadStatusLineView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(line.text())
             .accessibilityHint(copy.opens)
-            if !sideChats.threads.isEmpty { ThreadSideChatsSegment(chats: sideChats, isAlone: false, onOpen: onOpenSideChats) }
+            // With the largest text Emergency Stop needs the room. The menu still opens the side chat.
+            if !sideChats.threads.isEmpty, !(typeSize.isAccessibilitySize && line.stop == .computerUse) { ThreadSideChatsSegment(chats: sideChats, isAlone: false, onOpen: onOpenSideChats) }
             if line.stop == .computerUse {
                 emergencyStop(line)
             } else if let stop = line.stop {

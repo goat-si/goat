@@ -81,10 +81,15 @@ struct ThreadSideChatsSegment: View {
                     .foregroundStyle(chats.state == .idle ? palette.foregroundMuted.color : palette.foreground.color)
                     .overlay(alignment: .topTrailing) { if !isAlone, chats.state != .idle { dot } }
                 if isAlone {
-                    Text(copy.name(chats)).font(.caption.weight(.medium)).foregroundStyle(palette.foreground.color).lineLimit(1).layoutPriority(1)
-                    if let state = copy.state(chats.state) {
-                        Text(state).font(.caption.weight(.medium)).foregroundStyle(chats.state.color(palette)).lineLimit(1)
+                    HStack(spacing: 0) {
+                        Text(copy.name(chats)).foregroundStyle(palette.foreground.color).layoutPriority(1)
+                        if let state = copy.state(chats.state) {
+                            Text(verbatim: " · ").foregroundStyle(palette.foregroundMuted.color)
+                            Text(state).foregroundStyle(chats.state.color(palette))
+                        }
                     }
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.foregroundMuted.color)
                 } else if chats.threads.count > 1 {
@@ -153,14 +158,19 @@ struct ThreadSideChatsSheet: View {
         .presentationDetents([.medium, .large])
     }
 
+    /// The start of the last answer as one text, without Markdown.
+    static func answer(of thread: ThreadSummary) -> String {
+        ConversationFindEngine.plainFindText(thread.previewText).split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
     private func row(_ thread: ThreadSummary, _ copy: ThreadSideChatCopy) -> some View {
-        let state = ThreadSideChats.state(of: thread)
+        let state = ThreadSideChats.state(of: thread), answer = Self.answer(of: thread)
         return Button { dismiss(); onOpen(thread) } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(thread.title).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color).lineLimit(1)
-                    if !thread.previewText.isEmpty {
-                        Text(thread.previewText).font(.footnote).foregroundStyle(palette.foregroundMuted.color).lineLimit(2)
+                    if !answer.isEmpty {
+                        Text(answer).font(.footnote).foregroundStyle(palette.foregroundMuted.color).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 0)

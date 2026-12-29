@@ -24,7 +24,7 @@ class ThreadSideChatsLineTest {
     private val noWork = ThreadStatusLineState(null, false, ThreadRunningWork())
 
     private fun chat(id: String, state: RustSideChatState = RustSideChatState.IDLE) = ThreadSideChat(
-        ThreadSummary(id = id, title = "Chat $id", projectName = "", environmentName = "", updatedRelativeLabel = "", lastMessagePreview = "Answer $id"), state,
+        ThreadSummary(id = id, title = "Chat $id", projectName = "", environmentName = "", updatedRelativeLabel = "", lastMessagePreview = "**Answer** $id\n\nMore"), state,
     )
 
     private fun shown(content: @Composable () -> Unit, check: (Beta22TestScreen) -> Unit) {
@@ -45,7 +45,7 @@ class ThreadSideChatsLineTest {
     fun aloneItIsTheWholeLine() {
         val taps = mutableListOf<String>()
         shown(line(ThreadSideChats(listOf(chat("a", RustSideChatState.NEW_ANSWER)), RustSideChatState.NEW_ANSWER), noWork, taps)) { screen ->
-            assertTrue("Side chat" in screen.texts() && "New answer" in screen.texts())
+            assertTrue("Side chat · New answer" in screen.texts())
             assertFalse(screen.hasTag("thread_status_line_text"))
             assertTrue(screen.sizesOf("thread_side_chats").single().second >= 48f)
             screen.clickTag("thread_side_chats")
@@ -80,7 +80,7 @@ class ThreadSideChatsLineTest {
         val events = mutableListOf<String>()
         val chats = ThreadSideChats(listOf(chat("a"), chat("b", RustSideChatState.NEEDS_YOU)), RustSideChatState.NEEDS_YOU)
         shown({ ThreadSideChatsList(chats, onOpen = { events += it.thread.id }, onStart = { events += "new" }, onClose = { events += "close" }) }) { screen ->
-            assertTrue("Needs you" in screen.texts() && "Answer a" in screen.texts())
+            assertTrue("Needs you" in screen.texts() && "Answer a More" in screen.texts())
             screen.click("Chat b")
             screen.click("New side chat")
             assertEquals(listOf("close", "b", "close", "new"), events)

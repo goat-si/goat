@@ -41,8 +41,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.concurrent.atomic.AtomicBoolean
@@ -53,6 +56,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustSideChatState
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -62,6 +66,7 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadSideChat
 import si.goat.mobile.features.threads.ThreadSideChats
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.find.plainFindText
 import si.goat.mobile.navigation.GoatThreadRef
 
 @Composable
@@ -143,8 +148,15 @@ internal fun ThreadSideChatsSegment(sideChats: ThreadSideChats, isAlone: Boolean
             }
         }
         if (isAlone) {
-            Text(name, style = style, color = colors.foreground, maxLines = 1)
-            Text(word.orEmpty(), style = style, color = sideChats.state.color(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            val stateColor = sideChats.state.color()
+            val text = buildAnnotatedString {
+                append(name)
+                if (word != null) {
+                    withStyle(SpanStyle(color = colors.foregroundMuted)) { append(" · ") }
+                    withStyle(SpanStyle(color = stateColor)) { append(word) }
+                }
+            }
+            Text(text, style = style, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(16.dp))
         } else if (sideChats.chats.size > 1) {
             Text(sideChats.chats.size.toString(), style = style, color = colors.foreground, maxLines = 1)
@@ -163,6 +175,9 @@ internal fun ThreadSideChatsSheet(sideChats: ThreadSideChats, onOpen: (ThreadSid
         ThreadSideChatsList(sideChats, onOpen, onStart, onClose)
     }
 }
+
+/** The start of the last answer as one text, without Markdown. */
+internal fun ThreadSummary.answerLine(): String = plainFindText(lastMessagePreview).lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString(" ")
 
 @Composable
 internal fun ThreadSideChatsList(sideChats: ThreadSideChats, onOpen: (ThreadSideChat) -> Unit, onStart: (() -> Unit)?, onClose: () -> Unit) {
@@ -183,8 +198,9 @@ internal fun ThreadSideChatsList(sideChats: ThreadSideChats, onOpen: (ThreadSide
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(chat.thread.title, style = PendingBodyStyle.copy(fontWeight = FontWeight.Medium), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (chat.thread.lastMessagePreview.isNotBlank()) {
-                        Text(chat.thread.lastMessagePreview, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val answer = remember(chat.thread.lastMessagePreview) { chat.thread.answerLine() }
+                    if (answer.isNotEmpty()) {
+                        Text(answer, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 chat.state.word()?.let { Text(it, style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium), color = chat.state.color(), maxLines = 1) }
