@@ -72,6 +72,16 @@ const ERROR_TEXT: CSSProperties = {
 };
 
 const SCHEDULE_TYPES: readonly RoutineScheduleType[] = [...CREATABLE_SCHEDULE_TYPES, "app_event"];
+/** What another computer can be given from here: a webhook's secret and an app connection stay on their own computer. */
+const REMOTE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time"];
+
+/** A computer the new routine can run on. */
+export interface RoutineFormComputer {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly isLocal: boolean;
+  readonly bots: readonly RoutineBotOption[];
+}
 
 /** A policy the chosen owner can use: with no bot, Important updates (which posts into a chat) becomes every run. */
 function policyFor(policy: RoutineNotificationPolicy, boundThreadId: string | null): RoutineNotificationPolicy {
@@ -87,6 +97,8 @@ export interface RoutineCreatePanelProps {
   readonly initialBotThreadId?: string | null;
   /** Optional empty-state starter template that pre-fills the form fields on mount. */
   readonly initialTemplate?: RoutineStarterTemplate | null;
+  /** The computers to choose from; none when only this one can run it. */
+  readonly computers?: readonly RoutineFormComputer[];
   readonly hostClient?: HostClient | null;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onCancel: () => void;
@@ -94,6 +106,8 @@ export interface RoutineCreatePanelProps {
 
 /** Everything typed or chosen in the form except the signing secret. */
 interface RoutineForm {
+  /** The computer the draft is for, kept with its name: a draft never moves to another computer by itself. */
+  readonly computer: { readonly nodeId: string; readonly name: string; readonly isLocal: boolean } | null;
   readonly botThreadId: string | null;
   readonly title: string;
   readonly prompt: string;
@@ -112,7 +126,10 @@ interface RoutineForm {
   readonly notificationPolicy: RoutineNotificationPolicy;
 }
 
-export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, hostClient: hostClientProp, onSubmit, onCancel }: RoutineCreatePanelProps) {
+const draftComputer = (computer: RoutineFormComputer | undefined): RoutineForm["computer"] =>
+  computer ? { nodeId: computer.nodeId, name: computer.name, isLocal: computer.isLocal } : null;
+
+export function RoutineCreatePanel({ locale, copy, bots: ownBots = [], initialBotThreadId = null, initialTemplate = null, computers = [], hostClient: hostClientProp, onSubmit, onCancel }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
@@ -123,9 +140,11 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   const timeId = `${idPrefix}-time`;
   const policyId = `${idPrefix}-policy`;
   const botId = `${idPrefix}-bot`;
+  const computerFieldId = `${idPrefix}-computer`;
 
   const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
   const [start] = useState<RoutineForm>(() => ({
+    computer: draftComputer(computers.find((item) => item.isLocal) ?? computers[0]),
     botThreadId: initialBotThreadId,
     title: initialTemplate?.title ?? "",
     prompt: initialTemplate?.prompt ?? "",
@@ -145,9 +164,18 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   }));
   const form = useKeptForm<RoutineForm>(routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null), start);
   const {
-    botThreadId, title, prompt, scheduleType, intervalMinutes, timeOfDay, weekdays, webhookPreset, webhookHeader,
+    botThreadId, title, prompt, scheduleType: keptScheduleType, intervalMinutes, timeOfDay, weekdays, webhookPreset, webhookHeader,
     webhookPrefix, webhookEncoding, webhookFilters, appEventValue, gateScript, gateTimeoutSeconds, notificationPolicy,
   } = form.values;
+  const chosen = form.values.computer;
+  const computer = computers.find((item) => item.nodeId === chosen?.nodeId) ?? null;
+  // The draft's computer is offline, too old or gone. It stays named and the form waits for another choice. A page that
+  // knows only this computer lists none, and this computer's own draft goes on there.
+  const goneComputer = computer === null && chosen !== null && !(chosen.isLocal && computers.length === 0) ? chosen : null;
+  const bots = computer?.bots ?? (goneComputer ? [] : ownBots);
+  const scheduleTypes = chosen && !chosen.isLocal ? REMOTE_SCHEDULE_TYPES : SCHEDULE_TYPES;
+  const scheduleType = scheduleTypes.includes(keptScheduleType) ? keptScheduleType : "interval";
+  const setComputer = form.set("computer");
   const setBotThreadId = form.set("botThreadId");
   const setTitle = form.set("title");
   const setPrompt = form.set("prompt");
@@ -177,6 +205,12 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
     const next = value.length > 0 ? value : null;
     setBotThreadId(next);
     setNotificationPolicy((policy) => policyFor(policy, next));
+  };
+
+  const chooseComputer = (nodeId: string) => {
+    setComputer(draftComputer(computers.find((item) => item.nodeId === nodeId)));
+    // The other computer has its own bots.
+    chooseBot("");
   };
 
   const [submitting, setSubmitting] = useState(false);
@@ -226,7 +260,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || submittingRef.current) return;
+    if (submitting || submittingRef.current || goneComputer) return;
 
     const trimmedTitle = title.trim();
     const trimmedPrompt = prompt.trim();
@@ -370,6 +404,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           schedule,
           notificationPolicy: policyFor(notificationPolicy, botThreadId),
           boundThreadId: botThreadId,
+          ...(computer ? { computerId: computer.nodeId } : {}),
           ...(trimmedGateScript.length > 0 ? { gateScript: trimmedGateScript } : {}),
           ...(trimmedGateScript.length > 0 && gateTimeoutMs !== null ? { gateTimeoutMs } : {}),
         });
@@ -427,6 +462,35 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               </div>
             ) : null}
           </div>
+
+          {goneComputer || (computer && (computers.length > 1 || !computer.isLocal)) ? (
+            <div style={FIELD_STYLE}>
+              <label htmlFor={computerFieldId} style={text(12, INK, 500)}>
+                {t("settings.routines.computers.field", undefined, locale)}
+              </label>
+              <select
+                className="goat2-select"
+                id={computerFieldId}
+                name="routineComputer"
+                value={chosen?.nodeId ?? ""}
+                disabled={submitting || (!goneComputer && computers.length === 1)}
+                aria-invalid={goneComputer !== null}
+                aria-describedby={goneComputer ? computerFieldId + "-gone" : undefined}
+                onChange={(event) => chooseComputer(event.target.value)}
+                style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
+              >
+                {goneComputer ? <option value={goneComputer.nodeId} disabled>{goneComputer.name}</option> : null}
+                {computers.map((item) => (
+                  <option key={item.nodeId} value={item.nodeId}>{item.name}</option>
+                ))}
+              </select>
+              {goneComputer ? (
+                <div id={computerFieldId + "-gone"} role="alert" data-routine-computer-gone="" style={ERROR_TEXT}>
+                  {t("settings.routines.computers.formGone", { machine: goneComputer.name }, locale)}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div style={FIELD_STYLE}>
             <label htmlFor={botId} style={text(12, INK, 500)}>
@@ -507,7 +571,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
         <div style={FIELD_STYLE}>
           <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
           <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} className="goat2-segmented">
-            {SCHEDULE_TYPES.map((item, idx) => {
+            {scheduleTypes.map((item, idx) => {
               const active = scheduleType === item;
               return (
                 <button
@@ -519,12 +583,12 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   disabled={submitting}
                   onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
                     let nextIdx: number | null = null;
-                    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % SCHEDULE_TYPES.length;
-                    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + SCHEDULE_TYPES.length) % SCHEDULE_TYPES.length;
+                    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % scheduleTypes.length;
+                    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + scheduleTypes.length) % scheduleTypes.length;
                     else if (event.key === "Home") nextIdx = 0;
-                    else if (event.key === "End") nextIdx = SCHEDULE_TYPES.length - 1;
+                    else if (event.key === "End") nextIdx = scheduleTypes.length - 1;
                     if (nextIdx === null) return;
-                    const nextItem = SCHEDULE_TYPES[nextIdx];
+                    const nextItem = scheduleTypes[nextIdx];
                     if (!nextItem) return;
                     event.preventDefault();
                     chooseScheduleType(nextItem);
@@ -769,8 +833,8 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           </button>
           <button
             type="submit"
-            disabled={submitting}
-            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting) }}
+            disabled={submitting || goneComputer !== null}
+            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting || goneComputer !== null) }}
           >
             {submitting ? copy.savingRoutineButton : copy.saveRoutineButton}
           </button>

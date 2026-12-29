@@ -251,6 +251,47 @@ async fn a_full_peer_manages_schedules_under_its_mode_a_worker_does_not() {
         "invalid_params"
     );
 
+    // Running it now takes full access, as here, whatever mode the task was made with.
+    let run = json!({"taskId": id, "clientRequestId": "run-1"});
+    assert_eq!(
+        reason(
+            &surface(
+                &host,
+                WORKER,
+                Some(RuntimeMode::FullAccess),
+                "schedule.run",
+                run.clone()
+            )
+            .await
+        ),
+        "not_authorized"
+    );
+    assert_eq!(
+        reason(
+            &surface(
+                &host,
+                FULL,
+                Some(edits.clone()),
+                "schedule.run",
+                run.clone()
+            )
+            .await
+        ),
+        "not_allowed"
+    );
+    let ran = surface(
+        &host,
+        FULL,
+        Some(RuntimeMode::FullAccess),
+        "schedule.run",
+        run,
+    )
+    .await;
+    assert!(
+        format!("{ran:?}").contains("scheduled-task runner"),
+        "this host has no scheduler runner, so an admitted run says that: {ran:?}"
+    );
+
     let delete = json!({"scheduledTaskId": id});
     assert_eq!(
         reason(
@@ -379,6 +420,35 @@ async fn host_reaches_another_machines_files_and_schedules_and_an_older_one_gets
     }
     assert_eq!(seen.lock().unwrap().len(), before, "nothing was sent");
     assert!(!format!("{:?}", seen.lock().unwrap()).contains("s3cret"));
+
+    // An owning machine that serves the other schedule writes but not schedule.run: nothing sent.
+    let no_run: Vec<String> = (all.iter())
+        .filter(|c| *c != goat2_host_peer::peer::MESH_CAP_REMOTE_SCHEDULE_RUN)
+        .cloned()
+        .collect();
+    let seen_run = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let older_owner = |caps: Vec<String>, seen: Arc<std::sync::Mutex<Vec<Value>>>| {
+        caller_host.set_peer_dialer(Arc::new(Loop {
+            receiver: owner.clone(),
+            access: access(),
+            caps,
+            seen,
+        }));
+    };
+    older_owner(all.clone(), seen_run.clone());
+    let run = json!({"host": "m-here", "taskId": "missing", "clientRequestId": "run-1"});
+    let sent = call("schedule.run", run.clone()).await.unwrap();
+    assert_ne!(reason(&sent), "remote_outdated");
+    let frame = seen_run.lock().unwrap().pop().expect("the run was sent");
+    assert_eq!(frame["body"]["op"], "surface_write", "{frame}");
+    assert_eq!(frame["body"]["path"], "schedule.run", "{frame}");
+    assert_eq!(frame["body"]["callerRuntimeMode"], "full-access", "{frame}");
+    assert!(frame["body"]["args"].get("host").is_none(), "{frame}");
+    seen_run.lock().unwrap().clear();
+    older_owner(no_run, seen_run.clone());
+    let outdated = call("schedule.run", run).await.unwrap();
+    assert_eq!(reason(&outdated), "remote_outdated");
+    assert!(seen_run.lock().unwrap().is_empty());
 
     // An owning machine without the capability: remote_outdated, nothing sent.
     let older: Vec<String> = all

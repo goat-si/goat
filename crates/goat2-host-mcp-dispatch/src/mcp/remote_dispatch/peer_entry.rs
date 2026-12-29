@@ -210,7 +210,8 @@ pub(super) fn boxed_ui_thread_control<'a>(
     device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
-        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
+        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id)
+            || goat2_contracts::is_control_approval(request_id))
         {
             return PeerRpcResponse::err(
                 req_id,

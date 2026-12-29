@@ -409,6 +409,7 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         webhook_auth: Some("url_token".into()),
         webhook_path: Some("/v1/hooks/sched_gate/WEBHOOK_TOKEN_CANARY_5531".into()),
         capture_mode: Some(false),
+        starts_at: None,
         expires_at: None,
         semantic_filter: None,
         delivery_mode: None,
@@ -486,6 +487,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms,
+            machine: None,
             expires_at: None,
         }
     };
@@ -506,6 +508,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         }
     };
@@ -516,6 +519,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             req_id: "r".into(),
             client_request_id: "c".into(),
             scheduled_task_id: id(),
+            machine: None,
         },
         ClientFrame::RotateScheduledTaskWebhookToken {
             req_id: "r".into(),
@@ -601,6 +605,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         };
         let update = ClientFrame::UpdateScheduledTask {
@@ -616,6 +621,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         };
         for frame in [create, update] {
@@ -659,6 +665,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         webhook_auth: Some("hmac".into()),
         webhook_path: Some("/v1/hooks/sched_hook/ROTATION_TOKEN_CANARY_7741".into()),
         capture_mode: Some(false),
+        starts_at: None,
         expires_at: None,
         semantic_filter: None,
         delivery_mode: None,
@@ -712,6 +719,7 @@ fn phone_routine_binding_changes_stay_local_ui() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         };
         assert_eq!(
@@ -984,4 +992,60 @@ fn a_phone_cannot_change_where_captures_hide_secrets() {
         assert!(!phone_frame_allowed(&update));
         assert!(!temporary_web_frame_allowed(&update));
     }
+}
+
+/// A phone reaches every computer itself: no routine frame of a phone goes through this host to another one.
+#[test]
+fn routine_frames_for_another_computer_stay_local_ui() {
+    use goat2_contracts::PhoneTrustLevel::Owner;
+    let schedule = serde_json::json!({"type": "interval", "everyMs": 3_600_000});
+    for fields in [
+        serde_json::json!({"type": "list_scheduled_tasks"}),
+        serde_json::json!({"type": "create_scheduled_task", "prompt": "x", "schedule": schedule}),
+        serde_json::json!({"type": "update_scheduled_task", "scheduledTaskId": "s", "enabled": false}),
+        serde_json::json!({"type": "delete_scheduled_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "run_scheduled_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "test_gate_script", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "list_webhook_deliveries", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "test_webhook_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "replay_webhook_delivery", "scheduledTaskId": "s", "deliveryId": "d"}),
+    ] {
+        let mut frame = fields;
+        frame["reqId"] = "r".into();
+        frame["clientRequestId"] = "c".into();
+        frame["machine"] = serde_json::json!({"nodeId": "node-b", "name": "Computer B"});
+        let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::LocalUiOnly,
+            "{frame:?}"
+        );
+        assert!(!phone_frame_allowed_for_grant(
+            &frame,
+            Owner,
+            &[
+                "orchestration:read",
+                "orchestration:operate",
+                "settings:write"
+            ]
+        ));
+    }
+}
+
+/// The click that approves a control plan is the person's own, so a phone without owner trust cannot send it.
+#[test]
+fn a_click_on_a_control_plan_needs_owner_trust() {
+    let resolve = |id: &str| ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "r".into(),
+        client_request_id: "c".into(),
+        thread_id: "thr_1".into(),
+        request_id: id.into(),
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        text: None,
+        answers: None,
+        option_id: None,
+    };
+    assert!(needs_owner_trust(&resolve("grant_control_1")));
+    assert!(!needs_owner_trust(&resolve("grant_1")));
 }

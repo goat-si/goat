@@ -191,6 +191,7 @@ pub async fn handle_remote_surface(
         (None, None) => host.peer_schedule_read(&path, args).await,
         (None, Some(mode)) => match crate::bot::pool_brain::call_deadline_refusal() {
             Some(refused) => refused,
+            None if path == "schedule.run" => peer_schedule_run(host, args, mode).await,
             None => host.peer_schedule_write(&path, args, mode).await,
         },
     };
@@ -198,4 +199,33 @@ pub async fn handle_remote_surface(
         crate::control::redact_host_value(host, value);
     }
     result
+}
+
+/// A full peer's `schedule.run` here. As the local tool: full access only, whatever mode the task was made with (the
+/// run itself keeps that one), and any project, as a full peer reads them all.
+async fn peer_schedule_run(host: &Host, args: Value, mode: RuntimeMode) -> SurfaceResult {
+    use goat2_host_ports::core::mcp_ops::{normalize_runtime_mode, schedule_error_to_surface};
+    if normalize_runtime_mode(&mode) != RuntimeMode::FullAccess {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "schedule.run requires full-access runtime mode",
+            false,
+        );
+    }
+    let run = match serde_json::from_value::<crate::mcp::schedule::ScheduleRunArgs>(args) {
+        Ok(run) => run,
+        Err(e) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                e.to_string(),
+                false,
+            );
+        }
+    };
+    match host.run_scheduled_task_now(&run.task_id, None).await {
+        Ok(outcome) => SurfaceResult::ok(outcome.to_mcp_json()),
+        Err(e) => schedule_error_to_surface(e),
+    }
 }

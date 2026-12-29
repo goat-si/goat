@@ -412,11 +412,11 @@ impl McpHost for CodeModeMockHost {
             skipped: Vec::new(),
         };
         let handoff = Handoff {
-            handoff_id: "control_plan_1".to_owned(),
+            handoff_id: "grant_control_1".to_owned(),
             approval: Some(Box::new(api::HandoffApproval::ControlPlan { control_plan })),
-            kind: "control_plan".to_owned(),
-            title: "Nothing ran.".to_owned(),
-            state: "not_requested".to_owned(),
+            kind: "approval".to_owned(),
+            title: "GOAT asked a person.".to_owned(),
+            state: "pending".to_owned(),
             expires_at: None,
             target_path: path.to_owned(),
         };
@@ -1217,9 +1217,9 @@ try {
     );
 }
 
-/// A control plan opens no request, so the cell stores nothing for one and does not tell the agent to wait.
+/// A control plan above R0 opens a card, so the cell keeps its script for the call after the answer.
 #[tokio::test]
-async fn a_control_plan_for_a_person_ends_the_cell_without_waiting_for_an_answer() {
+async fn a_control_plan_for_a_person_ends_the_cell_until_the_answer() {
     let host = CodeModeMockHost::new();
     let svc = host.service();
     let grant = host.grant("claude").unwrap();
@@ -1237,11 +1237,18 @@ async fn a_control_plan_for_a_person_ends_the_cell_without_waiting_for_an_answer
     else {
         panic!("expected NeedsHuman, got {result:?}");
     };
-    assert!(handoff.has_no_request());
-    assert_eq!(handoff.title, "Nothing ran.");
+    assert!(
+        handoff
+            .title
+            .starts_with("GOAT asked a person. After approval, resume goat_run")
+    );
     assert_eq!(cell_abort.unwrap().blocked_call.path, "control.run");
-    assert!(host.attached_approvals.lock().unwrap().is_empty());
-    assert!(host.scripts.blob_id_for_request("control_plan_1").is_none());
+    assert_eq!(host.attached_approvals.lock().unwrap().len(), 1);
+    assert!(
+        host.scripts
+            .blob_id_for_request("grant_control_1")
+            .is_some()
+    );
 }
 
 #[tokio::test]

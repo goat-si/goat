@@ -369,6 +369,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_bots: bool,
+                /// This host also routes the routine frames (list, create, update, delete, run, the pre-check test and
+                /// a webhook routine's requests, test and replay) with `machine` to the named Pen peer (Routines on
+                /// another computer). Clients send `machine` on them only when this is true.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_routines: bool,
                 /// This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`
                 /// (#6216): `update_settings` and `update_bot` apply those fields. Clients show those
                 /// controls only for a host that says so; an older host ignores the fields.

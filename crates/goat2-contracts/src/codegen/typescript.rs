@@ -635,6 +635,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ConnectorFailureHint>(&cfg)?;
         export::<ConnectorApprovalPreview>(&cfg)?;
         export::<ConnectorsSnapshot>(&cfg)?;
+        export::<ControlApprovalsSnapshot>(&cfg)?;
+        export::<ControlLeaseRevokeRequest>(&cfg)?;
+        export::<ControlUndoRequest>(&cfg)?;
         export::<ConnectorApprovalDecisionRequest>(&cfg)?;
         export::<ConnectorToolTierUpdateRequest>(&cfg)?;
         export::<ConnectorDefaultWriteTierRequest>(&cfg)?;

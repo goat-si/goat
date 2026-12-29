@@ -51,7 +51,6 @@ pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
             let decoded: SecretFetchArgs = serde_json::from_value(args.clone()).ok()?;
             secret_fetch_gate_target(&decoded)
         }
-        "control.run" => control_plane::run_gate_target(args),
         _ => None,
     }
 }

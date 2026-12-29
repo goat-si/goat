@@ -301,6 +301,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     createdByThreadTitle,
     createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
     boundThreadId: asString(raw.boundThreadId)?.trim() ?? null,
+    ...(asString(raw.startsAt) ? { startsAt: asString(raw.startsAt) } : {}),
     ...(asString(raw.expiresAt) ? { expiresAt: asString(raw.expiresAt) } : {}),
     gateScript: asString(raw.gateScript),
     gateTimeoutMs:

@@ -36,6 +36,18 @@ pub use bot_ops::{bot_api_policy, slack_channel_policy};
 mod bot_channel;
 pub use bot_channel::bot_channel_policy;
 
+/// Whether a phone needs owner trust for this frame, on top of its scopes: a chat approval, and the click that approves
+/// a change to GOAT itself.
+pub(in crate::ws) fn needs_owner_trust(frame: &ClientFrame) -> bool {
+    match frame {
+        ClientFrame::SendChatApproval { .. } => true,
+        ClientFrame::ResolveRequest { request_id, .. } => {
+            goat2_contracts::is_control_approval(request_id)
+        }
+        _ => false,
+    }
+}
+
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
 /// Intentionally has NO wildcard arm so any newly added [ClientFrame] requires an explicit
@@ -43,6 +55,8 @@ pub use bot_channel::bot_channel_policy;
 /// scope-gated operations while preserving Verdict 49 and explicit local-UI-only boundaries.
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
+        // Before the arms that admit these frames for this machine.
+        frame if routines::names_another_machine(frame) => PhoneFramePolicy::LocalUiOnly,
         // Fleet checks on phones may never pivot through this host to a peer.
         ClientFrame::FleetUpdateCheck { hosts, .. } => {
             if matches!(hosts.as_deref(), Some([host]) if host == "local") {

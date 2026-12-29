@@ -136,6 +136,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_memory: false,
         execution_machine_defaults: false,
         remote_bots: false,
+        remote_routines: false,
         remote_secrets: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,

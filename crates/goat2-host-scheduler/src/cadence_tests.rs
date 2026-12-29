@@ -441,6 +441,7 @@ async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
         req_id: "req-delete-claimed".into(),
         client_request_id: "cid-delete-claimed".into(),
         scheduled_task_id: created.scheduled_task_id.clone(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -542,6 +543,7 @@ async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
         req_id: "req-delete".into(),
         client_request_id: "cid-delete".into(),
         scheduled_task_id: created.scheduled_task_id.clone(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -986,13 +988,19 @@ fn top_of_hour_tasks_get_a_deterministic_stagger_and_exact_timing_opts_out() {
         every_ms: HOUR as u64,
     };
     assert_eq!(
-        compute_next_run_for("sched_fixed", &every, &StoredTiming::default(), probe),
+        compute_next_run_for("sched_fixed", &every, &StoredTiming::default(), None, probe),
         Some(probe + HOUR)
     );
 
     // Between the slot and its staggered time, today's firing is still ahead.
     assert_eq!(
-        compute_next_run_for("sched_fixed", &nine, &StoredTiming::default(), slot + 1),
+        compute_next_run_for(
+            "sched_fixed",
+            &nine,
+            &StoredTiming::default(),
+            None,
+            slot + 1
+        ),
         Some(slot + 26_836)
     );
 }
@@ -1036,7 +1044,7 @@ fn active_hours_defer_automatic_firings_to_the_next_window_opening() {
     };
     let day = window("09:00", "17:00", Some("UTC"), true);
     let next = |timing: &StoredTiming, now: i64| {
-        compute_next_run_for("sched_window", &hourly, timing, now)
+        compute_next_run_for("sched_window", &hourly, timing, None, now)
     };
 
     assert_eq!(
@@ -1768,6 +1776,7 @@ timeoutMs = 1000
         req_id: "delete-team".into(),
         client_request_id: "delete-team".into(),
         scheduled_task_id: deleted,
+        machine: None,
     })
     .await
     .unwrap();
@@ -1788,5 +1797,50 @@ timeoutMs = 1000
     })
     .await
     .expect("cancellation released the timed-out step guard");
+    host.shutdown().await;
+}
+
+// A start set while a claimed run is on its way (#7657) ----------------------------------------
+
+#[tokio::test]
+async fn a_claimed_run_does_not_start_before_a_start_set_since() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let svc = host.scheduled_tasks();
+    let hourly = StoredSchedule::Interval {
+        every_ms: HOUR as u64,
+    };
+    let id = svc
+        .create_task(request(hourly, None))
+        .unwrap()
+        .scheduled_task_id;
+    let claimed = svc.get_task(&id).unwrap().unwrap();
+    let now = svc.now_ms();
+    let start_at = |start: i64| {
+        svc.update_task(UpdateTaskRequest {
+            id: id.clone(),
+            starts_at_ms: Some(Some(start)),
+            ..Default::default()
+        })
+        .unwrap();
+        svc.get_task(&id).unwrap().unwrap()
+    };
+    // The first run on a fresh host waits for the provider list, and the start is moved meanwhile.
+    let runner = svc.runner();
+    let mut waiting = std::pin::pin!(runner.dispatch_task(&host, claimed.clone(), now));
+    tokio::select! {
+        biased;
+        early = &mut waiting => panic!("the run did not wait: {early:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let moved = start_at(now + 24 * HOUR);
+    for refused in [
+        waiting.await,
+        runner.dispatch_task(&host, claimed, now).await,
+    ] {
+        assert!(matches!(refused, Err(ScheduleError::PermissionDenied(_))));
+    }
+    assert_eq!(svc.get_task(&id).unwrap().unwrap().run_count, 0);
+    // A run by hand from the terminal is claimed with that start on it, and runs.
+    assert!(runner.dispatch_task(&host, moved, now).await.is_ok());
     host.shutdown().await;
 }

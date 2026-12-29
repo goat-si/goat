@@ -25,6 +25,10 @@ webhookPath?: string,
  */
 captureMode?: boolean,
 /**
+ * When the routine starts (RFC 3339); absent without a start. Before it only a manual run starts one.
+ */
+startsAt?: string,
+/**
  * When the routine ends (RFC 3339); absent without an end. It then turns itself off.
  */
 expiresAt?: string,

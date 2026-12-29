@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "아직 실행 전",
   "botHome.routinePaused": "일시정지",
   "botHome.routineRunning": "지금 실행 중",
+  "botHome.routineStarts": "시작 {time}",
   "botHome.routineSucceeded": "최근 실행 성공",
   "botHome.routineSwitchLabel": "{title} 예약 실행",
   "botHome.routineToggleFailed": "{title}을(를) 바꾸지 못했어요: {reason}",

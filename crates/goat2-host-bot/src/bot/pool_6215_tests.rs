@@ -5,7 +5,9 @@ use crate::bot::auto_hub::tests::{
     clean, connect_learner, copied_routines, join_learners, link, move_home, refuse_copies,
     write_during_copy,
 };
-use crate::scheduled_tasks::{LastRunStatus, StoredNotificationPolicy, StoredSchedule, TaskRecord};
+use crate::scheduled_tasks::{
+    LastRunStatus, StoredNotificationPolicy, StoredSchedule, TaskRecord, TimerClaim,
+};
 use goat2_contracts::ThreadId;
 use std::collections::BTreeSet;
 
@@ -43,6 +45,7 @@ fn routine(id: &str, thread: &ThreadId, next: Option<i64>) -> TaskRecord {
         timing: Default::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        starts_at_ms: None,
         expires_at_ms: None,
     }
 }
@@ -89,7 +92,7 @@ async fn claim_due(
     thread: &ThreadId,
     now: i64,
 ) -> (Result<(), String>, Vec<String>, Vec<String>) {
-    let claimed = std::sync::Mutex::new(Vec::<(String, i64, Option<i64>)>::new());
+    let claimed = std::sync::Mutex::new(Vec::<(String, TimerClaim)>::new());
     let mut released = Vec::new();
     let store = host.scheduled_tasks().store();
     let sealed = host
@@ -111,14 +114,17 @@ async fn claim_due(
                     })
                     .unwrap()
                     .into_iter()
-                    .map(|t| (t.id.clone(), due.borrow()[&t.id], t.next_run_at_ms))
+                    .map(|t| (t.id.clone(), TimerClaim::new(&t, due.borrow()[&t.id])))
                     .collect();
             },
             &mut |error: &str| {
+                let claims: Vec<_> = (claimed.lock().unwrap().iter())
+                    .map(|(_, claim)| claim.clone())
+                    .collect();
                 store
                     .lock()
                     .unwrap()
-                    .release_claimed_tasks(&claimed.lock().unwrap(), error, now)
+                    .release_claimed_tasks(&claims, error, now)
                     .unwrap();
                 released.push(error.to_owned());
             },
@@ -128,7 +134,7 @@ async fn claim_due(
         .into_inner()
         .unwrap()
         .into_iter()
-        .map(|(id, _, _)| id)
+        .map(|(id, _)| id)
         .collect();
     (sealed, ids, released)
 }

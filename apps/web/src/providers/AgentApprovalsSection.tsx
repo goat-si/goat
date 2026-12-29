@@ -1,11 +1,11 @@
 // Settings > Security & System > Agent approvals: what agents may do now without asking again, and what was decided on
 // each machine.
 //
-// AgentApprovalsSection is the view. AgentApprovalsMain feeds it what the web client reads today: the requests that wait
-// for the person (the inbox) and both kinds of "always allow" a person can give a connected app's request, for one target
-// or for one bot (GET /api/connectors/snapshot, revoked over the same routes as in the Connectors Hub). Task leases and
-// receipts come in as activeLeases and receipts (ScopedTaskLease and its receipts in the control plane). A host without
-// them passes nothing, and the page shows nothing for them: no sample row and no claim about them.
+// AgentApprovalsSection is the view. AgentApprovalsMain feeds it: the requests that wait for the person (the inbox), both
+// kinds of "always allow" a person can give a connected app's request, for one target or for one bot
+// (GET /api/connectors/snapshot, revoked over the same routes as in the Connectors Hub), and the task leases and receipts
+// of this machine (controlApprovalsStore.ts), with Revoke and Undo.
+import type { ApprovalDisplayField, ApprovalRiskClass, ControlLeaseView, ControlReceiptStatus, ControlReceiptView } from "@goat2/contracts-rs";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { localizeDurationText } from "../durationText.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -22,40 +22,8 @@ import { CARD_STYLE, CardHeader, DANGER_TEXT, FactRow, MONO_TEXT, StatusPill, ty
 import { SettingsPageShell, SettingsSkeleton } from "../settings/SettingsPageShell.tsx";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
 import "./agentApprovals.css";
+import { refreshControlApprovals, revokeControlLease, undoControlRun, useControlApprovals } from "./controlApprovalsStore.ts";
 import { INK, MUTED, text } from "./ui.tsx";
-
-export type ApprovalRiskClass = "R1" | "R2" | "R3" | "R4";
-
-/** One line of what the person signed, written by the host that holds the target. */
-export interface SignedDisplayField {
-  readonly label: string;
-  readonly value: string;
-}
-
-/** A task approval that is still in force. */
-export interface ScopedTaskLeaseView {
-  readonly leaseId: string;
-  readonly planHash: string;
-  readonly targetNodes: ReadonlyArray<string>;
-  readonly riskClass: ApprovalRiskClass;
-  /** By this device's clock: an adapter moves the host's time over with toServerClock (lib/clock.ts). */
-  readonly expiresAtMs: number;
-  readonly signedDisplayFields: ReadonlyArray<SignedDisplayField>;
-  /** The agent's own words. Nothing checked them, so they never appear among the signed facts. */
-  readonly unverifiedAgentReason?: string;
-}
-
-/** What one machine answered to one approved plan. */
-export interface ApprovalReceiptView {
-  readonly receiptId: string;
-  readonly targetNode: string;
-  readonly decidedAtMs: number;
-  readonly status: "accepted" | "rejected" | "unknown_outcome";
-  readonly signedDisplayFields: ReadonlyArray<SignedDisplayField>;
-  readonly unverifiedAgentReason?: string;
-  /** Absent when the action cannot be undone. */
-  readonly undo?: "available" | "undone";
-}
 
 /** An action of a connected app that no longer asks. It has no end. */
 export interface StandingPermissionView {
@@ -74,16 +42,18 @@ export interface StandingPermissionView {
 type RowAction = (id: string) => void | Promise<unknown>;
 
 export interface AgentApprovalsSectionProps {
-  readonly activeLeases?: ReadonlyArray<ScopedTaskLeaseView>;
-  readonly receipts?: ReadonlyArray<ApprovalReceiptView>;
+  readonly activeLeases?: ReadonlyArray<ControlLeaseView>;
+  readonly receipts?: ReadonlyArray<ControlReceiptView>;
   readonly onRevokeLease?: RowAction;
   readonly onUndoReceipt?: RowAction;
   readonly standing?: ReadonlyArray<StandingPermissionView>;
   readonly onRevokeStanding?: RowAction;
   /** Why the standing permissions have no Revoke button here. */
   readonly standingNote?: string;
-  /** "ready" unless the permissions are still being read or could not be read. */
-  readonly standingStatus?: "loading" | "ready" | "error";
+  /** Says that task approvals and receipts are not listed here. */
+  readonly tasksNote?: string;
+  /** "ready" unless something on the page is still being read or could not be read. */
+  readonly status?: "loading" | "ready" | "error";
   readonly onRetry?: () => void;
   /** Requests that wait for the person's answer. */
   readonly waitingCount?: number;
@@ -97,8 +67,9 @@ const RISK: Readonly<Record<ApprovalRiskClass, { readonly key: WebTranslationKey
   R4: { key: "settings.agentApprovals.risk.r4", tone: "danger" },
 };
 
-const OUTCOME: Readonly<Record<ApprovalReceiptView["status"], { readonly key: WebTranslationKey; readonly tone: PillTone }>> = {
+const OUTCOME: Readonly<Record<ControlReceiptStatus, { readonly key: WebTranslationKey; readonly tone: PillTone }>> = {
   accepted: { key: "settings.agentApprovals.status.accepted", tone: "muted" },
+  partial: { key: "settings.agentApprovals.status.partial", tone: "warn" },
   rejected: { key: "settings.agentApprovals.status.rejected", tone: "danger" },
   unknown_outcome: { key: "settings.agentApprovals.status.unknown", tone: "warn" },
 };
@@ -146,7 +117,7 @@ function useSecondWhile(on: boolean): number {
   return useSyncExternalStore(on ? secondTick.subscribe : neverTicks, read, read);
 }
 
-function SignedFacts({ fields }: { readonly fields: ReadonlyArray<SignedDisplayField> }) {
+function SignedFacts({ fields }: { readonly fields: ReadonlyArray<ApprovalDisplayField> }) {
   if (fields.length === 0) return null;
   return (
     <dl data-approval-signed="" style={{ display: "flex", flexDirection: "column", gap: 4, margin: 0 }}>
@@ -157,19 +128,6 @@ function SignedFacts({ fields }: { readonly fields: ReadonlyArray<SignedDisplayF
         </div>
       ))}
     </dl>
-  );
-}
-
-function UnverifiedReason({ reason }: { readonly reason: string | undefined }) {
-  const webT = useWebT();
-  const words = reason?.trim();
-  if (!words) return null;
-  return (
-    <div className="goat2-approvals-unverified" data-approval-unverified="" role="note" aria-label={webT("settings.agentApprovals.unverified")}>
-      <span style={text(12, MUTED, 600)}>{webT("settings.agentApprovals.unverified")}</span>
-      {/* bdi: direction marks in the agent's text cannot reorder the words around it. */}
-      <bdi style={{ ...text(12, MUTED), overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{words}</bdi>
-    </div>
   );
 }
 
@@ -210,7 +168,8 @@ export function AgentApprovalsSection({
   standing = [],
   onRevokeStanding,
   standingNote,
-  standingStatus = "ready",
+  tasksNote,
+  status = "ready",
   onRetry,
   waitingCount = 0,
   onOpenInbox,
@@ -285,7 +244,6 @@ export function AgentApprovalsSection({
                 >
                   {state === "failed" ? <RowFailure>{webT("settings.agentApprovals.revokeFailed")}</RowFailure> : null}
                   <SignedFacts fields={lease.signedDisplayFields} />
-                  <UnverifiedReason reason={lease.unverifiedAgentReason} />
                   <details className="goat2-approvals-details">
                     <summary>{webT("settings.agentApprovals.details")}</summary>
                     <dl style={{ ...text(12, MUTED), display: "flex", flexDirection: "column", gap: 4, margin: "6px 0 0" }}>
@@ -335,19 +293,21 @@ export function AgentApprovalsSection({
         </div>
       ) : null}
 
-      {standingStatus === "loading" && standing.length === 0 ? (
+      {status === "loading" && nothingActive ? (
         <SettingsSkeleton rows={2} label={webT("settings.agentApprovals.loading")} dataAttr={{ "data-approvals-loading": "" }} />
-      ) : standingStatus === "error" ? (
+      ) : status === "error" ? (
         <div data-approvals-error="" role="alert" style={{ ...CARD_STYLE, alignItems: "center", flexDirection: "row", justifyContent: "space-between" }}>
           <span style={text(13, INK)}>{webT("settings.agentApprovals.loadFailed")}</span>
           {onRetry ? <button type="button" className="goat2-approvals-button" onClick={onRetry}>{webT("settings.account.retryAction")}</button> : null}
         </div>
-      ) : nothingActive ? (
+      ) : nothingActive && tasksNote === undefined ? (
         <div data-approvals-empty="" style={{ ...CARD_STYLE, gap: 4 }}>
           <span style={text(13, INK, 600)}>{webT("settings.agentApprovals.emptyTitle")}</span>
           <span style={text(12, MUTED)}>{webT("settings.agentApprovals.emptyDetail", { page: webT("settings.section.skillsMcp") })}</span>
         </div>
       ) : null}
+
+      {tasksNote === undefined ? null : <span data-approvals-tasks-note="" style={text(12, MUTED)}>{tasksNote}</span>}
 
       {history.length > 0 ? (
         <div data-approvals-receipts="" style={CARD_STYLE}>
@@ -355,13 +315,14 @@ export function AgentApprovalsSection({
           <Rows>
             {shownHistory.map((receipt) => {
               const state = undoAction.rows[receipt.receiptId];
+              const machines = receipt.targetNodes.join(", ");
               // Undo needs a change that is known to have happened.
-              const canUndo = receipt.status === "accepted" && receipt.undo === "available" && onUndoReceipt !== undefined;
+              const canUndo = (receipt.status === "accepted" || receipt.status === "partial") && receipt.undo === "available" && onUndoReceipt !== undefined;
               return (
                 <Row
                   key={receipt.receiptId}
                   data-approval-receipt={receipt.receiptId}
-                  title={receipt.targetNode}
+                  title={machines}
                   facts={
                     <FactRow>
                       <StatusPill data-approval-status={receipt.status} dot={OUTCOME[receipt.status].tone !== "muted"} tone={OUTCOME[receipt.status].tone} label={webT(receipt.undo === "undone" ? "settings.agentApprovals.status.undone" : OUTCOME[receipt.status].key)} />
@@ -373,7 +334,7 @@ export function AgentApprovalsSection({
                       type="button"
                       className="goat2-approvals-button"
                       data-approval-undo={receipt.receiptId}
-                      aria-label={state === "pending" ? undefined : webT("settings.agentApprovals.undoFor", { target: receipt.targetNode })}
+                      aria-label={state === "pending" ? undefined : webT("settings.agentApprovals.undoFor", { target: machines })}
                       disabled={state === "pending"}
                       onClick={() => undoAction.start(receipt.receiptId)}
                     >
@@ -381,10 +342,14 @@ export function AgentApprovalsSection({
                     </button>
                   ) : null}
                 >
-                  {state === "failed" ? <RowFailure>{webT("settings.agentApprovals.undoFailed", { machine: receipt.targetNode })}</RowFailure> : null}
-                  {receipt.status === "unknown_outcome" ? <span style={text(12, MUTED)}>{webT("settings.agentApprovals.unknownHint", { machine: receipt.targetNode })}</span> : null}
+                  {state === "failed" ? (
+                    <RowFailure>
+                      {/* The host counts a run as undone once one of its changes was taken back. */}
+                      {receipt.undo === "undone" ? webT("settings.agentApprovals.undoPartial") : webT("settings.agentApprovals.undoFailed", { machine: machines })}
+                    </RowFailure>
+                  ) : null}
+                  {receipt.status === "unknown_outcome" ? <span style={text(12, MUTED)}>{webT("settings.agentApprovals.unknownHint", { machine: machines })}</span> : null}
                   <SignedFacts fields={receipt.signedDisplayFields} />
-                  <UnverifiedReason reason={receipt.unverifiedAgentReason} />
                 </Row>
               );
             })}
@@ -418,6 +383,7 @@ export function AgentApprovalsMain({ remoteMachineId, bots = [], onOpenInbox }: 
   const webT = useWebT();
   const waiting = useInboxSummary();
   const connectors = useConnectorsSnapshot(remoteMachineId, true);
+  const tasks = useControlApprovals(remoteMachineId === null);
   const appNames = new Map((connectors.data?.connectors ?? []).map((connector) => [connector.id, connector.displayName]));
   const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));
   const rows: ReadonlyArray<StandingRow> = [
@@ -448,15 +414,27 @@ export function AgentApprovalsMain({ remoteMachineId, bots = [], onOpenInbox }: 
     const outcome = await rows.find((row) => row.view.grantId === grantId)?.revoke();
     if (!outcome?.ok) throw new Error(outcome?.code ?? "revoke_failed");
   };
+  const connectorsStatus = connectors.status === "idle" ? "loading" : connectors.status;
+  const failed = connectorsStatus === "error" || tasks.status === "error";
+  const loading = connectorsStatus === "loading" || tasks.status === "loading";
+  const retry = () => {
+    if (connectorsStatus === "error") void refreshConnectors(remoteMachineId);
+    if (tasks.status === "error") void refreshControlApprovals();
+  };
   return (
     <SettingsPageShell dataPage="agent-approvals">
       <AgentApprovalsSection
         standing={rows.map((row) => row.view)}
-        standingStatus={connectors.status === "ready" ? "ready" : connectors.status === "error" ? "error" : "loading"}
-        onRetry={() => void refreshConnectors(remoteMachineId)}
+        activeLeases={tasks.data?.leases ?? []}
+        receipts={tasks.data?.receipts ?? []}
+        onRevokeLease={revokeControlLease}
+        onUndoReceipt={undoControlRun}
+        status={failed ? "error" : loading ? "loading" : "ready"}
+        onRetry={retry}
         // The inbox is this app's, so its count does not belong on another machine's page.
         waitingCount={remoteMachineId === null ? waiting.count : 0}
         {...(onOpenInbox ? { onOpenInbox } : {})}
+        {...(tasks.status === "unavailable" ? { tasksNote: webT("settings.agentApprovals.tasksNote") } : {})}
         {...(remoteMachineId === null
           ? { onRevokeStanding: revoke }
           : { standingNote: webT("settings.agentApprovals.remoteNote") })}

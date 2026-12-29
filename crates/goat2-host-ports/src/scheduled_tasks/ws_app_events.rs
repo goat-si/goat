@@ -158,6 +158,7 @@ pub fn execute(svc: &ScheduledTaskService, frame: Command) -> Result<CommandValu
                     "turn the routine on before sending a test event".to_owned(),
                 ));
             }
+            super::starts::check_started(&task, svc.now_ms())?;
             let event = test_event(svc, &task.schedule, &task.id, text)?;
             let attempt = svc
                 .admit_app_event(event, Some(&task.id))?

@@ -205,6 +205,7 @@ fn mcp_event_schedules_have_no_timer() {
             "sched_x",
             &schedule,
             &StoredTiming::default(),
+            None,
             1_796_153_400_000
         ),
         None

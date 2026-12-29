@@ -4,6 +4,7 @@
 use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+use goat2_host_ports::scheduled_tasks::TimerClaim;
 use goat2_host_ports::scheduled_tasks::quiet_endings::is_first_failed_start;
 
 /// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
@@ -148,7 +149,7 @@ impl Runner {
             };
             let claims: Vec<_> = tasks
                 .iter()
-                .filter_map(|t| Some((t.id.clone(), *due.get(&t.id)?, t.next_run_at_ms)))
+                .filter_map(|t| Some(TimerClaim::new(t, *due.get(&t.id)?)))
                 .collect();
             if claims.is_empty() {
                 return;
@@ -190,12 +191,26 @@ impl Runner {
         Ok(claimed)
     }
 
-    /// The routine still exists and its end has not come. A manual run may start one that is off.
-    fn check_still_runs(&self, store: &ScheduleStore, id: &str) -> Result<(), ScheduleError> {
+    /// The routine still exists, its end has not come, and an automatic run was not given a later start since
+    /// `claimed` was read. A manual run may start one that is off or whose start is ahead (`schedule run` in the
+    /// terminal comes through the ticker, with that start already on the claimed record).
+    fn check_still_runs(
+        &self,
+        store: &ScheduleStore,
+        claimed: &TaskRecord,
+        automatic: bool,
+    ) -> Result<(), ScheduleError> {
+        let id = &claimed.id;
         let task = store
             .get_task(id)?
             .ok_or_else(|| ScheduleError::NotFound(format!("scheduled task '{id}' was deleted")))?;
-        if task.expired_at(self.now_ms()) {
+        let now_ms = self.now_ms();
+        if automatic && task.starts_at_ms != claimed.starts_at_ms && !task.started_at(now_ms) {
+            return Err(ScheduleError::PermissionDenied(
+                goat2_host_ports::scheduled_tasks::starts::NOT_STARTED.to_owned(),
+            ));
+        }
+        if task.expired_at(now_ms) {
             return Err(ScheduleError::PermissionDenied(
                 goat2_host_ports::scheduled_tasks::expiry::EXPIRED.to_owned(),
             ));
@@ -230,6 +245,10 @@ impl Runner {
             let expired = self.expire_due();
             if let Err(err) = &expired {
                 tracing::warn!(%err, "expired scheduled tasks were not turned off");
+            }
+            // The ticker wakes at least every [MAX_TICK_SLEEP], so an endpoint opens within that of its start.
+            if let Err(err) = self.open_started() {
+                tracing::warn!(%err, "webhook endpoints of started scheduled tasks were not opened");
             }
             let (earliest, first_end) = {
                 let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
@@ -439,7 +458,7 @@ impl Runner {
                     return Err(ScheduleError::PermissionDenied(reason.to_owned()));
                 }
             } else {
-                self.check_still_runs(&store, &task.id)?;
+                self.check_still_runs(&store, &task, automatic)?;
             }
         }
 
@@ -543,10 +562,11 @@ impl Runner {
                     return Err(ScheduleError::InvalidRequest(error));
                 }
                 crate::gate_script::GateDecision::Proceed { output } => {
-                    // The script may have run past the routine's end.
+                    // The script may have run past the routine's end, or a later start came meanwhile.
                     self.check_still_runs(
                         &self.store().lock().unwrap_or_else(|p| p.into_inner()),
-                        &task.id,
+                        &task,
+                        automatic,
                     )?;
                     outer_gate_output = output;
                 }
@@ -728,6 +748,12 @@ impl Runner {
                     let _ = host
                         .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
                         .await;
+                    // The wait is long enough for the end to come or a later start to be set.
+                    self.check_still_runs(
+                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                        &task,
+                        automatic,
+                    )?;
                 }
                 let (cwd, selection, runtime_mode, project_id) =
                     match resolve_new_thread_defaults(host, &task) {

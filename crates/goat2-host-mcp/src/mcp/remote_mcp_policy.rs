@@ -43,6 +43,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
         || path.starts_with("remote_mcp.")
         || path.starts_with("secret.")
         || path.starts_with("handoff.")
+        || path.starts_with("pen.")
     {
         return true;
     }

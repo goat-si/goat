@@ -525,6 +525,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "board_wake_result" => roundtrip::<BoardWakeResult>(value),
         "bot_waits_snapshot" => roundtrip::<BotWaitsSnapshot>(value),
         "bot_wait_cancel_result" => roundtrip::<BotWaitCancelResult>(value),
+        "control_approvals_snapshot" => roundtrip::<ControlApprovalsSnapshot>(value),
+        "control_lease_revoke_request" => roundtrip::<ControlLeaseRevokeRequest>(value),
+        "control_undo_request" => roundtrip::<ControlUndoRequest>(value),
         "team_routines_list_result" => roundtrip::<TeamRoutinesListResult>(value),
         _ => secret_envelope::decode(root, value),
     }
@@ -1009,6 +1012,9 @@ fn schema(root: &str) -> Value {
         "board_wake_result" => s!(BoardWakeResult),
         "bot_waits_snapshot" => s!(BotWaitsSnapshot),
         "bot_wait_cancel_result" => s!(BotWaitCancelResult),
+        "control_approvals_snapshot" => s!(ControlApprovalsSnapshot),
+        "control_lease_revoke_request" => s!(ControlLeaseRevokeRequest),
+        "control_undo_request" => s!(ControlUndoRequest),
         "team_routines_list_result" => s!(TeamRoutinesListResult),
         _ => secret_envelope::schema(root),
     }

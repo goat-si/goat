@@ -332,7 +332,7 @@ pub fn decode_surface_call(
     use crate::mcp::part5_ops::{ThreadDiffArgs, WorktreeStatusArgs};
     use crate::mcp::schedule::{
         ScheduleCreateArgs, ScheduleDeleteArgs, ScheduleDeliveryListArgs, ScheduleListArgs,
-        ScheduleUpdateArgs, SchedulerStatusArgs,
+        ScheduleRunArgs, ScheduleUpdateArgs, SchedulerStatusArgs,
     };
     use goat2_host_peer::remote_surface::{SurfaceScope, surface_path};
     let Some(entry) = surface_path(path) else {
@@ -409,6 +409,10 @@ pub fn decode_surface_call(
             (None, None)
         }
         "schedule.delete" => decode::<ScheduleDeleteArgs>(a()).map(|_| (None, None))?,
+        "schedule.run" => {
+            crate::mcp::schedule::validate_run(&decode::<ScheduleRunArgs>(a())?)?;
+            (None, None)
+        }
         "thread.set_model" => {
             let decoded = decode::<crate::api::ThreadSetModelArgs>(a())?;
             if decoded.client_request_id.trim().is_empty() {
@@ -574,7 +578,9 @@ mod tests {
                 true,
                 json!({"handle": "h", "data": "ls", "clientRequestId": "k"}),
             ),
-            ("schedule.run", true, json!({"taskId": "s"})),
+            ("schedule.run", false, json!({"taskId": "s"})),
+            ("schedule.run", true, json!({"taskId": " "})),
+            ("schedule.run", true, json!({"taskId": "s", "host": "m-c"})),
             ("schedule.list", true, json!({})),
             ("schedule.delete", false, json!({"scheduledTaskId": "s"})),
             // The calling thread is not on the owning machine.

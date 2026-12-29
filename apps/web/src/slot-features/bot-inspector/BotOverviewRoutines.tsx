@@ -12,6 +12,8 @@ import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
+import { remoteRoutinesClient } from "../../host/remoteBotsClient.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { isCompletedOneShot } from "./oneShotRoutine.ts";
 import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
 import { ClockChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
@@ -100,7 +102,9 @@ function runText(routine: RoutineEntry, now: Date, copy: BotHomeCopy): string {
     case "failed":
       return withWhen(copy.routineFailed);
     case "never":
-      return copy.routineNeverRun;
+      return routine.enabled && routine.startsAt && Date.parse(routine.startsAt) > now.getTime()
+        ? fillCopy(copy.routineStarts, { time: shortTime(routine.startsAt, now) })
+        : copy.routineNeverRun;
   }
 }
 
@@ -419,12 +423,15 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   );
 }
 
-/** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. */
-export function HostBotOverviewRoutines({ botThreadId, onOpenRoutines, onRoutineCount }: { readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
+/** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. With
+ * `machine` the bot lives on another computer, whose routines are read and switched there (host_status remoteRoutines). */
+export function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRoutines, onRoutineCount }: { readonly machine?: MachineRef | null; readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
-  const [bound, setBound] = useState(() => ({ client, store: createHostRoutinesStore(client), generation: 0 }));
-  if (bound.client !== client) setBound({ client, store: createHostRoutinesStore(client), generation: bound.generation + 1 });
+  const nodeId = machine?.nodeId ?? null;
+  const storeOf = () => createHostRoutinesStore(client && machine ? remoteRoutinesClient(client, machine) : client);
+  const [bound, setBound] = useState(() => ({ client, nodeId, store: storeOf(), generation: 0 }));
+  if (bound.client !== client || bound.nodeId !== nodeId) setBound({ client, nodeId, store: storeOf(), generation: bound.generation + 1 });
   const connection = useHostSelector(
     (s) => overviewConnection({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache }),
     Object.is,

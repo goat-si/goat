@@ -131,6 +131,11 @@ impl ControlDescriptor {
         self
     }
 
+    const fn reversible(mut self) -> Self {
+        self.undoable = true;
+        self
+    }
+
     const fn irreversible(mut self) -> Self {
         self.undoable = false;
         self
@@ -340,7 +345,8 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Provider,
         R1Person,
         "Choose, order, name or pause a provider's accounts.",
-    ),
+    )
+    .reversible(),
     action(
         "provider_install_start",
         ControlScope::Provider,
@@ -396,7 +402,8 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Machine,
         R1Person,
         "Turn a linked machine on or off in GOAT.",
-    ),
+    )
+    .reversible(),
     action(
         "forget_machine",
         ControlScope::Machine,

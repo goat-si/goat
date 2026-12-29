@@ -38,6 +38,7 @@ fn task(id: &str, created_at_ms: i64) -> TaskRecord {
         timing: StoredTiming::default(),
         created_at_ms,
         updated_at_ms: 2_000,
+        starts_at_ms: None,
         expires_at_ms: None,
     }
 }

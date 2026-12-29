@@ -200,3 +200,50 @@ async fn the_main_bot_sets_up_a_webhook_when_the_person_asks_and_never_sees_its_
     assert_eq!(outcome(&delete(&host, &me, &id).await), "ok");
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_agent_sets_reads_moves_and_removes_a_start() {
+    let (host, dir) = make_host().await;
+    let me = coding_thread(&host, dir.path());
+    let args = |start: &str| {
+        serde_json::from_value(json!({
+            "prompt": "Renew the certificate",
+            "schedule": { "type": "fixed_time", "timeOfDay": "09:30" },
+            "startsAt": start,
+            "expiresAt": "2099-01-19T00:00:00+09:00"
+        }))
+        .unwrap()
+    };
+    let backwards = host
+        .mcp()
+        .schedule_create(&me, args("2099-01-19T00:00:00+09:00"))
+        .await;
+    assert_eq!(outcome(&backwards), "invalid_params");
+
+    let made = host
+        .mcp()
+        .schedule_create(&me, args("2099-01-18T00:00:00+09:00"))
+        .await;
+    let made = serde_json::to_value(&made).unwrap()["value"].clone();
+    let window = |task: &Value| (task["startsAt"].clone(), task["expiresAt"].clone());
+    let sent = (
+        json!("2099-01-17T15:00:00.000Z"),
+        json!("2099-01-18T15:00:00.000Z"),
+    );
+    assert_eq!(window(&made), sent, "{made}");
+    assert!(made["nextRunAt"].as_str().unwrap() >= "2099-01-17T15:00:00.000Z");
+
+    let list = serde_json::from_value(json!({})).unwrap();
+    let listed = serde_json::to_value(host.mcp().schedule_list(&me, list).await).unwrap();
+    assert_eq!(window(&listed["value"]["tasks"][0]), sent, "{listed}");
+
+    let id = made["scheduledTaskId"].as_str().unwrap();
+    let too_late = json!({ "startsAt": "2099-02-01T00:00:00Z" });
+    let refused = update(&host, &me, id, too_late).await;
+    assert_eq!(outcome(&refused), "invalid_params");
+    let removed = update(&host, &me, id, json!({ "startsAt": null })).await;
+    let removed = serde_json::to_value(&removed).unwrap()["value"].clone();
+    assert_eq!(window(&removed), (Value::Null, sent.1), "{removed}");
+    assert!(removed["nextRunAt"].as_str().unwrap() < "2099");
+    host.shutdown().await;
+}

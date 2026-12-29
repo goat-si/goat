@@ -49,6 +49,8 @@ export interface HostStatusFlags {
   readonly remoteArtifacts: boolean;
   /** host_status.remoteBots: Settings > Bots & Channels on another machine. */
   readonly remoteBots: boolean;
+  /** host_status.remoteRoutines: Routines on another computer. */
+  readonly remoteRoutines: boolean;
   /** host_status.remoteFleetRouting: Fleet > Routing's Remote MCP Connect on another machine. */
   readonly remoteFleetRouting: boolean;
   /** host_status.cloudAgents: this host sends cloud_agent for its own accounts and another machine's. */
@@ -156,6 +158,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteSecrets: has("remoteSecrets"),
     remoteArtifacts: has("remoteArtifacts"),
     remoteBots: has("remoteBots"),
+    remoteRoutines: has("remoteRoutines"),
     remoteFleetRouting: has("remoteFleetRouting"),
     cloudAgents: on("cloudAgents"),
     projectServers: on("projectServers"),
@@ -208,7 +211,7 @@ export const HOST_STATUS_FLAG_STAGES: ReadonlyArray<ReadonlyArray<keyof HostStat
   const panels: Array<keyof HostStatusFlags> = ["workspaceFilesThreadScope", "remoteCaps", "vcsLiveStatusSupported", "remotePanelsSupported", "remotePanels"];
   const storage: Array<keyof HostStatusFlags> = ["remoteSettingsSupported", "remoteSettings", "remoteProviderSetup", "remoteStorageSupported"];
   const settings: Array<keyof HostStatusFlags> = ["remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents"];
+    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteRoutines", "remoteFleetRouting", "cloudAgents"];
   const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported", "quotedReplySupported"];
   const staged = new Set([...panels, ...storage, ...settings, ...outbox]);
   const rest = (Object.keys(UNKNOWN_HOST_STATUS_FLAGS) as Array<keyof HostStatusFlags>).filter((key) => !staged.has(key));

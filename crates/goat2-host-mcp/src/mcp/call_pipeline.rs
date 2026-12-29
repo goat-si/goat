@@ -344,8 +344,8 @@ impl Service {
                 | "machine.hide"
                 | "machine.unhide"
                 | "appearance.theme_set"
-                | "machine.color_set"
-        ) || control_extended::is_write_path(path)
+                | "machine.color_set" // The precheck of control.run asked for every machine of the plan, or a person approved the plan itself.
+        ) || (path != "control.run" && control_extended::is_write_path(path))
         {
             let target = match authorize::control_write_gate_target(path, &args, e) {
                 Ok(t) => t,
@@ -610,7 +610,8 @@ impl Service {
                     } else if path == "secret.fetch" {
                         secret_fetch_settlement(&result)
                     } else {
-                        if (matches!(path, "thread.delete" | "thread.delete_finished")
+                        if ((matches!(path, "thread.delete" | "thread.delete_finished")
+                            || goat2_host_ports::mcp::pen_pairing::is_r4_path(path))
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))
                             || (path == "worktree.remove"
                                 && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found")))

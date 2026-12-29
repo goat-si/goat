@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "尚未运行",
   "botHome.routinePaused": "已暂停",
   "botHome.routineRunning": "正在运行",
+  "botHome.routineStarts": "开始时间 {time}",
   "botHome.routineSucceeded": "上次运行成功",
   "botHome.routineSwitchLabel": "按计划运行 {title}",
   "botHome.routineToggleFailed": "无法更新 {title}：{reason}",

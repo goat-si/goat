@@ -27,7 +27,9 @@ fn registry_examples_decode() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.launch" => serde_json::from_value::<api::ThreadLaunchArgs>(a).map(|_| ()),
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
-                "thread.status" => serde_json::from_value::<api::ThreadStatusCallArgs>(a).map(|_| ()),
+                "thread.status" => {
+                    serde_json::from_value::<api::ThreadStatusCallArgs>(a).map(|_| ())
+                }
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
                 "artifact.pull" => serde_json::from_value::<api::ArtifactPullArgs>(a).map(|_| ()),
                 "artifact.push" => serde_json::from_value::<api::ArtifactPushArgs>(a).map(|_| ()),
@@ -109,7 +111,9 @@ fn registry_examples_decode() {
                 "job.create" => serde_json::from_value::<api::JobCreateArgs>(a).map(|_| ()),
                 "job.list" => serde_json::from_value::<api::JobListArgs>(a).map(|_| ()),
                 "job.read" => serde_json::from_value::<api::JobReadArgs>(a).map(|_| ()),
-                "job.stop_running" => serde_json::from_value::<api::JobStopRunningArgs>(a).map(|_| ()),
+                "job.stop_running" => {
+                    serde_json::from_value::<api::JobStopRunningArgs>(a).map(|_| ())
+                }
                 "mailbox.register" => {
                     serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
                 }
@@ -171,6 +175,30 @@ fn registry_examples_decode() {
                 .map(|_| ()),
                 "provider.logout" => serde_json::from_value::<
                     goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.phone_pairings" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.pair_machine" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.unpair_machine" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.create_phone_invite" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.answer_phone_pairing" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs,
+                >(a)
+                .map(|_| ()),
+                "pen.cancel_phone_invite" => serde_json::from_value::<
+                    goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs,
                 >(a)
                 .map(|_| ()),
                 "machine.status" => serde_json::from_value::<api::MachineStatusArgs>(a).map(|_| ()),

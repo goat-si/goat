@@ -117,7 +117,7 @@ impl Device {
         self.answer(
             offer,
             HumanApprovalDecision::Approve,
-            UvMethod::BiometryCurrentSet,
+            UvMethod::InAppConfirmation,
         )
     }
 }
@@ -148,7 +148,7 @@ impl Lab {
             gate,
             phone: Device::new(2),
         };
-        lab.enroll(&lab.phone, Some(UvMethod::BiometryCurrentSet), "phone_1");
+        lab.enroll(&lab.phone, Some(UvMethod::InAppConfirmation), "phone_1");
         lab
     }
 
@@ -320,7 +320,7 @@ fn a_changed_or_borrowed_answer_is_refused_and_uses_nothing() {
     let reject = lab.phone.answer(
         &offer,
         HumanApprovalDecision::Reject,
-        UvMethod::BiometryCurrentSet,
+        UvMethod::InAppConfirmation,
     );
     let flipped = ActionApproval {
         decision: HumanApprovalDecision::Approve,
@@ -351,7 +351,7 @@ fn only_an_enrolled_key_can_answer() {
     // A registry that answers with another key than the one asked for.
     let wrong = ApproverKey {
         public_key: stranger.0.public_key(),
-        uv_method: Some(UvMethod::BiometryCurrentSet),
+        uv_method: Some(UvMethod::InAppConfirmation),
         device_id: "phone_9".into(),
         enrollment: 1,
     };
@@ -404,11 +404,7 @@ fn a_key_with_no_recorded_method_approves_nothing() {
     lab.enroll(&old, None, "phone_old");
     let request = call(READ, RequestOrigin::PersonStarted);
     let offer = lab.offer(&request);
-    for method in [
-        UvMethod::DeviceKey,
-        UvMethod::BiometryCurrentSet,
-        UvMethod::AndroidAuthPerUse,
-    ] {
+    for method in [UvMethod::DeviceKey, UvMethod::InAppConfirmation] {
         let approval = old.answer(&offer, HumanApprovalDecision::Approve, method);
         let refusal = lab
             .gate
@@ -458,7 +454,7 @@ fn a_machine_cannot_approve_its_own_request() {
     let request = call(READ, RequestOrigin::PersonStarted);
     // The host's own signing key, enrolled by mistake.
     let host = Device::new(HOST_SEED);
-    lab.enroll(&host, Some(UvMethod::BiometryCurrentSet), "phone_2");
+    lab.enroll(&host, Some(UvMethod::InAppConfirmation), "phone_2");
     let offer = lab.offer(&request);
     let refusal = lab
         .gate
@@ -514,7 +510,7 @@ fn a_rejection_is_final() {
     let no = lab.phone.answer(
         &offer,
         HumanApprovalDecision::Reject,
-        UvMethod::BiometryCurrentSet,
+        UvMethod::InAppConfirmation,
     );
     assert_eq!(
         lab.gate.approve(&offer, &no, update()).unwrap_err(),
@@ -823,7 +819,7 @@ fn the_log_names_each_step_and_holds_no_request_text() {
         records[1].caller_node_id,
         format!("key:{}", lab.phone.key_id())
     );
-    assert_eq!(records[1].caller_role, "biometry_current_set");
+    assert_eq!(records[1].caller_role, "in_app_confirmation");
     assert_eq!(records[3].error_code.as_deref(), Some("execution_failed"));
     assert_eq!(
         lab.events(),
@@ -973,47 +969,6 @@ fn empty_or_blank_device_id_is_refused_fail_closed() {
             "check_unattended_key must fail closed for '{bad_device_id}'"
         );
     }
-}
-
-#[test]
-fn protected_settings_policy_prep_classifies_cua_enable_and_remote_live_access_as_r2() {
-    let policy = ProtectedSettingsApprovalPolicy::new(|| 19);
-    // Turning computerUseEnabled off stays outside R2 approval (open to agents per DECISIONS.md).
-    assert!(
-        policy
-            .describe(
-                SETTINGS_UPDATE_ACTION,
-                &json!({"patch": {"computerUseEnabled": false}})
-            )
-            .is_none()
-    );
-    let cua = policy
-        .describe(
-            SETTINGS_UPDATE_ACTION,
-            &json!({"patch": {"computerUseEnabled": true}}),
-        )
-        .expect("enabling computer use is R2");
-    assert_eq!(cua.risk_class, ApprovalRiskClass::R2);
-    assert_eq!(cua.state_revision, 19);
-
-    let live = policy
-        .describe(
-            SETTINGS_UPDATE_ACTION,
-            &json!({"patch": {"remoteLiveAccess": {"desktop": "view", "browser": "off"}}}),
-        )
-        .expect("changing remoteLiveAccess is R2");
-    assert_eq!(live.risk_class, ApprovalRiskClass::R2);
-    assert_eq!(live.state_revision, 19);
-
-    // P2-9: mixed patches carrying unshown keys are refused so no setting is approved unseen.
-    assert!(
-        policy
-            .describe(
-                SETTINGS_UPDATE_ACTION,
-                &json!({"patch": {"computerUseEnabled": true, "promptSuggestions": false}}),
-            )
-            .is_none()
-    );
 }
 
 #[test]

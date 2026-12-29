@@ -316,7 +316,8 @@ export function RoutineRowCard({
             label={copy.toggleLabel(routine.title)}
             onChange={(next) => void handleToggle(next)}
           />
-          {routine.schedule.type === "app_event" ? (
+          {/* Another computer's attempts are read there: that command does not cross. */}
+          {routine.schedule.type === "app_event" && routine.computer?.isLocal !== false ? (
             <button type="button" data-app-event-attempts-open="" disabled={busy} onClick={() => void openAttempts()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
               {attemptsOpening ? copy.appEvent.attemptsLoading : copy.appEvent.attemptsButton}
             </button>
@@ -363,6 +364,15 @@ export function RoutineRowCard({
             {nextRunText}
           </span>
         </div>
+
+        {([["start", copy.startLabel, routine.startsAt], ["end", copy.endLabel, routine.expiresAt]] as const).map(([edge, label, at]) =>
+          at ? (
+            <div key={edge} data-routine-window={edge} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+              <span style={text(12, FAINT, 500)}>{label}</span>
+              <span style={{ ...TABULAR_VALUE, color: MUTED }}>{formatRoutineTimestamp(at, locale)}</span>
+            </div>
+          ) : null,
+        )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <span style={text(12, FAINT, 500)}>{copy.lastRunLabel}</span>

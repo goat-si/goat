@@ -625,6 +625,52 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 return Some(invalid(e, "invalid instanceId".into()));
             }
         }
+        "pen.phone_pairings" => {
+            let _decoded: goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+        }
+        "pen.pair_machine" => {
+            let decoded: goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(msg) = goat2_host_ports::mcp::pen_pairing::validate_pair_machine(&decoded) {
+                return Some(invalid(e, msg.into()));
+            }
+        }
+        "pen.unpair_machine" => {
+            let decoded: goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(msg) = goat2_host_ports::mcp::pen_pairing::validate_unpair_machine(&decoded)
+            {
+                return Some(invalid(e, msg.into()));
+            }
+        }
+        "pen.create_phone_invite" => {
+            let decoded: goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(msg) =
+                goat2_host_ports::mcp::pen_pairing::validate_create_phone_invite(&decoded)
+            {
+                return Some(invalid(e, msg.into()));
+            }
+        }
+        "pen.answer_phone_pairing" => {
+            let decoded: goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(msg) =
+                goat2_host_ports::mcp::pen_pairing::validate_answer_phone_pairing(&decoded)
+            {
+                return Some(invalid(e, msg.into()));
+            }
+        }
+        "pen.cancel_phone_invite" => {
+            let decoded: goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(msg) =
+                goat2_host_ports::mcp::pen_pairing::validate_cancel_phone_invite(&decoded)
+            {
+                return Some(invalid(e, msg.into()));
+            }
+        }
         "machine.status" => {
             let decoded: api::MachineStatusArgs = decode_or_invalid!(args.clone(), e, Some);
             if decoded

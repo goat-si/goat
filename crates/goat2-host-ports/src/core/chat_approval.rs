@@ -51,7 +51,7 @@ pub const DENY_WORDS: [&str; 6] = ["no", "n", "deny", "reject", "거절", "취�
 /// first-time SSH host keys and machine identities. Matched as a path (`storage.clean`), a
 /// direct tool name (`goat_storage_clean`, `mcp__goat__goat_storage_clean`) or a code-cell
 /// blocked path.
-pub const EXPLICIT_CARD_PATHS: [&str; 11] = [
+pub const EXPLICIT_CARD_PATHS: [&str; 12] = [
     "project.delete",
     "thread.delete",
     "thread.delete_finished",
@@ -61,6 +61,7 @@ pub const EXPLICIT_CARD_PATHS: [&str; 11] = [
     "request.ask",
     "ssh.host_add",
     "machine.trust",
+    "machine.forget",
     "host_key_changed",
     "hostkeychanged",
 ];
@@ -248,6 +249,9 @@ pub fn ineligible_reason(
     }
     if request.request_id.as_str().starts_with(MCP_PROMPT_PREFIX) {
         return Some("a request of an external server needs a tap");
+    }
+    if goat2_contracts::is_control_approval(&request.request_id) {
+        return Some("a change to GOAT itself needs a tap");
     }
     // Phone authentication waits are `handoff` requests, excluded above.
     if request.computer_use_app.is_some() {

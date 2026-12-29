@@ -103,6 +103,8 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             // A phone reaches every machine itself, so it never sends cloud_agent for another one.
             cloud_agents: false,
             remote_bots: v.remote_bots,
+            // The same holds for routines: a phone lists and changes them on the machine it is connected to.
+            remote_routines: false,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
             multi_account_settings_supported: v.multi_account_settings_supported,

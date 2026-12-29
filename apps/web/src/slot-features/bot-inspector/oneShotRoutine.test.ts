@@ -45,6 +45,24 @@ describe("isCompletedOneShot", () => {
     expect(done({}, "Not/AZone")).toBe(false);
   });
 
+  it("is a one-time run weeks away, held back by a start", () => {
+    // Asked for on Monday 28 December: "Monday, January 18, once".
+    const january18 = routine({
+      schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1] }, createdAt: "2026-12-28T01:00:00Z",
+      startsAt: "2027-01-18T00:00:00Z", expiresAt: "2027-01-19T00:00:00Z", lastRunAt: "2027-01-18T09:00:05Z",
+    });
+    const at = (iso: string, patch: Partial<RoutineEntry> = {}) => isCompletedOneShot({ ...january18, ...patch }, Date.parse(iso), "UTC");
+    expect(at("2027-01-19T00:00:00Z")).toBe(true);
+    // Before its run it is on and has not run.
+    expect(at("2027-01-05T00:00:00Z", { enabled: true, runCount: 0, lastRunStatus: "never", lastRunAt: null })).toBe(false);
+    // An interval run by hand just before its start leaves nothing due by its own count, and still missed its run.
+    expect(at("2027-01-19T00:00:00Z", {
+      schedule: { type: "interval", everyMs: 3_600_000 }, expiresAt: "2027-01-18T00:30:00Z", lastRunAt: "2027-01-17T23:40:00Z",
+    })).toBe(false);
+    // A manual run on January 5 is not the run it was made for.
+    expect(at("2027-01-19T00:00:00Z", { lastRunAt: "2027-01-05T10:00:00Z" })).toBe(false);
+  });
+
   it("skips weekdays the routine does not run on", () => {
     // Thursday 24 December: only Thursdays, ended the next Wednesday.
     const now = Date.parse("2026-12-31T00:00:00Z");

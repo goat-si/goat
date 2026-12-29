@@ -82,7 +82,7 @@ interface ResolvedEndpoint {
   readonly token: string | null;
 }
 
-function resolveEndpoint(): ResolvedEndpoint | null {
+export function resolveEndpoint(): ResolvedEndpoint | null {
   const hosted = hostedHttp();
   if (hosted) {
     return { base: hosted.base.replace(/\/$/, ""), fetchFn: hosted.fetch, token: null };
@@ -99,7 +99,7 @@ function buildUrl(base: string, path: string, remoteMachineId: string | null): s
   return `${base}${path}${query}`;
 }
 
-function buildHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
+export function buildHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (withJsonBody) headers["Content-Type"] = "application/json";

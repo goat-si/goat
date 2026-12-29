@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createTabStore } from "../preview/TabLife.ts";
+import { measureCpu } from "../test-fixtures/cpuTime.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import type { AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
@@ -258,9 +259,8 @@ test("a content array that repeats one large stream stops at the decoded-bytes b
     [3, "<< /Type /Page /Parent 2 0 R /Contents [" + refs + "] >>"],
     [5, "<< /Length " + big.length + " >>\nstream\n" + big + "\nendstream"],
   ]);
-  const started = performance.now();
-  const result = extractPdfText(pdf);
-  assert.ok(performance.now() - started < 2_000, "bounded time");
+  const { result, cpuMs } = measureCpu(() => extractPdfText(pdf));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
   assert.equal(result.truncated, true);
 });
 
@@ -275,9 +275,8 @@ test("ToUnicode ranges that overwrite the same codes stop at the mapping budget"
     [5, "<< /Length " + cmap.length + " >>\nstream\n" + cmap + "\nendstream"],
     [6, "<< /Length 30 >>\nstream\nBT /F1 12 Tf <0001> Tj ET\nendstream"],
   ]);
-  const started = performance.now();
-  const result = extractPdfText(pdf);
-  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  const { result, cpuMs } = measureCpu(() => extractPdfText(pdf));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
   assert.equal(result.truncated, true);
 });
 
@@ -358,9 +357,8 @@ function cmapPdf(rangeCount: number, shownBytes: number): Buffer {
 }
 
 test("many codespace ranges and a long shown string stay within bounded work", () => {
-  const started = performance.now();
-  extractPdfText(cmapPdf(50_000, 400_000));
-  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  const { cpuMs } = measureCpu(() => extractPdfText(cmapPdf(50_000, 400_000)));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
 });
 
 test("a large raw stream referenced many times stops at the budget without re-reading it", () => {
@@ -372,9 +370,8 @@ test("a large raw stream referenced many times stops at the budget without re-re
     [3, "<< /Type /Page /Parent 2 0 R /Contents [" + refs + "] >>"],
     [5, "<< /Length " + raw.length + " >>\nstream\n" + raw + "\nendstream"],
   ]);
-  const started = performance.now();
-  const result = extractPdfText(pdf);
-  assert.ok(performance.now() - started < 2_000, "bounded time");
+  const { result, cpuMs } = measureCpu(() => extractPdfText(pdf));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
   assert.equal(result.truncated, true);
 });
 
@@ -421,9 +418,8 @@ function mappedPdf(cmap: string, content: Buffer): Buffer {
 test("a CMap range whose destination is very long is not expanded into every code", () => {
   const dst = "0041".repeat(4_000);
   const cmap = "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange\n<0000> <FFFF> <" + dst + ">\nendbfrange\nendcmap";
-  const started = performance.now();
-  const result = extractPdfText(mappedPdf(cmap, Buffer.from("BT /F1 12 Tf <0001> Tj ET", "latin1")));
-  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  const { result, cpuMs } = measureCpu(() => extractPdfText(mappedPdf(cmap, Buffer.from("BT /F1 12 Tf <0001> Tj ET", "latin1"))));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
   assert.equal(result.truncated, true);
 });
 
@@ -433,9 +429,8 @@ test("a mapped string shown many times stops at the output cap while it is decod
   const codes = Buffer.alloc(3_000_000);
   for (let i = 1; i < codes.length; i += 2) codes[i] = 1;
   const content = Buffer.concat([Buffer.from("BT /F1 12 Tf (", "latin1"), codes, Buffer.from(") Tj ET", "latin1")]);
-  const started = performance.now();
-  const result = extractPdfText(mappedPdf(cmap, content));
-  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  const { result, cpuMs } = measureCpu(() => extractPdfText(mappedPdf(cmap, content)));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
   assert.equal(result.truncated, true);
   assert.ok(result.text.length <= PDF_TEXT_LIMITS.maxTextChars);
 });
@@ -452,9 +447,8 @@ test("a CID width range with an absurd CID finishes", () => {
     [5, "<< /Type /Font /Subtype /CIDFontType2 /W [100000000000000000000 100000000000000000000 500] >>"],
     [6, "<< /Length 25 >>\nstream\nBT /F1 12 Tf <0001> Tj ET\nendstream"],
   ]);
-  const started = performance.now();
-  extractPdfText(pdf);
-  assert.ok(performance.now() - started < 2_000);
+  const { cpuMs } = measureCpu(() => extractPdfText(pdf));
+  assert.ok(cpuMs < 2_000, "bounded time: " + cpuMs.toFixed(0) + "ms of CPU");
 });
 
 test("a simple font whose glyph names expand to many units stops at the output cap", () => {

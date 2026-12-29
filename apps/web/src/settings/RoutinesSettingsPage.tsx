@@ -21,6 +21,9 @@ import {
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { PublicWebhookBaseContext } from "./routines/publicWebhookBase.ts";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import { ComputerHeading, ComputerProblems, ElsewhereList, RemoteRoutineClient, UnreachableComputer, routineComputerGroups, routineCountText, routinesEmptyTitle } from "./routines/RoutinesComputersView.tsx";
+import { RoutinesComputerPicker, type RoutinesElsewhere, type RoutinesScope } from "./routines/useRoutinesComputers.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { TeamRoutinesPanel } from "./routines/TeamRoutinesPanel.tsx";
 import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
 import {
@@ -111,6 +114,10 @@ export interface RoutinesSettingsMainProps {
   readonly controller?: RoutinesController;
   /** Suppresses duplicate inline search when RoutinesSidebar owns navigation. */
   readonly sidebarManaged?: boolean;
+  /** Which computers' routines show; null when only this one's can. */
+  readonly scope?: RoutinesScope | null;
+  /** Other computers that have routines, when the shown one has none. */
+  readonly elsewhere?: readonly RoutinesElsewhere[];
 }
 
 function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
@@ -170,6 +177,8 @@ function RoutinesSettingsView({
   draftBotThreadId = null,
   returnBanner = null,
   sidebarManaged = false,
+  scope = null,
+  elsewhere = [],
 }: RoutinesSettingsViewProps) {
   const locale = useWebLocale();
   const webT = useWebT();
@@ -220,6 +229,53 @@ function RoutinesSettingsView({
   const noActive = statusFilter === "active" && summary.active === 0 && !searchQuery.trim();
   const showingSingleDetail = sidebarManaged && !createOpen && selectedRoutine !== null;
   const visibleRoutines = showingSingleDetail ? [selectedRoutine] : filteredRoutines;
+  const computers = loadState.kind === "ready" ? loadState.computers ?? [] : [];
+  const botsOf = (routine: RoutineEntry) =>
+    computers.find((item) => item.computer.nodeId === routine.computer?.nodeId)?.bots ?? bots;
+  // Computers a new routine can be made on, each with its own bots.
+  const formComputers = computers
+    .filter((item) => item.problem === null)
+    .map((item) => ({ nodeId: item.computer.nodeId, name: item.computer.name, isLocal: item.computer.isLocal, bots: item.bots ?? bots }));
+  const remoteOnly = scope?.computer != null && !scope.computer.isLocal;
+  const showsAll = scope !== null && scope.computer === null;
+  const renderRoutine = (routine: RoutineEntry) => {
+    const remote = routine.computer !== undefined && !routine.computer.isLocal ? routine.computer : null;
+    const card = (
+      <RoutineRowCard
+        key={routine.id}
+        routine={routine}
+        locale={locale}
+        copy={copy}
+        onToggleEnabled={handleToggleEnabled}
+        onRunNow={handleRunNow}
+        onDelete={handleDelete}
+        bots={botsOf(routine)}
+        onChangeBot={handleChangeBot}
+        // The webhook's address and secrets stay on their computer, so nothing here can show or replace them.
+        {...(remote ? {} : {
+          onRotateWebhookSecret: handleRotateWebhookSecret,
+          onReplaceWebhookSigningSecret: handleReplaceWebhookSigningSecret,
+          onToggleCaptureMode: handleToggleCaptureMode,
+        })}
+        onSendWebhookTestEvent={handleSendWebhookTestEvent}
+        onListWebhookDeliveries={handleListWebhookDeliveries}
+        onGetWebhookDelivery={handleGetWebhookDelivery}
+        onReplayWebhookDelivery={handleReplayWebhookDelivery}
+        preCheckSlot={
+          <GateScriptSection
+            mode="routine"
+            routineId={routine.id}
+            gateScript={routine.gateScript}
+            gateTimeoutMs={routine.gateTimeoutMs}
+            onSave={handleChangeBot}
+            onTest={handleTestGateScript}
+          />
+        }
+        {...(onOpenThread ? { onOpenThread: (threadId: string) => onOpenThread(remote ? threadKey(threadId, remote.ref) : threadId) } : {})}
+      />
+    );
+    return remote && scope ? <RemoteRoutineClient key={routine.id} client={scope.client} computer={remote}>{card}</RemoteRoutineClient> : card;
+  };
 
   return (
     <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
@@ -256,6 +312,8 @@ function RoutinesSettingsView({
           </div>
         ) : null}
 
+        {scope ? <RoutinesComputerPicker /> : null}
+
         <header
           style={{
             display: "flex",
@@ -281,6 +339,7 @@ function RoutinesSettingsView({
                   <span>{webT("routines.sidebar.allRoutines")}</span>
                 </button>
                 <h1 style={{ ...text(18, INK, 600), margin: 0 }}>{selectedRoutine.title}</h1>
+                {showsAll && selectedRoutine.computer ? <span data-routines-detail-computer="" style={text(13, MUTED)}>{selectedRoutine.computer.name}</span> : null}
               </div>
             ) : (
               <>
@@ -374,9 +433,12 @@ function RoutinesSettingsView({
           </div>
         ) : null}
 
-        {surfaceTab === "team" && !showingSingleDetail && !createOpen ? (
+        {surfaceTab === "team" && !showingSingleDetail && !createOpen && remoteOnly ? (
+          // Team routines are files on the computer that keeps them, so another computer's cannot show here.
+          <p role="status" data-team-routines-elsewhere="" style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.routines.computers.teamThere")}</p>
+        ) : surfaceTab === "team" && !showingSingleDetail && !createOpen ? (
           <TeamRoutinesPanel
-            routines={routines}
+            routines={routines.filter((routine) => routine.computer?.isLocal !== false)}
             bots={bots}
             locale={locale}
             onCreateScheduledRoutine={handleCreateRoutine}
@@ -394,6 +456,7 @@ function RoutinesSettingsView({
             bots={bots}
             initialBotThreadId={draftBotThreadId}
             initialTemplate={selectedTemplate}
+            computers={formComputers}
             onSubmit={handleCreateRoutine}
             onCancel={closeCreate}
           />
@@ -401,6 +464,8 @@ function RoutinesSettingsView({
 
         {loadState.kind === "loading" ? (
           <RoutinesLoadingSkeleton label={copy.loadingLabel} />
+        ) : scope?.computer && !scope.computer.online ? (
+          <UnreachableComputer computer={scope.computer} onShowAll={() => scope.select(null)} />
         ) : loadState.kind === "disconnected" ||
           loadState.kind === "unavailable" ||
           loadState.kind === "error" ? (
@@ -471,7 +536,7 @@ function RoutinesSettingsView({
                       >
                         {copy.statusFilters[filterItem]}{" "}
                         <span style={text(12, MUTED)}>
-                          ({filterCounts[filterItem]})
+                          ({routineCountText(filterCounts[filterItem], computers)})
                         </span>
                       </button>
                     );
@@ -518,12 +583,14 @@ function RoutinesSettingsView({
               </section>
             ) : null}
 
+            {!showingSingleDetail ? <ComputerProblems computers={computers} /> : null}
             {routines.length === 0 ? (
-              <section style={{ ...CARD_STYLE, padding: "24px 20px", gap: 16 }}>
+              <section data-routines-empty-page="" style={{ ...CARD_STYLE, padding: "24px 20px", gap: 16 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
-                  <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
+                  <div style={text(15, INK, 600)}>{routinesEmptyTitle(scope, computers, webT) ?? copy.emptyTitle}</div>
+                  <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{remoteOnly ? webT("settings.routines.computers.emptyBody") : copy.emptyBody}</p>
                 </div>
+                {scope ? <ElsewhereList elsewhere={elsewhere} onSelect={scope.select} /> : null}
                 {canCreate && !createOpen ? (
                   <>
                     <div>
@@ -620,40 +687,17 @@ function RoutinesSettingsView({
             ) : (
               <div
                 data-routines-detail-view={showingSingleDetail ? selectedRoutine.id : undefined}
-                style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                style={{ display: "flex", flexDirection: "column", gap: showsAll && !showingSingleDetail ? 22 : 10 }}
               >
                 <PublicWebhookBaseContext value={publicWebhookBase}>
-                {visibleRoutines.map((routine) => (
-                  <RoutineRowCard
-                    key={routine.id}
-                    routine={routine}
-                    locale={locale}
-                    copy={copy}
-                    onToggleEnabled={handleToggleEnabled}
-                    onRunNow={handleRunNow}
-                    onDelete={handleDelete}
-                    bots={bots}
-                    onChangeBot={handleChangeBot}
-                    onRotateWebhookSecret={handleRotateWebhookSecret}
-                    onReplaceWebhookSigningSecret={handleReplaceWebhookSigningSecret}
-                    onToggleCaptureMode={handleToggleCaptureMode}
-                    onSendWebhookTestEvent={handleSendWebhookTestEvent}
-                    onListWebhookDeliveries={handleListWebhookDeliveries}
-                    onGetWebhookDelivery={handleGetWebhookDelivery}
-                    onReplayWebhookDelivery={handleReplayWebhookDelivery}
-                    preCheckSlot={
-                      <GateScriptSection
-                        mode="routine"
-                        routineId={routine.id}
-                        gateScript={routine.gateScript}
-                        gateTimeoutMs={routine.gateTimeoutMs}
-                        onSave={handleChangeBot}
-                        onTest={handleTestGateScript}
-                      />
-                    }
-                    {...(onOpenThread ? { onOpenThread } : {})}
-                  />
-                ))}
+                {showsAll && !showingSingleDetail
+                  ? routineComputerGroups(visibleRoutines).map(({ computer, routines: group }) => (
+                      <section key={computer.nodeId} data-routines-computer={computer.nodeId} aria-label={computer.name} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <ComputerHeading computer={computer} count={group.length} />
+                        {group.map(renderRoutine)}
+                      </section>
+                    ))
+                  : visibleRoutines.map(renderRoutine)}
                 </PublicWebhookBaseContext>
               </div>
             )}

@@ -140,7 +140,7 @@ pub fn new_task_record(
     let id = goat2_host_kit::util::new_id("sched");
     let timing = StoredTiming::default();
     let next_run_at_ms = if req.enabled {
-        compute_next_run_for(&id, &schedule, &timing, now_ms)
+        compute_next_run_for(&id, &schedule, &timing, req.starts_at_ms, now_ms)
     } else {
         None
     };
@@ -177,10 +177,13 @@ pub fn new_task_record(
         gate_script,
         gate_timeout_ms,
         timing,
+        starts_at_ms: req.starts_at_ms,
         expires_at_ms: req.expires_at_ms,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
+    super::starts::check_window(record.starts_at_ms, record.expires_at_ms)
+        .map_err(ScheduleError::InvalidRequest)?;
     super::expiry::check_expiry(&record, now_ms)?;
 
     Ok(record)
@@ -421,12 +424,26 @@ pub fn updated_task_record(
     }
 
     let schedule_changed = schedule_replaced && next_schedule != existing.schedule;
-    let sets_end = req.expires_at_ms.is_some();
+    let sets_window = req.starts_at_ms.is_some() || req.expires_at_ms.is_some();
+    let next_starts_at_ms = req.starts_at_ms.unwrap_or(existing.starts_at_ms);
+    // A start that is past, before and after the change, moves no run.
+    let start_moved = next_starts_at_ms != existing.starts_at_ms
+        && next_starts_at_ms.max(existing.starts_at_ms) > Some(now_ms);
     let turned_on = req.enabled == Some(true);
     let next_run_at_ms = if !next_enabled || is_webhook {
         None
-    } else if !existing.enabled || schedule_changed || existing.next_run_at_ms.is_none() {
-        compute_next_run_for(&existing.id, &next_schedule, &existing.timing, now_ms)
+    } else if !existing.enabled
+        || schedule_changed
+        || start_moved
+        || existing.next_run_at_ms.is_none()
+    {
+        compute_next_run_for(
+            &existing.id,
+            &next_schedule,
+            &existing.timing,
+            next_starts_at_ms,
+            now_ms,
+        )
     } else {
         existing.next_run_at_ms
     };
@@ -460,11 +477,16 @@ pub fn updated_task_record(
         creator_project_id: next_creator_project_id,
         gate_script: next_gate_script,
         gate_timeout_ms: next_gate_timeout_ms,
+        starts_at_ms: next_starts_at_ms,
         expires_at_ms: req.expires_at_ms.unwrap_or(existing.expires_at_ms),
         updated_at_ms: now_ms,
         ..existing
     };
-    if sets_end || turned_on {
+    if sets_window {
+        super::starts::check_window(updated.starts_at_ms, updated.expires_at_ms)
+            .map_err(ScheduleError::InvalidRequest)?;
+    }
+    if sets_window || turned_on {
         super::expiry::check_expiry(&updated, now_ms)?;
     }
 
@@ -619,6 +641,24 @@ pub const TEAM_ROUTINE_REDACTED_PROMPT: &str = "[team routine definition availab
 /// (which would overwrite the stored definition).
 pub fn is_local_ui_only_prompt(prompt: &str) -> bool {
     is_team_routine_prompt(prompt) || prompt.trim() == TEAM_ROUTINE_REDACTED_PROMPT
+}
+
+/// Takes every webhook address out of a [goat2_contracts::CommandValue] that answers another computer: the path and
+/// the public address carry the routine's URL token, and a credential never crosses Pen 2.
+pub fn strip_webhook_addresses(value: &mut goat2_contracts::CommandValue) {
+    let tasks = (value.scheduled_tasks.iter_mut().flatten())
+        .chain(value.scheduled_task.as_deref_mut())
+        .chain(
+            value
+                .scheduled_task_run
+                .as_deref_mut()
+                .map(|run| &mut run.task),
+        );
+    for task in tasks {
+        task.webhook_path = None;
+        task.webhook_url = None;
+        task.webhook_url_unavailable_reason = None;
+    }
 }
 
 /// Strips desktop-only `gate_script`, `gate_timeout_ms`, and inline team-routine bodies (which

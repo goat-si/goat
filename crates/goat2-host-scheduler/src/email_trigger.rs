@@ -212,6 +212,7 @@ mod tests {
             gate_timeout_ms: None,
             webhook_signature_secret_ref: None,
             timing: Default::default(),
+            starts_at_ms: None,
             expires_at_ms: None,
         };
         let mut headers = BTreeMap::new();

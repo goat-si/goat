@@ -47,6 +47,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
     if (this.externalJobs?.take(frame)) return;
+    if (this.routines?.take(frame)) return;
     if (frame.type === "subscribe_board" || frame.type === "unsubscribe_board" || frame.type === "board_action") {
       const node = frame.machine?.nodeId;
       const boards = this.boards.get(node) ?? new FakeBoards(this.opts.now);

@@ -682,7 +682,9 @@ async fn run_handler(
             host.provider_check(caller, decode!(args, e, api::ProviderCheckArgs))
                 .await
         }
-        p if goat2_host_ports::mcp::provider_lifecycle::handles(p) => {
+        p if goat2_host_ports::mcp::provider_lifecycle::handles(p)
+            || goat2_host_ports::mcp::pen_pairing::handles(p) =>
+        {
             match host.dispatch_extra(caller, p, args).await {
                 Some(result) => result,
                 None => SurfaceResult::err(

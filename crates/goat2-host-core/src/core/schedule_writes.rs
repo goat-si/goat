@@ -251,12 +251,13 @@ impl Host {
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
         let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
-        let expires_at_ms = args.expires_at_ms();
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
             .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
         let req = crate::scheduled_tasks::CreateTaskRequest {
+            starts_at_ms: args.starts_at_ms(),
+            expires_at_ms: args.expires_at_ms(),
             project_id,
             title,
             prompt: args.prompt,
@@ -274,7 +275,6 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
-            expires_at_ms,
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
         let _ticket = self.schedule_ticket(
@@ -359,7 +359,7 @@ impl Host {
             );
         }
 
-        let expires_at_ms = args.expires_at_ms();
+        let window = args.window_change();
         let title = match args.title {
             None => None,
             Some(Some(t)) => Some(t),
@@ -418,8 +418,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
-            expires_at_ms,
-            ..Default::default()
+            ..window
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
             || self.bot_binding(req.bound_thread_id.as_ref().and_then(|id| id.as_deref()));

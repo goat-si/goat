@@ -186,6 +186,7 @@ async fn a_stalled_probe_does_not_hold_other_commands() {
             req_id: "r2".into(),
             client_request_id: "tasks-1".into(),
             project_id: None,
+            machine: None,
         }),
     )
     .await;

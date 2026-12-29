@@ -219,6 +219,30 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
             goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs,
         >(args.clone())
         .map(|_| ()),
+        "pen.phone_pairings" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "pen.pair_machine" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "pen.unpair_machine" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "pen.create_phone_invite" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "pen.answer_phone_pairing" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "pen.cancel_phone_invite" => serde_json::from_value::<
+            goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs,
+        >(args.clone())
+        .map(|_| ()),
         "machine.status" => {
             serde_json::from_value::<api::MachineStatusArgs>(args.clone()).map(|_| ())
         }
@@ -326,6 +350,8 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
             "invalid screen run arguments".into()
         } else if path == "code.run" {
             "invalid code run arguments".into()
+        } else if goat2_host_ports::mcp::pen_pairing::handles(path) {
+            goat2_host_ports::mcp::pen_pairing::scrub_pairing_secrets(&err.to_string())
         } else {
             api::with_model_shape_hint(path, &args, err.to_string())
         };

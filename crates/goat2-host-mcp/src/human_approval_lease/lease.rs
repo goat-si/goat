@@ -31,7 +31,8 @@ pub(super) struct PendingLease {
 }
 
 pub(super) struct ActiveLease {
-    pub(super) requester: ApprovalRequester,
+    pub(super) offer: ActionOffer,
+    pub(super) terms: LeaseTerms,
     pub(super) approver: ApproverKey,
     pub(super) remaining: BTreeMap<LeaseKey, u8>,
     pub(super) risks: BTreeMap<LeaseKey, ApprovalRiskClass>,
@@ -64,6 +65,16 @@ impl std::fmt::Debug for LeaseGrantRequest {
             .field("uses", &self.uses)
             .finish_non_exhaustive()
     }
+}
+
+/// A lease that can still be used.
+#[derive(Debug, Clone)]
+pub struct LeaseStanding {
+    /// What the person read and approved.
+    pub offer: ActionOffer,
+    pub terms: LeaseTerms,
+    /// Uses left, without the grants that have none.
+    pub remaining: BTreeMap<LeaseKey, u8>,
 }
 
 impl HumanApprovalGate {
@@ -180,9 +191,10 @@ impl HumanApprovalGate {
         state.leases.insert(
             pending.lease_id,
             ActiveLease {
-                requester: offer.requester.clone(),
+                offer: offer.clone(),
                 approver,
-                remaining: terms.grants,
+                remaining: terms.grants.clone(),
+                terms,
                 risks: pending.risks,
                 ends: pending.ends,
                 revoked: pending.revoked,
@@ -225,7 +237,7 @@ impl HumanApprovalGate {
             if lease.ends.passed(now) {
                 return Err(Refusal::LeaseExpired);
             }
-            if lease.requester != request.requester {
+            if lease.offer.requester != request.requester {
                 return Err(Refusal::RequestMismatch);
             }
             if lease
@@ -250,6 +262,27 @@ impl HumanApprovalGate {
         };
         Entry::of("use", &approved).write(&self.audit, RemoteAuditOutcome::Ok, None)?;
         Ok(ExecutionPermit(approved))
+    }
+
+    /// The leases that can still be used, soonest end first.
+    pub fn leases(&self) -> Vec<LeaseStanding> {
+        let mut state = self.state();
+        let now = state.now(&*self.clock);
+        let mut standing: Vec<LeaseStanding> = (state.leases.values())
+            .filter(|lease| !lease.ends.passed(now) && !lease.revoked.load(Ordering::SeqCst))
+            .map(|lease| {
+                let mut remaining = lease.remaining.clone();
+                remaining.retain(|_, uses| *uses > 0);
+                LeaseStanding {
+                    offer: lease.offer.clone(),
+                    terms: lease.terms.clone(),
+                    remaining,
+                }
+            })
+            .filter(|lease| !lease.remaining.is_empty())
+            .collect();
+        standing.sort_by_key(|lease| lease.terms.expires_at_ms);
+        standing
     }
 
     /// Ends a lease now, also one the person has not answered yet. No permit of it starts afterwards, and work that is
@@ -293,7 +326,7 @@ impl HumanApprovalGate {
     }
 }
 
-/// A lease covers neither the highest risk nor a call that hands out a secret: its grants do not name the sink.
+/// A lease covers no destructive or trust action, and no call that hands out a secret: its grants do not name the sink.
 fn fits_a_lease(description: &ActionDescription) -> bool {
-    description.risk_class != ApprovalRiskClass::R4 && description.sink_digest.is_none()
+    description.risk_class <= ApprovalRiskClass::R2 && description.sink_digest.is_none()
 }

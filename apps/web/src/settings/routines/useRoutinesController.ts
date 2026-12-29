@@ -10,6 +10,7 @@ import {
   filterRoutines,
   summarizeRoutines,
   type CreateRoutineInput,
+  type RoutineComputerStatus,
   type RoutineEntry,
   type RoutinesListResult,
   type RoutinesMutationResult,
@@ -43,7 +44,7 @@ export const ROUTINE_RUNNING_REFRESH_MS = 5_000;
 
 export type RoutinesLoadState =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone?: string | null }
+  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone?: string | null; readonly computers?: readonly RoutineComputerStatus[] }
   | { readonly kind: "disconnected"; readonly message?: string }
   | { readonly kind: "unavailable"; readonly message?: string }
   | { readonly kind: "error"; readonly message?: string };
@@ -373,6 +374,7 @@ export function useRoutinesController({
             kind: "ready",
             routines: reconciled,
             ...(result.timeZone ? { timeZone: result.timeZone } : {}),
+            ...(result.computers ? { computers: result.computers } : {}),
           });
           const initialHydrateIds = reconciled
             .filter((item) => item.schedule.type === "webhook" && item.schedule.capturedSample == null)
@@ -435,6 +437,7 @@ export function useRoutinesController({
                 ...prev,
                 routines: reconcileRoutineList(result.routines),
                 ...(result.timeZone ? { timeZone: result.timeZone } : {}),
+                ...(result.computers ? { computers: result.computers } : {}),
               }
             : prev,
         );

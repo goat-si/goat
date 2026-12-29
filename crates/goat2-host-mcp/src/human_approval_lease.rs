@@ -12,7 +12,6 @@
 
 mod audit;
 mod lease;
-pub mod policy_prep;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -38,8 +37,7 @@ use audit::{MAX_RECORDED_REFUSALS, STRANGER_REFUSAL_INTERVAL_MS};
 use lease::{ActiveLease, PendingLease};
 
 pub use audit::human_approval_error_to_surface;
-pub use lease::{LeaseGrantRequest, LeaseRequest, MAX_LEASE_TTL_MS};
-pub use policy_prep::{ProtectedSettingsApprovalPolicy, SETTINGS_UPDATE_ACTION};
+pub use lease::{LeaseGrantRequest, LeaseRequest, LeaseStanding, MAX_LEASE_TTL_MS};
 
 /// How long a person has to answer.
 pub const OFFER_TTL_MS: i64 = 10 * 60 * 1000;
@@ -446,7 +444,8 @@ impl HumanApprovalGate {
             && (key.device_id == offer.requester.machine || key.device_id == offer.target_node_id)
         {
             // Enforce requester/target device separation for in-app confirmation so a compromised
-            // requesting or target host cannot self-confirm its own R2-R4 offer.
+            // requesting or target host cannot self-confirm its own R2-R4 offer. The one exception has its own name,
+            // [LOCAL_APP_DEVICE]: a person's click in the app of this machine about a plan of this machine's agent.
             return Err(Refusal::SelfApproval);
         }
         Ok(key)

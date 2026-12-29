@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent timer, webhook or event-triggered work in the host scheduler; runs continue without an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring task in the caller's project, or in projectId's folder (manageable from both). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n- mcp_event {server, eventKind, filter?:{method?, uriPrefix?, payload?}}: host MCP events.\n- thread_event {eventKind, filter?:{payload?}}: opt-in; project thread/PR events (ids & states).\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true: one thread, a new session each run. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
+    "guide": "Creates a task in the caller's project or in projectId's folder (manageable from both). Triggers:\n- interval {everyMs >= 60000}.\n- fixed_time {timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time). One-time run: startsAt that day 00:00, expiresAt the next day 00:00.\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n- mcp_event {server, eventKind, filter?:{method?, uriPrefix?, payload?}}: host MCP events.\n- thread_event {eventKind, filter?:{payload?}}: opt-in; project thread/PR events (ids & states).\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in its folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -24,18 +24,16 @@
         "projectId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256,
-          "description": "Default: this thread's project."
+          "maxLength": 256
         },
         "prompt": {
           "type": "string",
           "minLength": 1,
           "maxLength": 120000,
-          "description": "What each run is asked to do, up to 120000 UTF-16 code units."
+          "description": "What each run is asked to do."
         },
         "schedule": {
           "type": "object",
-          "description": "Trigger; see guide.",
           "properties": {
             "type": {
               "type": "string",
@@ -171,16 +169,14 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200,
-          "description": "Short task title."
+          "maxLength": 200
         },
         "enabled": {
           "type": "boolean",
           "description": "Default true."
         },
         "bindToCurrentThread": {
-          "type": "boolean",
-          "description": "False starts a fresh thread per run."
+          "type": "boolean"
         },
         "freshSession": {
           "type": "boolean",
@@ -189,8 +185,7 @@
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256,
-          "description": "Idempotency key."
+          "maxLength": 256
         },
         "gateScript": {
           "type": "string",
@@ -203,6 +198,14 @@
           "minimum": 100,
           "maximum": 120000,
           "description": "Default 15000."
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "End (turns itself off), RFC 3339 with offset: 2026-12-31T18:00:00+09:00."
+        },
+        "startsAt": {
+          "type": "string",
+          "description": "Start, same format; an interval first runs at it."
         }
       },
       "required": ["prompt", "schedule"],
@@ -241,6 +244,8 @@
         "webhookAuth": { "type": ["string", "null"] },
         "captureMode": { "type": ["boolean", "null"] },
         "timing": { "type": ["object", "null"] },
+        "startsAt": { "type": "string" },
+        "expiresAt": { "type": "string" },
         "webhookRouting": { "type": ["object", "null"] }
       },
       "required": [
@@ -286,7 +291,7 @@
       "openWorldHint": false
     },
     "summary": "List scheduled tasks",
-    "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, last run status, run count, and last run time. Omit projectId for the tasks this thread can manage: its project's, and those made from it for another project.",
+    "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, start and end (startsAt, expiresAt, if set), last run status, run count, and last run time. Omit projectId for the tasks this thread can manage: its project's, and those made from it for another project.",
     "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list the tasks this thread can manage (its project's, and those made from it for another project), or pass projectId to list one project's; another project's own tasks are read-only here. With host, a full peer of the mesh reads that machine's scheduled tasks (projectId optional: every project when omitted); a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
@@ -343,7 +348,7 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list; omit top-level fields to keep stored values. enabled=false pauses without deleting. bindToCurrentThread=true binds here; false unbinds (with important_updates, also set notificationPolicy to all_runs or failed_runs_only). Changing prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's mode. freshSession:true reuses one thread with a fresh session per run. Webhook schedules keep stored signature/secret unless signature changes (changing scheme requires signature.secretRef); not supported with host. mcp_event/thread_event: filter:null clears filter; omitting keeps it. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer updates a task on that machine (workers: not_authorized; above caller mode: not_allowed; bindToCurrentThread cannot be true). Older GOAT 2 answers remote_outdated untouched; lost reply is unknown_outcome (check schedule.list with host before retrying).",
+    "guide": "Pass scheduledTaskId from schedule.list; omit top-level fields to keep stored values. enabled=false pauses without deleting. bindToCurrentThread=true binds here; false unbinds (with important_updates, also set notificationPolicy to all_runs or failed_runs_only). Changing prompt, schedule, binding, startsAt, expiresAt, or re-enabling requires caller runtime mode >= the task's mode. freshSession:true reuses one thread with a fresh session per run. Webhook schedules keep stored signature/secret unless signature changes (changing scheme requires signature.secretRef); not supported with host. mcp_event/thread_event: filter:null clears filter; omitting keeps it. With host, a full peer updates a task on that machine (workers: not_authorized; above caller mode: not_allowed; bindToCurrentThread cannot be true). Older GOAT 2 answers remote_outdated untouched; lost reply is unknown_outcome (check schedule.list with host before retrying).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -542,6 +547,14 @@
           "type": ["integer", "null"],
           "minimum": 100,
           "maximum": 120000
+        },
+        "startsAt": {
+          "type": ["string", "null"],
+          "description": "As in schedule.create; null removes it."
+        },
+        "expiresAt": {
+          "type": ["string", "null"],
+          "description": "As in schedule.create; null removes it."
         }
       },
       "required": ["scheduledTaskId"],
@@ -580,6 +593,8 @@
         "webhookAuth": { "type": ["string", "null"] },
         "captureMode": { "type": ["boolean", "null"] },
         "timing": { "type": ["object", "null"] },
+        "startsAt": { "type": "string" },
+        "expiresAt": { "type": "string" },
         "webhookRouting": { "type": ["object", "null"] }
       },
       "required": [
@@ -661,7 +676,7 @@
     "aliases": ["run_scheduled_task_now"],
     "effect": "destructive",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
@@ -672,10 +687,11 @@
     },
     "summary": "Run a scheduled task now through the existing scheduler.",
     "description": "Dispatch a manual run of a scheduled task immediately without waiting for the turn to complete. Retry with the same clientRequestId to reuse the first firing.",
-    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
+    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list. With host, a full peer runs a task on that machine (a worker member is refused, not_authorized). A machine running an older GOAT 2 answers remote_outdated and runs nothing; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "taskId": {
           "type": "string",
           "minLength": 1,

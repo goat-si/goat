@@ -273,6 +273,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
                 ..
             }
     ) || is_provider_flow_frame(frame)
+        || goat2_host_peer::remote_settings::is_routines_frame(frame)
 }
 
 /// Ready remote Fleet Hub owner for auto-forwarding an unaddressed local UI `CreateBot` (#6827).
@@ -642,6 +643,15 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RemoveMcpServer { req_id, .. }
                 | ClientFrame::ListCodexThreads { req_id, .. }
                 | ClientFrame::ImportCodexThreads { req_id, .. }
+                | ClientFrame::ListScheduledTasks { req_id, .. }
+                | ClientFrame::CreateScheduledTask { req_id, .. }
+                | ClientFrame::UpdateScheduledTask { req_id, .. }
+                | ClientFrame::DeleteScheduledTask { req_id, .. }
+                | ClientFrame::RunScheduledTask { req_id, .. }
+                | ClientFrame::ListWebhookDeliveries { req_id, .. }
+                | ClientFrame::TestWebhookTask { req_id, .. }
+                | ClientFrame::TestGateScript { req_id, .. }
+                | ClientFrame::ReplayWebhookDelivery { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

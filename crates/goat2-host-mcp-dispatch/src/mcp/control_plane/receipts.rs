@@ -9,6 +9,7 @@ use goat2_contracts::MachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::{Refused, receipts_unavailable};
 use crate::core::Host;
 
 const FILE: &str = "control-runs.json";
@@ -67,6 +68,32 @@ pub(super) struct Receipt {
     pub plan_hash: String,
     pub started_at: String,
     pub steps: Vec<ReceiptStep>,
+    /// The offer a person approved, or the lease that covered the run. None for a routine run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    /// The hash of the plan as the agent wrote it, before names became ids. A repeated call finds its receipt by it, also
+    /// when the run deleted what the plan names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_hash: Option<String>,
+    /// The lease the person opened with the same click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
+    /// The run this one took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_of: Option<String>,
+}
+
+impl Receipt {
+    /// Whether a step landed or may have. Such a run is never sent again.
+    pub fn did_something(&self) -> bool {
+        (self.steps.iter())
+            .any(|step| matches!(step.state, StepState::Applied | StepState::Unknown))
+    }
+
+    /// Whether the run is over: something landed, or every step was so already.
+    pub fn is_settled(&self) -> bool {
+        self.did_something() || (self.steps.iter()).all(|step| step.state == StepState::Unchanged)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,13 +158,12 @@ impl Store {
             .map_err(|_| Unreadable)?
     }
 
-    /// The runs of one thread, latest first.
-    pub async fn of_thread(self: &Arc<Self>, thread: &str) -> Result<Vec<Receipt>, Unreadable> {
-        let (store, thread) = (self.clone(), thread.to_owned());
+    /// Every kept run, latest first.
+    pub async fn all(self: &Arc<Self>) -> Result<Vec<Receipt>, Unreadable> {
+        let store = self.clone();
         let read = move || {
             let _file = store.file.lock().unwrap_or_else(PoisonError::into_inner);
             let mut runs = store.read()?;
-            runs.retain(|run| run.thread_id == thread);
             runs.reverse();
             Ok(runs)
         };
@@ -145,4 +171,15 @@ impl Store {
             .await
             .map_err(|_| Unreadable)?
     }
+}
+
+/// Every kept run, latest first.
+pub(super) async fn all(host: &Host) -> Result<Vec<Receipt>, Refused> {
+    (store(host).all().await).map_err(|_| Box::new(receipts_unavailable().into()))
+}
+
+pub(super) async fn find(host: &Host, run_id: &str) -> Result<Option<Receipt>, Refused> {
+    let mut all = all(host).await?;
+    let found = all.iter().position(|receipt| receipt.run_id == run_id);
+    Ok(found.map(|index| all.swap_remove(index)))
 }

@@ -65,6 +65,8 @@ pub struct ScheduledTaskService {
     webhook_writes: Arc<Mutex<()>>,
     /// When the ticker may next ask the Hub to claim bot timers ([super::guards::HubClaimBackoff]).
     hub_claim_backoff: Mutex<super::guards::HubClaimBackoff>,
+    /// The webhook routines whose endpoint was opened at their start ([Self::open_started]).
+    pub(super) opened_starts: Mutex<super::starts::OpenedStarts>,
     #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
@@ -235,6 +237,7 @@ impl ScheduledTaskService {
         let _ = store.settle_stale_running((clock)())?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
+            opened_starts: Mutex::default(),
             clock,
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
@@ -260,6 +263,7 @@ impl ScheduledTaskService {
         let store = ScheduleStore::open_in_memory()?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
+            opened_starts: Mutex::default(),
             clock: clock.unwrap_or_else(system_clock),
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
@@ -449,7 +453,7 @@ impl ScheduledTaskService {
 
     /// Push the stored state of each task to the gateway. A failure here follows a committed
     /// write, so it says the routine was saved and asks to save again.
-    fn sync_webhook_endpoints(
+    pub(super) fn sync_webhook_endpoints(
         &self,
         ids: &[String],
         new_secret: Option<&str>,
@@ -473,6 +477,8 @@ impl ScheduledTaskService {
     pub(super) fn sync_webhook_endpoints_logged(&self, ids: &[String]) {
         for id in ids {
             if let Err(err) = self.sync_webhook_endpoints(std::slice::from_ref(id), None) {
+                // A started routine may be left held: the ticker opens it again.
+                (self.opened_starts.lock().unwrap_or_else(|p| p.into_inner())).remove(id);
                 tracing::warn!(task_id = %id, %err, "webhook endpoint sync after a bulk routine change failed");
             }
         }
@@ -656,6 +662,7 @@ impl ScheduledTaskService {
         caller_project_id: Option<&str>,
     ) -> Result<String, ScheduleError> {
         let task = self.owned_webhook_task(id, caller_project_id)?;
+        super::starts::check_started(&task, self.now_ms())?;
         let Some(sync) = self.webhook_sync.get() else {
             return Err(ScheduleError::Internal(
                 "webhook intake is not running on this host".to_owned(),
@@ -739,8 +746,13 @@ impl ScheduledTaskService {
             task.check_caller(caller_project_id)?;
             task.timing = timing;
             if task.enabled && !task.schedule.is_event_triggered() {
-                task.next_run_at_ms =
-                    compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms);
+                task.next_run_at_ms = compute_next_run_for(
+                    &task.id,
+                    &task.schedule,
+                    &task.timing,
+                    task.starts_at_ms,
+                    now_ms,
+                );
             }
             task.updated_at_ms = now_ms;
             store.update_task(&task)?;
@@ -807,7 +819,13 @@ impl ScheduledTaskService {
                 task.next_run_at_ms = if task.schedule.is_event_triggered() {
                     None
                 } else {
-                    compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms)
+                    compute_next_run_for(
+                        &task.id,
+                        &task.schedule,
+                        &task.timing,
+                        task.starts_at_ms,
+                        now_ms,
+                    )
                 };
                 task.updated_at_ms = now_ms;
                 store.update_task(&task)?;

@@ -173,11 +173,21 @@ async fn execute_run(data_dir: &Path, id: &str) -> CliOutcome {
             format!("scheduled task '{}' is disabled", scrub_text(id, &[])),
         );
     }
+    let now_ms = chrono::Utc::now().timestamp_millis();
     if task.schedule.is_webhook() {
+        // A test request is an event, and events run nothing before the start.
+        if !task.started_at(now_ms) {
+            return CliOutcome::error(
+                "schedule_not_started",
+                format!(
+                    "scheduled task '{}' has not reached its startsAt",
+                    scrub_text(id, &[])
+                ),
+            );
+        }
         return queue_webhook_test(data_dir, id);
     }
 
-    let now_ms = chrono::Utc::now().timestamp_millis();
     match store.schedule_immediate_run(id, now_ms) {
         Ok(true) => {}
         Ok(false) => {
@@ -244,6 +254,7 @@ async fn execute_delete(data_dir: &Path, id: &str) -> CliOutcome {
             req_id: req_id.clone(),
             client_request_id: req_id.clone(),
             scheduled_task_id: id.to_owned(),
+            machine: None,
         };
         let result = client
             .send_command(&req_id, &frame, std::time::Duration::from_secs(30))

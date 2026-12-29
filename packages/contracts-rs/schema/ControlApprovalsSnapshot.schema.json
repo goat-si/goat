@@ -1,0 +1,207 @@
+{
+  "$defs": {
+    "ApprovalDisplayField": {
+      "additionalProperties": false,
+      "description": "One line the person reads. The target machine writes both parts from the arguments it will run.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ApprovalRiskClass": {
+      "description": "How much an action can change. Only the target machine's own policy assigns it.",
+      "oneOf": [
+        {
+          "enum": [
+            "R1",
+            "R2",
+            "R3"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "R4",
+          "description": "Approved one call at a time. Never part of a lease.",
+          "type": "string"
+        }
+      ]
+    },
+    "ControlLeaseView": {
+      "description": "A task lease that is still in force.",
+      "properties": {
+        "expiresAtMs": {
+          "description": "Unix milliseconds on the host's clock.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "leaseId": {
+          "type": "string"
+        },
+        "planHash": {
+          "type": "string"
+        },
+        "riskClass": {
+          "$ref": "#/$defs/ApprovalRiskClass"
+        },
+        "signedDisplayFields": {
+          "items": {
+            "$ref": "#/$defs/ApprovalDisplayField"
+          },
+          "type": "array"
+        },
+        "targetNodes": {
+          "description": "The names of the machines it covers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "leaseId",
+        "planHash",
+        "threadId",
+        "targetNodes",
+        "riskClass",
+        "expiresAtMs",
+        "signedDisplayFields"
+      ],
+      "type": "object"
+    },
+    "ControlReceiptStatus": {
+      "description": "How a control run ended.",
+      "oneOf": [
+        {
+          "const": "accepted",
+          "description": "Every step is in effect.",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "Some steps are in effect and some are not.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "Nothing changed.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_outcome",
+          "description": "A step was sent and no answer says whether it landed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ControlReceiptView": {
+      "description": "One control run.",
+      "properties": {
+        "decidedAtMs": {
+          "description": "Unix milliseconds on the host's clock.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "signedDisplayFields": {
+          "items": {
+            "$ref": "#/$defs/ApprovalDisplayField"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ControlReceiptStatus"
+        },
+        "targetNodes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "undo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ControlUndoState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when no step can be taken back."
+        }
+      },
+      "required": [
+        "receiptId",
+        "threadId",
+        "targetNodes",
+        "decidedAtMs",
+        "status",
+        "signedDisplayFields"
+      ],
+      "type": "object"
+    },
+    "ControlUndoState": {
+      "description": "Whether the person can take a run back from here.",
+      "enum": [
+        "available",
+        "undone"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer of `GET /api/control/approvals`.",
+  "properties": {
+    "leases": {
+      "items": {
+        "$ref": "#/$defs/ControlLeaseView"
+      },
+      "type": "array"
+    },
+    "receipts": {
+      "description": "Latest first.",
+      "items": {
+        "$ref": "#/$defs/ControlReceiptView"
+      },
+      "type": "array"
+    },
+    "serverNowMs": {
+      "description": "The host's clock now, so a client can move the times to its own.",
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "serverNowMs",
+    "leases",
+    "receipts"
+  ],
+  "title": "ControlApprovalsSnapshot",
+  "type": "object"
+}

@@ -113,7 +113,8 @@ it('keeps historical messages quiet during tool bursts on a 1,000-turn thread', 
   expect(mounted).toBeGreaterThan(0)
   expect(mounted).toBeLessThan(100)
   const remote = await burst('remote', (i) => fake.setCardContextUsage(ownerRemoteId(i % 3, i % 4), { usedTokens: 3000 + i }))
-  expect(client.getSnapshot().state.cards[threadKey(ownerRemoteId(2, 1), OWNER_PEERS[2])]?.contextUsage?.usedTokens).toBe(3029)
+  // The client publishes cards in batches (CARD_PUBLISH_MS), so the last change can land after the burst's last frame.
+  await until(() => client.getSnapshot().state.cards[threadKey(ownerRemoteId(2, 1), OWNER_PEERS[2])]?.contextUsage?.usedTokens === 3029)
   expect(remote.sidebarRows).toBeGreaterThan(0)
   for (let n = 0; n < 3; n++) await burst('stream' + n, (i) => push('Step ' + n + '.' + i + ' completes. '))
   await until(() => timeline().includes('Step 2.29 completes.'))

@@ -1,10 +1,11 @@
-//! `schedule.*` MCP input for the `app_event` trigger and for `expiresAt`. A child of [super] (split out to
-//! keep `schedule.rs` under the file-size ratchet).
+//! `schedule.*` MCP input for the `app_event` trigger and for `startsAt` and `expiresAt`. A child of [super]
+//! (split out to keep `schedule.rs` under the file-size ratchet).
 
 use super::{ScheduleCreateArgs, ScheduleTriggerInput, ScheduleTriggerKind, ScheduleUpdateArgs};
-use crate::scheduled_tasks::StoredSchedule;
 use crate::scheduled_tasks::app_events::{AppEventScheduleParts, validate_app_event_schedule};
 use crate::scheduled_tasks::expiry::parse_expires_at;
+use crate::scheduled_tasks::starts::{check_window, parse_starts_at};
+use crate::scheduled_tasks::{StoredSchedule, UpdateTaskRequest};
 
 impl ScheduleTriggerKind {
     /// Whether requests or messages from outside start the routine. Only the person sets these up.
@@ -32,6 +33,13 @@ impl ScheduleTriggerInput {
 }
 
 impl ScheduleCreateArgs {
+    /// `startsAt` in milliseconds; [super::validate_create] has checked it.
+    pub fn starts_at_ms(&self) -> Option<i64> {
+        self.starts_at
+            .as_deref()
+            .and_then(|raw| parse_starts_at(raw).ok())
+    }
+
     /// `expiresAt` in milliseconds; [super::validate_create] has checked it.
     pub fn expires_at_ms(&self) -> Option<i64> {
         self.expires_at
@@ -41,16 +49,38 @@ impl ScheduleCreateArgs {
 }
 
 impl ScheduleUpdateArgs {
+    /// `startsAt` in milliseconds: none keeps the stored start, `Some(None)` removes it.
+    pub fn starts_at_ms(&self) -> Option<Option<i64>> {
+        self.starts_at
+            .as_ref()
+            .map(|start| start.as_deref().and_then(|raw| parse_starts_at(raw).ok()))
+    }
+
     /// `expiresAt` in milliseconds: none keeps the stored end, `Some(None)` removes it.
     pub fn expires_at_ms(&self) -> Option<Option<i64>> {
         self.expires_at
             .as_ref()
             .map(|end| end.as_deref().and_then(|raw| parse_expires_at(raw).ok()))
     }
+
+    /// The change this call makes to the start and the end, for the update request's other fields to join.
+    pub fn window_change(&self) -> UpdateTaskRequest {
+        UpdateTaskRequest {
+            starts_at_ms: self.starts_at_ms(),
+            expires_at_ms: self.expires_at_ms(),
+            ..Default::default()
+        }
+    }
 }
 
-pub(super) fn validate_expires_at(raw: Option<&str>) -> Result<(), String> {
-    raw.map_or(Ok(()), |raw| parse_expires_at(raw).map(drop))
+/// Both times are readable, and the start is before the end when a call has both.
+pub(super) fn validate_window(
+    starts_at: Option<&str>,
+    expires_at: Option<&str>,
+) -> Result<(), String> {
+    let start = starts_at.map(parse_starts_at).transpose()?;
+    let end = expires_at.map(parse_expires_at).transpose()?;
+    check_window(start, end)
 }
 
 pub(super) fn reject_app_event_fields(trigger: &ScheduleTriggerInput) -> Result<(), String> {

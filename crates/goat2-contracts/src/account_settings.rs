@@ -35,6 +35,57 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 128;
 /// Most threads one move_threads edit names.
 pub const MAX_MOVE_THREADS: usize = 256;
 
+/// A full address, trimmed and lowercased. A masked one (`b•••@example.com`) fits several accounts, so it names nobody.
+pub fn full_address(text: &str) -> Option<String> {
+    let address = text.trim().to_lowercase();
+    let (local, domain) = address.rsplit_once('@')?;
+    let cut = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '•' | '…' | '*');
+    (!local.is_empty() && !domain.is_empty() && !address.contains(cut)).then_some(address)
+}
+
+/// The account a switch is meant for. The machine that owns the accounts compares it before it writes, and answers
+/// without naming an address.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedAccount {
+    /// The full address of the account. A masked one is refused.
+    #[schemars(length(max = 320))]
+    pub email: String,
+    /// The provider's id of the account or workspace, when one address has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 256))]
+    pub account_id: Option<String>,
+}
+
+impl ExpectedAccount {
+    /// The address and the id are whole and short enough to compare.
+    pub fn is_valid(&self) -> bool {
+        let id_ok = |id: &String| {
+            !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+        };
+        self.email.len() <= 320
+            && full_address(&self.email).is_some()
+            && self.account_id.as_ref().is_none_or(id_ok)
+    }
+
+    /// The address with most of its name hidden, for people and agents.
+    pub fn masked(&self) -> String {
+        let address = self.email.trim();
+        match (address.chars().next(), address.rsplit_once('@')) {
+            (Some(first), Some((_, domain))) => format!("{first}•••@{domain}"),
+            _ => "•••".to_owned(),
+        }
+    }
+}
+
+/// Names nobody, so an address never reaches a log this way.
+impl std::fmt::Debug for ExpectedAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExpectedAccount").finish_non_exhaustive()
+    }
+}
+
 /// One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so
 /// edits of different accounts sent at the same time all stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -46,7 +97,13 @@ pub const MAX_MOVE_THREADS: usize = 256;
 )]
 pub enum ProviderAccountEdit {
     /// The account new work of the driver uses when it names none. A paused or disabled account is refused.
-    SetDefault { instance_id: ProviderInstanceId },
+    SetDefault {
+        instance_id: ProviderInstanceId,
+        /// Store it only while the account is confirmed as this one. Hosts that do not know the field refuse the edit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected: Option<ExpectedAccount>,
+    },
     /// Pause or resume one account.
     SetPaused {
         instance_id: ProviderInstanceId,

@@ -29,6 +29,8 @@ import { fakeHostCounters,encodedBytes,inheritedContext,line,item,defaultFakeHos
 
 
 export abstract class FakeHostState {
+  /** Demo preset "routines" (host_status.remoteRoutines); null: a host without scheduled tasks. */
+  routines: import("../fakeRoutines.ts").FakeRoutines | null = null;
   /** Demo preset "external-jobs" (host_status.externalJobs); null: a host without them. */
   externalJobs: import("../fakeExternalJobs.ts").FakeExternalJobs | null = null;
   protected reviewedDeployments = new Set<number>();

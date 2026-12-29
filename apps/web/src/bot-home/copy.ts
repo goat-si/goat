@@ -118,6 +118,7 @@ function buildBotHomeCopy(locale: WebLocale) {
     routineSwitchLabel: t("botHome.routineSwitchLabel", undefined, locale),
     routinePaused: t("botHome.routinePaused", undefined, locale),
     routineNeverRun: t("botHome.routineNeverRun", undefined, locale),
+    routineStarts: t("botHome.routineStarts", undefined, locale),
     routineRunning: t("botHome.routineRunning", undefined, locale),
     routineSucceeded: t("botHome.routineSucceeded", undefined, locale),
     routineFailed: t("botHome.routineFailed", undefined, locale),

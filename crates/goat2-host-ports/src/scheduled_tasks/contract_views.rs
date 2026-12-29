@@ -37,6 +37,7 @@ impl From<TaskView> for goat2_contracts::ScheduledTaskView {
             capture_mode: value.capture_mode,
             gate_script: value.gate_script,
             gate_timeout_ms: value.gate_timeout_ms.and_then(|ms| u32::try_from(ms).ok()),
+            starts_at: value.starts_at,
             expires_at: value.expires_at,
             delivery_mode: routing.as_ref().map(|r| match r.delivery_mode {
                 StoredWebhookDeliveryMode::Run => {

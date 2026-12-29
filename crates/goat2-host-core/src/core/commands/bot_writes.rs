@@ -194,6 +194,7 @@ mod tests {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         };
         let task = host
@@ -209,6 +210,7 @@ mod tests {
                 req_id: "delete".into(),
                 client_request_id: "delete".into(),
                 scheduled_task_id: task.scheduled_task_id.clone(),
+                machine: None,
             },
             Command::ResetBotMemory {
                 expected_pool_owner: None,
@@ -316,6 +318,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: gate.map(str::to_owned),
                 gate_timeout_ms: ms,
+                machine: None,
                 expires_at: None,
             }
         };
@@ -352,6 +355,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: Some(Some("test -f /tmp/ready".into())),
                 gate_timeout_ms: Some(Some(8_000)),
+                machine: None,
                 expires_at: None,
             })
             .await
@@ -376,6 +380,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: Some(None),
                 gate_timeout_ms: Some(None),
+                machine: None,
                 expires_at: None,
             })
             .await
@@ -391,6 +396,7 @@ mod tests {
                 req_id: "gate-list".into(),
                 client_request_id: "gate-list".into(),
                 project_id: None,
+                machine: None,
             })
             .await
             .expect("list tasks")
@@ -466,6 +472,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: None,
                 gate_timeout_ms: None,
+                machine: None,
                 expires_at: None,
             })
             .await
@@ -500,6 +507,7 @@ mod tests {
                 req_id: "phone-list".into(),
                 client_request_id: "phone-list".into(),
                 project_id: None,
+                machine: None,
             },
         )
         .await
@@ -531,6 +539,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: None,
                 gate_timeout_ms: None,
+                machine: None,
                 expires_at: None,
             },
         )

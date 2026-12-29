@@ -34043,6 +34043,13 @@
           ],
           "description": "Webhook routines: the semantic filter in effect."
         },
+        "startsAt": {
+          "description": "When the routine starts (RFC 3339); absent without a start. Before it only a manual run starts one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": "string"
         },
@@ -48663,6 +48670,10 @@
         },
         "remoteRemoveWorktree": {
           "description": "This host forwards thread-targeted worktree removal to its owning machine.",
+          "type": "boolean"
+        },
+        "remoteRoutines": {
+          "description": "This host also routes the routine frames (list, create, update, delete, run, the pre-check test and\na webhook routine's requests, test and replay) with `machine` to the named Pen peer (Routines on\nanother computer). Clients send `machine` on them only when this is true.",
           "type": "boolean"
         },
         "remoteSecretAnswers": {

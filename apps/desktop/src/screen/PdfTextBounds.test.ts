@@ -2,15 +2,15 @@
 // TypeScript copy; crates/goat2-host-screen/src/direct_cdp/pdf_text_bounds_tests.rs checks the Rust copy alike.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { measureCpu } from "../test-fixtures/cpuTime.ts";
 import { extractPdfText } from "./PdfText.ts";
 import { Budget, PdfDoc, type PdfValue } from "./PdfTextParse.ts";
 
 const LIMIT_MS = 3_000;
 
 function timed(pdf: Buffer): { readonly ms: number; readonly truncated: boolean } {
-  const started = performance.now();
-  const result = extractPdfText(pdf);
-  return { ms: performance.now() - started, truncated: result.truncated };
+  const { result, cpuMs } = measureCpu(() => extractPdfText(pdf));
+  return { ms: cpuMs, truncated: result.truncated };
 }
 
 const pdf = (body: string): Buffer => Buffer.from("%PDF-1.4\n" + body + "\n%%EOF\n", "latin1");

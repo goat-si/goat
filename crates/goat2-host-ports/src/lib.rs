@@ -7,6 +7,7 @@
 //! Modules keep goat2-host's layout (`mcp`, `core`, ...) so moved files are git renames and their
 //! `crate::...` paths still resolve.
 
+pub mod agent_approvals;
 pub mod api;
 pub mod artifact_host;
 pub mod board;

@@ -138,6 +138,19 @@ describe("BotOverviewRoutines", () => {
     expect(rows()).toEqual(["failed", "live"]);
   });
 
+  it("says when a routine that has not run yet starts, until that time comes", async () => {
+    setWebLocaleForTest("en");
+    const starts = { startsAt: "2027-01-18T12:00:00Z", schedule: { type: "fixed_time", timeOfDay: "12:30", weekdays: [1] } } as const;
+    const routines = [routine("ahead", starts), routine("begun", { startsAt: "2026-01-18T12:00:00Z" }), routine("paused", { ...starts, enabled: false })];
+    const { host } = render({ store: fakeStore(() => Promise.resolve({ ok: true, routines })), botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>("button[data-routines-more]")?.click());
+    const status = (id: string) => host.querySelector(`[data-routine-row="${id}"] [data-routine-status]`)?.textContent;
+    expect(status("ahead")).toContain("Starts Jan 18");
+    expect(status("begun")).toContain("Not run yet");
+    expect(status("paused")).toContain("Paused · Not run yet");
+  });
+
   it("folds nothing while the host's time zone is unknown", async () => {
     setWebLocaleForTest("en");
     const once = routine("done", { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } });

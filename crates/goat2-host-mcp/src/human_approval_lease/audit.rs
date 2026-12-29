@@ -157,7 +157,7 @@ impl HumanApprovalGate {
                 refusal,
             );
         };
-        let own = lease.requester == *caller;
+        let own = lease.offer.requester == *caller;
         let record = own && take_record(Some(&mut lease.refusals));
         drop(state);
         let entry = Entry::asked("refuse", LEASE_ACTION, lease_id, caller);

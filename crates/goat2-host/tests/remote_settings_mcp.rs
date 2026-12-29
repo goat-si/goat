@@ -883,21 +883,63 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     assert_eq!(ran["value"]["state"], "applied", "{ran}");
     assert!(suggestions(&mesh.a) && suggestions(&mesh.b));
 
-    // A step for a person on the other machine changes neither.
+    // One click covers a plan with a step for a person on the other machine, and applies it on both.
     let steps = [
         setting_step("here", None, "promptSuggestions", json!(false)),
-        setting_step("there", Some("device-b"), "vaultFenceEnabled", json!(false)),
+        setting_step(
+            "there",
+            Some("device-b"),
+            "publicWebhookBaseUrl",
+            json!("https://b.example.com"),
+        ),
+        json!({ "id": "account", "host": "device-b", "action": {
+            "type": "set_default_account", "driver": "codex", "instanceId": "codex",
+            "expected": { "email": "someone@example.com" },
+        }}),
     ];
     let args = json!({
         "plan": { "schema": 1, "steps": steps, "maxParallel": 1 }, "clientRequestId": "two-3",
     });
-    let needs = call(&full, "control.run", args).await;
-    assert_eq!(needs["handoff"]["kind"], "control_plan", "{needs}");
-    assert_eq!(
-        needs["handoff"]["controlPlan"]["highestRisk"],
-        "R2Sensitive"
-    );
-    assert!(suggestions(&mesh.a));
+    let (thread, token) = mesh.start_thread("asks", RuntimeMode::FullAccess).await;
+    let click = async {
+        let id = loop {
+            let open = mesh.a.host.store().fold(&thread).unwrap().open_requests;
+            if let Some(request) = open.first() {
+                assert!(request.context.as_ref().unwrap().contains("Mac B"));
+                break request.request_id.clone();
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (30 s below) until the card is open
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(suggestions(&mesh.a), "nothing runs before the click");
+        let frame = ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "answer".into(),
+            client_request_id: "answer-click".into(),
+            thread_id: thread.clone(),
+            request_id: id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        };
+        mesh.a.host.command(frame).await.unwrap();
+    };
+    let both = async { tokio::join!(call(&token, "control.run", args.clone()), click) };
+    let (ran, ()) = tokio::time::timeout(Duration::from_secs(30), both)
+        .await
+        .expect("the click applies the plan");
+    let steps = ran["value"]["steps"].as_array().expect("steps").clone();
+    assert_eq!(steps[0]["state"], "applied", "{ran}");
+    assert_eq!(steps[1]["state"], "applied", "{ran}");
+    assert!(!suggestions(&mesh.a));
+    // The other machine compares the account itself and says so without the address.
+    assert_eq!(ran["value"]["state"], "partial", "{ran}");
+    assert_eq!(steps[2]["state"], "failed", "{ran}");
+    assert_eq!(steps[2]["reason"], "identity_unconfirmed", "{ran}");
+    assert!(!ran.to_string().contains("someone@"), "{ran}");
+    let replayed = call(&token, "control.run", args).await;
+    assert_eq!(replayed["value"]["receiptId"], ran["value"]["receiptId"]);
 
     mesh.close().await;
 }

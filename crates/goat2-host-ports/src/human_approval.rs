@@ -7,6 +7,11 @@ use goat2_contracts::human_approval::{
 };
 use serde_json::Value;
 
+/// The device id of the key for a person's click in the app of the machine that made the offer. The host makes that key
+/// itself, keeps it in memory and signs only after it read the click in the thread's log (goat2-host-mcp-dispatch
+/// mcp/control_plane/approval.rs). No enrolment may use this id.
+pub const LOCAL_APP_DEVICE: &str = "local_app";
+
 /// One enrolled approval key. Two reads are the same enrolment only when every field is equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApproverKey {
@@ -14,7 +19,7 @@ pub struct ApproverKey {
     /// How the key store releases this key, as recorded when it was enrolled. None when that was never proven, and such
     /// a key approves nothing. The method a device claims in its answer never fills this in.
     pub uv_method: Option<UvMethod>,
-    /// Node id or phone id of the device that holds the key. Must be a non-empty valid identifier.
+    /// Node id or phone id of the device that holds the key, or [LOCAL_APP_DEVICE]. Must be a non-empty valid identifier.
     pub device_id: String,
     /// Changes when the device is paired again.
     pub enrollment: u64,

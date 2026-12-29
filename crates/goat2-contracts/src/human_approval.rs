@@ -4,7 +4,8 @@
 //! checked by the machine that made the offer (goat2-host-mcp human_approval_lease). Byte fields are lowercase hex in
 //! JSON.
 //!
-//! Nothing advertises [HUMAN_APPROVAL_PROTOCOL] yet: no client can sign an answer.
+//! A machine asks its own person with control.run (goat2-host-mcp-dispatch mcp/control_plane/approval.rs). It does not
+//! advertise [HUMAN_APPROVAL_PROTOCOL] to other machines, which cannot answer for it.
 
 use std::collections::BTreeMap;
 

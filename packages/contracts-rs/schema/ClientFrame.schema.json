@@ -4306,6 +4306,29 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "ExpectedAccount": {
+      "additionalProperties": false,
+      "description": "The account a switch is meant for. The machine that owns the accounts compares it before it writes, and answers\nwithout naming an address.",
+      "properties": {
+        "accountId": {
+          "description": "The provider's id of the account or workspace, when one address has several.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "description": "The full address of the account. A masked one is refused.",
+          "maxLength": 320,
+          "type": "string"
+        }
+      },
+      "required": [
+        "email"
+      ],
+      "type": "object"
+    },
     "ExpectedPoolOwner": {
       "additionalProperties": false,
       "description": "The applied Hub identity the person selected. The destination checks the bot and\nreadiness against its own roster. Counters stay lossless on JavaScript clients.",
@@ -8186,6 +8209,17 @@
           "additionalProperties": false,
           "description": "The account new work of the driver uses when it names none. A paused or disabled account is refused.",
           "properties": {
+            "expected": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExpectedAccount"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Store it only while the account is confirmed as this one. Hosts that do not know the field refuse the edit."
+            },
             "instanceId": {
               "$ref": "#/$defs/ProviderInstanceId"
             },
@@ -25058,12 +25092,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "List scheduled tasks on this host, optionally filtered by `projectId`.",
+      "description": "List scheduled tasks on this host (or on `machine`), optionally filtered by `projectId`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "projectId": {
           "maxLength": 256,
@@ -25092,7 +25130,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Create a persistent scheduled task on this host.",
+      "description": "Create a persistent scheduled task on this host, or on `machine` (interval and fixed time only there).",
       "properties": {
         "boundThreadId": {
           "maxLength": 256,
@@ -25140,6 +25178,10 @@
             "integer",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "notificationPolicy": {
           "anyOf": [
@@ -25196,7 +25238,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Partially update an existing scheduled task on this host.",
+      "description": "Partially update an existing scheduled task on this host, or on `machine`.",
       "properties": {
         "boundThreadId": {
           "type": [
@@ -25243,6 +25285,10 @@
             "integer",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "notificationPolicy": {
           "anyOf": [
@@ -25305,12 +25351,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "Permanently delete a scheduled task on this host.",
+      "description": "Permanently delete a scheduled task on this host, or on `machine`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -25337,12 +25387,16 @@
     },
     {
       "additionalProperties": false,
-      "description": "Trigger an immediate manual run of a scheduled task on this host.",
+      "description": "Trigger an immediate manual run of a scheduled task on this host, or on `machine`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -25423,6 +25477,10 @@
             "null"
           ]
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -25461,6 +25519,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -25510,6 +25572,10 @@
             "integer",
             "null"
           ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "reqId": {
           "maxLength": 256,
@@ -25577,6 +25643,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers."
         },
         "payloadOverride": {
           "description": "At most 65536 bytes of UTF-8 (the schema below can only count characters).",

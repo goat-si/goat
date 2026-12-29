@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
 import { completeConfirmDialogClose, readConfirmDialogState, respondToConfirmDialog } from "../../confirmDialog.ts";
 import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import type { FakeHost } from "../../host/fakeHost.ts";
+import { fakeRoutine, type FakeRoutines } from "../../host/fakeRoutines.ts";
 import { slackStatusStore } from "./connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
@@ -282,6 +284,45 @@ describe("Activity: Routines belong to this bot", () => {
       boundThreadId: "t-reviewer",
     });
     await waitFor(() => store.get().routineDraftBotId == null, "the draft to clear");
+  });
+});
+
+describe("Activity: routines of a bot on another computer (#7636)", () => {
+  const STUDIO = { nodeId: "studio-node", name: "Mac Studio" };
+  const served = (client: HostClient, host: { current: FakeRoutines | null }) => {
+    // The harness hands out the client before the first render; its transport is the demo host.
+    const fake = (client as unknown as { transport: FakeHost }).transport;
+    host.current = fake.serveRoutines([
+      { machine: { nodeId: "demo-local", name: "MacBook Pro" }, online: true, tasks: [fakeRoutine("here", "Same chat id here", "x", { boundThreadId: "t-reviewer" })] },
+      { machine: STUDIO, online: true, tasks: [fakeRoutine("there", "Review digest", "Summarize open reviews", { boundThreadId: "t-reviewer" }), fakeRoutine("other", "Nightly build", "x")] },
+    ]);
+  };
+
+  it("lists the bot's routines from its own computer and switches them there", async () => {
+    const routines: { current: FakeRoutines | null } = { current: null };
+    const { container } = await mountBotHome({}, (client) => served(client, routines), STUDIO);
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => qa(panel, "[data-routine-row]").length > 0, "the bot's routine");
+    expect(qa(panel, "[data-routine-row]").map((row) => row.dataset.routineRow)).toEqual(["there"]);
+    await click(q(panel, '[data-routine-row="there"] [role="switch"]'), "the switch");
+    await waitFor(() => routines.current!.seen.some((frame) => frame.type === "update_scheduled_task"), "the change");
+    expect(routines.current!.seen.find((frame) => frame.type === "update_scheduled_task")).toMatchObject({ scheduledTaskId: "there", enabled: false, machine: STUDIO });
+    expect(routines.current!.seen.every((frame) => frame.machine?.nodeId === STUDIO.nodeId)).toBe(true);
+  });
+
+  it("opens Routines on the bot's computer", async () => {
+    const { container, store } = await mountBotHome({}, (client) => served(client, { current: null }), STUDIO);
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => qa(panel, "[data-routine-row]").length > 0, "the bot's routine");
+    await click(q(panel, "button[data-routines-new]"), "New routine");
+    expect(store.get()).toMatchObject({ mode: "routines", routineDraftBotId: "reviewer", routinesMachineId: "studio-node" });
+  });
+
+  it("shows none with a home host that cannot reach them", async () => {
+    const { container } = await mountBotHome({}, undefined, STUDIO);
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await waitFor(() => q(panel, "[data-bot-computers]"), "the Activity tab");
+    expect(q(panel, "[data-bot-routines]")).toBeNull();
   });
 });
 

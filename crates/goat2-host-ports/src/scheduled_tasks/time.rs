@@ -74,6 +74,23 @@ pub fn compute_next_run_ms(schedule: &StoredSchedule, now_ms: i64) -> Option<i64
     }
 }
 
+/// [compute_next_run_ms] for a routine that does not run before `starts_at_ms`. A run due exactly at the start
+/// counts, and an interval begins there.
+pub fn compute_next_run_from(
+    schedule: &StoredSchedule,
+    starts_at_ms: Option<i64>,
+    now_ms: i64,
+) -> Option<i64> {
+    let Some(start) = starts_at_ms.filter(|start| *start > now_ms) else {
+        return compute_next_run_ms(schedule, now_ms);
+    };
+    match schedule {
+        StoredSchedule::Interval { every_ms } => (*every_ms > 0).then_some(start),
+        // The search is strictly after its anchor, so it begins just before the start.
+        _ => compute_next_run_ms(schedule, start - 1),
+    }
+}
+
 /// Timezone-parameterized fixed-time next-run calculation (allows deterministic unit testing
 /// across fixed offsets and UTC, while production uses `chrono::Local`).
 pub fn compute_next_fixed_time_in_tz<Tz: TimeZone>(

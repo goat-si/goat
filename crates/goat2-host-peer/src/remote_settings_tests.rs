@@ -645,3 +645,87 @@ fn sidecar_bearer_token_never_crosses_and_listing_slots_is_a_read() {
         assert!(is_mutating_settings_frame(&frame(op.clone())), "{op}");
     }
 }
+
+/// The Routines frames a window sends for another machine (#7636): own frame crosses, a two-hop one never does.
+#[test]
+fn routine_frames_cross_as_settings_with_thread_control_and_reads_stay_reads() {
+    let interval = json!({"type": "interval", "everyMs": 3_600_000});
+    for (kind, fields, mutates) in [
+        ("list_scheduled_tasks", json!({}), false),
+        (
+            "create_scheduled_task",
+            json!({"prompt": "Check CI", "schedule": interval}),
+            true,
+        ),
+        (
+            "update_scheduled_task",
+            json!({"scheduledTaskId": "s1", "enabled": false}),
+            true,
+        ),
+        (
+            "delete_scheduled_task",
+            json!({"scheduledTaskId": "s1"}),
+            true,
+        ),
+        ("run_scheduled_task", json!({"scheduledTaskId": "s1"}), true),
+        ("test_gate_script", json!({"scheduledTaskId": "s1"}), true),
+        (
+            "list_webhook_deliveries",
+            json!({"scheduledTaskId": "s1"}),
+            false,
+        ),
+        ("test_webhook_task", json!({"scheduledTaskId": "s1"}), true),
+        (
+            "replay_webhook_delivery",
+            json!({"scheduledTaskId": "s1", "deliveryId": "d1"}),
+            true,
+        ),
+    ] {
+        let mut own = json!({"type": kind, "reqId": "r", "clientRequestId": "c"});
+        for (key, value) in fields.as_object().unwrap() {
+            own[key] = value.clone();
+        }
+        let envelope: SettingsEnvelope = serde_json::from_value(json!({ "frame": own }))
+            .unwrap_or_else(|e| panic!("{kind} is allowlisted: {e}"));
+        assert!(is_routines_frame(&envelope.frame), "{kind}");
+        assert!(needs_thread_control(&envelope.frame), "{kind}");
+        assert_eq!(
+            is_mutating_settings_frame(&envelope.frame),
+            mutates,
+            "{kind}"
+        );
+        assert!(settings_machine(&envelope.frame).is_none(), "{kind}");
+
+        let mut asked = own;
+        asked["machine"] = json!({"nodeId": "dev-b", "name": "Computer B"});
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": asked })).is_err(),
+            "{kind} never makes a second hop"
+        );
+        let mut asked: ClientFrame = serde_json::from_value(asked).unwrap();
+        assert_eq!(settings_machine(&asked).unwrap().node_id, "dev-b", "{kind}");
+        assert!(clear_settings_machine(&mut asked), "{kind}");
+        assert!(settings_machine(&asked).is_none(), "{kind}");
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_ROUTINES));
+}
+
+/// The frames that mint a webhook secret or URL token answer with it, so they never cross.
+#[test]
+fn routine_frames_that_answer_a_webhook_secret_stay_on_their_machine() {
+    for kind in [
+        "rotate_scheduled_task_webhook_token",
+        "rotate_webhook_token",
+    ] {
+        let own =
+            json!({"type": kind, "reqId": "r", "clientRequestId": "c", "scheduledTaskId": "s1"});
+        assert!(
+            serde_json::from_value::<ClientFrame>(own.clone()).is_ok(),
+            "{kind}"
+        );
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": own })).is_err(),
+            "{kind}"
+        );
+    }
+}

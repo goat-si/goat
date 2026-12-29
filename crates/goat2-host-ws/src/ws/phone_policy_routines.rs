@@ -22,6 +22,13 @@ fn is_local_ui_only_schedule(schedule: &goat2_contracts::ScheduledTaskSchedule) 
     )
 }
 
+/// A routine frame for another computer: desktop-only. A phone reaches every machine itself (1-hop) and never
+/// pivots through a host to another.
+pub(super) fn names_another_machine(frame: &ClientFrame) -> bool {
+    use goat2_host_peer::remote_settings::{is_routines_frame, settings_machine};
+    is_routines_frame(frame) && settings_machine(frame).is_some()
+}
+
 /// The policy of one routine write frame.
 pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
@@ -46,6 +53,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             fresh_session,
             gate_script,
             gate_timeout_ms,
+            machine: _,
             expires_at,
         } => {
             // A binding change moves a routine's runs (and a gate's shell) to another thread's folder
@@ -86,6 +94,7 @@ pub(super) fn routine_write_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             fresh_session: _,
             gate_script,
             gate_timeout_ms,
+            machine: _,
             expires_at: _,
         } => {
             if gate_script.is_some()

@@ -31,6 +31,7 @@ pub mod key_domains;
 pub mod keys;
 pub mod outbound;
 pub mod part5_ops;
+pub mod pen_pairing;
 pub mod pr_action;
 pub mod pr_cwd;
 pub mod provider_lifecycle;

@@ -6,7 +6,8 @@
 
 use crate::peer::{
     MESH_CAP_REMOTE_DIFF, MESH_CAP_REMOTE_PULL_REQUESTS, MESH_CAP_REMOTE_REPO_MAP,
-    MESH_CAP_REMOTE_SCHEDULES, MESH_CAP_REMOTE_SET_MODEL, MESH_CAP_REMOTE_WORKSPACES,
+    MESH_CAP_REMOTE_SCHEDULE_RUN, MESH_CAP_REMOTE_SCHEDULES, MESH_CAP_REMOTE_SET_MODEL,
+    MESH_CAP_REMOTE_WORKSPACES,
 };
 
 /// What a remote surface path reaches on the owning machine.
@@ -38,10 +39,10 @@ const fn read(path: &'static str, capability: &'static str, scope: SurfaceScope)
     }
 }
 
-const fn write(path: &'static str) -> SurfacePath {
+const fn write(path: &'static str, capability: &'static str) -> SurfacePath {
     SurfacePath {
         path,
-        capability: MESH_CAP_REMOTE_SCHEDULES,
+        capability,
         write: true,
         scope: SurfaceScope::Schedules,
     }
@@ -121,9 +122,10 @@ pub const SURFACE_PATHS: &[SurfacePath] = &[
         MESH_CAP_REMOTE_SCHEDULES,
         SurfaceScope::Schedules,
     ),
-    write("schedule.create"),
-    write("schedule.update"),
-    write("schedule.delete"),
+    write("schedule.create", MESH_CAP_REMOTE_SCHEDULES),
+    write("schedule.update", MESH_CAP_REMOTE_SCHEDULES),
+    write("schedule.delete", MESH_CAP_REMOTE_SCHEDULES),
+    write("schedule.run", MESH_CAP_REMOTE_SCHEDULE_RUN),
     write_thread("thread.set_model", MESH_CAP_REMOTE_SET_MODEL),
 ];
 
@@ -155,7 +157,11 @@ mod tests {
                 p.write,
                 matches!(
                     p.path,
-                    "schedule.create" | "schedule.update" | "schedule.delete" | "thread.set_model"
+                    "schedule.create"
+                        | "schedule.update"
+                        | "schedule.delete"
+                        | "schedule.run"
+                        | "thread.set_model"
                 ),
                 "{}",
                 p.path
@@ -163,7 +169,9 @@ mod tests {
             assert_eq!(surface_path(p.path), Some(p));
         }
         assert!(surface_path("terminal.write").is_none());
-        assert!(surface_path("schedule.run").is_none());
+        // A peer that serves the other schedule writes may not know this one yet.
+        let run = surface_path("schedule.run").unwrap();
+        assert_eq!(run.capability, crate::peer::MESH_CAP_REMOTE_SCHEDULE_RUN);
         assert_eq!(machine_arg("pull_request.list"), "machine");
         assert_eq!(machine_arg("pull_request.read"), "host");
     }

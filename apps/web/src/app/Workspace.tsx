@@ -64,7 +64,7 @@ import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
-import { routineBotOptions } from "../settings/routines/botOptions.ts";
+import { routineBotOptions, routinesModeChoice } from "../settings/routines/botOptions.ts";
 import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
@@ -629,7 +629,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onExportChat: chatTabs && (() => { runBotTabCommand("export"); }),
               onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} }),
-              onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
+              onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId, routinesMachineId: bot.card?.machine?.nodeId ?? null }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),
               onOpenMediaStudio: () => leaveBotFor({ mode: "media" }), appConnections: <AppConnectionsButton place="inspector" />,
               activeTab: activeInspectorTab, activeBucket: inspectorTabState.botId === inspectorBot ? (inspectorTabState.bucket ?? null) : null, onBucketChange: (bucket) => setInspectorTabState({ botId: inspectorBot, tab: activeInspectorTab, bucket }),
@@ -744,7 +744,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
 
   const recoveryRoute = workspaceRecoveryRoute(ui, settingsPath);
   const returnBot = ui.returnTo ? rows.find((r) => r.botId === ui.returnTo?.botId) ?? null : null;
-  const routineDraftThreadId = ui.routineDraftBotId ? rows.find((r) => r.botId === ui.routineDraftBotId)?.threadId ?? null : null;
   let screen: ReactNode;
   // #5906: the disconnected screen explains a host that is down by itself; every other screen gets the banner.
   let showsDisconnected = false;
@@ -755,13 +754,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
         bots={routineBotOptions(hostBots)}
+        {...routinesModeChoice(rows, ui, setUi)}
         returnBanner={returnBot ? {
           targetId: returnBot.botId,
           label: returnBot.name,
           onReturn: () => setUi({ mode: "bots", botId: returnBot.botId, panelThreadId: null, returnTo: null, returnContext: null }),
           onDismiss: () => setUi({ returnTo: null, returnContext: null }),
         } : null}
-        {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
         onOpenThread={(threadId) => {
           const botRow = rows.find((r) => botThreadKey(r) === threadId);
           setUi(

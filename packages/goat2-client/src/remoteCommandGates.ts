@@ -47,6 +47,12 @@ export const REMOTE_BOT_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
   "list_bots", "create_bot", "update_bot", "archive_bot", "restore_bot", "delete_bot", "slack_channel",
   "bot_channel", "reset_bot_memory",
 ]);
+/** Routines on another computer, sent with machine only when host_status.remoteRoutines. The frames that answer with a new
+ * webhook secret or URL token (rotate_scheduled_task_webhook_token, rotate_webhook_token) name no other computer. */
+export const REMOTE_ROUTINE_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
+  "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "run_scheduled_task",
+  "test_gate_script", "list_webhook_deliveries", "test_webhook_task", "replay_webhook_delivery",
+]);
 /** Settings > Skills & MCP for another machine (host_status.remoteSkillsMcp). A rescan with a thread is the composer's
  * thread skills path (remoteSkills), gated elsewhere. */
 export const REMOTE_SKILLS_MCP_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
@@ -69,6 +75,7 @@ export interface RemoteCommandGateFlags {
   readonly remoteFleetRouting: boolean;
   readonly cloudAgents: boolean;
   readonly remoteBots: boolean;
+  readonly remoteRoutines: boolean;
   readonly remoteSkillsMcp: boolean;
   /** patch_provider_accounts (host_status.multiAccountSettings). */
   readonly multiAccountSettingsSupported: boolean | null;
@@ -135,6 +142,7 @@ export function remoteSettingsCapabilityBlock(body: GatedBody, flags: RemoteComm
   if (body.type === "fleet_routing") return gate(flags.remoteFleetRouting);
   if (body.type === "cloud_agent") return gate(flags.cloudAgents);
   if (REMOTE_BOT_COMMAND_TYPES.has(body.type)) return gate(flags.remoteBots);
+  if (REMOTE_ROUTINE_COMMAND_TYPES.has(body.type)) return gate(flags.remoteRoutines);
   if (REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) && !threadOf(body)) return gate(flags.remoteSkillsMcp);
   if (target && REMOTE_PROVIDER_FLOW_COMMAND_TYPES.has(body.type) && flags.remoteProviderFlowsSupported !== true) {
     return errors.providerFlowsOutdated(target);

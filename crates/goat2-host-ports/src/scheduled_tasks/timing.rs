@@ -9,7 +9,7 @@ use chrono::{DateTime, FixedOffset, Local, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::time::{compute_next_fixed_time_in_tz, compute_next_run_ms, parse_time_of_day};
+use super::time::{compute_next_fixed_time_in_tz, compute_next_run_from, parse_time_of_day};
 use super::{ScheduleError, StoredSchedule};
 
 /// Width of the top-of-hour stagger window (offsets are in `0..STAGGER_WINDOW_MS`).
@@ -213,17 +213,18 @@ pub fn defer_into_active_hours(task_id: &str, timing: &StoredTiming, at_ms: i64)
     }
 }
 
-/// Next automatic firing of a task strictly after `now_ms`: the schedule's next slot plus the
-/// task's top-of-hour stagger, deferred into its `activeHours` window.
+/// Next automatic firing of a task strictly after `now_ms`: the schedule's next slot (never one before
+/// `starts_at_ms`) plus the task's top-of-hour stagger, deferred into its `activeHours` window.
 pub fn compute_next_run_for(
     task_id: &str,
     schedule: &StoredSchedule,
     timing: &StoredTiming,
+    starts_at_ms: Option<i64>,
     now_ms: i64,
 ) -> Option<i64> {
     let stagger = schedule_stagger_ms(task_id, schedule, timing);
     // Searching from `now - stagger` keeps a slot whose staggered time is still ahead.
-    let slot = compute_next_run_ms(schedule, now_ms.saturating_sub(stagger))?;
+    let slot = compute_next_run_from(schedule, starts_at_ms, now_ms.saturating_sub(stagger))?;
     let next = slot.saturating_add(stagger);
     defer_into_active_hours(task_id, timing, next)
 }

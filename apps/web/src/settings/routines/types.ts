@@ -12,6 +12,18 @@ import type {
   WebhookVerificationScheme,
 } from "./webhookPresets.ts";
 import { uiDateTimeFormat } from "../../uiDateTime.ts";
+import type { SettingsScopeMachine } from "../settingsScopeContext.ts";
+
+/** A computer whose routines this page can show (#7636). */
+export type RoutineComputer = SettingsScopeMachine;
+
+/** One computer of a list: its bots, and why its routines are missing when they could not be read. */
+export interface RoutineComputerStatus {
+  readonly computer: RoutineComputer;
+  /** The bots a routine there can belong to; null for this computer, whose bots the page already has. */
+  readonly bots: readonly RoutineBotOption[] | null;
+  readonly problem: string | null;
+}
 
 export const MIN_ROUTINE_INTERVAL_MS = 60_000;
 
@@ -97,12 +109,16 @@ export interface RoutineEntry {
    * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
    */
   readonly boundThreadId: string | null;
+  /** When the routine starts (RFC 3339); before that only a manual run starts it. Null or absent without a start. */
+  readonly startsAt?: string | null;
   /** When the routine ends (RFC 3339); the host then turns it off. Null or absent without an end. */
   readonly expiresAt?: string | null;
   /** Optional 0-token shell pre-check command run before waking the agent. */
   readonly gateScript?: string | null;
   /** Optional timeout (ms, 100..=120_000) for the pre-check command. */
   readonly gateTimeoutMs?: number | null;
+  /** The computer it runs on, when the page shows more than this one. */
+  readonly computer?: RoutineComputer;
 }
 
 export interface CreateRoutineInput {
@@ -112,6 +128,8 @@ export interface CreateRoutineInput {
   readonly schedule: RoutineSchedule;
   readonly notificationPolicy: RoutineNotificationPolicy;
   readonly projectTitle?: string | null;
+  /** The computer to make it on (its node id); this computer when omitted. */
+  readonly computerId?: string;
   /** The bot chat (sessionThreadId) runs post into; null or omitted starts a new thread per run. */
   readonly boundThreadId?: string | null;
   /** Optional 0-token shell pre-check command. */
@@ -140,7 +158,12 @@ export interface RoutineBotOption {
 }
 
 export type RoutinesListResult =
-  | { readonly ok: true; readonly routines: readonly RoutineEntry[]; readonly timeZone?: string | null }
+  | {
+      readonly ok: true;
+      readonly routines: readonly RoutineEntry[];
+      readonly timeZone?: string | null;
+      readonly computers?: readonly RoutineComputerStatus[];
+    }
   | {
       readonly ok: false;
       readonly kind: "unavailable" | "disconnected" | "error";

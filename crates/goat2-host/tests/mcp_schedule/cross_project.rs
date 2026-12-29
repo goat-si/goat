@@ -103,6 +103,7 @@ impl Projects {
                 req_id: key.into(),
                 client_request_id: key.into(),
                 scheduled_task_id: task_id.into(),
+                machine: None,
             })
             .await
             .unwrap()
@@ -182,6 +183,7 @@ async fn a_schedule_for_another_project_runs_in_that_projects_folder_like_the_ap
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
             expires_at: None,
         })
         .await

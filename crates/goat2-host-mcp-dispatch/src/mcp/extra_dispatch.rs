@@ -160,6 +160,21 @@ fn handle_host_boxed<'a>(
                     })
             }))
         }
+        p if goat2_host_ports::mcp::pen_pairing::handles(p) => {
+            let owned = p.to_owned();
+            Some(Box::pin(async move {
+                super::pen_pairing::handle_host(host, caller, &owned, args)
+                    .await
+                    .unwrap_or_else(|| {
+                        SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "not_supported",
+                            format!("{owned} is not supported on this host"),
+                            false,
+                        )
+                    })
+            }))
+        }
         _ => None,
     }
 }

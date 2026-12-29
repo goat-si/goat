@@ -211,6 +211,23 @@ describe("RoutinesSettingsPage", () => {
       routineId ? `[data-routine-row="${routineId}"] select[data-routine-bot-select]` : "form select[data-routine-bot-select]",
     );
 
+  it("shows a routine's start and end only when it has them", async () => {
+    setWebLocaleForTest("en");
+    const { store } = makeMemoryStore([
+      makeRoutine({ id: "once", title: "January run", startsAt: "2027-01-18T12:00:00Z", expiresAt: "2027-01-19T12:00:00Z" }),
+      makeRoutine({ id: "open", title: "Open run" }),
+    ]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    cleanups.push(() => act(() => root.unmount()));
+    act(() => root.render(<RoutinesSettingsPage store={store} />));
+    await flush();
+    const cells = (id: string) => [...host.querySelectorAll('[data-routine-row="' + id + '"] [data-routine-window]')].map((cell) => cell.textContent);
+    expect(cells("once")).toEqual([expect.stringMatching(/^StartJan 18/), expect.stringMatching(/^EndJan 19/)]);
+    expect(cells("open")).toEqual([]);
+  });
+
   it("starts active, recovers paused rows after a toggle, and keeps search misses distinct", async () => {
     const { store, toggleSpy } = makeMemoryStore([
       makeRoutine({ id: "a", title: "Digest", enabled: false }),

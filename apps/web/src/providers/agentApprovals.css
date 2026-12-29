@@ -40,15 +40,3 @@
 }
 
 .goat2-approvals-details > summary:hover { color: var(--fg-primary); }
-
-/* What an agent wrote. The dashed edge and its label keep it apart from the signed facts above it. */
-.goat2-approvals-unverified {
-  border: var(--hairline-width, 1px) dashed var(--fg-faint);
-  border-radius: calc(var(--radius-control) - 2px);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 140px;
-  overflow: auto;
-  padding: 8px 12px;
-}

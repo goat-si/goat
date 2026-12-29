@@ -480,6 +480,10 @@ pub struct ScheduledTaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub capture_mode: Option<bool>,
+    /// When the routine starts (RFC 3339); absent without a start. Before it only a manual run starts one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub starts_at: Option<String>,
     /// When the routine ends (RFC 3339); absent without an end. It then turns itself off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

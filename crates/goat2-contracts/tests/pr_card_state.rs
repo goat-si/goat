@@ -378,6 +378,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_memory: false,
         execution_machine_defaults: false,
         remote_bots: false,
+        remote_routines: false,
         remote_secrets: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,

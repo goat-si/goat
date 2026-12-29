@@ -1,0 +1,33 @@
+{
+  "serverNowMs": 1798495200000,
+  "leases": [
+    {
+      "leaseId": "lease_1",
+      "planHash": "03030303030303030303030303030303030303030303030303030303030303",
+      "threadId": "thr_1",
+      "targetNodes": ["Mac mini"],
+      "riskClass": "R1",
+      "expiresAtMs": 1798498800000,
+      "signedDisplayFields": [{ "label": "projectServerIdleMinutes", "value": "This machine: any value (9 left)" }]
+    }
+  ],
+  "receipts": [
+    {
+      "receiptId": "ctl_2",
+      "threadId": "thr_1",
+      "targetNodes": ["Mac mini", "Studio"],
+      "decidedAtMs": 1798495100000,
+      "status": "partial",
+      "signedDisplayFields": [{ "label": "promptSuggestions", "value": "Mac mini: true → false (applied)" }],
+      "undo": "available"
+    },
+    {
+      "receiptId": "ctl_1",
+      "threadId": "thr_1",
+      "targetNodes": ["Studio"],
+      "decidedAtMs": 1798495000000,
+      "status": "unknown_outcome",
+      "signedDisplayFields": []
+    }
+  ]
+}

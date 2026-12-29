@@ -148,7 +148,14 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 // An outside client's grouping, absent for a GOAT thread.
-                for name in ["parentThreadId", "jobId", "jobKey", "sessionKey", "jobTitle", "agent"] {
+                for name in [
+                    "parentThreadId",
+                    "jobId",
+                    "jobKey",
+                    "sessionKey",
+                    "jobTitle",
+                    "agent",
+                ] {
                     full["examples"][0]["args"][name] = json!("x");
                 }
                 fields::<api::ThreadLaunchArgs>(&full);
@@ -245,10 +252,9 @@ fn registry_schema_fields_match_structs() {
                 e,
                 json!({"state": "past", "cursor": "c", "limit": 25}),
             ),
-            "job.read" => fields_of::<api::JobReadArgs>(
-                e,
-                json!({"jobId": "job_1", "completedCursor": "c"}),
-            ),
+            "job.read" => {
+                fields_of::<api::JobReadArgs>(e, json!({"jobId": "job_1", "completedCursor": "c"}))
+            }
             "job.stop_running" => fields::<api::JobStopRunningArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
@@ -323,6 +329,24 @@ fn registry_schema_fields_match_structs() {
             }
             "provider.logout" => {
                 fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs>(e)
+            }
+            "pen.phone_pairings" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs>(e)
+            }
+            "pen.pair_machine" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs>(e)
+            }
+            "pen.unpair_machine" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs>(e)
+            }
+            "pen.create_phone_invite" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs>(e)
+            }
+            "pen.answer_phone_pairing" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs>(e)
+            }
+            "pen.cancel_phone_invite" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs>(e)
             }
             "machine.status" => fields::<api::MachineStatusArgs>(e),
             "machine.connect" => fields::<api::MachineConnectArgs>(e),
@@ -410,6 +434,8 @@ fn registry_schema_fields_match_structs() {
                     "clientRequestId": "k1",
                     "gateScript": "test -s /tmp/flag",
                     "gateTimeoutMs": 5000,
+                    "startsAt": "2099-12-30T18:00:00+09:00",
+                    "expiresAt": "2099-12-31T18:00:00+09:00",
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleCreateArgs>(&full);
@@ -433,6 +459,8 @@ fn registry_schema_fields_match_structs() {
                     "clientRequestId": "k1",
                     "gateScript": "test -s /tmp/flag",
                     "gateTimeoutMs": 5000,
+                    "startsAt": "2099-12-30T18:00:00+09:00",
+                    "expiresAt": "2099-12-31T18:00:00+09:00",
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleUpdateArgs>(&full);
@@ -442,7 +470,8 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
                     "taskId": "sched-1",
-                    "clientRequestId": "k1"
+                    "clientRequestId": "k1",
+                    "host": "m-b"
                 });
                 fields::<schedule::ScheduleRunArgs>(&full);
             }
@@ -974,6 +1003,55 @@ fn schedule_webhook_routing_schema_matches_trigger_input() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn schedule_start_and_end_schema_matches_accepted_input() {
+    let create = entry("schedule.create").unwrap();
+    let update = entry("schedule.update").unwrap();
+    let accepts = |e: &Value, args: &Value| {
+        jsonschema::validator_for(&e["inputSchema"])
+            .unwrap()
+            .is_valid(args)
+    };
+    // The one-time run of the guide: "Monday, January 18, once", asked for in December.
+    let guide = create["guide"].as_str().unwrap();
+    assert!(guide.contains("One-time run") && guide.contains("startsAt"));
+    let (start, end) = ("2027-01-18T00:00:00+09:00", "2027-01-19T00:00:00+09:00");
+    let args = json!({
+        "prompt": "Renew the certificate",
+        "schedule": {"type": "fixed_time", "timeOfDay": "09:00"},
+        "startsAt": start,
+        "expiresAt": end
+    });
+    assert!(accepts(create, &args), "{args}");
+    let decoded: schedule::ScheduleCreateArgs = serde_json::from_value(args.clone()).unwrap();
+    assert_eq!(schedule::validate_create(&decoded), Ok(()));
+    assert!(decoded.starts_at_ms() < decoded.expires_at_ms());
+    let mut backwards = args;
+    backwards["startsAt"] = json!(end);
+    let decoded = serde_json::from_value(backwards).unwrap();
+    assert_eq!(
+        schedule::validate_create(&decoded),
+        Err("startsAt must be before expiresAt".to_owned())
+    );
+
+    // Null removes what is stored, and either change needs the task's own runtime mode.
+    for field in ["startsAt", "expiresAt"] {
+        for value in [json!(start), Value::Null] {
+            let args = json!({"scheduledTaskId": "sched-1", field: value});
+            assert!(accepts(update, &args), "{args}");
+            let decoded: schedule::ScheduleUpdateArgs = serde_json::from_value(args).unwrap();
+            assert_eq!(schedule::validate_update(&decoded), Ok(()));
+            assert!(decoded.mutates_execution());
+            let sent = [decoded.starts_at_ms(), decoded.expires_at_ms()];
+            assert!(sent[usize::from(field == "expiresAt")].is_some());
+        }
+        // The results carry both, and the output schemas are closed.
+        for e in [create, update] {
+            assert!(e["outputSchema"]["properties"].get(field).is_some());
+        }
+    }
 }
 
 #[test]

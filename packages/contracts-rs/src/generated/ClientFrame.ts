@@ -1888,20 +1888,56 @@ machine?: MachineRef, } | { "type": "memory_effective_prompt", reqId: string, cl
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
-machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number,
+machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef,
 /**
  * When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
  */
 expiresAt?: string, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null,
 /**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef,
+/**
  * A new end (RFC 3339 with an offset); null removes the end.
  */
-expiresAt?: string | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+expiresAt?: string | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
 /**
  * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
  * that offer a grace period suggest one day (86400).
  */
-gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string,
+gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string,
+/**
+ * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+ */
+machine?: MachineRef,
 /**
  * At most 65536 bytes of UTF-8 (the schema below can only count characters).
  */

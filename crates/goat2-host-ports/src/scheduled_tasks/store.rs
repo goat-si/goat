@@ -41,6 +41,27 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
     }
 }
 
+/// A timer occurrence as [ScheduleStore::claim_due_tasks] took it, for [ScheduleStore::release_claimed_tasks].
+#[derive(Debug, Clone)]
+pub struct TimerClaim {
+    id: String,
+    due_at_ms: i64,
+    next_run_at_ms: Option<i64>,
+    starts_at_ms: Option<i64>,
+}
+
+impl TimerClaim {
+    /// `task`: the claimed record. `due_at_ms`: its next run before the claim.
+    pub fn new(task: &TaskRecord, due_at_ms: i64) -> Self {
+        Self {
+            id: task.id.clone(),
+            due_at_ms,
+            next_run_at_ms: task.next_run_at_ms,
+            starts_at_ms: task.starts_at_ms,
+        }
+    }
+}
+
 mod app_event_store;
 pub use app_event_store::{AppEventBatch, AttemptRecord, QueuedAppEvent};
 
@@ -99,7 +120,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     gate_timeout_ms INTEGER,
     webhook_routing_json TEXT,
     expires_at_ms INTEGER,
-    creator_project_id TEXT
+    creator_project_id TEXT,
+    starts_at_ms INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -233,7 +255,8 @@ const SELECT_TASK_COLUMNS: &str = "
     gate_script,
     gate_timeout_ms,
     expires_at_ms,
-    creator_project_id
+    creator_project_id,
+    starts_at_ms
 ";
 
 /// Add columns introduced after a database was created (SQLite has no
@@ -260,6 +283,9 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
     if !names.iter().any(|n| n == "creator_project_id") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN creator_project_id TEXT;")?;
+    }
+    if !names.iter().any(|n| n == "starts_at_ms") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN starts_at_ms INTEGER;")?;
     }
     // The stored request of a webhook delivery (inspection, capture and replay). Rows written
     // before these columns read them as NULL: no stored request.
@@ -508,14 +534,14 @@ impl ScheduleStore {
                     webhook_token, webhook_secret_digest, webhook_signature_secret_ref,
                     creator_model_selection_json, creator_runtime_mode, creator_cwd,
                     created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms,
-                    expires_at_ms, creator_project_id
+                    expires_at_ms, creator_project_id, starts_at_ms
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
                     ?20, ?21, ?22,
-                    ?23, ?24, ?25, ?26, ?27, ?28, ?29
+                    ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
                 )",
                 params![
                     task.id,
@@ -547,6 +573,7 @@ impl ScheduleStore {
                     task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
                     task.expires_at_ms,
                     task.creator_project_id,
+                    task.starts_at_ms,
                 ],
             )
             .map_err(db_err)?;
@@ -696,7 +723,8 @@ impl ScheduleStore {
                     gate_script = ?25,
                     gate_timeout_ms = ?26,
                     expires_at_ms = ?27,
-                    creator_project_id = ?28
+                    creator_project_id = ?28,
+                    starts_at_ms = ?29
                  WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![
                     task.id,
@@ -727,6 +755,7 @@ impl ScheduleStore {
                     task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
                     task.expires_at_ms,
                     task.creator_project_id,
+                    task.starts_at_ms,
                 ],
             )
             .map_err(db_err)?;
@@ -941,7 +970,13 @@ impl ScheduleStore {
         for mut task in due.into_iter().filter(allow) {
             let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
             let effective = effective_schedule(&task.schedule);
-            let next_ms = compute_next_run_for(&task.id, &effective, &task.timing, now_ms);
+            let next_ms = compute_next_run_for(
+                &task.id,
+                &effective,
+                &task.timing,
+                task.starts_at_ms,
+                now_ms,
+            );
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
                 params![task.id, next_ms, now_ms],
@@ -962,19 +997,19 @@ impl ScheduleStore {
     }
 
     /// Put back occurrences whose claim could not be confirmed, so nothing that never fired is
-    /// lost: each `(id, due_at_ms, claimed_next_ms)` becomes due again and shows `error` as a
-    /// failed last run (a run still in progress keeps `running`). A row paused, rescheduled or
-    /// reclaimed since the claim (its watermark moved) keeps its state. Returns how many rows
-    /// were put back.
+    /// lost: each becomes due again and shows `error` as a failed last run (a run still in
+    /// progress keeps `running`). A row paused, rescheduled or reclaimed since the claim (its
+    /// watermark moved), or given a start that is still ahead, keeps its state. Returns how many
+    /// rows were put back.
     pub fn release_claimed_tasks(
         &mut self,
-        claims: &[(String, i64, Option<i64>)],
+        claims: &[TimerClaim],
         error: &str,
         now_ms: i64,
     ) -> Result<usize, ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut released = 0;
-        for (id, due_at_ms, claimed_next_ms) in claims {
+        for claim in claims {
             released += tx
                 .execute(
                     "UPDATE scheduled_tasks
@@ -983,8 +1018,16 @@ impl ScheduleStore {
                          last_run_status = CASE last_run_status
                              WHEN 'running' THEN 'running' ELSE 'failed' END,
                          updated_at_ms = ?4
-                     WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5",
-                    params![id, due_at_ms, error, now_ms, claimed_next_ms],
+                     WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5
+                       AND (starts_at_ms IS NULL OR starts_at_ms <= ?4 OR starts_at_ms IS ?6)",
+                    params![
+                        claim.id,
+                        claim.due_at_ms,
+                        error,
+                        now_ms,
+                        claim.next_run_at_ms,
+                        claim.starts_at_ms
+                    ],
                 )
                 .map_err(db_err)?;
         }
@@ -1495,7 +1538,7 @@ impl ScheduleStore {
         let changed = self
             .conn
             .execute(
-                "UPDATE webhook_admissions SET state = 'posting' WHERE delivery_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?2 AND enabled = 1 AND (expires_at_ms IS NULL OR expires_at_ms > ?3))",
+                "UPDATE webhook_admissions SET state = 'posting' WHERE delivery_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?2 AND enabled = 1 AND (starts_at_ms IS NULL OR starts_at_ms <= ?3) AND (expires_at_ms IS NULL OR expires_at_ms > ?3))",
                 params![id, task_id, now_ms],
             )
             .map_err(db_err)?;
@@ -1854,6 +1897,7 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
     let gate_timeout_ms = gate_timeout_ms_raw.and_then(|v| u64::try_from(v).ok());
     let expires_at_ms: Option<i64> = row.get(27).map_err(db_err)?;
     let creator_project_id: Option<String> = row.get(28).map_err(db_err)?;
+    let starts_at_ms: Option<i64> = row.get(29).map_err(db_err)?;
 
     let schedule: StoredSchedule = serde_json::from_str(&schedule_json).map_err(de_err)?;
     let notification_policy = StoredNotificationPolicy::parse(&notification_policy_raw)?;
@@ -1908,6 +1952,7 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
         gate_script,
         gate_timeout_ms,
         timing,
+        starts_at_ms,
         expires_at_ms,
         created_at_ms,
         updated_at_ms,
@@ -2037,6 +2082,7 @@ mod tests {
             timing: StoredTiming::default(),
             created_at_ms: due_at_ms - 60_000,
             updated_at_ms: due_at_ms - 60_000,
+            starts_at_ms: None,
             expires_at_ms: None,
         }
     }

@@ -2,35 +2,40 @@
 //! arguments are in goat2-host-ports mcp/control_plane.rs; what may change comes from the control registry
 //! (goat2-contracts control_registry.rs).
 //!
-//! control.run changes something only when every step of its plan is routine (R0). Any other plan is answered with
-//! needs_human before a key is reserved, and none of its steps run. Whoever the call came from counts as an agent.
-//! A routine plan still needs the settings.write authorization of every machine it touches.
+//! A plan of routine steps (R0) runs with the settings.write authorization of every machine it touches. Any other plan
+//! needs a person's approval of exactly that plan, or a lease a person gave this run ([approval]). Whoever the call came
+//! from counts as an agent.
 
+mod approval;
+mod card;
+mod execute;
+mod fleet;
+mod person;
 mod receipts;
+mod request;
+mod resolve;
+mod review;
+mod undo;
 
 use std::collections::BTreeMap;
 
-use futures_util::future::join_all;
 use goat2_contracts::{
-    ActionPlan, ActionRisk, ActionStep, CONTROL_REGISTRY, ClientFrame, ControlAccess,
-    ControlAction, ControlDescriptor, ControlDiff, ControlDirectionSensitivity, ControlPlanReview,
-    ControlRiskClass, ControlSkippedStep, ControlStepReview, ControlWrite, HostSettings,
-    MachineRef, PLANNABLE_ACTIONS, PlanError, SettingUpdate,
+    CONTROL_REGISTRY, ControlAccess, ControlDescriptor, ControlDirectionSensitivity, ControlWrite,
+    HostSettings, MachineRef, PLANNABLE_ACTIONS,
 };
 use goat2_host_ports::mcp::control_extended::{find_schema_spec, invalid_params};
 use goat2_host_ports::mcp::control_plane::{
     ControlFindArgs, ControlPlanArgs, ControlRunArgs, ControlStatusArgs, ControlUndoArgs,
 };
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value, json};
-use tokio::sync::OwnedMutexGuard;
+use serde_json::{Value, json};
 
+use self::execute::{Finished, new_receipt, run_steps};
 use self::receipts::{Receipt, ReceiptStep, StepState};
-use crate::api::{
-    Caller, ErrorCode, Handoff, HandoffApproval, NextCall, SurfaceError, SurfaceResult, WsHost,
-};
+use self::resolve::Resolved;
+use self::review::{Look, review, settings_of, shown_value, snapshots};
+use crate::api::{Caller, ErrorCode, NextCall, SurfaceError, SurfaceResult};
 use crate::control::remote_settings;
-use crate::control::settings as rules;
 use crate::core::Host;
 
 const RUN: &str = "control.run";
@@ -39,8 +44,12 @@ const STATUS_LIMIT: u32 = 10;
 
 type Refused = Box<SurfaceResult>;
 
+fn invalid(message: impl Into<String>) -> Refused {
+    Box::new(invalid_params(message.into()))
+}
+
 fn decode<T: DeserializeOwned>(args: Value) -> Result<T, Refused> {
-    serde_json::from_value(args).map_err(|error| Box::new(invalid_params(error.to_string())))
+    serde_json::from_value(args).map_err(|error| invalid(error.to_string()))
 }
 
 pub(crate) async fn handle_host(
@@ -52,233 +61,12 @@ pub(crate) async fn handle_host(
     let answer = match path {
         "control.find" => find(host, args).await,
         "control.plan" => plan(host, args).await,
-        RUN => run(host, caller, args).await,
+        RUN => Box::pin(run(host, caller, args)).await,
         "control.status" => status(host, caller, args).await,
         "control.undo" => undo(host, caller, args).await,
         _ => return None,
     };
     Some(answer.unwrap_or_else(|refused| *refused))
-}
-
-// ------------------------------------------------------------------ plans on real machines
-
-/// A plan whose hosts are machine ids, with those machines and the class of every step.
-struct Resolved {
-    plan: ActionPlan,
-    machines: BTreeMap<String, MachineRef>,
-    risks: Vec<ActionRisk>,
-}
-
-struct PlanRefused(Refused);
-
-impl From<PlanError> for PlanRefused {
-    fn from(error: PlanError) -> Self {
-        Self(Box::new(invalid_params(error.to_string())))
-    }
-}
-
-impl Resolved {
-    fn new(host: &Host, plan: &ActionPlan) -> Result<Self, Refused> {
-        let mut machines = BTreeMap::new();
-        let plan = plan
-            .with_hosts(|name| {
-                let machine = remote_settings::resolve_target(host, name)
-                    .map_err(|refused| PlanRefused(Box::new(refused)))?;
-                Ok::<_, PlanRefused>(machine.map(|machine| {
-                    let id = machine.node_id.clone();
-                    machines.insert(id.clone(), machine);
-                    id
-                }))
-            })
-            .map_err(|refused| refused.0)?;
-        let mut risks = Vec::with_capacity(plan.steps().len());
-        for step in plan.steps() {
-            risks.push(step.action.classify().map_err(|e| PlanRefused::from(e).0)?);
-            check_value(&step.action)?;
-        }
-        Ok(Self {
-            plan,
-            machines,
-            risks,
-        })
-    }
-
-    fn needs_human(&self) -> bool {
-        (self.risks.iter()).any(|class| class.risk > ControlRiskClass::R0Routine)
-    }
-
-    fn machine(&self, step: &ActionStep) -> Option<&MachineRef> {
-        self.machines.get(step.host.as_deref()?)
-    }
-
-    /// This machine (None) and the linked ones the plan touches, each once.
-    fn targets(&self) -> Vec<Option<&MachineRef>> {
-        let here = self.plan.steps().iter().any(|step| step.host.is_none());
-        let here = here.then_some(None);
-        here.into_iter()
-            .chain(self.machines.values().map(Some))
-            .collect()
-    }
-
-    fn check_hash(&self, expected: Option<&str>) -> Result<(), Refused> {
-        let hash = self.plan.plan_hash_hex();
-        if expected.is_none_or(|expected| expected == hash) {
-            return Ok(());
-        }
-        Err(Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_request",
-            "planHash belongs to another plan. Nothing ran. Pass the plan control.plan returned.",
-            false,
-        )))
-    }
-}
-
-/// The same value rules as environment.settings_update for a setting agents write, and the person's for the rest.
-fn check_value(action: &ControlAction) -> Result<(), Refused> {
-    let ControlAction::UpdateSetting(update) = action else {
-        return Ok(());
-    };
-    let (key, value) = (update.key(), update.value());
-    let checked = if rules::is_agent_writable(key) {
-        rules::validate_value_for_key(key, value)
-    } else {
-        rules::validate_human_value_for_key(key, value)
-    };
-    checked.map_err(|error| Box::new((*error).into()))
-}
-
-/// The settings of this machine (None) or a linked one.
-async fn settings_of(
-    host: &Host,
-    machine: Option<&MachineRef>,
-) -> Result<HostSettings, SurfaceResult> {
-    match machine {
-        None => Ok(host.settings_store().get()),
-        Some(machine) => Box::pin(remote_settings::fetch_remote_settings(host, machine))
-            .await
-            .map(|(settings, _)| settings),
-    }
-}
-
-type Snapshots = BTreeMap<Option<String>, Result<HostSettings, String>>;
-
-async fn snapshots(host: &Host, targets: Vec<Option<&MachineRef>>) -> Snapshots {
-    let reads = targets.into_iter().map(|machine| async move {
-        let id = machine.map(|machine| machine.node_id.clone());
-        let settings = settings_of(host, machine).await.map_err(|refused| {
-            let reason = refused.error().map(|error| error.reason.clone());
-            reason.unwrap_or_else(|| "unavailable".to_owned())
-        });
-        (id, settings)
-    });
-    join_all(reads).await.into_iter().collect()
-}
-
-/// What an agent may see of a setting: None when the value belongs to the person. The two cleanup settings are changed
-/// field by field, so theirs holds only the fields the patch names.
-fn shown_value(settings: &HostSettings, key: &str, patch: Option<&Value>) -> Option<Value> {
-    if !rules::is_agent_writable(key) {
-        return None;
-    }
-    let value = rules::agent_setting_value(settings, key).unwrap_or(Value::Null);
-    Some(match (key, patch) {
-        ("storageCleanup", Some(patch)) => named_fields(&value, patch),
-        ("worktreeCleanup", Some(patch))
-            if patch["rules"].is_object() && value["rules"].is_object() =>
-        {
-            json!({ "mode": value["mode"], "rules": named_fields(&value["rules"], &patch["rules"]) })
-        }
-        _ => value,
-    })
-}
-
-/// The fields of now that patch names. Now has to hold every field a patch can name: a missing one would read as null,
-/// which turns a cleanup rule off.
-fn named_fields(now: &Value, patch: &Value) -> Value {
-    let names = patch.as_object().into_iter().flat_map(Map::keys);
-    Value::Object(
-        names
-            .map(|name| (name.clone(), now[name].clone()))
-            .collect(),
-    )
-}
-
-async fn review(host: &Host, resolved: &Resolved) -> ControlPlanReview {
-    let now = snapshots(host, resolved.targets()).await;
-    let steps = resolved.plan.steps().iter().zip(&resolved.risks);
-    let steps = steps.map(|(step, class)| {
-        let settings = now.get(&step.host);
-        let mut after = step.action.after();
-        let mut before = match (&step.action, settings) {
-            (ControlAction::UpdateSetting(update), Some(Ok(settings))) => {
-                shown_value(settings, update.key(), Some(&after))
-            }
-            _ => None,
-        };
-        let changes = before.as_ref().map(|before| *before != after);
-        crate::control::redact_host_value(host, &mut after);
-        if let Some(before) = &mut before {
-            crate::control::redact_host_value(host, before);
-        }
-        let belongs_to_person = class.control.access == ControlAccess::Person
-            && class.control.previewable
-            || matches!(step.action, ControlAction::SetDefaultAccount { .. });
-        let unavailable = settings.and_then(|settings| settings.as_ref().err());
-        ControlStepReview {
-            id: step.id.clone(),
-            control: class.control.id.to_owned(),
-            machine: resolved.machine(step).cloned(),
-            risk: class.risk,
-            expands_access: class.expands_access,
-            undoable: class.control.undoable,
-            diff: ControlDiff {
-                before_hidden: belongs_to_person,
-                before,
-                after,
-                changes,
-            },
-            available: unavailable.is_none(),
-            unavailable_reason: unavailable.cloned(),
-        }
-    });
-    let ids = |batch: &Vec<usize>| -> Vec<String> {
-        let steps = batch
-            .iter()
-            .filter_map(|index| resolved.plan.steps().get(*index));
-        steps.map(|step| step.id.clone()).collect()
-    };
-    ControlPlanReview {
-        plan_hash: resolved.plan.plan_hash_hex(),
-        highest_risk: resolved.plan.highest_risk(),
-        needs_human: resolved.needs_human(),
-        batches: resolved.plan.batches().iter().map(ids).collect(),
-        steps: steps.collect(),
-        plan: resolved.plan.clone(),
-        skipped: Vec::new(),
-    }
-}
-
-/// Nothing ran and no request is open. The answer says which steps a person has to make, and says so plainly.
-fn ask_person(review: ControlPlanReview) -> SurfaceResult {
-    let above = |step: &&ControlStepReview| step.risk > ControlRiskClass::R0Routine;
-    let count = review.steps.iter().filter(above).count();
-    let title = format!(
-        "Nothing ran. {count} of {} steps are for a person to make in GOAT. No approval card was opened: tell the person what to change, or run the routine steps in a plan of their own.",
-        review.steps.len()
-    );
-    let handoff = Handoff {
-        handoff_id: crate::util::new_id("control_plan"),
-        approval: Some(Box::new(HandoffApproval::ControlPlan {
-            control_plan: review,
-        })),
-        kind: "control_plan".to_owned(),
-        title,
-        state: "not_requested".to_owned(),
-        expires_at: None,
-        target_path: RUN.to_owned(),
-    };
-    SurfaceResult::needs_human(handoff, None)
 }
 
 // ------------------------------------------------------------------ control.find
@@ -378,11 +166,40 @@ fn entry(control: &ControlDescriptor, settings: Option<&HostSettings>) -> Value 
 async fn plan(host: &Host, args: Value) -> Result<SurfaceResult, Refused> {
     let args: ControlPlanArgs = decode(args)?;
     let resolved = Resolved::new(host, &args.plan)?;
-    Ok(SurfaceResult::ok(review(host, &resolved).await))
+    let look = Look::take(host, &resolved).await;
+    let mut out = json!(review(host, &resolved, &look));
+    if let Some(fleet) = &look.fleet {
+        out["preflight"] = json!(fleet);
+    }
+    Ok(SurfaceResult::ok(out))
 }
 
-/// Everything that can stop a run before its key is reserved: another plan than the hashed one, a step for a person, and
-/// a missing approval on any machine of the plan.
+/// The run a request id stands for. As written: the router keys the call by the same text.
+fn run_id(caller: &Caller, request: &str) -> String {
+    let id = crate::util::stable_id(&[caller.thread_id.as_str(), RUN, request]);
+    format!("ctl_{id}")
+}
+
+/// The receipt of a run that ended, for the same arguments. It is looked up before the plan is resolved: a run that
+/// deleted a thread or an account left nothing its own names would still find.
+async fn finished_run(
+    host: &Host,
+    run_id: &str,
+    args: &ControlRunArgs,
+) -> Result<Option<Receipt>, Refused> {
+    let receipt = receipts::find(host, run_id).await?;
+    let asked = args.plan.plan_hash_hex();
+    Ok(receipt.filter(|receipt| {
+        let expected = args.plan_hash.as_ref();
+        receipt.is_settled()
+            && receipt.asked_hash.as_ref() == Some(&asked)
+            && expected.is_none_or(|hash| *hash == receipt.plan_hash)
+    }))
+}
+
+/// Everything that comes before the key of a run is reserved: another plan than the hashed one is refused, a routine
+/// plan needs the approval of every machine, and any other plan is decided and sent here, so an open question is never
+/// kept as the answer of its key.
 pub(crate) async fn precheck_run(
     host: &Host,
     caller: &Caller,
@@ -390,139 +207,129 @@ pub(crate) async fn precheck_run(
 ) -> Result<(), SurfaceResult> {
     let checked = async {
         let args: ControlRunArgs = decode(args.clone())?;
+        let run_id = run_id(caller, &args.client_request_id);
+        let asked = args.plan.plan_hash_hex();
+        if approval::join(host, caller, &run_id, &asked).await? {
+            return Ok(());
+        }
+        if approval::service(host).is_running(&run_id) {
+            return Err(still_running());
+        }
+        if finished_run(host, &run_id, &args).await?.is_some() {
+            return Ok(());
+        }
         let resolved = Resolved::new(host, &args.plan)?;
         resolved.check_hash(args.plan_hash.as_deref())?;
+        resolved.check_caller(caller)?;
         if resolved.needs_human() {
-            return Err(Box::new(ask_person(review(host, &resolved).await)));
+            return approval::ensure(host, caller, &resolved, asked, &run_id).await;
         }
-        authorize(host, caller, &resolved).await.map(drop)
+        if approval::already_ran(host, &resolved, &run_id).await? {
+            return Ok(());
+        }
+        fleet::refuse_blocked(fleet::check(host, &resolved).await.as_ref())?;
+        authorize(host, caller, &resolved).await
     };
-    checked.await.map_err(|refused| *refused)
+    Box::pin(checked).await.map_err(|refused| *refused)
 }
 
-/// Checks settings.write for every machine of the plan, one after the other: they share the lock of the calling thread.
-/// The last guard stays with the caller, so its run cannot end while the steps are sent.
-async fn authorize(
-    host: &Host,
-    caller: &Caller,
-    resolved: &Resolved,
-) -> Result<Option<OwnedMutexGuard<()>>, Refused> {
-    let mut guard = None;
+/// Checks settings.write for every machine of the plan, one after the other. The lock of the calling thread is let go
+/// after each check, because the steps that follow wait for commands and for other machines.
+async fn authorize(host: &Host, caller: &Caller, resolved: &Resolved) -> Result<(), Refused> {
     for machine in resolved.targets() {
-        drop(guard.take());
         let target = machine.map(remote_settings::gate_target);
-        let checked =
-            crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref());
-        guard = Some(checked.await.map_err(Box::new)?);
+        crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref())
+            .await
+            .map(drop)
+            .map_err(Box::new)?;
     }
-    Ok(guard)
+    Ok(())
+}
+
+fn still_running() -> Refused {
+    Box::new(SurfaceResult::err(
+        ErrorCode::Conflict,
+        "still_running",
+        "This run is still sending its steps. Look at it with control.status in a moment.",
+        true,
+    ))
+}
+
+fn approval_ended() -> Refused {
+    Box::new(SurfaceResult::err(
+        ErrorCode::Conflict,
+        "approval_ended",
+        "An approval ended before the plan started. Nothing ran. Call control.run again.",
+        true,
+    ))
 }
 
 async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult, Refused> {
     let args: ControlRunArgs = decode(args)?;
+    let run_id = run_id(caller, &args.client_request_id);
+    if let Some(receipt) = finished_run(host, &run_id, &args).await? {
+        return Ok(answer(host, &receipt, None, true));
+    }
     let resolved = Resolved::new(host, &args.plan)?;
     resolved.check_hash(args.plan_hash.as_deref())?;
+    if approval::already_ran(host, &resolved, &run_id).await? {
+        let receipt = receipts::find(host, &run_id).await?;
+        return receipt
+            .map(|receipt| answer(host, &receipt, None, true))
+            .ok_or_else(approval_ended);
+    }
     if resolved.needs_human() {
-        return Ok(ask_person(review(host, &resolved).await));
+        // Such a plan runs when the person approves it ([precheck_run]), and this one has no receipt.
+        return Err(approval_ended());
     }
-    let _guard = match authorize(host, caller, &resolved).await {
-        Ok(guard) => guard,
+    match authorize(host, caller, &resolved).await {
+        Ok(()) => {}
         // The key is reserved by now, and a kept needs_human would be replayed after the person approved.
-        Err(refused) if refused.is_needs_human() => {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::Conflict,
-                "approval_ended",
-                "An approval ended before the plan started. Nothing ran. Call control.run again.",
-                true,
-            )));
-        }
+        Err(refused) if refused.is_needs_human() => return Err(approval_ended()),
         Err(refused) => return Err(refused),
-    };
-    let store = receipts::store(host);
-    // As written: the router keys the call by the same text.
-    let request = args.client_request_id.as_str();
-    let mut receipt = Receipt {
-        run_id: format!(
-            "ctl_{}",
-            crate::util::stable_id(&[caller.thread_id.as_str(), RUN, request])
-        ),
-        thread_id: caller.thread_id.to_string(),
-        plan_hash: resolved.plan.plan_hash_hex(),
-        started_at: crate::util::now_rfc3339(),
-        steps: resolved
-            .plan
-            .steps()
-            .iter()
-            .zip(&resolved.risks)
-            .map(|(step, class)| ReceiptStep {
-                id: step.id.clone(),
-                control: class.control.id.to_owned(),
-                machine: resolved.machine(step).cloned(),
-                state: StepState::NotRun,
-                after: step.action.after(),
-                before: None,
-                result: None,
-                reason: None,
-            })
-            .collect(),
-    };
-    let mut first_error: Option<SurfaceError> = None;
-    let mut saved = true;
-    for batch in resolved.plan.batches() {
-        // Should GOAT stop now, the receipt must not say these steps did not run.
-        for index in &batch {
-            receipt.steps[*index].state = StepState::Unknown;
-        }
-        if store.save(&receipt).await.is_err() {
-            for index in &batch {
-                receipt.steps[*index].state = StepState::NotRun;
-            }
-            first_error.get_or_insert_with(receipts_unavailable);
-            break;
-        }
-        let sent = batch.iter().map(|index| {
-            let step = &resolved.plan.steps()[*index];
-            let key = format!("{request}:{}", step.id);
-            let key = crate::control::command_key(caller, RUN, &key);
-            apply(host, resolved.machine(step), step, key)
-        });
-        for (index, outcome) in batch.iter().zip(join_all(sent).await) {
-            let step = &mut receipt.steps[*index];
-            step.state = outcome.state;
-            step.before = outcome.before;
-            step.result = outcome.result;
-            step.reason = outcome.error.as_ref().map(|error| error.reason.clone());
-            if let Some(error) = outcome.error {
-                first_error.get_or_insert(error);
-            }
-        }
-        saved = store.save(&receipt).await.is_ok();
-        if first_error.is_some() {
-            break;
-        }
     }
-    let did_something =
-        |step: &ReceiptStep| matches!(step.state, StepState::Applied | StepState::Unknown);
-    let started = receipt.steps.iter().any(did_something);
-    match first_error {
-        Some(error) if !started => Err(Box::new(SurfaceResult::Error { error })),
-        failed => {
-            let mut out = json!({
-                "runId": receipt.run_id,
-                "planHash": receipt.plan_hash,
-                "state": if failed.is_some() { "partial" } else { "applied" },
-                "steps": receipt.steps.iter().map(|step| step_json(step, None)).collect::<Vec<_>>(),
-            });
-            if let Some(error) = failed {
-                out["message"] = json!(error.message);
-            }
-            if !saved {
-                out["receiptSaved"] = json!(false);
-            }
-            crate::control::redact_host_value(host, &mut out);
-            Ok(SurfaceResult::ok(out))
-        }
+    let approvals = approval::service(host);
+    let mut receipt = new_receipt(&resolved, run_id, caller.thread_id.to_string());
+    receipt.asked_hash = Some(args.plan.plan_hash_hex());
+    let order = resolved.plan.batches();
+    let stop = || approval::run_ended(host, caller);
+    let Finished {
+        receipt,
+        error,
+        saved,
+    } = run_steps(host, &approvals, &resolved, &order, receipt, stop).await;
+    match error {
+        Some(error) if !receipt.did_something() => Err(Box::new(error.into())),
+        error => Ok(answer(host, &receipt, error.as_ref(), saved)),
     }
+}
+
+fn answer(
+    host: &Host,
+    receipt: &Receipt,
+    error: Option<&SurfaceError>,
+    saved: bool,
+) -> SurfaceResult {
+    let whole =
+        |step: &ReceiptStep| matches!(step.state, StepState::Applied | StepState::Unchanged);
+    let mut out = json!({
+        "runId": receipt.run_id,
+        "receiptId": receipt.run_id,
+        "planHash": receipt.plan_hash,
+        "state": if receipt.steps.iter().all(whole) { "applied" } else { "partial" },
+        "steps": receipt.steps.iter().map(|step| step_json(step, None)).collect::<Vec<_>>(),
+    });
+    if let Some(lease_id) = &receipt.lease_id {
+        out["leaseId"] = json!(lease_id);
+    }
+    if let Some(error) = error {
+        out["message"] = json!(error.message);
+    }
+    if !saved {
+        out["receiptSaved"] = json!(false);
+    }
+    crate::control::redact_host_value(host, &mut out);
+    SurfaceResult::ok(out)
 }
 
 fn receipts_unavailable() -> SurfaceError {
@@ -534,100 +341,7 @@ fn receipts_unavailable() -> SurfaceError {
     )
 }
 
-struct Outcome {
-    state: StepState,
-    before: Option<Value>,
-    result: Option<Value>,
-    error: Option<SurfaceError>,
-}
-
-/// Sends one routine step. The value before and the value read back are kept only for settings agents may read.
-async fn apply(
-    host: &Host,
-    machine: Option<&MachineRef>,
-    step: &ActionStep,
-    key: String,
-) -> Outcome {
-    let failed = |before: Option<Value>, refused: SurfaceResult| {
-        let error = match refused {
-            SurfaceResult::Error { error } => error,
-            _ => receipts_unavailable(),
-        };
-        let unknown = matches!(error.code, ErrorCode::UnknownOutcome | ErrorCode::Timeout)
-            || error.reason == "unknown_outcome";
-        Outcome {
-            state: if unknown {
-                StepState::Unknown
-            } else {
-                StepState::Failed
-            },
-            before,
-            result: None,
-            error: Some(error),
-        }
-    };
-    let update = match &step.action {
-        ControlAction::UpdateSetting(update) => update,
-        // Every other action is above R0, so a run never gets here with one.
-        _ => return failed(None, invalid_params("this action needs a person")),
-    };
-    let before = match settings_of(host, machine).await {
-        Ok(settings) => shown_value(&settings, update.key(), Some(update.value())),
-        Err(refused) => return failed(None, refused),
-    };
-    if before.as_ref() == Some(update.value()) {
-        return Outcome {
-            state: StepState::Unchanged,
-            result: before.clone(),
-            before,
-            error: None,
-        };
-    }
-    let frame = match frame_for(update, key) {
-        Ok(frame) => frame,
-        Err(refused) => return failed(before, *refused),
-    };
-    let sent = match machine {
-        Some(machine) => Box::pin(remote_settings::call_remote(host, machine, frame))
-            .await
-            .map(drop),
-        None => WsHost::command(host, frame)
-            .await
-            .map(drop)
-            .map_err(|error| crate::control::command_error_to_surface(host, error)),
-    };
-    if let Err(refused) = sent {
-        return failed(before, refused);
-    }
-    let settings = settings_of(host, machine).await.ok();
-    Outcome {
-        state: StepState::Applied,
-        before,
-        result: settings.and_then(|now| shown_value(&now, update.key(), Some(update.value()))),
-        error: None,
-    }
-}
-
-fn frame_for(update: &SettingUpdate, key: String) -> Result<ClientFrame, Refused> {
-    let patch = Map::from_iter([(update.key().to_owned(), update.value().clone())]);
-    let frame = if rules::is_agent_writable(update.key()) {
-        rules::build_update_frame("mcp".to_owned(), key, &patch)
-    } else {
-        // Only a person's setting whose safe direction is routine, such as finalConfirm on.
-        rules::build_human_update_frame("mcp".to_owned(), key, &patch)
-    };
-    frame.map_err(|error| Box::new((*error).into()))
-}
-
 // ------------------------------------------------------------------ control.status and control.undo
-
-/// Whether a setting still has the value the run left. None when it cannot be told or is not the agent's to see.
-fn holds(step: &ReceiptStep, now: &Snapshots) -> Option<bool> {
-    let machine = step.machine.as_ref().map(|machine| machine.node_id.clone());
-    let settings = now.get(&machine)?.as_ref().ok()?;
-    let result = step.result.as_ref()?;
-    Some(shown_value(settings, &step.control, Some(&step.after))? == *result)
-}
 
 fn step_json(step: &ReceiptStep, holds: Option<bool>) -> Value {
     let mut out = json!({ "id": step.id, "control": step.control, "state": step.state });
@@ -674,7 +388,7 @@ async fn status(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResu
                 "runId": receipt.run_id,
                 "planHash": receipt.plan_hash,
                 "startedAt": receipt.started_at,
-                "steps": steps.map(|step| step_json(step, holds(step, &now))).collect::<Vec<_>>(),
+                "steps": steps.map(|step| step_json(step, undo::holds(step, &now))).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -717,49 +431,9 @@ fn run_not_found() -> Refused {
 
 /// The receipts of the calling thread, latest first.
 async fn own_receipts(host: &Host, caller: &Caller) -> Result<Vec<Receipt>, Refused> {
-    let thread = caller.thread_id.as_str();
-    receipts::store(host)
-        .of_thread(thread)
-        .await
-        .map_err(|_| Box::new(receipts_unavailable().into()))
-}
-
-/// The step that takes step back, or why there is none.
-fn reverse(host: &Host, step: &ReceiptStep, now: &Snapshots) -> Result<ActionStep, &'static str> {
-    match step.state {
-        StepState::Applied => {}
-        StepState::Unknown => return Err("outcome_unknown"),
-        StepState::Unchanged | StepState::Failed | StepState::NotRun => return Err("not_applied"),
-    }
-    let control = goat2_contracts::control(&step.control).ok_or("not_undoable")?;
-    if !control.undoable {
-        return Err("not_undoable");
-    }
-    let value = if rules::is_agent_writable(control.id) {
-        match holds(step, now) {
-            Some(true) => {}
-            Some(false) => return Err("changed_since"),
-            None => return Err("not_checked"),
-        }
-        let before = step.before.clone().ok_or("not_checked")?;
-        let mut shown = before.clone();
-        crate::control::redact_host_value(host, &mut shown);
-        // A linked machine hides secrets before it answers, so its text can hold the mark already.
-        if shown != before || before.to_string().contains("[REDACTED") {
-            return Err("holds_a_secret");
-        }
-        before
-    } else {
-        // What a person's switch was before stays hidden. Its reverse is the other position, and a person decides.
-        let on = step.after.as_bool().ok_or("belongs_to_person")?;
-        json!(!on)
-    };
-    let update = SettingUpdate::new(control.id, value).map_err(|_| "not_undoable")?;
-    Ok(ActionStep {
-        id: step.id.clone(),
-        host: step.machine.as_ref().map(|m| m.node_id.clone()),
-        action: ControlAction::UpdateSetting(update),
-    })
+    let mut receipts = receipts::all(host).await?;
+    receipts.retain(|receipt| receipt.thread_id == caller.thread_id.as_str());
+    Ok(receipts)
 }
 
 async fn undo(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult, Refused> {
@@ -768,34 +442,12 @@ async fn undo(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult
     receipts.retain(|receipt| receipt.run_id == args.run_id);
     let receipt = receipts.first().ok_or_else(run_not_found)?;
     let now = snapshots(host, machines_of(&receipts)).await;
-    let mut steps = Vec::new();
-    let mut skipped = Vec::new();
-    for step in receipt.steps.iter().rev() {
-        match reverse(host, step, &now) {
-            Ok(step) => steps.push(step),
-            Err(reason) => skipped.push(ControlSkippedStep {
-                id: step.id.clone(),
-                reason: reason.to_owned(),
-            }),
-        }
-    }
-    if steps.is_empty() {
-        let mut error = SurfaceError::new(
-            ErrorCode::FailedPrecondition,
-            "nothing_to_undo",
-            "No step of this run can be taken back.",
-            false,
-        );
-        error.details = Some(json!({ "skipped": skipped }));
-        return Err(Box::new(error.into()));
-    }
-    let plan = ActionPlan::new(steps, 1).map_err(|error| PlanRefused::from(error).0)?;
+    let (plan, skipped) = undo::plan(receipt, |step| undo::for_agent(host, step, &now))?;
     let resolved = Resolved::new(host, &plan)?;
-    let mut review = review(host, &resolved).await;
+    let look = Look::take(host, &resolved).await;
+    let mut review = review(host, &resolved, &look);
     review.skipped = skipped;
-    if review.needs_human {
-        return Ok(ask_person(review));
-    }
+    // control.run asks the person when a step of the reverse needs one.
     let next = NextCall {
         after: "now".to_owned(),
         path: RUN.to_owned(),

@@ -793,6 +793,11 @@ async fn start_inner(
             (Arc::new(host.clone()), host.settings_store().clone()),
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),
         ))
+        .merge(goat2_host_ws::agent_approvals_http::router(
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(host.artifact_render_router().layer(wire()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
